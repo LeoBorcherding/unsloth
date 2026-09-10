@@ -36,6 +36,7 @@ async fn executable_guest_round_trips_the_complete_run_resource_contract() {
                         seen.lock().unwrap().push("observe");
                         Ok(AgentRunObservation {
                             run_id: "agent-host-1".into(),
+                            attempt: 7,
                             profile: "fixture-profile".into(),
                             description: "fixture launch".into(),
                             status: AgentRunStatus::Running,
@@ -60,7 +61,8 @@ async fn executable_guest_round_trips_the_complete_run_resource_contract() {
                 },
                 {
                     let seen = seen.clone();
-                    move |message| {
+                    move |attempt, message| {
+                        assert_eq!(attempt, 7);
                         seen.lock().unwrap().push("steer");
                         assert_eq!(message, "fixture guidance");
                         Ok(())

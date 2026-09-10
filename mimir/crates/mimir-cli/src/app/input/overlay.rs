@@ -62,8 +62,12 @@ impl App {
                 self.set_subagent_settings(settings, changed);
             }
             OverlayEffect::StopSubagent(run_id) => self.stop_subagent(&run_id),
-            OverlayEffect::SteerSubagent { run_id, message } => {
-                self.steer_subagent(&run_id, message);
+            OverlayEffect::SteerSubagent {
+                run_id,
+                attempt,
+                message,
+            } => {
+                self.steer_subagent(&run_id, attempt, message);
             }
             OverlayEffect::RefreshSubagents => self.refresh_subagents(),
             OverlayEffect::ExecuteCommand(command) => {

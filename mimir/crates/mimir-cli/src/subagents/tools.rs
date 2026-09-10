@@ -120,8 +120,10 @@ struct ResultInput {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MessageInput {
     agent_id: String,
+    attempt: std::num::NonZeroU32,
     message: String,
 }
 
@@ -211,9 +213,9 @@ impl AgentTool {
         output.trim_end().to_string()
     }
 
-    fn background_receipt(status: &str, run_id: &str) -> String {
+    fn background_receipt(status: &str, run_id: &str, attempt: u32) -> String {
         format!(
-            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically. Continue useful independent work when available; otherwise wait with get_subagent_result(wait=true) for the required result, even immediately after launch. Do not poll, sleep, or finish before integrating and verifying required results."
+            "Background subagent admitted as {status} with ID {run_id}, attempt {attempt}. Use this exact agent_id and attempt with send_subagent_message; status may change before delivery. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically. Continue useful independent work when available; otherwise wait with get_subagent_result(wait=true) for the required result, even immediately after launch. Do not poll, sleep, or finish before integrating and verifying required results."
         )
     }
 }
@@ -525,7 +527,7 @@ impl Tool for AgentTool {
             parent_invocation_deadline: ctx.invocation_deadline,
             parent_invocation_id: ctx.invocation_id.clone(),
         };
-        let run_id = match operation {
+        let admitted = match operation {
             SelectedOperation::Launch(agent) | SelectedOperation::Replace { agent, .. } => {
                 let request = SubagentRequest {
                     agent,
@@ -545,20 +547,17 @@ impl Tool for AgentTool {
                 }
             }
         };
-        let presentation = if let Some(snapshot) = self.runs.snapshot(&run_id) {
-            presentation
-                .with_summary(&snapshot.description)
-                .with_subagent(snapshot.presentation())
-        } else {
-            presentation
-        };
+        let run_id = admitted.id.clone();
+        let presentation = presentation
+            .with_summary(&admitted.description)
+            .with_subagent(admitted.presentation());
         if input.run_in_background {
-            let status = self
-                .runs
-                .snapshot(&run_id)
-                .map_or("queued", |snapshot| snapshot.status.label());
-            return ToolResult::success(Self::background_receipt(status, &run_id))
-                .with_presentation(presentation);
+            return ToolResult::success(Self::background_receipt(
+                admitted.status.label(),
+                &run_id,
+                admitted.attempt,
+            ))
+            .with_presentation(presentation);
         }
 
         let mut cancellation_guard =
@@ -718,9 +717,10 @@ impl Tool for SendSubagentMessageTool {
             "type": "object",
             "properties": {
                 "agent_id": subagent_handle_schema("Queued or running subagent handle beginning with `agent-`. Never use a shell session_id."),
+                "attempt": {"type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "Exact attempt from that worker's admission receipt or session-worker snapshot. Never substitute a newer attempt automatically."},
                 "message": {"type": "string", "description": "New facts, constraints, or corrected direction."}
             },
-            "required": ["agent_id", "message"],
+            "required": ["agent_id", "attempt", "message"],
             "additionalProperties": false
         })
     }
@@ -733,11 +733,11 @@ impl Tool for SendSubagentMessageTool {
         explicit_contract(
             self,
             "Steer a queued or running subagent at its next safe boundary.",
-            "Capability: adds material facts, constraints, or corrected direction to one queued or running child. Queued guidance is retained and delivered before the child's first model request; running guidance enters its conversation after the current model or tool phase and does not cancel active work. Send a concise, self-contained message only when new information changes the task. This tool does not launch, stop, or resume a subagent, and terminal runs require an explicit continuation.",
+            "Capability: queues material facts, constraints, or corrected direction for one exact queued or running child attempt. Queued guidance is retained before the child's first model request; running guidance is consumed at its next safe boundary without cancelling active work. A queued acknowledgement confirms enqueue, not that the child has read it. Send a concise, self-contained message only when new information changes the task. This tool does not launch, stop, or resume a subagent. Expected lifecycle races return structured not_delivered outcomes, not tool errors.",
             &[
-                r#"{"agent_id":"agent-3f8b2c","message":"Keep the public API unchanged and run the auth integration test before returning."}"#,
+                r#"{"agent_id":"agent-3f8b2c","attempt":1,"message":"Keep the public API unchanged and run the auth integration test before returning."}"#,
             ],
-            "Use the exact agent_id from the launch result. Empty messages, terminal runs, and runs already preparing their final response reject guidance; use an explicit continuation for a terminal worker instead of retrying indefinitely.",
+            "Require the exact agent_id and attempt from the admission receipt or session-worker snapshot. Missing or invalid attempts, unknown handles, and empty messages are errors. not_delivered includes reason, current_attempt, current_status, and action: terminal means retrieve/integrate the result and explicitly continue only if needed; finalizing means wait for completion rather than retrying; attempt_changed means reassess the newer attempt, never blindly resend to it. No message is enqueued on not_delivered.",
         )
     }
 
@@ -756,13 +756,57 @@ impl Tool for SendSubagentMessageTool {
         if input.message.trim().is_empty() {
             return contract_error("message must not be empty");
         }
-        match self.runs.steer(&agent_id, input.message) {
-            Ok(()) => ToolResult::success(format!("Guidance queued for subagent {agent_id}."))
+        match self
+            .runs
+            .steer(&agent_id, input.attempt.get(), input.message)
+        {
+            Ok(delivery) => {
+                use super::runs::GuidanceNotDeliveredReason;
+                let (status, reason, action) = match delivery.not_delivered {
+                    None => (
+                        "queued",
+                        None,
+                        "Guidance is queued for the next safe boundary; this does not confirm it has been read.",
+                    ),
+                    Some(GuidanceNotDeliveredReason::AttemptChanged) => (
+                        "not_delivered",
+                        Some("attempt_changed"),
+                        "Reassess the current attempt and whether this guidance still applies. Do not blindly resend using a newer attempt.",
+                    ),
+                    Some(GuidanceNotDeliveredReason::Terminal) => (
+                        "not_delivered",
+                        Some("terminal"),
+                        "Retrieve and integrate the result if needed. Use agent operation=continue with a new brief only for a necessary related follow-up.",
+                    ),
+                    Some(GuidanceNotDeliveredReason::Finalizing) => (
+                        "not_delivered",
+                        Some("finalizing"),
+                        "Wait for completion with get_subagent_result(wait=true), then integrate the result. Do not retry steering this attempt.",
+                    ),
+                };
+                ToolResult::success(
+                    json!({
+                        "status": status,
+                        "agent_id": agent_id,
+                        "attempt": input.attempt.get(),
+                        "current_attempt": delivery.snapshot.attempt,
+                        "current_status": delivery.snapshot.status.label(),
+                        "reason": reason,
+                        "action": action,
+                    })
+                    .to_string(),
+                )
                 .with_presentation(
-                    self.presentation_for_id(&agent_id)
-                        .with_title("Agent guidance queued")
+                    Self::message_presentation()
+                        .with_subagent(delivery.snapshot.presentation())
+                        .with_title(if delivery.not_delivered.is_some() {
+                            "Agent guidance not delivered"
+                        } else {
+                            "Agent guidance queued"
+                        })
                         .into(),
-                ),
+                )
+            }
             Err(error) => {
                 contract_error(error).with_presentation(self.presentation_for_id(&agent_id).into())
             }
@@ -886,6 +930,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn steering_requires_an_explicit_positive_attempt() {
+        for input in [
+            json!({"agent_id": "agent-test", "message": "new fact"}),
+            json!({"agent_id": "agent-test", "attempt": 0, "message": "new fact"}),
+            json!({"agent_id": "agent-test", "attempt": -1, "message": "new fact"}),
+        ] {
+            assert!(
+                serde_json::from_value::<MessageInput>(input.clone()).is_err(),
+                "{input}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<MessageInput>(json!({
+                "agent_id": "agent-test", "attempt": 2, "message": "new fact"
+            }))
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn subagent_handles_reject_numeric_shell_session_ids_with_recovery() {
         let error = validate_subagent_handle("88787").expect_err("shell IDs must be rejected");
 
@@ -920,6 +984,13 @@ mod tests {
             steering.pointer("/properties/agent_id/pattern"),
             Some(&json!(SUBAGENT_HANDLE_PATTERN))
         );
+        assert_eq!(
+            steering["required"],
+            json!(["agent_id", "attempt", "message"])
+        );
+        assert_eq!(steering["properties"]["attempt"]["minimum"], 1);
+        assert_eq!(steering["properties"]["attempt"]["maximum"], u32::MAX);
+        assert!(steering["properties"]["attempt"].get("default").is_none());
     }
 
     #[test]
@@ -1161,9 +1232,21 @@ mod tests {
                 "steering usage",
                 &steering.usage,
                 &[
-                    "does not cancel active work",
-                    "Queued guidance is retained and delivered before the child's first model request",
-                    "terminal runs require an explicit continuation",
+                    "without cancelling active work",
+                    "Queued guidance is retained before the child's first model request",
+                    "does not launch, stop, or resume",
+                    "structured not_delivered outcomes, not tool errors",
+                ],
+            ),
+            (
+                "steering recovery",
+                &steering.recovery,
+                &[
+                    "exact agent_id and attempt",
+                    "Missing or invalid attempts",
+                    "current_attempt, current_status, and action",
+                    "explicitly continue only if needed",
+                    "never blindly resend",
                 ],
             ),
         ];
@@ -1300,7 +1383,9 @@ mod tests {
 
     #[test]
     fn background_launch_receipt_states_only_active_run_lifecycle() {
-        let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c");
+        let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c", 7);
+        assert!(receipt.contains("attempt 7"));
+        assert!(receipt.contains("exact agent_id and attempt"));
 
         assert!(receipt.contains("owns its assignment"));
         assert!(receipt.contains("do not duplicate that work"));

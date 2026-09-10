@@ -57,6 +57,7 @@ interface agent-runtime {
 
     record observation {
         run-id: string,
+        attempt: u32,
         profile: string,
         description: string,
         status: run-status,
@@ -89,7 +90,9 @@ interface agent-runtime {
         id: func() -> string;
         observe: func() -> result<observation, string>;
         continue-run: func(context: borrow<call-context>, request: continuation) -> result<_, string>;
-        steer: func(message: string) -> result<_, string>;
+        /// Bind guidance to the exact positive attempt returned by observe.
+        /// Reassess rather than blindly retrying if that attempt has changed.
+        steer: func(attempt: u32, message: string) -> result<_, string>;
         cancel: func() -> result<_, string>;
         /// Wait cancellation leaves the run alive; cancel or drop stops its work.
         wait: async func() -> result<outcome, string>;

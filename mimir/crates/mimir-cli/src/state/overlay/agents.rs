@@ -45,10 +45,12 @@ pub(crate) enum AgentsRunMode {
     List,
     Actions {
         run_id: String,
+        attempt: u32,
         selected: RunActionChoice,
     },
     Steering {
         run_id: String,
+        attempt: u32,
         message: Box<TextEditor>,
     },
 }
@@ -74,6 +76,7 @@ pub(crate) enum AgentsAction {
     Stop(String),
     Steer {
         run_id: String,
+        attempt: u32,
         message: String,
     },
     Refresh,
@@ -186,9 +189,12 @@ impl AgentsOverlay {
 
     pub(crate) fn back(&mut self) -> bool {
         match &self.run_mode {
-            AgentsRunMode::Steering { run_id, .. } => {
+            AgentsRunMode::Steering {
+                run_id, attempt, ..
+            } => {
                 self.run_mode = AgentsRunMode::Actions {
                     run_id: run_id.clone(),
+                    attempt: *attempt,
                     selected: RunActionChoice::Steer,
                 };
                 true
@@ -203,12 +209,17 @@ impl AgentsOverlay {
 
     pub(crate) fn activate(&mut self) -> AgentsAction {
         match &self.run_mode {
-            AgentsRunMode::Actions { run_id, selected } => {
+            AgentsRunMode::Actions {
+                run_id,
+                attempt,
+                selected,
+            } => {
                 let run_id = run_id.clone();
                 match selected {
                     RunActionChoice::Steer => {
                         self.run_mode = AgentsRunMode::Steering {
                             run_id,
+                            attempt: *attempt,
                             message: Box::new(TextEditor::new()),
                         };
                         AgentsAction::None
@@ -219,7 +230,11 @@ impl AgentsOverlay {
                     }
                 }
             }
-            AgentsRunMode::Steering { run_id, message } => {
+            AgentsRunMode::Steering {
+                run_id,
+                attempt,
+                message,
+            } => {
                 let text = message.text();
                 let text = text.trim();
                 if text.is_empty() {
@@ -227,6 +242,7 @@ impl AgentsOverlay {
                 }
                 let action = AgentsAction::Steer {
                     run_id: run_id.clone(),
+                    attempt: *attempt,
                     message: text.to_string(),
                 };
                 self.run_mode = AgentsRunMode::List;
@@ -283,14 +299,15 @@ impl AgentsOverlay {
     fn activate_list(&mut self) -> AgentsAction {
         match self.section {
             AgentsSection::Runs => {
-                if let Some(run_id) = self
+                if let Some((run_id, attempt)) = self
                     .runs
                     .get(self.selected)
                     .filter(|run| !run.status.is_terminal())
-                    .map(|run| run.id.clone())
+                    .map(|run| (run.id.clone(), run.attempt))
                 {
                     self.run_mode = AgentsRunMode::Actions {
                         run_id,
+                        attempt,
                         selected: RunActionChoice::Steer,
                     };
                 }

@@ -58,6 +58,7 @@ pub(super) fn guest_agent_observation(
 ) -> mimir_plugin::AgentRunObservation {
     mimir_plugin::AgentRunObservation {
         run_id: snapshot.id,
+        attempt: snapshot.attempt,
         profile: snapshot.agent,
         description: snapshot.description,
         status: guest_agent_status(snapshot.status),
@@ -87,6 +88,19 @@ pub(super) fn guest_agent_outcome(
             cache_write_tokens: usage.cache_write_tokens,
             total_tokens: usage.total(),
         },
+    }
+}
+
+fn guest_guidance_delivery(
+    delivery: &crate::subagents::runs::GuidanceDelivery,
+) -> Result<(), String> {
+    match delivery.not_delivered {
+        None => Ok(()),
+        Some(reason) => Err(format!(
+            "Guidance not delivered ({reason:?}); current attempt {} is {}. Reassess before sending further guidance.",
+            delivery.snapshot.attempt,
+            delivery.snapshot.status.label(),
+        )),
     }
 }
 
@@ -150,6 +164,7 @@ pub(super) fn guest_agent_run_service(
             ),
             plan_mode: mode == SessionMode::Plan,
         })?;
+        let run_id = run_id.id;
 
         let owner = (context.plugin_id, context.activation_id);
         let observe_runs = runs.clone();
@@ -200,7 +215,10 @@ pub(super) fn guest_agent_run_service(
                 )?;
                 Ok(())
             },
-            move |message| steer_runs.steer(&steer_id, message),
+            move |attempt, message| {
+                let delivery = steer_runs.steer(&steer_id, attempt, message)?;
+                guest_guidance_delivery(&delivery)
+            },
             move || cancel_runs.stop(&cancel_id),
             move || {
                 collect_runs

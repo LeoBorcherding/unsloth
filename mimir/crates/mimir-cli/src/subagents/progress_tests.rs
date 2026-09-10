@@ -91,9 +91,9 @@ async fn foreground_and_background_launch_publish_before_result() {
 async fn steering_silent_children_publishes_once_per_activity_change() {
     let (runs, mut starts) = controlled_runs(1);
     let mut changes = runs.subscribe();
-    let running = runs.launch(launch("silent", true, 60)).unwrap();
+    let running = runs.launch(launch("silent", true, 60)).unwrap().id;
     let (_, _, release_running) = next_build_start(&mut starts).await;
-    let queued = runs.launch(launch("queued", true, 60)).unwrap();
+    let queued = runs.launch(launch("queued", true, 60)).unwrap().id;
     assert_eq!(
         runs.snapshot(&running).unwrap().status,
         SubagentStatus::Running
@@ -106,7 +106,7 @@ async fn steering_silent_children_publishes_once_per_activity_change() {
 
     for id in [&running, &queued] {
         assert!(!changes.has_changed().unwrap());
-        runs.steer(id, "Inspect the failing test").unwrap();
+        runs.steer(id, 1, "Inspect the failing test").unwrap();
         assert!(
             changes.has_changed().unwrap(),
             "accepted guidance must invalidate even without child events"
@@ -115,7 +115,7 @@ async fn steering_silent_children_publishes_once_per_activity_change() {
         assert_eq!(runs.snapshot(id).unwrap().activity, "guidance queued");
         assert!(!changes.has_changed().unwrap());
 
-        runs.steer(id, "Inspect the failing test").unwrap();
+        runs.steer(id, 1, "Inspect the failing test").unwrap();
         assert!(
             !changes.has_changed().unwrap(),
             "identical activity must not publish another invalidation"
@@ -186,10 +186,10 @@ async fn semantic_subscription_coalesces_and_rejects_late_events() {
 #[tokio::test]
 async fn queued_admission_and_continuation_publish_new_attempt_identity() {
     let (runs, mut starts) = controlled_runs(1);
-    let a = runs.launch(launch("occupant", false, 60)).unwrap();
+    let a = runs.launch(launch("occupant", false, 60)).unwrap().id;
     let (_, _, release_a) = next_build_start(&mut starts).await;
     let mut changes = runs.subscribe();
-    let b = runs.launch(launch("queued", true, 60)).unwrap();
+    let b = runs.launch(launch("queued", true, 60)).unwrap().id;
     changes.changed().await.unwrap();
     assert_eq!(runs.snapshot(&b).unwrap().status, SubagentStatus::Queued);
     release_a.send(()).unwrap();

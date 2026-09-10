@@ -31,6 +31,8 @@ mod completion_delivery;
 mod continuation;
 #[path = "progress_tests.rs"]
 mod progress;
+#[path = "steering_tests.rs"]
+mod steering;
 
 use crate::{
     agent::{MimirAgentBuilder, ParentAgentBuild},
@@ -114,7 +116,7 @@ async fn new_workers_inherit_updated_effort_without_changing_overrides() {
         runs.set_inherited_reasoning(effort);
         let mut request = launch("observe reasoning", false, 60);
         request.reasoning_level = explicit.map(str::to_string);
-        let id = runs.launch(request).unwrap();
+        let id = runs.launch(request).unwrap().id;
         let _ = wait_outcome(&runs, &id).await;
         assert_eq!(received.recv().await.unwrap().as_deref(), Some(expected));
     }
@@ -183,7 +185,7 @@ async fn unbounded_watchdog_starts_after_admission_and_fails_stuck_builds() {
     let mut unbounded = launch("unbounded watchdog", false, 60);
     unbounded.attempt.execution_window = None;
     unbounded.definition_timeout = None;
-    let run_id = runs.launch(unbounded).expect("unbounded launch");
+    let run_id = runs.launch(unbounded).expect("unbounded launch").id;
     let (_, _, release) = next_build_start(&mut starts).await;
 
     tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT).await;
@@ -204,7 +206,7 @@ async fn accepted_steering_refreshes_the_watchdog_while_building() {
     let mut unbounded = launch("steered setup", false, 60);
     unbounded.attempt.execution_window = None;
     unbounded.definition_timeout = None;
-    let run_id = runs.launch(unbounded).expect("unbounded launch");
+    let run_id = runs.launch(unbounded).expect("unbounded launch").id;
     let (_, _, release) = next_build_start(&mut starts).await;
 
     tokio::time::advance(
@@ -213,7 +215,7 @@ async fn accepted_steering_refreshes_the_watchdog_while_building() {
             .unwrap(),
     )
     .await;
-    runs.steer(&run_id, "Keep building")
+    runs.steer(&run_id, 1, "Keep building")
         .expect("running child should accept guidance");
     wait_for_snapshot(&runs, &run_id, |snapshot| {
         snapshot.activity == "guidance queued"
@@ -235,13 +237,14 @@ async fn unbounded_queue_wait_does_not_consume_the_watchdog() {
     let (runs, mut starts) = controlled_runs(1);
     let first_id = runs
         .launch(launch("occupy slot", false, 3_600))
-        .expect("bounded occupant");
+        .expect("bounded occupant")
+        .id;
     let (_, _, first_release) = next_build_start(&mut starts).await;
 
     let mut unbounded = launch("wait without watchdog", false, 60);
     unbounded.attempt.execution_window = None;
     unbounded.definition_timeout = None;
-    let unbounded_id = runs.launch(unbounded).expect("unbounded queued launch");
+    let unbounded_id = runs.launch(unbounded).expect("unbounded queued launch").id;
     tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT + Duration::from_secs(1)).await;
     assert_eq!(
         runs.snapshot(&unbounded_id)
@@ -271,7 +274,8 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
     let (runs, mut starts) = controlled_runs(1);
     let run_id = runs
         .launch(launch("observe countdown", false, 60))
-        .expect("launch should succeed");
+        .expect("launch should succeed")
+        .id;
     let (_description, _background, release) = next_build_start(&mut starts).await;
 
     runs.observe_event(
@@ -350,7 +354,10 @@ async fn plan_continuation_checks_current_mode_without_consuming_completion() {
     for cold in [false, true] {
         let runs = SubagentRuns::new("plan-continuation", 1, |_| {});
         runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
-        let id = runs.launch(launch("initial code work", true, 10)).unwrap();
+        let id = runs
+            .launch(launch("initial code work", true, 10))
+            .unwrap()
+            .id;
         wait_outcome(&runs, &id).await;
         if cold {
             runs.inner
@@ -398,7 +405,7 @@ async fn cold_continuation_keeps_pinned_definition_timing() {
         )),
     )
     .expect("short parent grant");
-    let run_id = runs.launch(initial).expect("initial launch");
+    let run_id = runs.launch(initial).expect("initial launch").id;
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.timeout,
         Some(Duration::from_secs(40))
@@ -421,15 +428,18 @@ async fn queued_child_expiry_is_terminal_and_admission_continues() {
     });
     let first_id = runs
         .launch(launch("occupy slot", false, 60))
-        .expect("first launch");
+        .expect("first launch")
+        .id;
     let (_description, _background, first_release) = next_build_start(&mut starts).await;
 
     let expired_id = runs
         .launch(launch("expire in queue", true, 5))
-        .expect("expired launch");
+        .expect("expired launch")
+        .id;
     let viable_id = runs
         .launch(launch("admit after expiry", false, 60))
-        .expect("viable launch");
+        .expect("viable launch")
+        .id;
 
     tokio::time::advance(Duration::from_secs(6)).await;
     first_release.send(()).expect("active builder remains live");
@@ -486,7 +496,8 @@ async fn child_expiring_during_builder_never_starts_and_notifies_once() {
     });
     let run_id = runs
         .launch(launch("expire while building", true, 5))
-        .expect("launch should succeed");
+        .expect("launch should succeed")
+        .id;
     let (_description, _background, release) = next_build_start(&mut starts).await;
 
     tokio::time::advance(Duration::from_secs(5)).await;
@@ -519,7 +530,8 @@ async fn running_child_deadline_is_terminal_even_while_provider_is_pending() {
     });
     let run_id = runs
         .launch(launch("pending provider deadline", false, 1))
-        .expect("run should launch");
+        .expect("run should launch")
+        .id;
 
     while observed_provider.call_count() == 0 {
         tokio::task::yield_now().await;
@@ -1442,10 +1454,12 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
     crate::subagents::runtime::configure(&runs, &connection, &builder, &HashMap::new(), false);
     let first_id = runs
         .launch(launch("first isolated child", true, 2))
-        .expect("first child should launch");
+        .expect("first child should launch")
+        .id;
     let second_id = runs
         .launch(launch("second isolated child", true, 2))
-        .expect("second child should launch");
+        .expect("second child should launch")
+        .id;
     tokio::time::timeout(TEST_TIMEOUT, async {
         while provider.call_count() < 2 {
             tokio::task::yield_now().await;
@@ -1536,7 +1550,8 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
     );
     let failed_id = failing_runs
         .launch(launch("immediate builder failure", true, 2))
-        .expect("failed child should still launch into lifecycle tracking");
+        .expect("failed child should still launch into lifecycle tracking")
+        .id;
     let failed = wait_outcome(&failing_runs, &failed_id).await;
     assert_eq!(failed.snapshot.status, SubagentStatus::Failed);
     assert!(failed.error.is_some(), "builder failure should be readable");
@@ -1638,7 +1653,8 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     for description in ["dependency one", "dependency two", "dependency three"] {
         dependencies.push(
             runs.launch(launch(description, true, 30))
-                .expect("dependency launch"),
+                .expect("dependency launch")
+                .id,
         );
         let (started, _, release) = next_build_start(&mut starts).await;
         assert_eq!(started, description);
@@ -1653,10 +1669,12 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
         .clone_from(&dependencies);
     let dependent_id = runs
         .launch(dependent)
-        .expect("active dependencies are valid");
+        .expect("active dependencies are valid")
+        .id;
     let independent_id = runs
         .launch(launch("independent work", false, 30))
-        .expect("independent launch");
+        .expect("independent launch")
+        .id;
     assert_eq!(
         runs.snapshot(&dependent_id)
             .expect("dependent snapshot")
@@ -1744,11 +1762,15 @@ async fn every_unsuccessful_dependency_state_blocks_without_starting_the_child()
         let (runs, mut starts) = controlled_runs(1);
         let dependency = runs
             .launch(launch("fallible dependency", true, 30))
-            .expect("dependency launch");
+            .expect("dependency launch")
+            .id;
         let (_, _, dependency_release) = next_build_start(&mut starts).await;
         let mut dependent = launch("must not start", false, 30);
         dependent.attempt.relations.depends_on = vec![dependency.clone()];
-        let dependent_id = runs.launch(dependent).expect("active dependency is valid");
+        let dependent_id = runs
+            .launch(dependent)
+            .expect("active dependency is valid")
+            .id;
 
         runs.finish(&dependency, false, "session-a", |record| {
             record.snapshot.status = status;
@@ -1781,7 +1803,8 @@ async fn already_failed_dependency_is_rejected_before_child_creation() {
     let (runs, mut starts) = controlled_runs(1);
     let dependency = runs
         .launch(launch("already failed", true, 30))
-        .expect("dependency launch");
+        .expect("dependency launch")
+        .id;
     let (_, _, dependency_release) = next_build_start(&mut starts).await;
     runs.finish(&dependency, false, "session-a", |record| {
         record.snapshot.status = SubagentStatus::Failed;
@@ -1816,10 +1839,12 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
     });
     let first = runs
         .launch(launch("first evidence source", true, 30))
-        .expect("first dependency");
+        .expect("first dependency")
+        .id;
     let second = runs
         .launch(launch("second evidence source", true, 30))
-        .expect("second dependency");
+        .expect("second dependency")
+        .id;
     while observed_provider.call_count() < 2 {
         tokio::task::yield_now().await;
     }
@@ -1827,7 +1852,7 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
     let mut dependent = launch("synthesize evidence", false, 30);
     dependent.attempt.parent_context.current_request = "Parent synthesis request".to_string();
     dependent.attempt.relations.depends_on = vec![second.clone(), first.clone()];
-    let dependent_id = runs.launch(dependent).expect("fan-in submission");
+    let dependent_id = runs.launch(dependent).expect("fan-in submission").id;
     assert_eq!(
         runs.snapshot(&dependent_id)
             .expect("dependent snapshot")
@@ -1886,17 +1911,20 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
     let (runs, mut starts) = controlled_runs(1);
     let first_id = runs
         .launch(launch("first background", true, 5))
-        .expect("first run should launch");
+        .expect("first run should launch")
+        .id;
     let (first_description, first_background, first_release) = next_build_start(&mut starts).await;
     assert_eq!(first_description, "first background");
     assert!(first_background);
 
     let second_id = runs
         .launch(launch("second foreground", false, 5))
-        .expect("second run should queue");
+        .expect("second run should queue")
+        .id;
     let third_id = runs
         .launch(launch("third background", true, 5))
-        .expect("third run should queue");
+        .expect("third run should queue")
+        .id;
     let queued = runs
         .snapshots()
         .into_iter()
@@ -1944,11 +1972,13 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
     assert!(runs.set_max_concurrent(0).is_err());
     let first_id = runs
         .launch(launch("first", false, 5))
-        .expect("first run should launch");
+        .expect("first run should launch")
+        .id;
     let (_, _, first_release) = next_build_start(&mut starts).await;
     let second_id = runs
         .launch(launch("second", false, 5))
-        .expect("second run should queue");
+        .expect("second run should queue")
+        .id;
 
     runs.set_max_concurrent(2)
         .expect("increasing concurrency should apply immediately");
@@ -1959,7 +1989,8 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
         .expect("decreasing concurrency should preserve active runs");
     let third_id = runs
         .launch(launch("third", false, 5))
-        .expect("third run should queue");
+        .expect("third run should queue")
+        .id;
     assert_eq!(
         runs.snapshot(&third_id)
             .expect("third snapshot should exist")
@@ -2004,7 +2035,7 @@ async fn queued_guidance_is_in_the_first_model_request() {
         let provider = provider.clone();
         async move { build_test_agent(provider) }
     });
-    let first = runs.launch(launch("occupy capacity", true, 30)).unwrap();
+    let first = runs.launch(launch("occupy capacity", true, 30)).unwrap().id;
     tokio::time::timeout(TEST_TIMEOUT, async {
         while observed.call_count() < 1 {
             tokio::task::yield_now().await;
@@ -2012,14 +2043,14 @@ async fn queued_guidance_is_in_the_first_model_request() {
     })
     .await
     .unwrap();
-    let queued = runs.launch(launch("queued research", true, 30)).unwrap();
+    let queued = runs.launch(launch("queued research", true, 30)).unwrap().id;
     assert_eq!(
         runs.snapshot(&queued).unwrap().status,
         SubagentStatus::Queued
     );
-    runs.steer(&queued, "First guidance: inspect ownership")
+    runs.steer(&queued, 1, "First guidance: inspect ownership")
         .unwrap();
-    runs.steer(&queued, "Second guidance: cite evidence")
+    runs.steer(&queued, 1, "Second guidance: cite evidence")
         .unwrap();
     observed.release(1);
     let _ = wait_outcome(&runs, &first).await;
@@ -2053,12 +2084,14 @@ async fn stopping_a_queued_run_never_builds_it() {
     let (runs, mut starts) = controlled_runs(1);
     let active_id = runs
         .launch(launch("active", false, 5))
-        .expect("active run should launch");
+        .expect("active run should launch")
+        .id;
     let (_, _, active_release) = next_build_start(&mut starts).await;
     let queued_id = runs
         .launch(launch("cancelled while queued", true, 5))
-        .expect("second run should queue");
-    runs.steer(&queued_id, "Guidance retained until admission")
+        .expect("second run should queue")
+        .id;
+    runs.steer(&queued_id, 1, "Guidance retained until admission")
         .expect("queued child should accept guidance");
     assert_eq!(
         runs.snapshot(&queued_id).expect("queued snapshot").activity,
@@ -2072,10 +2105,11 @@ async fn stopping_a_queued_run_never_builds_it() {
         .unwrap();
     let stopped = runs.outcome(&queued_id).unwrap().unwrap();
     assert_eq!(stopped.snapshot.status, SubagentStatus::Stopped);
-    let error = runs
-        .steer(&queued_id, "too late")
-        .expect_err("terminal guidance");
-    assert!(error.contains("operation=continue"));
+    let delivery = runs.steer(&queued_id, 1, "too late").unwrap();
+    assert_eq!(
+        delivery.not_delivered,
+        Some(GuidanceNotDeliveredReason::Terminal)
+    );
 
     active_release
         .send(())
@@ -2093,11 +2127,13 @@ async fn stop_all_cancels_running_and_queued_children() {
     let (runs, mut starts) = controlled_runs(1);
     let running = runs
         .launch(launch("running", false, 5))
-        .expect("running child should launch");
+        .expect("running child should launch")
+        .id;
     let (_, _, release) = next_build_start(&mut starts).await;
     let queued = runs
         .launch(launch("queued", true, 5))
-        .expect("queued child should launch");
+        .expect("queued child should launch")
+        .id;
 
     assert_eq!(runs.stop_all(), 2);
     tokio::time::timeout(TEST_TIMEOUT, runs.wait_for_stopped())
@@ -2124,7 +2160,8 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
 
     let running_background = runs
         .launch(launch("running background", true, 5))
-        .expect("background run should launch");
+        .expect("background run should launch")
+        .id;
     let (_, _, running_release) = next_build_start(&mut starts).await;
     runs.stop(&running_background)
         .expect("running background should stop");
@@ -2145,11 +2182,13 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
 
     let foreground = runs
         .launch(launch("active foreground", false, 5))
-        .expect("foreground run should launch");
+        .expect("foreground run should launch")
+        .id;
     let (_, _, foreground_release) = next_build_start(&mut starts).await;
     let queued_background = runs
         .launch(launch("queued background", true, 5))
-        .expect("background run should queue");
+        .expect("background run should queue")
+        .id;
     assert_eq!(
         runs.snapshot(&queued_background)
             .expect("queued snapshot should exist")
@@ -2185,7 +2224,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
 #[tokio::test]
 async fn dropping_a_wait_keeps_background_work_running() {
     let (runs, mut starts) = controlled_runs(1);
-    let run_id = runs.launch(launch("background wait", true, 30)).unwrap();
+    let run_id = runs.launch(launch("background wait", true, 30)).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;
     assert!(
         tokio::time::timeout(NO_EVENT_TIMEOUT, runs.wait(&run_id))
@@ -2257,7 +2296,8 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
 
     let background_id = runs
         .launch(launch("retain complete output", true, 4))
-        .expect("background run should launch");
+        .expect("background run should launch")
+        .id;
     let completed = wait_outcome(&runs, &background_id).await;
     assert_eq!(completed.snapshot.status, SubagentStatus::Completed);
     assert_eq!(completed.result.as_deref(), Some(full_result.as_str()));
@@ -2266,7 +2306,12 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
         .expect("completed run should remain addressable")
         .expect("completed run should have an outcome");
     assert_eq!(retained.result, completed.result);
-    assert!(runs.steer(&background_id, "too late").is_err());
+    assert_eq!(
+        runs.steer(&background_id, 1, "too late")
+            .unwrap()
+            .not_delivered,
+        Some(GuidanceNotDeliveredReason::Terminal)
+    );
 
     let completion = tokio::time::timeout(TEST_TIMEOUT, completion_rx.recv())
         .await
@@ -2280,7 +2325,8 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
 
     let foreground_id = runs
         .launch(launch("foreground result", false, 4))
-        .expect("foreground run should launch");
+        .expect("foreground run should launch")
+        .id;
     assert_eq!(
         wait_outcome(&runs, &foreground_id).await.snapshot.status,
         SubagentStatus::Completed
@@ -2316,7 +2362,10 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     initial.reasoning_level = Some("high".to_string());
     let expected_model = initial.connection.model().to_string();
     let expected_display = initial.connection.display_label();
-    let run_id = runs.launch(initial).expect("first attempt should launch");
+    let run_id = runs
+        .launch(initial)
+        .expect("first attempt should launch")
+        .id;
     while observed_provider.call_count() == 0 {
         tokio::task::yield_now().await;
     }
@@ -2345,7 +2394,8 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
         "The parent changed the target to the restore path".to_string();
     let continued_id = runs
         .continue_handle(&run_id, continuation_request(continuation))
-        .expect("terminal handle should continue");
+        .expect("terminal handle should continue")
+        .id;
     assert_eq!(continued_id, run_id);
     while observed_provider.call_count() < 2 {
         tokio::task::yield_now().await;
@@ -2436,7 +2486,8 @@ async fn reopening_completed_worker_restores_its_user_and_assistant_conversation
     provider.release(1);
     let handle = runs
         .launch(launch("original saved investigation", true, 10))
-        .unwrap();
+        .unwrap()
+        .id;
     assert_eq!(
         wait_outcome(&runs, &handle).await.snapshot.status,
         SubagentStatus::Completed
@@ -2471,7 +2522,8 @@ async fn reopening_completed_worker_restores_its_user_and_assistant_conversation
                 &handle,
                 continuation_request(launch("related saved follow-up", true, 10))
             )
-            .unwrap(),
+            .unwrap()
+            .id,
         handle
     );
     assert_eq!(
@@ -2522,7 +2574,8 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
     let (original, mut starts) = controlled_runs(1);
     let handle = original
         .launch(launch("interrupted investigation", true, 10))
-        .unwrap();
+        .unwrap()
+        .id;
     let (_, _, release) = next_build_start(&mut starts).await;
     let record = original
         .inner
@@ -2561,11 +2614,12 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
         mimir_types::SubagentRunStatus::Interrupted
     );
     assert_eq!(visible[0].attempt, Some(1));
-    assert!(
+    assert_eq!(
         reopened
-            .steer(&handle, "resume implicitly")
-            .unwrap_err()
-            .contains("operation=continue")
+            .steer(&handle, 1, "resume implicitly")
+            .unwrap()
+            .not_delivered,
+        Some(GuidanceNotDeliveredReason::Terminal)
     );
     assert_eq!(builds.load(Ordering::SeqCst), 0);
     provider.release(1);
@@ -2631,7 +2685,8 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
             "agent-recovered",
             continuation_request(launch("continue recovered path", false, 10)),
         )
-        .expect("recovered terminal handle should rebuild");
+        .expect("recovered terminal handle should rebuild")
+        .id;
     assert_eq!(continued, "agent-recovered");
     let outcome = wait_outcome(&runs, &continued).await;
     assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
@@ -2720,7 +2775,8 @@ async fn recovered_review_continuation_preserves_original_target() {
             "agent-review",
             continuation_request(launch("continue recovered review", false, 10)),
         )
-        .expect("recovered reviewer should preserve and reuse its target");
+        .expect("recovered reviewer should preserve and reuse its target")
+        .id;
     let outcome = wait_outcome(&runs, &continued).await;
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
 
@@ -2763,7 +2819,8 @@ async fn fresh_recovery_gets_a_new_identity_and_conversation() {
 
     let first_id = runs
         .launch(launch("first parser strategy", false, 10))
-        .expect("first launch");
+        .expect("first launch")
+        .id;
     while observed_provider.call_count() < 1 {
         tokio::task::yield_now().await;
     }
@@ -2776,7 +2833,7 @@ async fn fresh_recovery_gets_a_new_identity_and_conversation() {
         vec!["The reviewed delimiter strategy remained broken".to_string()];
     recovery.attempt.brief.constraints = vec!["Use the existing token scanner instead".to_string()];
     recovery.attempt.brief.verification = vec!["Run parser regressions".to_string()];
-    let recovery_id = runs.launch(recovery).expect("fresh recovery launch");
+    let recovery_id = runs.launch(recovery).expect("fresh recovery launch").id;
     assert_ne!(recovery_id, first_id);
     while observed_provider.call_count() < 2 {
         tokio::task::yield_now().await;
@@ -2811,7 +2868,8 @@ async fn continuation_carries_usage_from_an_unclaimed_background_attempt() {
 
     let run_id = runs
         .launch(launch("background first attempt", true, 10))
-        .expect("first attempt should launch");
+        .expect("first attempt should launch")
+        .id;
     while observed_provider.call_count() == 0 {
         tokio::task::yield_now().await;
     }
@@ -2867,7 +2925,7 @@ async fn typed_report_history_reaches_the_next_provider_request() {
     let mut initial = launch("typed first attempt", false, 10);
     initial.role = Some(mimir_types::SubagentRole::Explore);
     initial.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
-    let run_id = runs.launch(initial).expect("first attempt");
+    let run_id = runs.launch(initial).expect("first attempt").id;
     let first = wait_outcome(&runs, &run_id).await;
     assert_eq!(first.snapshot.status, SubagentStatus::Completed);
     assert_eq!(
@@ -2912,14 +2970,16 @@ async fn build_failed_handle_can_be_continued_with_the_same_identity() {
     let initial = launch("first failed build", false, 5);
     let run_id = runs
         .launch(initial)
-        .expect("initial launch should register");
+        .expect("initial launch should register")
+        .id;
     let first = wait_outcome(&runs, &run_id).await;
     assert_eq!(first.snapshot.status, SubagentStatus::Failed);
 
     let continuation = launch("retry failed build", false, 5);
     let continued = runs
         .continue_handle(&run_id, continuation_request(continuation))
-        .expect("build-failed handle should remain continuable");
+        .expect("build-failed handle should remain continuable")
+        .id;
     assert_eq!(continued, run_id);
     let second = wait_outcome(&runs, &run_id).await;
     assert!(second.snapshot.continued);
@@ -2991,7 +3051,7 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
     ));
     child.attempt.parent_context.issue_updates = vec!["Original parser request".to_string()];
 
-    let run_id = runs.launch(child).expect("plan child should launch");
+    let run_id = runs.launch(child).expect("plan child should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
     assert_eq!(outcome.usage.input_tokens, 20);
@@ -3047,7 +3107,7 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     let mut child = launch("inspect read-only flow", false, 3);
     child.mode_selection = ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate));
 
-    let run_id = runs.launch(child).expect("read-only run should launch");
+    let run_id = runs.launch(child).expect("read-only run should launch").id;
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.status,
         SubagentStatus::Completed
@@ -3086,7 +3146,8 @@ async fn builtin_review_accepts_a_current_workspace_brief_without_target_relatio
 
     let run_id = runs
         .launch(child)
-        .expect("workspace review should be admitted");
+        .expect("workspace review should be admitted")
+        .id;
     let outcome = wait_outcome(&runs, &run_id).await;
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
 }
@@ -3163,7 +3224,7 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
     child.attempt.parent_context.current_request =
         "Implement the accepted restore plan without compatibility code".to_string();
     child.attempt.brief.acceptance_criteria = vec!["Session restore remains race-free".to_string()];
-    let run_id = runs.launch(child).expect("review child should launch");
+    let run_id = runs.launch(child).expect("review child should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
 
@@ -3208,7 +3269,7 @@ async fn builtin_prose_gets_one_corrective_turn_then_fails() {
     let mut child = launch("require typed report", false, 4);
     child.role = Some(mimir_types::SubagentRole::Explore);
     child.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
-    let run_id = runs.launch(child).expect("built-in child should launch");
+    let run_id = runs.launch(child).expect("built-in child should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
 
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
@@ -3265,7 +3326,7 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
         None,
     )];
 
-    let run_id = runs.launch(launch).expect("skill run should launch");
+    let run_id = runs.launch(launch).expect("skill run should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
 
     assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
@@ -3365,7 +3426,8 @@ async fn textual_tool_call_markup_is_never_accepted_as_a_completed_result() {
 
     let run_id = runs
         .launch(launch("reject textual tool markup", false, 3))
-        .expect("run should launch");
+        .expect("run should launch")
+        .id;
     let outcome = wait_outcome(&runs, &run_id).await;
 
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
@@ -3425,10 +3487,11 @@ async fn steering_remains_available_at_the_soft_boundary() {
     });
     let run_id = runs
         .launch(launch("steer at boundary", false, 1))
-        .expect("steering run should launch");
+        .expect("steering run should launch")
+        .id;
     wait_for_snapshot(&runs, &run_id, |snapshot| snapshot.tool_uses == 1).await;
 
-    runs.steer(&run_id, "focus on boundary safety")
+    runs.steer(&run_id, 1, "focus on boundary safety")
         .expect("running subagent should accept guidance");
     wait_for_snapshot(&runs, &run_id, |snapshot| {
         snapshot.activity == "guidance queued"
@@ -3486,7 +3549,8 @@ async fn cache_pressure_evicts_oldest_completion_and_cold_continue_refreshes_rec
     for index in 0..9 {
         let handle = runs
             .launch(launch(&format!("warm attempt {index}"), false, 10))
-            .unwrap();
+            .unwrap()
+            .id;
         let outcome = wait_outcome(&runs, &handle).await;
         assert_eq!(outcome.result.as_deref(), Some("retained result"));
         handles.push(handle);
@@ -3536,16 +3600,16 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
         async move { build_test_agent(provider) }
     });
 
-    let predecessor = runs.launch(launch("replace me", false, 10)).unwrap();
+    let predecessor = runs.launch(launch("replace me", false, 10)).unwrap().id;
     wait_outcome(&runs, &predecessor).await;
-    let ordinary = runs.launch(launch("ordinary", false, 10)).unwrap();
+    let ordinary = runs.launch(launch("ordinary", false, 10)).unwrap().id;
     wait_outcome(&runs, &ordinary).await;
 
     let mut replacement = launch("replacement", false, 10);
     replacement.attempt.operation = DelegationOperation::Replace {
         worker: predecessor.clone(),
     };
-    let replacement_id = runs.launch(replacement).unwrap();
+    let replacement_id = runs.launch(replacement).unwrap().id;
     assert!(!warm_handles(&runs).contains(&predecessor));
     assert!(warm_handles(&runs).contains(&ordinary));
     wait_outcome(&runs, &replacement_id).await;
@@ -3555,7 +3619,7 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
         goal: mimir_types::GoalContext::new(goal_id.clone(), None),
     };
-    let owned_id = runs.launch(owned).unwrap();
+    let owned_id = runs.launch(owned).unwrap().id;
     wait_outcome(&runs, &owned_id).await;
     assert!(warm_handles(&runs).contains(&owned_id));
     assert_eq!(runs.settle_goal(&goal_id), 0);
@@ -3577,8 +3641,8 @@ async fn goal_settlement_stops_only_active_goal_owned_children() {
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
         goal: mimir_types::GoalContext::new(goal_id.clone(), None),
     };
-    let owned_id = runs.launch(owned).unwrap();
-    let ordinary_id = runs.launch(launch("ordinary", true, 10)).unwrap();
+    let owned_id = runs.launch(owned).unwrap().id;
+    let ordinary_id = runs.launch(launch("ordinary", true, 10)).unwrap().id;
 
     assert_eq!(runs.settle_goal(&goal_id), 1);
     assert_eq!(
@@ -3623,7 +3687,7 @@ async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
         goal: mimir_types::GoalContext::new(goal_id.clone(), None),
     };
-    let run_id = runs.launch(owned).unwrap();
+    let run_id = runs.launch(owned).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;
 
     assert_eq!(runs.settle_goal(&goal_id), 1);

@@ -51,6 +51,7 @@ impl exports::run::Guest for AgentRuntimeGuest {
         }
         let observation = run.observe()?;
         if observation.run_id != "agent-host-1"
+            || observation.attempt != 7
             || observation.profile != "fixture-profile"
             || observation.description != "fixture launch"
             || observation.status != agent_runtime::RunStatus::Running
@@ -62,7 +63,7 @@ impl exports::run::Guest for AgentRuntimeGuest {
         {
             return Err("observation".to_string());
         }
-        run.steer("fixture guidance")?;
+        run.steer(observation.attempt, "fixture guidance")?;
         run.continue_run(
             context,
             &agent_runtime::Continuation {

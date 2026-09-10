@@ -152,11 +152,16 @@ impl App {
         self.refresh_agents_overlay();
     }
 
-    pub(super) fn steer_subagent(&mut self, run_id: &str, message: String) {
-        match self.subagents.steer(run_id, message) {
-            Ok(()) => self
-                .state
-                .set_status(format!("Agents · message sent to {run_id}")),
+    pub(super) fn steer_subagent(&mut self, run_id: &str, attempt: u32, message: String) {
+        match self.subagents.steer(run_id, attempt, message) {
+            Ok(delivery) => self.state.set_status(match delivery.not_delivered {
+                None => format!("Agents · guidance queued for {run_id} attempt {attempt}"),
+                Some(reason) => format!(
+                    "Agents · guidance not delivered ({reason:?}); attempt {} is {}. Reassess before sending again.",
+                    delivery.snapshot.attempt,
+                    delivery.snapshot.status.label(),
+                ),
+            }),
             Err(error) => self.state.set_status(format!("Agents · {error}")),
         }
         self.refresh_agents_overlay();

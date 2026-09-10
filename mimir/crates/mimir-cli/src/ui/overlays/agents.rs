@@ -130,7 +130,9 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 buffer,
             );
         }
-        AgentsRunMode::Actions { run_id, selected } => {
+        AgentsRunMode::Actions {
+            run_id, selected, ..
+        } => {
             render_run_identity(agents, run_id, area, buffer);
             let action_area = Rect::new(
                 area.x,
@@ -144,7 +146,9 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
             ];
             render_rows(rows, Some(selected.index()), "", action_area, buffer);
         }
-        AgentsRunMode::Steering { run_id, message } => {
+        AgentsRunMode::Steering {
+            run_id, message, ..
+        } => {
             render_run_identity(agents, run_id, area, buffer);
             render_editor(
                 message,
@@ -472,6 +476,21 @@ mod tests {
     }
 
     #[test]
+    fn steering_editor_keeps_the_attempt_selected_before_refresh() {
+        let mut agents = overlay();
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        agents.apply_message_edit(crate::state::TextEdit::plain_char('x'));
+        let mut newer = agents.runs.clone();
+        newer[0].attempt = 2;
+        agents.refresh(newer, Vec::new(), Vec::new());
+        assert!(matches!(
+            agents.activate(),
+            AgentsAction::Steer { attempt: 1, .. }
+        ));
+    }
+
+    #[test]
     fn run_actions_open_steering_editor_and_submit_message() {
         let area = Rect::new(0, 0, 100, 24);
         let mut buffer = Buffer::empty(area);
@@ -489,8 +508,8 @@ mod tests {
 
         assert!(matches!(
             agents.activate(),
-            AgentsAction::Steer { run_id, message }
-                if run_id == "agent-123" && message == "focus"
+            AgentsAction::Steer { run_id, attempt, message }
+                if run_id == "agent-123" && attempt == 1 && message == "focus"
         ));
     }
 
@@ -534,8 +553,8 @@ mod tests {
         assert!(matches!(agents.activate(), AgentsAction::None));
         agents.apply_message_edit(crate::state::TextEdit::plain_char('x'));
         assert!(
-            matches!(agents.activate(), AgentsAction::Steer { run_id, message }
-            if run_id == "agent-123" && message == "x")
+            matches!(agents.activate(), AgentsAction::Steer { run_id, attempt, message }
+            if run_id == "agent-123" && attempt == 1 && message == "x")
         );
         agents.runs[0].status = SubagentStatus::Completed;
         assert!(matches!(agents.activate(), AgentsAction::None));

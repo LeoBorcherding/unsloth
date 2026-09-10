@@ -55,6 +55,7 @@ pub(crate) enum OverlayEffect {
     StopSubagent(String),
     SteerSubagent {
         run_id: String,
+        attempt: u32,
         message: String,
     },
     RefreshSubagents,
@@ -279,7 +280,15 @@ fn agents_effect(action: AgentsAction) -> OverlayEffect {
     match action {
         AgentsAction::None => OverlayEffect::None,
         AgentsAction::Stop(run_id) => OverlayEffect::StopSubagent(run_id),
-        AgentsAction::Steer { run_id, message } => OverlayEffect::SteerSubagent { run_id, message },
+        AgentsAction::Steer {
+            run_id,
+            attempt,
+            message,
+        } => OverlayEffect::SteerSubagent {
+            run_id,
+            attempt,
+            message,
+        },
         AgentsAction::Refresh => OverlayEffect::RefreshSubagents,
         AgentsAction::SetSettings { settings, changed } => {
             OverlayEffect::SetSubagentSettings { settings, changed }

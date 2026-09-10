@@ -42,7 +42,7 @@ impl AgentRunCallContext {
 type ObserveRun = dyn Fn() -> Result<AgentRunObservation, String> + Send + Sync;
 type ContinueRun =
     dyn Fn(AgentRunContinuation, AgentRunCallContext) -> Result<(), String> + Send + Sync;
-type SteerRun = dyn Fn(String) -> Result<(), String> + Send + Sync;
+type SteerRun = dyn Fn(u32, String) -> Result<(), String> + Send + Sync;
 type CancelRun = dyn Fn() -> Result<(), String> + Send + Sync;
 type CollectRun = dyn Fn() -> Result<Option<AgentRunOutcome>, String> + Send + Sync;
 type WaitFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
@@ -85,7 +85,7 @@ impl AgentRun {
             + Send
             + Sync
             + 'static,
-        S: Fn(String) -> Result<(), String> + Send + Sync + 'static,
+        S: Fn(u32, String) -> Result<(), String> + Send + Sync + 'static,
         X: Fn() -> Result<(), String> + Send + Sync + 'static,
         L: Fn() -> Result<Option<AgentRunOutcome>, String> + Send + Sync + 'static,
         W: Fn() -> Fut + Send + Sync + 'static,
@@ -119,8 +119,8 @@ impl AgentRun {
         (self.continue_run)(request, context)
     }
 
-    pub(crate) fn steer(&self, message: String) -> Result<(), String> {
-        (self.steer)(message)
+    pub(crate) fn steer(&self, attempt: u32, message: String) -> Result<(), String> {
+        (self.steer)(attempt, message)
     }
 
     pub(crate) fn cancel(&self) -> Result<(), String> {
@@ -251,7 +251,7 @@ mod tests {
             "agent-host-1",
             || Err("unused observation".to_string()),
             |_, _| Err("unused continuation".to_string()),
-            |_| Err("unused steering".to_string()),
+            |_, _| Err("unused steering".to_string()),
             || Err("cancel failed".to_string()),
             || Err("unused collection".to_string()),
             move || {

@@ -108,12 +108,13 @@ impl host_agent_runtime::HostRun for GuestStore {
     fn steer(
         &mut self,
         run: Resource<host_agent_runtime::Run>,
+        attempt: u32,
         message: String,
     ) -> Result<(), String> {
         self.agent_runs
             .get(&run.rep())
             .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
-            .steer(message)
+            .steer(attempt, message)
     }
 
     fn cancel(&mut self, run: Resource<host_agent_runtime::Run>) -> Result<(), String> {

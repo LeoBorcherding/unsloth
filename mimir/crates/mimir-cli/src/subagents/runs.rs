@@ -217,6 +217,19 @@ impl SubagentStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuidanceNotDeliveredReason {
+    AttemptChanged,
+    Terminal,
+    Finalizing,
+}
+
+#[derive(Debug)]
+pub(crate) struct GuidanceDelivery {
+    pub snapshot: SubagentSnapshot,
+    pub not_delivered: Option<GuidanceNotDeliveredReason>,
+}
+
 /// Immutable state used by tools and the TUI.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SubagentSnapshot {
@@ -834,7 +847,10 @@ impl SubagentRuns {
         Ok(())
     }
 
-    pub(crate) fn launch_request(&self, request: SubagentRequest) -> Result<String, String> {
+    pub(crate) fn launch_request(
+        &self,
+        request: SubagentRequest,
+    ) -> Result<SubagentSnapshot, String> {
         let resolver = self
             .inner
             .resolver
@@ -850,13 +866,14 @@ impl SubagentRuns {
         *self.inner.cleanup_barrier.lock().unwrap() = Some(barrier);
         self.launch(tests::launch("controlled cleanup", true, 30))
             .unwrap()
+            .id
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "subagent admission keeps allocation, persistence, and task launch in one lifecycle boundary"
     )]
-    pub(crate) fn launch(&self, mut launch: SubagentLaunch) -> Result<String, String> {
+    pub(crate) fn launch(&self, mut launch: SubagentLaunch) -> Result<SubagentSnapshot, String> {
         let builder = self
             .inner
             .builder
@@ -869,7 +886,7 @@ impl SubagentRuns {
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
         let (changes, _changes_rx) = watch::channel(());
-        let (session_id, admission) = {
+        let (session_id, admission, admitted) = {
             let mut state = self
                 .inner
                 .state
@@ -970,7 +987,9 @@ impl SubagentRuns {
             state.queued.push_back(run_id.clone());
             let mut admission = state.admit_queued();
             admission.changed = true;
-            (session_id, admission)
+            // Bind the receipt before another attempt can replace this record.
+            let admitted = state.records[&run_id].snapshot.snapshot();
+            (session_id, admission, admitted)
         };
         self.persist_attempt(&run_id);
         self.complete_admission(admission);
@@ -994,7 +1013,7 @@ impl SubagentRuns {
             })
             .await;
         });
-        Ok(run_id)
+        Ok(admitted)
     }
 
     #[expect(
@@ -1005,7 +1024,7 @@ impl SubagentRuns {
         &self,
         run_id: &str,
         attempt: SubagentAttemptRequest,
-    ) -> Result<String, String> {
+    ) -> Result<SubagentSnapshot, String> {
         let mut attempt = attempt;
         let plan_mode =
             attempt.parent_context.parent_session_mode == mimir_agent::SessionMode::Plan;
@@ -1028,7 +1047,7 @@ impl SubagentRuns {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
-        let (session_id, launch, agent, admission) = {
+        let (session_id, launch, agent, admission, admitted) = {
             let mut state = self
                 .inner
                 .state
@@ -1165,7 +1184,8 @@ impl SubagentRuns {
             state.queued.push_back(run_id.to_string());
             let mut admission = state.admit_queued();
             admission.changed = true;
-            (session_id, launch, agent, admission)
+            let admitted = state.records[run_id].snapshot.snapshot();
+            (session_id, launch, agent, admission, admitted)
         };
         self.persist_attempt(run_id);
         self.complete_admission(admission);
@@ -1187,7 +1207,7 @@ impl SubagentRuns {
             })
             .await;
         });
-        Ok(run_id.to_string())
+        Ok(admitted)
     }
 
     pub(crate) async fn wait(&self, run_id: &str) -> Result<SubagentOutcome, String> {
@@ -1281,10 +1301,18 @@ impl SubagentRuns {
             .assignment(run_id)
     }
 
-    pub(crate) fn steer(&self, run_id: &str, message: impl Into<String>) -> Result<(), String> {
+    pub(crate) fn steer(
+        &self,
+        run_id: &str,
+        attempt: u32,
+        message: impl Into<String>,
+    ) -> Result<GuidanceDelivery, String> {
         let message = message.into();
         if message.trim().is_empty() {
             return Err("Subagent guidance must not be empty".to_string());
+        }
+        if attempt == 0 {
+            return Err("Subagent attempt must be positive".to_string());
         }
         let mut state = self
             .inner
@@ -1295,34 +1323,37 @@ impl SubagentRuns {
             .records
             .get_mut(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
-        if record.snapshot.status.is_terminal() {
-            return Err(format!(
-                "Subagent '{run_id}' is {}; use agent with operation=continue for a follow-up",
-                record.snapshot.status.label()
-            ));
-        }
-        if record
+        // Attempt comparison and enqueue share the admission lock. A delayed
+        // call can never send guidance into a subsequently continued attempt.
+        let not_delivered = if record.snapshot.attempt != attempt {
+            Some(GuidanceNotDeliveredReason::AttemptChanged)
+        } else if record.snapshot.status.is_terminal() {
+            Some(GuidanceNotDeliveredReason::Terminal)
+        } else if record
             .snapshot
             .execution_window
             .as_ref()
             .is_some_and(|window| window.remaining().is_zero())
+            || record
+                .commands
+                .send(RunCommand::Steer {
+                    message,
+                    accepted_at: Instant::now(),
+                })
+                .is_err()
         {
-            return Err(format!(
-                "Subagent '{run_id}' has exhausted its execution timeout"
-            ));
-        }
-        record
-            .commands
-            .send(RunCommand::Steer {
-                message,
-                accepted_at: Instant::now(),
-            })
-            .map_err(|_| format!("Subagent '{run_id}' is no longer accepting messages"))?;
-        if record.snapshot.activity != "guidance queued" {
-            record.snapshot.activity = "guidance queued".to_string();
-            self.inner.changes.send_replace(());
-        }
-        Ok(())
+            Some(GuidanceNotDeliveredReason::Finalizing)
+        } else {
+            if record.snapshot.activity != "guidance queued" {
+                record.snapshot.activity = "guidance queued".to_string();
+                self.inner.changes.send_replace(());
+            }
+            None
+        };
+        Ok(GuidanceDelivery {
+            snapshot: record.snapshot.snapshot(),
+            not_delivered,
+        })
     }
 
     pub(crate) fn stop(&self, run_id: &str) -> Result<(), String> {
@@ -1900,6 +1931,10 @@ impl SubagentRuns {
                 pending_steering,
             )
             .await;
+        // No safe guidance boundary remains once the driver exits. Closing the
+        // receiver atomically rejects sends throughout accounting and cleanup,
+        // even while the run still has nonterminal status.
+        commands.close();
         let attempt_start_usage = self
             .inner
             .state

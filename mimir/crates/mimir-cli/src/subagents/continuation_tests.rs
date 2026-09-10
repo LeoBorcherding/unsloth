@@ -38,9 +38,9 @@ async fn retrieved_a_does_not_finish_running_b() {
     let (runs, mut starts) = controlled_runs_with_sink(2, move |completion| {
         sent.send(completion).unwrap();
     });
-    let a = runs.launch(launch("A", true, 60)).unwrap();
+    let a = runs.launch(launch("A", true, 60)).unwrap().id;
     let (_, _, release_a) = next_build_start(&mut starts).await;
-    let b = runs.launch(launch("B", true, 60)).unwrap();
+    let b = runs.launch(launch("B", true, 60)).unwrap().id;
     let (_, _, release_b) = next_build_start(&mut starts).await;
     release_a.send(()).unwrap();
     wait_outcome(&runs, &a).await;
@@ -66,13 +66,13 @@ async fn more_than_one_stale_batch_does_not_hide_ready_completion() {
         sent.send(completion).unwrap();
     });
     for _ in 0..(COMPLETION_FOLLOW_UP_MAX_ITEMS * 2 + 1) {
-        let id = runs.launch(launch("retrieved", true, 60)).unwrap();
+        let id = runs.launch(launch("retrieved", true, 60)).unwrap().id;
         let (_, _, release) = next_build_start(&mut starts).await;
         release.send(()).unwrap();
         wait_outcome(&runs, &id).await;
         retrieve(&runs, &id).await;
     }
-    let b = runs.launch(launch("deliver B", true, 60)).unwrap();
+    let b = runs.launch(launch("deliver B", true, 60)).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;
     release.send(()).unwrap();
     wait_outcome(&runs, &b).await;
@@ -101,7 +101,7 @@ async fn stale_drain_preserves_parent_deadline() {
     let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
         sent.send(completion).unwrap();
     });
-    let b = runs.launch(launch("B", true, 60)).unwrap();
+    let b = runs.launch(launch("B", true, 60)).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;
     // Foreign-session notifications cannot claim B, even when the run ID matches.
     for _ in 0..(COMPLETION_FOLLOW_UP_MAX_ITEMS * 3) {
@@ -135,7 +135,7 @@ async fn stale_drain_is_cancellable_without_consuming_pending_results() {
     let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
         sent.send(completion).unwrap();
     });
-    let b = runs.launch(launch("B", true, 60)).unwrap();
+    let b = runs.launch(launch("B", true, 60)).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;
     for _ in 0..(COMPLETION_FOLLOW_UP_MAX_ITEMS * 3) {
         runs.notify_completions(vec![SubagentCompletion {
@@ -181,7 +181,7 @@ async fn stale_notifications_finish_only_when_no_background_work_remains() {
     let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
         sent.send(completion).unwrap();
     });
-    let a = runs.launch(launch("A", true, 60)).unwrap();
+    let a = runs.launch(launch("A", true, 60)).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;
     release.send(()).unwrap();
     wait_outcome(&runs, &a).await;
