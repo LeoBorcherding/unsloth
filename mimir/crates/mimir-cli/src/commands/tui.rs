@@ -48,6 +48,7 @@ pub enum TuiCommand {
     Agents,
     Tree,
     Stats,
+    Ps,
     Mcp(McpCommand),
     Effort(Option<String>),
     Quit,
@@ -183,6 +184,14 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             12,
             [],
             |tail| Ok(TuiCommand::Effort((!tail.is_empty()).then_some(tail))),
+        ),
+        native_command(
+            "ps",
+            "Show running terminals and recent output",
+            CommandArgument::None,
+            14,
+            [],
+            |_| Ok(TuiCommand::Ps),
         ),
         native_command(
             "quit",
@@ -426,6 +435,16 @@ mod tests {
                     .any(|alias| alias == "help" || alias == "?")
         }));
     }
+
+    #[test]
+    fn ps_is_a_native_no_argument_command() {
+        let registry = tui_registry();
+        assert_eq!(filtered_commands(&registry.snapshot(), "/ps")[0].name, "ps");
+        let (descriptor, parse) = tui_commands().into_iter().find(|(descriptor, _)| descriptor.name == "ps").unwrap();
+        assert_eq!(descriptor.argument, CommandArgument::None);
+        assert_eq!(parse(String::new()).unwrap(), TuiCommand::Ps);
+    }
+
 
     #[test]
     fn palette_is_a_projection_of_the_live_registry() {

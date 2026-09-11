@@ -424,6 +424,14 @@ fn render_group_at(
     output_mode: ToolOutputMode,
     cache: Option<&mut LivePartsRenderCache>,
 ) -> Option<(RenderedSegment, usize)> {
+    if output_mode == ToolOutputMode::Preview
+        && let Some((tools, next)) = super::tool::retained::group_at(parts, index)
+    {
+        return Some((cached_group(cache, index, &parts[index..next], || {
+            super::tool::retained::preview(&tools, width).expect("native retained group")
+        }), next));
+    }
+
     if let Some((notices, next)) = completion_group_at(parts, index) {
         return Some((
             cached_group(cache, index, &parts[index..next], || {

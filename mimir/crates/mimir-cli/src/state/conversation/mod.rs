@@ -364,6 +364,8 @@ pub struct ToolCall {
     pub(crate) subagent_folded: bool,
 
     pub shell_execution: Option<ShellExecutionMetadata>,
+    /// Selected runtime state for presentation only; never restored from history.
+    pub(crate) live_shell_status: Option<mimir_tools::RetainedTerminalStatus>,
 
     pub output_profile: Option<ToolOutputProfile>,
     pub presentation: ToolPresentation,
@@ -585,6 +587,7 @@ impl ToolCall {
             subagent_folded: false,
 
             shell_execution: None,
+            live_shell_status: None,
 
             output_profile: None,
             presentation: update.presentation,

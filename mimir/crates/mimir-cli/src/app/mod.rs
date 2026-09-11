@@ -7,6 +7,7 @@ mod model_flow;
 mod plan_flow;
 mod plan_watcher;
 mod prompt_flow;
+mod retained_terminals;
 mod session_events;
 mod session_flow;
 mod transition;
@@ -223,6 +224,7 @@ pub(crate) struct App {
     git_branch: Option<String>,
     git_branch_refresh_in_flight: bool,
     last_git_branch_refresh: Option<Instant>,
+    retained_terminals: retained_terminals::RetainedTerminals,
     mention_file_search: Option<FileReferenceSearchSession>,
     active_agent_turn_interruption: AgentTurnInterruption,
 
@@ -462,6 +464,7 @@ impl App {
             git_branch: None,
             git_branch_refresh_in_flight: false,
             last_git_branch_refresh: None,
+            retained_terminals: retained_terminals::RetainedTerminals::default(),
             mention_file_search: None,
             active_agent_turn_interruption: AgentTurnInterruption::None,
 
@@ -900,6 +903,7 @@ impl App {
 
     fn schedule_visual_deadline(&self, schedule: &mut frame_schedule::FrameSchedule) {
         let now = Instant::now();
+        schedule.request(self.retained_terminals.next_refresh(now));
         if self
             .state
             .view
@@ -1224,6 +1228,7 @@ impl App {
     }
 
     fn refresh_scheduled_state(&mut self) {
+        self.refresh_retained_terminals(false);
         self.refresh_git_branch_if_due();
         self.subagent_animation_active = self.refresh_inline_subagents();
         self.refresh_agents_overlay();

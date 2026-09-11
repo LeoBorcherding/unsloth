@@ -27,7 +27,7 @@ walkdir = { workspace = true }
 which = { workspace = true }
 nix = { workspace = true }
 similar = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
 reqwest = { workspace = true }
 
 image = { workspace = true }

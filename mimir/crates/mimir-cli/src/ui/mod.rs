@@ -18,6 +18,7 @@ mod status_band;
 pub(crate) mod subagents;
 pub(crate) mod terminal;
 mod text;
+pub(crate) use text::terminal_text;
 pub(crate) mod theme;
 mod transcript;
 

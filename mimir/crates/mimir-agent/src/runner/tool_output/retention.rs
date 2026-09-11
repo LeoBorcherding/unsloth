@@ -161,6 +161,8 @@ fn retained_shell_facts(
                 .get("session_id")
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok()),
+            launch_id: None,
+            output_empty: None,
             status: None,
 
             wait_outcome: None,

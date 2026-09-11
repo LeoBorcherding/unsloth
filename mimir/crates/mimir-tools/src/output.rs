@@ -235,6 +235,10 @@ pub struct ShellExecutionMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_empty: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<crate::RetainedTerminalStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_outcome: Option<ShellWaitOutcome>,
@@ -276,6 +280,8 @@ impl ShellExecutionMetadata {
                 .get("sessionId")
                 .and_then(Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok()),
+            launch_id: metadata.get("launchId").and_then(Value::as_str).and_then(|id| id.parse().ok()),
+            output_empty: metadata.get("outputEmpty").and_then(Value::as_bool),
             status: metadata
                 .get("status")
                 .and_then(Value::as_str)

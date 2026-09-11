@@ -2648,6 +2648,7 @@ dependencies = [
  "two-face",
  "url",
  "urlencoding",
+ "uuid",
  "wat",
  "windows-sys 0.61.2",
 ]
@@ -5519,6 +5520,7 @@ dependencies = [
  "atomic",
  "getrandom 0.4.2",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

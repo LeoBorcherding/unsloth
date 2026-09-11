@@ -485,6 +485,7 @@ impl App {
             TuiCommand::Tree => self.events.send(AppEvent::OpenTree),
 
             TuiCommand::Stats => self.open_stats(),
+            TuiCommand::Ps => self.show_retained_terminals(),
             TuiCommand::Mcp(command) => self.run_mcp_command(command),
             TuiCommand::Effort(effort) => {
                 self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default());

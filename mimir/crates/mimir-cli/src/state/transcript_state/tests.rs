@@ -8,17 +8,12 @@ use crate::state::{PlanPreviewSection, ToolStatus};
 use super::*;
 
 #[test]
-fn ordinary_tool_does_not_scan_retained_history() {
-    let tool = ToolCall::running(
-        "run",
-        "shell",
-        &serde_json::json!({"command": "sleep 1"}),
-        ToolPresentation::new(ToolDisplayKind::Shell, "Running command"),
-    );
-    TranscriptState::resolve_retained_terminal_parts(
-        &mut [TurnPart::Tool(tool)],
-        std::iter::from_fn(|| panic!("ordinary tool scanned retained history")),
-    );
+fn pending_inspection_keeps_runtime_supplied_command() {
+    use mimir_tools::Tool;
+    let mut transcript = TranscriptState::default();
+    let input = serde_json::json!({"action": "inspect", "session_id": 41, "command": "live command"});
+    transcript.start_tool(started("inspect", "shell", &input, mimir_tools::shell::ShellTool.presentation(&input)));
+    assert_eq!(tool_part(&transcript.progressing_parts()[0]).input.command.as_deref(), Some("live command"));
 }
 
 #[test]
@@ -56,7 +51,7 @@ fn inspect_completion_replaces_missing_or_cached_command_with_authoritative_meta
 }
 
 #[test]
-fn inspect_resolves_matching_retained_session_before_completion() {
+fn pending_inspection_never_guesses_launch_from_historical_numeric_id() {
     use mimir_tools::Tool;
     use serde_json::json;
     let mut transcript = TranscriptState::default();
@@ -93,7 +88,7 @@ fn inspect_resolves_matching_retained_session_before_completion() {
             .input
             .command
             .as_deref(),
-        Some("printf '你好'\nprintf done")
+        None
     );
     let input = json!({"action": "terminate", "session_id": 99});
     transcript.start_tool(started(

@@ -724,7 +724,9 @@ async fn native_inspect_keeps_retained_command_across_background_completions() {
             before
         );
     }
-    let input = json!({"action": "inspect", "session_id": 41});
+    // ToolStarted carries the current runtime's command (started_tool_input),
+    // unlike streamed model arguments. Historical numeric IDs are not evidence.
+    let input = json!({"action": "inspect", "session_id": 41, "command": "sleep 42"});
     app.state.start_tool(started(
         "inspect",
         "shell",

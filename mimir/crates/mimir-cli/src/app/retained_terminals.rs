@@ -1,0 +1,139 @@
+use std::time::{Duration, Instant};
+
+use mimir_tools::{RetainedTerminalSnapshot, RetainedTerminalStatus};
+
+use super::App;
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Live runtime projection only: never populated from restored transcript metadata.
+#[derive(Default)]
+pub(super) struct RetainedTerminals {
+    session_id: String,
+    refreshed_at: Option<Instant>,
+    snapshots: Vec<RetainedTerminalSnapshot>,
+}
+
+impl RetainedTerminals {
+    pub(super) fn next_refresh(&self, now: Instant) -> Instant {
+        self.refreshed_at
+            .map_or(now, |last| last + REFRESH_INTERVAL)
+    }
+
+    fn for_session(&self, session_id: &str) -> &[RetainedTerminalSnapshot] {
+        if self.session_id == session_id {
+            &self.snapshots
+        } else {
+            &[]
+        }
+    }
+}
+
+impl App {
+    pub(super) fn refresh_retained_terminals(&mut self, force: bool) {
+        let now = Instant::now();
+        let session_id = self.session_id().to_string();
+        if !force
+            && self.retained_terminals.session_id == session_id
+            && now < self.retained_terminals.next_refresh(now)
+        {
+            return;
+        }
+        let snapshots = self.controller().retained_terminal_snapshots();
+        self.state.transcript.refresh_retained_terminals(&snapshots);
+        let changed = self.retained_terminals.session_id != session_id
+            || self.retained_terminals.snapshots != snapshots;
+        self.retained_terminals = RetainedTerminals {
+            session_id,
+            refreshed_at: Some(now),
+            snapshots,
+        };
+        if changed {
+            self.state.request_redraw();
+        }
+    }
+
+    pub(super) fn show_retained_terminals(&mut self) {
+        self.refresh_retained_terminals(true);
+        let mut message = String::from("Running terminals");
+        let active: Vec<_> = self
+            .retained_terminals
+            .for_session(self.session_id())
+            .iter()
+            .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
+            .collect();
+        if active.is_empty() {
+            self.state.push_system("No running terminals.");
+            return;
+        }
+        for terminal in active {
+            message.push_str(&format!(
+                "\n\n**{} · {}**\n\n",
+                terminal.session_id,
+                terminal.status.as_str()
+            ));
+            let command = crate::ui::terminal_text(&terminal.command);
+            for line in command.lines().take(3) {
+                message.push_str(&format!(
+                    "    $ {}\n",
+                    line.chars().take(240).collect::<String>()
+                ));
+            }
+            match self.controller().retained_terminal_tail(terminal.launch_id) {
+                Ok(Some(output)) => {
+                    let output = crate::ui::terminal_text(&output);
+                    let lines: Vec<_> = output.lines().rev().take(8).collect();
+                    for line in lines.into_iter().rev() {
+                        message.push_str(&format!(
+                            "    {}\n",
+                            line.chars().take(240).collect::<String>()
+                        ));
+                    }
+                }
+                Ok(None) => message.push_str("    (terminal retired since snapshot)\n"),
+                Err(error) => {
+                    message.push_str(&format!("    (recent output unavailable: {error})\n"))
+                }
+            }
+        }
+        self.state.push_system(message);
+    }
+
+    pub(crate) fn running_terminal_count(&self) -> usize {
+        self.retained_terminals
+            .for_session(self.session_id())
+            .iter()
+            .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
+            .count()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod live_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_switch_never_exposes_previous_runtime_snapshots() {
+        let cache = RetainedTerminals {
+            session_id: "old".into(),
+            refreshed_at: None,
+            snapshots: vec![RetainedTerminalSnapshot {
+                session_id: 1234,
+                launch_id: uuid::Uuid::new_v4(),
+                cwd: "/repo".into(),
+                command: "sleep 20".into(),
+                status: RetainedTerminalStatus::Running,
+                exit_code: None,
+                duration_ms: 1,
+                termination_reason: None,
+                has_unread_output: false,
+            }],
+        };
+        assert_eq!(cache.for_session("old").len(), 1);
+        assert!(cache.for_session("new").is_empty());
+        assert!(RetainedTerminals::default().for_session("old").is_empty());
+    }
+}

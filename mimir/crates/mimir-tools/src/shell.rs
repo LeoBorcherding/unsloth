@@ -183,6 +183,7 @@ impl Tool for ShellTool {
 
 pub(crate) fn shell_contract_usage() -> String {
     let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. Total timeout_seconds remains independent of yield windows.".to_string();
+    usage.push_str(" For quiet or long-running commands, prefer a longer inspect wait (for example 30000-60000 ms) rather than repeated short empty polls. Do independent work between inspections when possible; inspect when new output or completion matters.");
     if cfg!(windows) {
         usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
     }
@@ -405,6 +406,7 @@ async fn start_frontend_command(
     let started_at_ms = unix_time_millis();
     let terminal = RetainedTerminal {
         session_id,
+        launch_id: uuid::Uuid::new_v4(),
         started_at_ms,
         pid: None,
         process: Some(process.clone()),
@@ -703,6 +705,7 @@ fn start_retained_command(
     let runtime = ctx.tool_runtime.clone();
     let terminal = RetainedTerminal {
         session_id,
+        launch_id: uuid::Uuid::new_v4(),
         started_at_ms: unix_time_millis(),
         pid: Some(pid),
         process: None,
@@ -994,6 +997,7 @@ fn terminal_result(
         || terminal.status == RetainedTerminalStatus::Running
         || retain_completed_output)
         .then_some(session_id);
+    let output_empty = output.is_empty();
     let content = terminal_result_content(&terminal, retained_session_id, output, wait_outcome);
     let mut metadata = serde_json::json!({
         "command": terminal.command,
@@ -1002,6 +1006,8 @@ fn terminal_result(
         "envChangedKeys": terminal.shell_state.env_changed_keys,
         "envRemoved": terminal.shell_state.env_removed,
         "sessionId": retained_session_id,
+        "launchId": terminal.launch_id,
+        "outputEmpty": output_empty,
         "status": status,
         "exitCode": terminal.exit_code,
         "duration_ms": duration_ms,

@@ -820,78 +820,38 @@ impl TranscriptState {
 
         let changed = self.progressing.start_tool(update);
         if changed {
-            self.resolve_retained_terminal_context();
-        }
-        if changed {
             self.mark_progressing_changed();
         }
         changed
     }
 
-    /// Retained commands belong to this transcript's session, never the newest tool.
-    fn resolve_retained_terminal_context(&mut self) {
-        Self::resolve_retained_terminal_parts(
-            &mut self.progressing.parts,
-            self.turns.iter().flat_map(|turn| &turn.parts),
-        );
+    pub(crate) fn refresh_retained_terminals(&mut self, snapshots: &[mimir_tools::RetainedTerminalSnapshot]) {
+        let refresh = |parts: &mut [TurnPart]| {
+            let mut changed = false;
+            for part in parts {
+                let TurnPart::Tool(tool) = part else { continue; };
+                let status = tool.shell_execution.as_ref().and_then(|shell| shell.launch_id)
+                    .and_then(|id| snapshots.iter().find(|snapshot| snapshot.launch_id == id))
+                    .map(|snapshot| snapshot.status);
+                if tool.live_shell_status != status {
+                    tool.live_shell_status = status;
+                    changed = true;
+                }
+            }
+            changed
+        };
+        for index in 0..self.turns.len() {
+            if refresh(&mut self.turns[index].parts) {
+                self.mark_turn_render_changed(index);
+                self.mark_transcript_changed();
+            }
+        }
+        if refresh(&mut self.progressing.parts) {
+            self.mark_progressing_changed();
+        }
     }
 
-    fn resolve_retained_terminal_parts<'a>(
-        progressing: &mut [TurnPart],
-        history: impl Iterator<Item = &'a TurnPart>,
-    ) {
-        let candidates: Vec<_> = progressing
-            .iter()
-            .enumerate()
-            .filter_map(|(index, part)| {
-                let TurnPart::Tool(tool) = part else {
-                    return None;
-                };
-                (tool.presentation.display_kind == ToolDisplayKind::Shell
-                    && tool.status == ToolStatus::Running
-                    && matches!(
-                        tool.input.shell_action.as_deref(),
-                        Some("inspect" | "terminate")
-                    )
-                    && tool
-                        .input
-                        .command
-                        .as_deref()
-                        .is_none_or(|command| command.trim().is_empty()))
-                .then_some(tool.input.session_id)
-                .flatten()
-                .map(|session_id| (index, session_id))
-            })
-            .collect();
-        if candidates.is_empty() {
-            return;
-        }
-        // Only clone commands requested by unresolved live rows, not the entire session.
-        let mut commands: HashMap<_, Option<String>> = candidates
-            .iter()
-            .map(|(_, session_id)| (*session_id, None))
-            .collect();
-        let mut collect_command = |part: &TurnPart| {
-            if let TurnPart::Tool(tool) = part
-                && tool.presentation.display_kind == ToolDisplayKind::Shell
-                && let Some(shell) = &tool.shell_execution
-                && let Some(session_id) = shell.session_id
-                && let Some(command) = commands.get_mut(&session_id)
-                && !shell.command.trim().is_empty()
-            {
-                *command = Some(shell.command.clone());
-            }
-        };
-        history.for_each(&mut collect_command);
-        progressing.iter().for_each(collect_command);
-        for (index, session_id) in candidates {
-            if let TurnPart::Tool(tool) = &mut progressing[index]
-                && let Some(Some(command)) = commands.get(&session_id)
-            {
-                tool.input.command = Some(command.clone());
-            }
-        }
-    }
+
 
     pub(crate) fn finish_tool_with_artifact_root(
         &mut self,

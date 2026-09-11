@@ -61,6 +61,7 @@ pub(crate) struct RetainedShellState {
 #[derive(Clone)]
 pub(crate) struct RetainedTerminal {
     pub session_id: u32,
+    pub launch_id: uuid::Uuid,
     pub started_at_ms: u64,
     pub pid: Option<u32>,
     pub process: Option<crate::ShellProcessHandle>,
@@ -115,6 +116,8 @@ impl RetainedTerminalTimeout {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetainedTerminalSnapshot {
     pub session_id: u32,
+    /// Opaque identity of this launch, independent of recycled numeric IDs.
+    pub launch_id: uuid::Uuid,
     pub cwd: String,
     pub command: String,
     pub status: RetainedTerminalStatus,
@@ -426,6 +429,7 @@ impl ToolRuntimeState {
                     .unwrap_or(0);
                 RetainedTerminalSnapshot {
                     session_id: terminal.session_id,
+                    launch_id: terminal.launch_id,
                     cwd: terminal.cwd.clone(),
                     command: terminal.command.clone(),
                     status: terminal.status,
@@ -438,6 +442,45 @@ impl ToolRuntimeState {
                 }
             })
             .collect()
+    }
+
+    /// Reads a bounded recent tail without advancing the model's unread cursor.
+    /// Opening under the registry lock binds the file to this exact launch, even
+    /// if its numeric ID or log path is reused after eviction.
+    pub fn retained_terminal_tail(
+        &self,
+        launch_id: uuid::Uuid,
+        max_bytes: usize,
+    ) -> std::io::Result<Option<String>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let file = {
+            let registry = self.retained_terminals.registry.lock();
+            let Some(entry) = registry
+                .entries
+                .iter()
+                .find(|entry| entry.terminal.launch_id == launch_id)
+            else {
+                return Ok(None);
+            };
+            std::fs::File::open(&entry.terminal.log_path)?
+        };
+        let mut file = file;
+        let end = file.metadata()?.len();
+        let start = end.saturating_sub(max_bytes.min(4096) as u64);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.take(end - start).read_to_end(&mut bytes)?;
+        // A byte-boundary cut may start inside a UTF-8 codepoint.
+        let first = bytes
+            .iter()
+            .position(|byte| byte & 0xc0 != 0x80)
+            .unwrap_or(bytes.len());
+        let text = String::from_utf8_lossy(&bytes[first..]);
+        let mut first = text.len().saturating_sub(max_bytes.min(4096));
+        while !text.is_char_boundary(first) {
+            first += 1;
+        }
+        Ok(Some(text[first..].to_string()))
     }
 
     /// Returns one retained shell session by its numeric identifier.
@@ -503,6 +546,7 @@ mod tests {
     ) -> RetainedTerminal {
         RetainedTerminal {
             session_id,
+            launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 0,
             pid: None,
             process: Some(process),
@@ -521,6 +565,88 @@ mod tests {
                 granted_ms: 120_000,
                 deadline_limited: false,
             },
+        }
+    }
+
+    #[tokio::test]
+    async fn presentation_tail_is_bounded_launch_scoped_and_does_not_drain() {
+        use crate::Tool;
+        let state = ToolRuntimeState::new();
+        let logs = tempfile::tempdir().unwrap();
+        let session_id = state.allocate_terminal_session_id().unwrap();
+        let process = Arc::new(RetirementProbe {
+            store: Arc::downgrade(&state.retained_terminals),
+            retired: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let log = logs.path().join("tail");
+        let output = format!("{}recent 🦀 output\n", "old\n".repeat(2000));
+        std::fs::write(&log, &output).unwrap();
+        let terminal = completed_terminal(session_id, process.clone(), log.clone());
+        let launch = terminal.launch_id;
+        assert!(state.track_retained_terminal(terminal.clone()));
+        for limit in [0, 1, 2, 3, 4, 13, 4096, usize::MAX] {
+            let tail = state
+                .retained_terminal_tail(launch, limit)
+                .unwrap()
+                .unwrap();
+            assert!(tail.len() <= limit.min(4096));
+            assert!(output.ends_with(&tail));
+            assert_eq!(state.retained_terminal(session_id).unwrap().read_offset, 0);
+            assert!(state.retained_terminal_snapshots(1)[0].has_unread_output);
+        }
+        let mut ctx = crate::test_support::tool_context(logs.path());
+        ctx.tool_runtime = state.clone();
+        let inspected = crate::shell::ShellTool
+            .execute(
+                serde_json::json!({"action": "inspect", "session_id": session_id}),
+                &ctx,
+            )
+            .await;
+        assert!(!inspected.is_error);
+        assert!(inspected.content.contains(&output));
+        let offset = state.retained_terminal(session_id).unwrap().read_offset;
+        assert_eq!(offset, output.len() as u64);
+        assert!(
+            state
+                .retained_terminal_tail(launch, 4096)
+                .unwrap()
+                .unwrap()
+                .ends_with("recent 🦀 output\n")
+        );
+        assert_eq!(
+            state.retained_terminal(session_id).unwrap().read_offset,
+            offset
+        );
+        state.remove_retained_terminal(&terminal).unwrap();
+        state
+            .retained_terminals
+            .registry
+            .lock()
+            .reserved_ids
+            .insert(session_id);
+        std::fs::write(&log, "successor").unwrap();
+        let successor = completed_terminal(session_id, process, log);
+        assert_ne!(successor.launch_id, launch);
+        assert!(state.track_retained_terminal(successor.clone()));
+        assert_eq!(state.retained_terminal_tail(launch, 4096).unwrap(), None);
+        assert_eq!(
+            state
+                .retained_terminal_tail(successor.launch_id, 4096)
+                .unwrap()
+                .as_deref(),
+            Some("successor")
+        );
+        std::fs::write(&successor.log_path, [0xff; 8192]).unwrap();
+        for limit in [1, 2, 3, 4096] {
+            assert!(
+                state
+                    .retained_terminal_tail(successor.launch_id, limit)
+                    .unwrap()
+                    .unwrap()
+                    .len()
+                    <= limit
+            );
+            assert_eq!(state.retained_terminal(session_id).unwrap().read_offset, 0);
         }
     }
 
@@ -684,6 +810,7 @@ mod tests {
             std::fs::write(&log_path, []).expect("completed log");
             assert!(state.track_retained_terminal(RetainedTerminal {
                 session_id,
+                launch_id: uuid::Uuid::new_v4(),
                 started_at_ms: index,
                 pid: None,
                 process: None,
@@ -711,6 +838,7 @@ mod tests {
         std::fs::write(&live_log, b"pending").expect("live log");
         assert!(state.track_retained_terminal(RetainedTerminal {
             session_id: live_id,
+            launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 99,
             pid: None,
             process: None,

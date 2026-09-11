@@ -10,6 +10,7 @@ mod metadata;
 mod output;
 mod presentation;
 mod render;
+pub(super) mod retained;
 mod shell_activity;
 mod visibility;
 
@@ -51,6 +52,11 @@ pub(super) fn tool_lines(
     output_mode: ToolOutputMode,
 ) -> RenderedSegment {
     let kind = tool_display_kind(tool);
+    if output_mode == ToolOutputMode::Preview
+        && let Some(rendered) = retained::preview(&[tool], width)
+    {
+        return rendered;
+    }
 
     if kind == mimir_tools::ToolDisplayKind::Agent
         && (tool.status != ToolStatus::Error || tool.subagent_folded)
