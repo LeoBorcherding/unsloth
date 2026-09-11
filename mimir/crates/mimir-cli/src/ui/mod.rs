@@ -750,7 +750,7 @@ mod tests {
             .lines()
             .map(|row| format!("  {row:<98}"))
             .collect::<Vec<_>>();
-        for (visible_offset, source_offset) in (2..8).enumerate() {
+        for (visible_offset, source_offset) in (1..8).enumerate() {
             let row = 1 + u16::try_from(visible_offset).expect("visible banner row");
             assert_eq!(
                 row_text(&buffer, area, row),
@@ -759,11 +759,11 @@ mod tests {
             );
         }
         assert_eq!(
-            row_text(&buffer, area, 7),
+            row_text(&buffer, area, 8),
             " ".repeat(100),
             "banner-to-metadata gap"
         );
-        let metadata = row_text(&buffer, area, 8);
+        let metadata = row_text(&buffer, area, 9);
         let version = format!(
             "mimir coding agent  ●  version: v{}  ●  dir: ",
             env!("CARGO_PKG_VERSION")
@@ -774,7 +774,7 @@ mod tests {
         );
         assert!(!metadata.contains("model:"), "unset model is omitted");
         assert_eq!(
-            row_text(&buffer, area, 9),
+            row_text(&buffer, area, 10),
             " ".repeat(100),
             "metadata-to-command gap"
         );
@@ -782,12 +782,11 @@ mod tests {
             "  / available commands",
             "  @ search for a file or a folder",
             "  ! shell command",
-            "  ? show help",
         ]
         .iter()
         .enumerate()
         {
-            let row = 10 + u16::try_from(offset).expect("command row");
+            let row = 11 + u16::try_from(offset).expect("command row");
             assert_eq!(
                 row_text(&buffer, area, row),
                 format!("{expected:<100}"),
@@ -800,7 +799,7 @@ mod tests {
             "logo role at first surviving banner row"
         );
         assert_eq!(
-            buffer[(2, 10)].fg,
+            buffer[(2, 11)].fg,
             theme::link_color(),
             "first command symbol role"
         );
@@ -867,7 +866,7 @@ mod tests {
         assert!(text.contains("/ available commands"));
         assert!(text.contains("@ search for a file or a folder"));
         assert!(text.contains("! shell command"));
-        assert!(text.contains("? show help"));
+        assert!(!text.contains("? show help"));
     }
 
     #[tokio::test]
@@ -895,8 +894,8 @@ mod tests {
         assert!(text.contains("[Skills]"));
         assert!(text.contains("ms-rust"));
         let help_row = (0..area.height)
-            .find(|row| row_text(&buffer, area, *row).contains("? show help"))
-            .expect("help row");
+            .find(|row| row_text(&buffer, area, *row).contains("! shell command"))
+            .expect("last command row");
         let context_row = (0..area.height)
             .find(|row| row_text(&buffer, area, *row).contains("[Context]"))
             .expect("context row");
@@ -924,7 +923,7 @@ mod tests {
         assert!(text.contains("mimir coding agent"));
         assert!(text.contains("/ available commands"));
         let commands_row = (0..area.height)
-            .find(|row| row_text(&buffer, area, *row).contains("? show help"))
+            .find(|row| row_text(&buffer, area, *row).contains("! shell command"))
             .expect("commands row");
         let user_row = (0..area.height)
             .find(|row| row_text(&buffer, area, *row).contains("> hello"))
@@ -960,7 +959,6 @@ mod tests {
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()
             || cell.bg == theme::chrome_bg()
             || cell.bg == theme::highlight_bg()
-            || cell.bg == theme::subtle_color()
             || cell.bg == theme::accent_color()));
     }
 

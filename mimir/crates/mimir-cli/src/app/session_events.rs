@@ -6,6 +6,7 @@ use super::App;
 impl App {
     pub(super) fn reconcile_live_session(&mut self) {
         self.session = self.controller().presentation().as_ref().clone();
+        self.refresh_startup_splash_integrations();
         self.sync_input_mode_to_session_mode(self.session.mode);
         self.refresh_status_from_session();
         if self.controller().is_busy() {
@@ -56,6 +57,7 @@ impl App {
                 match self.controller().projection().await {
                     Ok(projection) => {
                         self.session = self.controller().presentation().as_ref().clone();
+                        self.refresh_startup_splash_integrations();
                         self.apply_session_projection(&projection);
                     }
                     Err(error) => self.state.push_system(error),
@@ -70,6 +72,7 @@ impl App {
         match update {
             SessionUpdate::State => {
                 self.session = self.controller().presentation().as_ref().clone();
+                self.refresh_startup_splash_integrations();
                 self.sync_input_mode_to_session_mode(self.session.mode);
                 self.refresh_status_from_session();
                 self.state.request_redraw();

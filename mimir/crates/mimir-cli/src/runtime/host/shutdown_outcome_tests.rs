@@ -674,6 +674,8 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
             .unwrap();
         assert_eq!(host.plugin_mounts.len(), 1, "{warnings:?}");
         assert_eq!(host.plugin_mounts[0].plugin_id(), "com.example.valid");
+        assert_eq!(host.plugin_names(), ["com.example.valid"]);
+        assert!(host.mcp.configured_names().is_empty());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("plugin=com.example.broken"));
         assert!(warnings[0].contains("stage=compilation"));
@@ -2132,7 +2134,10 @@ async fn sdk_runtime_activation_survives_session_replacement_and_receives_the_in
         crate::runtime::SessionFrontend::Headless,
     );
     assert!(runtime.start_plugins(temp.path()).await.unwrap().is_empty());
+    assert_eq!(runtime.process_plugin_names(), ["example.runtime"]);
     let mut first = open_test_host(&runtime, temp.path(), "first", SessionFrontend::Headless).await;
+    assert!(first.plugin_names().is_empty());
+    assert!(first.mcp.configured_names().is_empty());
     let dispatch = |snapshot: crate::commands::CommandSnapshot, text: &str| {
         snapshot.accept(text).unwrap().unwrap()
     };

@@ -51,7 +51,6 @@ pub enum TuiCommand {
     Mcp(McpCommand),
     Effort(Option<String>),
     Quit,
-    Help,
 }
 
 type NativeCommand = (CommandDescriptor, fn(String) -> Result<TuiCommand, String>);
@@ -192,14 +191,6 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             13,
             ["exit"],
             |_| Ok(TuiCommand::Quit),
-        ),
-        native_command(
-            "help",
-            "Show keyboard shortcuts",
-            CommandArgument::None,
-            14,
-            [],
-            |_| Ok(TuiCommand::Help),
         ),
     ]
 }
@@ -419,6 +410,21 @@ mod tests {
         let registry = HumanCommandRegistry::new();
         register_test_tui_commands(&registry);
         registry
+    }
+
+    #[test]
+    fn unfinished_help_is_not_registered_or_aliased() {
+        let registry = tui_registry();
+        let snapshot = registry.snapshot();
+        assert!(filtered_commands(&snapshot, "help").is_empty());
+        assert!(filtered_commands(&snapshot, "?").is_empty());
+        assert!(tui_commands().iter().all(|(descriptor, _)| {
+            descriptor.name != "help"
+                && !descriptor
+                    .aliases
+                    .iter()
+                    .any(|alias| alias == "help" || alias == "?")
+        }));
     }
 
     #[test]

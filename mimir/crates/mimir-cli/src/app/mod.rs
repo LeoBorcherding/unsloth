@@ -60,6 +60,7 @@ pub(crate) struct StartupSplashInfo {
     context_labels: Vec<String>,
     skill_names: Vec<String>,
     mcp_server_names: Vec<String>,
+    plugin_names: Vec<String>,
 }
 
 impl StartupSplashInfo {
@@ -68,14 +69,18 @@ impl StartupSplashInfo {
         context_labels: Vec<String>,
         skill_names: Vec<String>,
         mut mcp_server_names: Vec<String>,
+        mut plugin_names: Vec<String>,
     ) -> Self {
         mcp_server_names.sort_unstable();
         mcp_server_names.dedup();
+        plugin_names.sort_unstable();
+        plugin_names.dedup();
         Self {
             cwd,
             context_labels,
             skill_names,
             mcp_server_names,
+            plugin_names,
         }
     }
 
@@ -95,16 +100,15 @@ impl StartupSplashInfo {
         &self.mcp_server_names
     }
 
-    fn set_mcp_server_names(&mut self, names: impl IntoIterator<Item = String>) {
-        self.mcp_server_names = names.into_iter().collect();
-        self.mcp_server_names.sort_unstable();
-        self.mcp_server_names.dedup();
+    pub(crate) fn plugin_names(&self) -> &[String] {
+        &self.plugin_names
     }
 }
 
 fn startup_splash_info(
     session: &crate::runtime::controller::SessionPresentation,
     mcp: &crate::mcp::McpRuntime,
+    runtime: &crate::runtime::RuntimeHost,
 ) -> StartupSplashInfo {
     let mut skill_names = crate::skills::skill_metas(&session.prompt_context)
         .into_iter()
@@ -116,7 +120,13 @@ fn startup_splash_info(
         session.config.cwd.clone(),
         startup_context_labels(&session.config.cwd),
         skill_names,
-        mcp.configured_names().into_iter().collect(),
+        mcp.standalone_names().into_iter().collect(),
+        session
+            .plugin_names
+            .iter()
+            .chain(runtime.process_plugin_names())
+            .cloned()
+            .collect(),
     )
 }
 
@@ -432,7 +442,7 @@ impl App {
         let controller = &attachment.controller;
         let updates = controller.subscribe();
         let session = controller.presentation().as_ref().clone();
-        let startup_splash = startup_splash_info(&session, &controller.mcp);
+        let startup_splash = startup_splash_info(&session, &controller.mcp, &runtime);
         let subagents = controller.subagents();
         let memory = controller.memory().clone();
         let plan_store = crate::plan::PlanStore::for_cwd(&session.config.cwd);
@@ -585,6 +595,24 @@ impl App {
         } else {
             self.state.set_status("Ready");
         }
+    }
+
+    fn refresh_startup_splash_integrations(&mut self) {
+        self.startup_splash.mcp_server_names = self
+            .controller()
+            .mcp
+            .standalone_names()
+            .into_iter()
+            .collect();
+        self.startup_splash.plugin_names = self
+            .session
+            .plugin_names
+            .iter()
+            .chain(self.config_store.process_plugin_names())
+            .cloned()
+            .collect();
+        self.startup_splash.plugin_names.sort_unstable();
+        self.startup_splash.plugin_names.dedup();
     }
 
     pub(crate) fn startup_splash_info(&self) -> &StartupSplashInfo {

@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::ui::theme::{accent_color, app_bg, muted_color};
+use crate::ui::theme::{app_bg, subtle_color, text_color};
 
 const SEPARATOR: &str = " | ";
 
@@ -25,21 +25,9 @@ const MODE: HelpItem = HelpItem {
     key: "Shift+Tab",
     description: "mode",
 };
-const NEWLINE: HelpItem = HelpItem {
-    key: "Shift+Enter",
-    description: "newline",
-};
 const INTERRUPT: HelpItem = HelpItem {
     key: "Esc",
     description: "interrupt",
-};
-const HELP: HelpItem = HelpItem {
-    key: "/help",
-    description: "shortcuts",
-};
-const THINKING: HelpItem = HelpItem {
-    key: "Ctrl+O",
-    description: "thinking",
 };
 
 pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffer) {
@@ -57,17 +45,16 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
 }
 
 fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
-    // Keep actionable primary hints before optional editing and display hints.
     let items: &[HelpItem] = if compressing {
-        &[INTERRUPT, HELP, NEWLINE, THINKING]
+        &[INTERRUPT]
     } else if streaming {
-        &[INTERRUPT, SEND, HELP, NEWLINE, THINKING]
+        &[INTERRUPT, SEND]
     } else {
-        &[SEND, MODE, HELP, NEWLINE, THINKING]
+        &[SEND, MODE]
     };
     let mut spans = Vec::new();
     let mut used = 0;
-    let description_style = Style::default().fg(muted_color()).bg(app_bg());
+    let description_style = Style::default().fg(subtle_color()).bg(app_bg());
     for item in items {
         let separator_width = if spans.is_empty() {
             0
@@ -85,7 +72,7 @@ fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
         spans.push(Span::styled(
             item.key,
             Style::default()
-                .fg(accent_color())
+                .fg(text_color())
                 .bg(app_bg())
                 .add_modifier(Modifier::BOLD),
         ));
@@ -112,12 +99,10 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_composer_help(&app, area, &mut buffer);
         let text = row_text(&buffer, area);
-        assert!(text.starts_with("Enter: send | Shift+Tab: mode | /help: shortcuts"));
-        assert!(text.contains("Shift+Enter: newline | Ctrl+O: thinking"));
-        assert!(!text.contains("Esc"));
-        assert_eq!(buffer[(0, 0)].fg, accent_color());
+        assert_eq!(text.trim_end(), "Enter: send | Shift+Tab: mode");
+        assert_eq!(buffer[(0, 0)].fg, text_color());
         assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
-        assert_eq!(buffer[(7, 0)].fg, muted_color());
+        assert_eq!(buffer[(7, 0)].fg, subtle_color());
         assert!(!buffer[(7, 0)].modifier.contains(Modifier::BOLD));
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
     }
@@ -130,17 +115,14 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_composer_help(&app, area, &mut buffer);
         let text = row_text(&buffer, area);
-        assert!(text.starts_with("Esc: interrupt | Enter: send | /help: shortcuts"));
-        assert!(!text.contains("Shift+Tab"));
+        assert_eq!(text.trim_end(), "Esc: interrupt | Enter: send");
     }
 
     #[test]
     fn compression_never_advertises_send() {
         for streaming in [false, true] {
             let text = help_line(streaming, true, 120).to_string();
-            assert!(text.starts_with("Esc: interrupt | /help: shortcuts"));
-            assert!(!text.contains("Enter: send"));
-            assert!(!text.contains("Shift+Tab"));
+            assert_eq!(text, "Esc: interrupt");
         }
     }
 
@@ -148,7 +130,7 @@ mod tests {
     fn responsive_help_keeps_complete_prioritized_items() {
         assert_eq!(
             help_line(false, false, 48).to_string(),
-            "Enter: send | Shift+Tab: mode | /help: shortcuts"
+            "Enter: send | Shift+Tab: mode"
         );
         assert_eq!(
             help_line(false, false, 29).to_string(),

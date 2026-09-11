@@ -90,12 +90,6 @@ impl App {
         self.state.set_status("Ready");
     }
 
-    pub(super) fn show_help(&mut self) {
-        self.state.view.overlay = Overlay::None;
-        self.state.push_system("Shortcuts: / command menu · Ctrl-K command palette · /init project guidelines · /plan plan mode · /quit quit · Shift-Tab toggle Chat/Plan · ! shell mode · Ctrl-P plan view · Ctrl-T full transcript · Enter submit · Alt+Enter/Ctrl+J newline · Ctrl-U clear prompt · Esc/Ctrl-C cancel stream · Ctrl-C twice quit.");
-        self.state.set_status("Help");
-    }
-
     pub(super) fn open_settings(&mut self) {
         self.state.view.overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
             self.session.config.web_search_provider,

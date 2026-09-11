@@ -215,6 +215,19 @@ impl McpRuntime {
         read_lock(&self.inner.servers).keys().cloned().collect()
     }
 
+    /// Configured/client servers, excluding transient SDK `attach_mcp` grants.
+    /// Grant ownership is explicit; server names do not identify plugins.
+    pub(crate) fn standalone_names(&self) -> BTreeSet<String> {
+        let servers = read_lock(&self.inner.servers);
+        let owners = read_lock(&self.inner.owned_servers);
+        let owned = owners.values().flatten().collect::<BTreeSet<_>>();
+        servers
+            .keys()
+            .filter(|name| !owned.contains(name))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn status(&self) -> Vec<McpServerStatus> {
         let servers = read_lock(&self.inner.servers)
             .values()

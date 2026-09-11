@@ -3,6 +3,98 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
+async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
+    use crate::runtime::{RuntimeHost, SessionFrontend, SessionHostOpen};
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        crate::config::ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Tui,
+    );
+    for (id, lifetime) in [
+        ("example.session", "session"),
+        ("example.runtime", "runtime"),
+    ] {
+        let package = temp.path().join("plugins").join(id);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("mimir-plugin.toml"),
+            format!("manifest_version = 1\nid = \"{id}\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"{lifetime}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("plugin.wasm"),
+            include_bytes!("../../../../mimir-plugin/src/sdk_lifecycle_guest.wasm"),
+        )
+        .unwrap();
+    }
+    runtime.start_plugins(temp.path()).await.unwrap();
+    let (host, warnings) = runtime
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(temp.path(), "splash-plugins"),
+                mode: mimir_agent::SessionMode::Build,
+                frontend: SessionFrontend::Tui,
+                interactive: true,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let mut app = App::new_with_host(
+        EventHandler::new_for_test(),
+        host,
+        runtime.clone(),
+        warnings,
+    );
+    assert_eq!(app.session.plugin_names, ["example.session"]);
+    assert_eq!(runtime.process_plugin_names(), ["example.runtime"]);
+    assert_eq!(
+        app.startup_splash.plugin_names(),
+        ["example.runtime", "example.session"]
+    );
+    assert!(app.startup_splash.mcp_server_names().is_empty());
+
+    // A standalone MCP name resembling a plugin is not evidence of ownership.
+    std::fs::write(
+        temp.path().join("mcp.json"),
+        r#"{"mcpServers":{"example-session":{"transport":"http","url":"http://127.0.0.1:1/mcp"}}}"#,
+    )
+    .unwrap();
+    assert!(app.controller().mcp.reload().await.is_empty());
+    app.apply_session_update(Ok((None, crate::runtime::controller::SessionUpdate::State)))
+        .await;
+    assert_eq!(app.startup_splash.mcp_server_names(), ["example-session"]);
+    assert_eq!(
+        app.startup_splash.plugin_names(),
+        ["example.runtime", "example.session"]
+    );
+
+    std::fs::write(temp.path().join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    assert!(app.controller().mcp.reload().await.is_empty());
+    app.submit_prompt(prompt_submission("/mcp")).await;
+    let Event::App(completion @ AppEvent::McpCommandFinished { .. }) =
+        app.events.next().await.unwrap()
+    else {
+        panic!("expected MCP completion event");
+    };
+    app.handle_app_event(completion).await.unwrap();
+    assert!(app.startup_splash.mcp_server_names().is_empty());
+    assert_eq!(
+        app.startup_splash.plugin_names(),
+        ["example.runtime", "example.session"]
+    );
+    app.controller().detach_tui().await;
+    app.attachment.clone().release().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn startup_context_label_is_short_for_single_project_agents_md() {
     let cwd = PathBuf::from("workspace").join("project");
     let instructions = vec![instruction_file(

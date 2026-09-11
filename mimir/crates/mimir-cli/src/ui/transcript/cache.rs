@@ -683,7 +683,8 @@ impl TranscriptRenderCache {
     }
 
     fn startup_splash_segment(&mut self, app: &App, width: u16) -> RenderedSegment {
-        let signature = startup_splash_signature(app);
+        let signature =
+            startup_splash_signature(app.startup_splash_info(), app.footer_model_name());
         self.cached_segment(
             TranscriptSegmentKey::StartupSplash {
                 width,
@@ -1148,7 +1149,10 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
         progressing_generation: app.state.progressing_generation(),
         thinking_elapsed_secs: app.state.active_thinking_elapsed_secs(),
         has_live_parts: app.state.transcript.has_live_parts(),
-        splash_signature: startup_splash_signature(app),
+        splash_signature: startup_splash_signature(
+            app.startup_splash_info(),
+            app.footer_model_name(),
+        ),
 
         theme_revision: theme::theme_revision(),
     }
@@ -1170,20 +1174,41 @@ fn session_scope(session_id: &str) -> u64 {
     session_id.hash(&mut hasher);
     hasher.finish()
 }
-fn startup_splash_signature(app: &App) -> u64 {
+fn startup_splash_signature(info: &crate::app::StartupSplashInfo, model: Option<&str>) -> u64 {
     let mut hasher = DefaultHasher::new();
-    app.startup_splash_info().cwd().hash(&mut hasher);
-    app.startup_splash_info().context_labels().hash(&mut hasher);
-    app.startup_splash_info().skill_names().hash(&mut hasher);
-    app.startup_splash_info()
-        .mcp_server_names()
-        .hash(&mut hasher);
-    app.footer_model_name().hash(&mut hasher);
+    info.cwd().hash(&mut hasher);
+    info.context_labels().hash(&mut hasher);
+    info.skill_names().hash(&mut hasher);
+    info.mcp_server_names().hash(&mut hasher);
+    info.plugin_names().hash(&mut hasher);
+    model.hash(&mut hasher);
     hasher.finish()
 }
 
 #[cfg(test)]
 mod restore_tests {
+    #[test]
+    fn startup_splash_cache_signature_tracks_both_integration_categories() {
+        let info = |mcp: Vec<String>, plugins: Vec<String>| {
+            crate::app::StartupSplashInfo::new(
+                std::path::PathBuf::from("/workspace"),
+                Vec::new(),
+                Vec::new(),
+                mcp,
+                plugins,
+            )
+        };
+        let empty = startup_splash_signature(&info(Vec::new(), Vec::new()), None);
+        let mcp = startup_splash_signature(&info(vec!["example".into()], Vec::new()), None);
+        let plugin = startup_splash_signature(&info(Vec::new(), vec!["example".into()]), None);
+        let both =
+            startup_splash_signature(&info(vec!["example".into()], vec!["example".into()]), None);
+        let signatures = [empty, mcp, plugin, both];
+        for (index, signature) in signatures.iter().enumerate() {
+            assert!(!signatures[..index].contains(signature));
+        }
+    }
+
     use super::*;
 
     #[tokio::test]

@@ -478,7 +478,6 @@ impl App {
         match command {
             TuiCommand::Model => self.open_model_settings(),
             TuiCommand::Settings => self.open_settings(),
-            TuiCommand::Help => self.show_help(),
             TuiCommand::Session(command) => self.execute_session_command(command, prompt).await,
             TuiCommand::New => self.events.send(AppEvent::NewSession),
             TuiCommand::Sessions => self.open_sessions(),
@@ -649,8 +648,7 @@ impl App {
             return;
         }
         self.pending_mcp_command = None;
-        self.startup_splash
-            .set_mcp_server_names(self.controller().mcp.configured_names());
+        self.refresh_startup_splash_integrations();
         if reload_catalog {
             self.controller().refresh_capabilities();
         }

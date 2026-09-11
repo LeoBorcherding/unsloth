@@ -90,14 +90,17 @@ fn context_meter_spans(context: &ContextMeter, width: usize) -> Vec<Span<'static
         .min(CONTEXT_GAUGE_WIDTH);
     let mut spans = Vec::new();
     if track_width >= 2 {
-        let eighths = usize::from(context.tenths) * track_width * 8 / 1_000;
-        const BLOCKS: [&str; 8] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+        let filled = (usize::from(context.tenths) * track_width + 500) / 1_000;
         for cell in 0..track_width {
-            let fill = eighths.saturating_sub(cell * 8).min(8);
-            let symbol = if fill == 8 { "█" } else { BLOCKS[fill] };
             spans.push(Span::styled(
-                symbol,
-                Style::default().fg(context.color).bg(subtle_color()),
+                "━",
+                Style::default()
+                    .fg(if cell < filled {
+                        context.color
+                    } else {
+                        subtle_color()
+                    })
+                    .bg(app_bg()),
             ));
         }
         spans.push(Span::raw(" "));
@@ -123,22 +126,9 @@ fn lifecycle_spans(app: &App) -> Vec<Span<'static>> {
             Style::default().fg(accent_color()).bg(app_bg()),
         )];
     }
-    if app.state.view.status == "Goal completed" {
-        return vec![Span::styled(
-            "✓ Goal completed",
-            Style::default().fg(success_color()).bg(app_bg()),
-        )];
-    }
-    if app.state.view.status == "Ready" {
-        return vec![
-            Span::styled("· ", Style::default().fg(success_color()).bg(app_bg())),
-            Span::styled("ready", Style::default().fg(success_color()).bg(app_bg())),
-        ];
-    }
-    vec![Span::styled(
-        app.state.view.status.clone(),
-        Style::default().fg(muted_color()).bg(app_bg()),
-    )]
+    // Routine acknowledgements belong to their originating interaction, not
+    // persistent composer chrome. Only typed active work gets a lifecycle label.
+    Vec::new()
 }
 
 fn working_spans(app: &App) -> Vec<Span<'static>> {
@@ -468,7 +458,8 @@ mod tests {
         let row = row_text(&buffer, area);
         assert!(row.starts_with('/') || row.starts_with('~'), "{row:?}");
         assert!(row.ends_with("12.6%"), "{row:?}");
-        assert!(row.contains('█'), "{row:?}");
+        assert!(row.contains("━━━━━━━━"), "{row:?}");
+        assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
         for removed in ["↑", "↓", "R40", "W42", "CH90%", "ctx", "no model"] {
             assert!(!row.contains(removed), "{row:?}");
         }
@@ -497,7 +488,12 @@ mod tests {
             assert_eq!(meter.color, color);
             let spans = context_meter_spans(&meter, 80);
             assert_eq!(spans.last().unwrap().style.fg, Some(color));
-            assert_eq!(spans[0].style.fg, Some(color));
+            let expected_fill = if used == 0 || window == 0 {
+                subtle_color()
+            } else {
+                color
+            };
+            assert_eq!(spans[0].style.fg, Some(expected_fill));
         }
         app.state.stats.context_window = 1_000;
         app.state.stats.context_usage.used_prompt_tokens = 126;
@@ -508,20 +504,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn header_track_has_partial_fill_and_scales_without_wrapping() {
+    async fn header_track_uses_centered_glyphs_and_scales_without_wrapping() {
         let mut app = App::new();
         app.state.stats.context_window = 1_000;
         app.state.stats.context_usage.used_prompt_tokens = 125;
         app.state.stats.context_usage.provider_confirmed = true;
         let meter = active_context_meter(&app);
         let spans = context_meter_spans(&meter, 80);
-        assert_eq!(spans[0].content, "█");
-        assert_eq!(spans[1].content, " ");
-        assert_eq!(spans[1].style.bg, Some(subtle_color()));
+        assert!(
+            spans[..CONTEXT_GAUGE_WIDTH]
+                .iter()
+                .all(|span| span.content == "━")
+        );
+        assert_eq!(spans[0].style.fg, Some(accent_color()));
+        assert_eq!(spans[1].style.fg, Some(subtle_color()));
+        assert_eq!(spans[1].style.bg, Some(app_bg()));
         app.state.stats.context_usage.used_prompt_tokens = 63;
         assert_eq!(
-            context_meter_spans(&active_context_meter(&app), 80)[0].content,
-            "▌"
+            context_meter_spans(&active_context_meter(&app), 80)[0]
+                .style
+                .fg,
+            Some(accent_color())
         );
         for width in 0..=120 {
             let line = header_line(&app, width);
@@ -542,7 +545,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn composer_status_keeps_lifecycle_and_metadata_without_duplicate_context() {
+    async fn idle_composer_status_keeps_metadata_without_lifecycle_or_duplicate_context() {
         let mut app = App::new();
         app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
         app.state.stats.context_usage.used_prompt_tokens = 2_800;
@@ -553,7 +556,8 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_composer_status(&app, area, &mut buffer);
         let row = row_text(&buffer, area);
-        assert!(row.contains("· ready"), "{row:?}");
+        assert!(row.starts_with("          "), "{row:?}");
+        assert!(!row.contains("ready"), "{row:?}");
         assert!(!row.contains("ctx"), "{row:?}");
         assert!(!row.contains("2.8k/32k"), "{row:?}");
         assert!(!row.contains('%'), "{row:?}");
@@ -572,8 +576,9 @@ mod tests {
         assert_eq!(meter.tenths, 0);
         let spans = context_meter_spans(&meter, 80);
         for span in &spans[..CONTEXT_GAUGE_WIDTH] {
-            assert_eq!(span.content, " ");
-            assert_eq!(span.style.bg, Some(subtle_color()));
+            assert_eq!(span.content, "━");
+            assert_eq!(span.style.fg, Some(subtle_color()));
+            assert_eq!(span.style.bg, Some(app_bg()));
         }
     }
 
@@ -594,12 +599,34 @@ mod tests {
         let mut narrow_buffer = Buffer::empty(narrow);
         render_composer_status(&app, narrow, &mut narrow_buffer);
         let narrow_text = row_text(&narrow_buffer, narrow);
-        assert!(narrow_text.contains("· ready"), "{narrow_text:?}");
-        assert!(narrow_text.ends_with("no model"), "{narrow_text:?}");
-        assert!(!narrow_text.contains(" • off"), "{narrow_text:?}");
+        assert!(narrow_text.starts_with(' '), "{narrow_text:?}");
+        assert!(narrow_text.ends_with("no model • off"), "{narrow_text:?}");
+        assert!(!narrow_text.contains("ready"), "{narrow_text:?}");
         assert!(
             !narrow_text.contains('特') && !narrow_text.contains('性'),
             "{narrow_text:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn routine_status_acknowledgements_never_fill_idle_composer() {
+        let mut app = App::new();
+        for status in [
+            "Ready",
+            "Session resumed",
+            "Goal completed",
+            "Copied",
+            "Select a model with /model",
+            "Any future acknowledgement",
+        ] {
+            app.state.view.status = status.into();
+            assert!(lifecycle_spans(&app).is_empty(), "{status}");
+        }
+        app.state.begin_stream();
+        assert!(
+            Line::from(lifecycle_spans(&app))
+                .to_string()
+                .contains("Working")
         );
     }
 

@@ -450,6 +450,11 @@ fn remote(name: &str, url: &str) -> api::McpServer {
 
 fn assert_names(runtime: &crate::mcp::McpRuntime, names: &[&str]) {
     assert_eq!(
+        runtime.standalone_names(),
+        BTreeSet::from(["configured".to_string()]),
+        "SDK grants must not duplicate plugins in the standalone MCP splash section"
+    );
+    assert_eq!(
         runtime.configured_names(),
         names.iter().map(|name| (*name).to_string()).collect()
     );

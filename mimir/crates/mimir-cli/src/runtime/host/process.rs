@@ -34,6 +34,7 @@ impl RuntimeHost {
             sessions: Arc::new(crate::runtime::session_registry::LiveSessions::default()),
             commands: crate::commands::HumanCommandRegistry::new(),
             process_plugins: Arc::new(tokio::sync::Mutex::new(None)),
+            process_plugin_names: Arc::new(std::sync::OnceLock::new()),
 
             plugin_runtime,
         }
@@ -93,7 +94,18 @@ impl RuntimeHost {
             &mut warnings,
         )
         .await;
+        let _ = self.process_plugin_names.set(
+            plugins
+                .mounts
+                .iter()
+                .map(|plugin| plugin.plugin_id().to_string())
+                .collect(),
+        );
         Ok(warnings)
+    }
+
+    pub(crate) fn process_plugin_names(&self) -> &[String] {
+        self.process_plugin_names.get().map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn config_store(&self) -> &ConfigStore {

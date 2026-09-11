@@ -24,7 +24,7 @@ const SECTION_ITEM_PREFIX: &str = "  ";
 const SEPARATOR: &str = "  ●  ";
 const LOGO_COLUMNS: usize = 21;
 const TOP_GAP_ROWS: usize = 1;
-const COMMAND_HINTS: [CommandHint; 4] = [
+const COMMAND_HINTS: [CommandHint; 3] = [
     CommandHint {
         symbol: "/",
         description: "available commands",
@@ -36,10 +36,6 @@ const COMMAND_HINTS: [CommandHint; 4] = [
     CommandHint {
         symbol: "!",
         description: "shell command",
-    },
-    CommandHint {
-        symbol: "?",
-        description: "show help",
     },
 ];
 const BANNER_GAP_ROWS: usize = 1;
@@ -198,6 +194,7 @@ fn supplemental_splash_lines(info: &StartupSplashInfo, width: u16) -> Vec<Line<'
     if info.context_labels().is_empty()
         && info.skill_names().is_empty()
         && info.mcp_server_names().is_empty()
+        && info.plugin_names().is_empty()
     {
         return lines;
     }
@@ -223,6 +220,13 @@ fn supplemental_splash_lines(info: &StartupSplashInfo, width: u16) -> Vec<Line<'
     if !info.mcp_server_names().is_empty() {
         lines.push(section_line("[MCP]"));
         lines.extend(item_lines(&info.mcp_server_names().join(", "), width));
+    }
+    if !info.plugin_names().is_empty() {
+        if lines.len() > 1 {
+            lines.push(blank_line());
+        }
+        lines.push(section_line("[Plugins]"));
+        lines.extend(item_lines(&info.plugin_names().join(", "), width));
     }
     lines
 }
@@ -326,6 +330,7 @@ mod tests {
                 .map(str::to_string)
                 .collect::<Vec<_>>(),
             Vec::new(),
+            Vec::new(),
         )
     }
 
@@ -338,6 +343,7 @@ mod tests {
                 .into_iter()
                 .map(str::to_string)
                 .collect::<Vec<_>>(),
+            Vec::new(),
         )
     }
 
@@ -391,12 +397,17 @@ mod tests {
 
         let lines = startup_splash_transcript_lines(&info, None, 120);
 
-        let help_index = line_index(&lines, "? show help");
+        let commands_index = line_index(&lines, "! shell command");
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line_text(line).contains("show help"))
+        );
         let context_index = line_index(&lines, "[Context]");
         let agents_index = line_index(&lines, "AGENTS.md");
         let skills_index = line_index(&lines, "[Skills]");
         let skill_names_index = line_index(&lines, "find-docs, ms-rust");
-        assert_eq!(context_index, help_index + 2);
+        assert_eq!(context_index, commands_index + 2);
         assert_eq!(agents_index, context_index + 1);
         assert_eq!(skills_index, agents_index + 2);
         assert_eq!(skill_names_index, skills_index + 1);
@@ -443,14 +454,79 @@ mod tests {
         assert!(!text.contains("[Context]"));
         assert!(!text.contains("[Skills]"));
         assert!(!text.contains("[MCP]"));
+        assert!(!text.contains("[Plugins]"));
+        assert!(!text.contains("[Extensions]"));
     }
 
     #[test]
-    fn startup_splash_lists_sorted_mcp_servers() {
+    fn startup_splash_lists_plugins_without_mcp() {
+        let info = StartupSplashInfo::new(
+            Path::new("/workspace/project").to_path_buf(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["z.tools".into(), "a.commands".into(), "z.tools".into()],
+        );
+        let lines = supplemental_splash_lines(&info, 120);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(line_text(&lines[1]).trim(), "[Plugins]");
+        assert_eq!(line_text(&lines[2]).trim(), "a.commands, z.tools");
+    }
+
+    #[test]
+    fn startup_splash_keeps_mcp_and_plugins_separate_and_spaced() {
+        let info = StartupSplashInfo::new(
+            Path::new("/workspace/project").to_path_buf(),
+            vec!["AGENTS.md".into()],
+            vec!["review".into()],
+            vec!["same.name".into()],
+            vec!["same.name".into()],
+        );
+        let lines = supplemental_splash_lines(&info, 120);
+        let labels = ["[Context]", "[Skills]", "[MCP]", "[Plugins]"];
+        for (index, label) in labels.into_iter().enumerate() {
+            let section = line_index(&lines, label);
+            assert_eq!(section, index * 3 + 1);
+            assert!(line_text(&lines[section - 1]).trim().is_empty());
+        }
+        // Equal names are not ownership evidence: both standalone and plugin remain.
+        assert_eq!(line_text(&lines[8]).trim(), "same.name");
+        assert_eq!(line_text(&lines[11]).trim(), "same.name");
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line_text(line).contains("[Extensions]"))
+        );
+    }
+
+    #[test]
+    fn startup_splash_wraps_plugin_names_at_narrow_widths() {
+        let info = StartupSplashInfo::new(
+            Path::new("/workspace/project").to_path_buf(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec!["example.commands".into(), "example.tools".into()],
+        );
+        let lines = supplemental_splash_lines(&info, 24);
+        assert!(lines.len() > 3);
+        assert!(lines.iter().all(|line| line.width() <= 24));
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("example.commands"));
+        assert!(text.contains("example.tools"));
+    }
+
+    #[test]
+    fn startup_splash_lists_standalone_servers_under_mcp() {
         let info = splash_info_with_mcp(vec!["github", "filesystem", "github"]);
 
         let lines = startup_splash_transcript_lines(&info, None, 120);
         let mcp_index = line_index(&lines, "[MCP]");
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line_text(line).contains("[Extensions]"))
+        );
 
         assert_eq!(
             line_text(&lines[mcp_index + 1]).trim(),

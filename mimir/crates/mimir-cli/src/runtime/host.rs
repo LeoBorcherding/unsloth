@@ -69,6 +69,8 @@ pub(crate) struct RuntimeHost {
     plugin_runtime: Result<Arc<PluginRuntime>, Arc<str>>,
     commands: crate::commands::HumanCommandRegistry,
     process_plugins: Arc<tokio::sync::Mutex<Option<process::RuntimePlugins>>>,
+    // Published once startup has mounted the launch-fixed runtime plugins.
+    process_plugin_names: Arc<std::sync::OnceLock<Vec<String>>>,
 }
 
 const GUEST_OBSERVATION_CAPACITY: usize = 64;
@@ -296,6 +298,13 @@ impl std::fmt::Debug for SessionHost {
 }
 
 impl SessionHost {
+    pub(crate) fn plugin_names(&self) -> Vec<String> {
+        self.plugin_mounts
+            .iter()
+            .map(|plugin| plugin.plugin_id().to_string())
+            .collect()
+    }
+
     pub(crate) fn prompt_context_snapshot(
         &self,
     ) -> mimir_tools::prompt_context::PromptContextSnapshot {
