@@ -15,6 +15,7 @@ use crate::{
     mcp_runtime::MCP_RUNTIME_SERVICE,
     model_runtime::MODEL_RUNTIME_SERVICE,
     tui::TUI_BROKER_SERVICE,
+    usage::USAGE_QUERY_SERVICE,
 };
 
 /// A host service required by an executable import or resource identity.
@@ -38,6 +39,8 @@ pub(crate) enum HostImport {
     ModelRuntime,
     McpRuntime,
     TuiBroker,
+
+    UsageQuery,
     CommandHandlers,
     SkillHandlers,
     AgentHandlers,
@@ -60,7 +63,7 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 }
 
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
-const IMPORT_REGISTRY: [ImportEntry; 23] = [
+const IMPORT_REGISTRY: [ImportEntry; 24] = [
     entry(
         "mimir:host/host-paths@1.0.0",
         HostImport::HostPaths,
@@ -142,6 +145,11 @@ const IMPORT_REGISTRY: [ImportEntry; 23] = [
         "src/tui_broker_import.wat",
     ),
     entry(
+        "mimir:usage/aggregate-usage@1.0.0",
+        HostImport::UsageQuery,
+        "src/usage_query_guest.wasm",
+    ),
+    entry(
         "mimir:commands/command-handlers@1.0.0",
         HostImport::CommandHandlers,
         "src/human_command_guest.wasm",
@@ -203,6 +211,8 @@ impl HostImport {
 
             Self::TuiBroker => "TUI Broker",
 
+            Self::UsageQuery => "Aggregate Usage",
+
             Self::CommandHandlers => "Command Handlers",
             Self::SkillHandlers => "Skill Handlers",
             Self::AgentHandlers => "Agent Handlers",
@@ -228,6 +238,8 @@ impl HostImport {
 
             Self::TuiBroker => spec.require(TUI_BROKER_SERVICE),
 
+            Self::UsageQuery => spec.require(USAGE_QUERY_SERVICE),
+
             Self::CommandHandlers | Self::SkillHandlers | Self::AgentHandlers => spec,
             _ => spec.require(HOST_SYSTEM_SERVICE),
         }
@@ -239,7 +251,7 @@ impl HostImport {
     ) -> Result<(), String> {
         use bindings::mimir::{
             agent, agents, commands, host, mcp, model, plugin_core, prompt, services, sessions,
-            state, tools, tui,
+            state, tools, tui, usage,
         };
         // Generated implementations all share this store; each arm links only
         // the interface selected by the component's actual imports.
@@ -270,6 +282,8 @@ impl HostImport {
             Self::ModelRuntime => link!(model::model_runtime),
             Self::McpRuntime => link!(mcp::mcp_runtime),
             Self::TuiBroker => link!(tui::tui_broker),
+
+            Self::UsageQuery => link!(usage::aggregate_usage),
             Self::CommandHandlers => link!(commands::command_handlers),
             Self::SkillHandlers => link!(prompt::skill_handlers),
             Self::AgentHandlers => link!(agent::agent_handlers),

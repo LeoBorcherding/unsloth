@@ -51,6 +51,7 @@ pub(super) fn display_item_text_len(entry: &crate::SessionDisplayEntry) -> usize
             .sum(),
         SessionDisplayItem::PlanLifecycle(_) | SessionDisplayItem::Compaction(_) => 0,
         SessionDisplayItem::BranchSummary(summary) => summary.len(),
+        SessionDisplayItem::PluginSnapshot(snapshot) => snapshot.fallback.len(),
     }
 }
 

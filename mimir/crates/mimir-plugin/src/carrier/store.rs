@@ -348,6 +348,8 @@ pub(super) struct GuestActivation {
     pub(super) mcp_runtime: Option<McpRuntimeService>,
     pub(super) tui_broker: Option<TuiBrokerService>,
 
+    pub(super) usage_query: Option<crate::UsageQueryService>,
+
     pub(super) plugin_state: Option<PluginStateService>,
     pub(super) prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
 

@@ -118,6 +118,10 @@ pub enum SceneBlock {
         key: Vec<SceneSpan>,
         value: Vec<SceneSpan>,
     },
+
+    ActivityCalendar {
+        days: Vec<ActivityDay>,
+    },
     Progress {
         label: Vec<SceneSpan>,
         current: u64,
@@ -125,6 +129,11 @@ pub enum SceneBlock {
     },
     Divider,
     Spacer(u16),
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActivityDay {
+    pub date: String,
+    pub value: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -183,12 +192,32 @@ pub enum ViewExtent {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SurfaceKind {
-    View { title: String, extent: ViewExtent },
-    Panel { role: PanelRole, fill_height: bool },
-    HostSlot { slot: HostSlot },
-    Overlay { modal: bool },
-    Replacement { region: HostRegion },
-    Hidden { region: HostRegion },
+    View {
+        title: String,
+        extent: ViewExtent,
+    },
+    Panel {
+        role: PanelRole,
+        fill_height: bool,
+    },
+    HostSlot {
+        slot: HostSlot,
+    },
+    /// Activation-owned interactive content adjacent to the transcript.
+    Inline {
+        title: String,
+        fallback: String,
+        saveable: bool,
+    },
+    Overlay {
+        modal: bool,
+    },
+    Replacement {
+        region: HostRegion,
+    },
+    Hidden {
+        region: HostRegion,
+    },
 }
 
 impl SurfaceKind {
@@ -218,6 +247,25 @@ impl SurfaceKind {
             Self::Overlay { .. } => (4, 4),
             Self::Panel { .. } => (4, 2),
             _ => (0, 0),
+        }
+    }
+
+    pub(super) fn snapshot_span(span: SceneSpan) -> mimir_memory::PluginSnapshotSpan {
+        mimir_memory::PluginSnapshotSpan {
+            text: span.text,
+            tone: match span.tone {
+                Tone::Normal => mimir_memory::PluginSnapshotTone::Normal,
+                Tone::Muted => mimir_memory::PluginSnapshotTone::Muted,
+                Tone::Accent => mimir_memory::PluginSnapshotTone::Accent,
+                Tone::Success => mimir_memory::PluginSnapshotTone::Success,
+                Tone::Warning => mimir_memory::PluginSnapshotTone::Warning,
+                Tone::Error => mimir_memory::PluginSnapshotTone::Error,
+            },
+            emphasis: match span.emphasis {
+                Emphasis::Plain => mimir_memory::PluginSnapshotEmphasis::Plain,
+                Emphasis::Bold => mimir_memory::PluginSnapshotEmphasis::Bold,
+                Emphasis::Dim => mimir_memory::PluginSnapshotEmphasis::Dim,
+            },
         }
     }
 }
@@ -279,6 +327,16 @@ pub struct SceneRect {
     pub height: u16,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct InlineAnchor {
+    /// Number of committed transcript turns visible when this block first appeared.
+    pub turn: usize,
+    /// Number of parts already visible in the then-progressing turn.
+    pub part: usize,
+    /// Stable ordering for blocks first published at the same transcript point.
+    pub sequence: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostFrame {
     /// Temporarily yield extension views to a native question or review decision.
@@ -290,6 +348,9 @@ pub struct HostFrame {
     pub inline_menu_height: u16,
     pub transcript_gap_height: u16,
     pub min_transcript_height: u16,
+    /// Current transcript position used to anchor newly published inline blocks.
+    pub transcript_turns: usize,
+    pub progressing_parts: usize,
 }
 
 impl Default for HostFrame {
@@ -303,6 +364,8 @@ impl Default for HostFrame {
             inline_menu_height: 0,
             transcript_gap_height: 0,
             min_transcript_height: 1,
+            transcript_turns: 0,
+            progressing_parts: 0,
         }
     }
 }
@@ -334,6 +397,8 @@ pub struct PreparedSurface {
     pub scene: SceneSnapshot,
     pub area: SceneRect,
     pub content: super::PreparedContent,
+    /// Present only for inline surfaces; retained across scene refresh generations.
+    pub inline_anchor: Option<InlineAnchor>,
 }
 
 impl PreparedSurface {
@@ -385,6 +450,11 @@ pub enum TuiBrokerError {
     GenerationExhausted,
     #[error("contribution generation {0} is not current for this owner")]
     StaleGeneration(u64),
+    #[error("surface does not support saved snapshots")]
+    SnapshotUnavailable,
+    #[error("saving the snapshot failed: {0}")]
+    SnapshotFailed(String),
+
     #[error("TUI Broker state is unavailable")]
     Unavailable,
 }

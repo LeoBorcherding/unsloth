@@ -2690,8 +2690,10 @@ name = "mimir-plugin"
 version = "0.2.9"
 dependencies = [
  "async-trait",
+ "chrono",
  "fs2",
  "futures",
+ "mimir-memory",
  "mimir-runtime",
  "mimir-tools",
  "mimir-types",

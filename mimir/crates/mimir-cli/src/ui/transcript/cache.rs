@@ -9,6 +9,7 @@ use std::{
 
 use ratatui::{
     layout::{Alignment, Rect},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -88,6 +89,34 @@ impl PreparedTranscriptViewport {
             self.total_height,
             self.layout.selection_sections(),
         )
+    }
+
+    pub(crate) fn inline_placements(
+        &self,
+        area: Rect,
+    ) -> Vec<(
+        mimir_plugin::ContributionGeneration,
+        mimir_plugin::SceneRect,
+    )> {
+        let viewport_end = self.first_line.saturating_add(usize::from(area.height));
+        self.layout
+            .inline_ranges
+            .iter()
+            .filter(|(_, range)| range.start >= self.first_line && range.start < viewport_end)
+            .filter_map(|(generation, range)| {
+                let y = u16::try_from(range.start - self.first_line).ok()?;
+                let height = u16::try_from(range.end.min(viewport_end) - range.start).ok()?;
+                (height > 0).then_some((
+                    *generation,
+                    mimir_plugin::SceneRect {
+                        x: area.x,
+                        y: area.y.saturating_add(y),
+                        width: area.width,
+                        height,
+                    },
+                ))
+            })
+            .collect()
     }
     #[cfg(test)]
     pub(super) fn selection_descriptor_ptrs(&self) -> Vec<usize> {
@@ -196,6 +225,8 @@ struct ChainedTranscriptLayout {
     sections: Arc<[TranscriptLayoutSection]>,
     selection_sections: Arc<[TranscriptSelectionSection]>,
     total_height: usize,
+
+    inline_ranges: Arc<[(mimir_plugin::ContributionGeneration, Range<usize>)]>,
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +313,14 @@ impl TranscriptRenderCache {
 
     fn layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         self.sync_epoch(app, width);
+        let has_inline = !app.tui_broker().prepared_inline_surfaces().is_empty();
         match app.state.transcript_expansion() {
+            TranscriptExpansion::None if has_inline => {
+                self.inline_layout(app, width, ToolOutputMode::Preview, false)
+            }
+            TranscriptExpansion::FullSession if has_inline => {
+                self.inline_layout(app, width, ToolOutputMode::Full, true)
+            }
             TranscriptExpansion::None => self.normal_layout(app, width),
             TranscriptExpansion::LatestAssistant => self.latest_assistant_layout(app, width),
             TranscriptExpansion::FullSession => self.full_session_layout(app, width),
@@ -589,6 +627,149 @@ impl TranscriptRenderCache {
         )
     }
 
+    fn inline_layout(
+        &mut self,
+        app: &App,
+        width: u16,
+        output_mode: ToolOutputMode,
+        full_session: bool,
+    ) -> Arc<ChainedTranscriptLayout> {
+        let mut inline = app
+            .tui_broker()
+            .prepared_inline_surfaces()
+            .into_iter()
+            .filter_map(|surface| surface.inline_anchor.map(|anchor| (anchor, surface)))
+            .collect::<Vec<_>>();
+        inline.sort_by_key(|(anchor, _)| *anchor);
+
+        let mut segments = if full_session {
+            let mut header = self.transcript_mode_header_segment(
+                TranscriptLayoutView::FullSession,
+                "Transcript for the current session",
+                "Showing full transcript",
+                width,
+            );
+            header.push(self.blank_segment(1));
+            header
+        } else {
+            vec![self.startup_splash_segment(app, width)]
+        };
+        let mut content_present = full_session;
+        let mut ranges = Vec::new();
+        let turns = &app.state.transcript.turns;
+
+        for (turn_index, turn) in turns.iter().enumerate() {
+            let anchored = inline
+                .iter()
+                .filter(|(anchor, _)| anchor.turn == turn_index)
+                .collect::<Vec<_>>();
+            if anchored.is_empty() {
+                append_transcript_segment(
+                    &mut segments,
+                    self.turn_segment(app, turn_index, turn, width, output_mode),
+                    &mut content_present,
+                    self,
+                );
+            } else {
+                let mut part = 0usize;
+                for (anchor, surface) in anchored {
+                    let split = anchor.part.min(turn.parts.len());
+                    if split > part {
+                        append_transcript_segment(
+                            &mut segments,
+                            render_turn(
+                                &Turn {
+                                    role: turn.role,
+                                    parts: turn.parts[part..split].to_vec(),
+                                },
+                                width,
+                                output_mode,
+                            ),
+                            &mut content_present,
+                            self,
+                        );
+                    }
+                    append_inline_surface(
+                        &mut segments,
+                        &mut ranges,
+                        surface,
+                        &mut content_present,
+                        self,
+                    );
+                    part = split;
+                }
+                if part < turn.parts.len() {
+                    append_transcript_segment(
+                        &mut segments,
+                        render_turn(
+                            &Turn {
+                                role: turn.role,
+                                parts: turn.parts[part..].to_vec(),
+                            },
+                            width,
+                            output_mode,
+                        ),
+                        &mut content_present,
+                        self,
+                    );
+                }
+            }
+        }
+
+        let progressing = app.state.transcript.progressing_parts();
+        let anchored = inline
+            .iter()
+            .filter(|(anchor, _)| anchor.turn >= turns.len())
+            .collect::<Vec<_>>();
+        let mut part = 0usize;
+        for (anchor, surface) in anchored {
+            let split = anchor.part.min(progressing.len());
+            if split > part {
+                append_live_slice(
+                    &mut segments,
+                    &progressing[part..split],
+                    width,
+                    output_mode,
+                    &mut content_present,
+                    self,
+                );
+            }
+            append_inline_surface(
+                &mut segments,
+                &mut ranges,
+                surface,
+                &mut content_present,
+                self,
+            );
+            part = split;
+        }
+        if part < progressing.len() {
+            append_live_slice(
+                &mut segments,
+                &progressing[part..],
+                width,
+                output_mode,
+                &mut content_present,
+                self,
+            );
+        }
+        for segment in self.optimistic_segments(app, width, output_mode) {
+            append_transcript_segment(&mut segments, segment, &mut content_present, self);
+        }
+
+        if !full_session && content_present {
+            segments.insert(1, self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
+            for (_, range) in &mut ranges {
+                range.start += STARTUP_SPLASH_MESSAGE_GAP_ROWS;
+                range.end += STARTUP_SPLASH_MESSAGE_GAP_ROWS;
+            }
+        }
+        Arc::new(ChainedTranscriptLayout::new_with_inline_ranges(
+            [Arc::new(TranscriptLayout::from_line_segments(segments))],
+            ranges,
+        ))
+    }
+
     fn committed_turn_segments(
         &mut self,
         app: &App,
@@ -882,8 +1063,108 @@ impl TranscriptRenderCache {
     }
 }
 
+fn append_transcript_segment(
+    segments: &mut Vec<RenderedSegment>,
+    segment: RenderedSegment,
+    content_present: &mut bool,
+    cache: &mut TranscriptRenderCache,
+) {
+    if segment.lines.is_empty() {
+        return;
+    }
+    if *content_present {
+        segments.push(cache.blank_segment(1));
+    }
+    segments.push(segment);
+    *content_present = true;
+}
+
+fn append_live_slice(
+    segments: &mut Vec<RenderedSegment>,
+    parts: &[crate::state::TurnPart],
+    width: u16,
+    output_mode: ToolOutputMode,
+    content_present: &mut bool,
+    cache: &mut TranscriptRenderCache,
+) {
+    let mut live_cache = LivePartsRenderCache::default();
+    let (rendered, _) = render_live_parts_segments_with_cache(
+        parts,
+        width,
+        output_mode,
+        ThinkingState::Streaming,
+        &mut live_cache,
+    );
+    for segment in rendered {
+        append_transcript_segment(segments, segment, content_present, cache);
+    }
+}
+
+fn append_inline_surface(
+    segments: &mut Vec<RenderedSegment>,
+    ranges: &mut Vec<(mimir_plugin::ContributionGeneration, Range<usize>)>,
+    surface: &mimir_plugin::PreparedSurface,
+    content_present: &mut bool,
+    cache: &mut TranscriptRenderCache,
+) {
+    let height = usize::from(surface.area.height);
+    if height == 0 {
+        return;
+    }
+    if *content_present {
+        segments.push(cache.blank_segment(1));
+    }
+    let mut lines = vec![Line::default(); height];
+    let origin = surface.content_area().y;
+    for row in &surface.content.rows {
+        let index = usize::from(row.area.y.saturating_sub(origin));
+        if let Some(line) = lines.get_mut(index) {
+            *line = Line::from(
+                row.spans
+                    .iter()
+                    .map(inline_span)
+                    .collect::<Vec<Span<'static>>>(),
+            );
+        }
+    }
+    let start = segments
+        .iter()
+        .map(|segment| segment.lines.len())
+        .sum::<usize>();
+    segments.push(lines.into());
+    ranges.push((surface.generation, start..start.saturating_add(height)));
+    *content_present = true;
+}
+
+fn inline_span(span: &mimir_plugin::SceneSpan) -> Span<'static> {
+    let color = match span.tone {
+        mimir_plugin::Tone::Normal => theme::text_color(),
+        mimir_plugin::Tone::Muted => theme::muted_color(),
+        mimir_plugin::Tone::Accent => theme::accent_color(),
+        mimir_plugin::Tone::Success => theme::success_color(),
+        mimir_plugin::Tone::Warning => theme::warning_color(),
+        mimir_plugin::Tone::Error => theme::error_color(),
+    };
+    let modifier = match span.emphasis {
+        mimir_plugin::Emphasis::Plain => Modifier::empty(),
+        mimir_plugin::Emphasis::Bold => Modifier::BOLD,
+        mimir_plugin::Emphasis::Dim => Modifier::DIM,
+    };
+    Span::styled(
+        span.text.clone(),
+        Style::default().fg(color).add_modifier(modifier),
+    )
+}
+
 impl ChainedTranscriptLayout {
     fn new(layouts: impl IntoIterator<Item = Arc<TranscriptLayout>>) -> Self {
+        Self::new_with_inline_ranges(layouts, Vec::new())
+    }
+
+    fn new_with_inline_ranges(
+        layouts: impl IntoIterator<Item = Arc<TranscriptLayout>>,
+        inline_ranges: Vec<(mimir_plugin::ContributionGeneration, Range<usize>)>,
+    ) -> Self {
         let mut total_height = 0usize;
         let sections = layouts
             .into_iter()
@@ -907,6 +1188,8 @@ impl ChainedTranscriptLayout {
             sections: Arc::from(sections.into_boxed_slice()),
             selection_sections: Arc::from(selection_sections.into_boxed_slice()),
             total_height,
+
+            inline_ranges: Arc::from(inline_ranges.into_boxed_slice()),
         }
     }
 

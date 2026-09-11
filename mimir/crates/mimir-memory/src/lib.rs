@@ -34,20 +34,23 @@ pub use paths::{
 };
 #[doc(inline)]
 pub use session_tree::{
-    CompletedRun, PlanLifecycleStatus, PlanNoticeKind, ProjectedCompaction, ProjectedMessage,
-    ProjectedSessionEntry, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
-    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionDisplay,
-    SessionCompactionRef, SessionCompactionTrigger, SessionDisplayEntry, SessionDisplayItem,
-    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin,
-    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
-    SessionProjectionSnapshot, SessionPromptCommand, SessionRevision, SessionRevisionLeaf,
-    SessionRunLifecycle, SessionSelection, SessionTranscript, SessionTranscriptCounts,
-    SessionTreeRow, SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot,
-    SessionTreeToolInvocation,
+    CompletedRun, MAX_PLUGIN_SNAPSHOT_LINES, MAX_PLUGIN_SNAPSHOT_SPANS,
+    MAX_PLUGIN_SNAPSHOT_TEXT_BYTES, PlanLifecycleStatus, PlanNoticeKind, PluginDisplaySnapshot,
+    PluginSnapshotAnchor, PluginSnapshotEmphasis, PluginSnapshotLine, PluginSnapshotSpan,
+    PluginSnapshotTone, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
+    PromptCommandImage, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
+    SessionBranchSummaryRef, SessionCompaction, SessionCompactionDisplay, SessionCompactionRef,
+    SessionCompactionTrigger, SessionDisplayEntry, SessionDisplayItem, SessionEntry,
+    SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin, SessionHeader,
+    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
+    SessionPromptCommand, SessionRevision, SessionRevisionLeaf, SessionRunLifecycle,
+    SessionSelection, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
+    SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot, SessionTreeToolInvocation,
 };
 #[doc(inline)]
 pub use usage_journal::{
-    DailyUsage, ModelUsage, UsageJournal, UsagePeriods, UsageRecord, UsageSnapshot, UsageSource,
+    DailyUsage, ModelUsage, UsageJournal, UsagePeriods, UsageQuery, UsageQueryModel,
+    UsageQueryResult, UsageQueryScope, UsageRecord, UsageService, UsageSnapshot, UsageSource,
     UsageTotals, aggregate_usage, global_usage_journal_path,
 };
 

@@ -52,6 +52,9 @@ pub enum SessionAppendItem {
     PlanLifecycle(SessionPlanLifecycle),
     /// Append a bounded persistent goal mutation.
     GoalChange(GoalChange),
+
+    /// Append an explicit inert plugin display snapshot outside model history.
+    PluginSnapshot(crate::PluginDisplaySnapshot),
 }
 
 /// Result returned by a session append batch.
@@ -232,6 +235,10 @@ fn append_item_entry(
         SessionAppendItem::GoalChange(change) => {
             SessionEntry::new_goal_change(id, parent_id, timestamp, change.clone())
         }
+
+        SessionAppendItem::PluginSnapshot(snapshot) => {
+            SessionEntry::new_plugin_snapshot(id, parent_id, timestamp, snapshot.clone())
+        }
     }
 }
 
@@ -265,6 +272,10 @@ where
     if let Some(lifecycle) = entry.plan_lifecycle() {
         validate_plan_lifecycle(entry.id(), lifecycle)?;
     }
+    if let Some(snapshot) = entry.plugin_snapshot() {
+        validate_plugin_snapshot(entry.id(), snapshot)?;
+    }
+
     Ok(())
 }
 
@@ -320,4 +331,33 @@ where
         return Ok(());
     }
     session.validate_leaf_target(target)
+}
+
+fn validate_plugin_snapshot(id: &str, snapshot: &crate::PluginDisplaySnapshot) -> Result<()> {
+    if snapshot.plugin_id.trim().is_empty()
+        || snapshot.title.trim().is_empty()
+        || snapshot.revision == 0
+        || snapshot.lines.len() > crate::MAX_PLUGIN_SNAPSHOT_LINES
+        || snapshot.fallback.len() > crate::MAX_PLUGIN_SNAPSHOT_TEXT_BYTES
+    {
+        return Err(MimirError::Config(format!(
+            "Plugin snapshot '{id}' has invalid identity or bounds"
+        )));
+    }
+    let spans = snapshot
+        .lines
+        .iter()
+        .flat_map(|line| line.spans.iter())
+        .collect::<Vec<_>>();
+    let text_bytes = spans.iter().map(|span| span.text.len()).sum::<usize>();
+    if spans.len() > crate::MAX_PLUGIN_SNAPSHOT_SPANS
+        || text_bytes > crate::MAX_PLUGIN_SNAPSHOT_TEXT_BYTES
+        || snapshot.fallback.contains('\0')
+        || spans.iter().any(|span| span.text.contains('\0'))
+    {
+        return Err(MimirError::Config(format!(
+            "Plugin snapshot '{id}' exceeds semantic content bounds"
+        )));
+    }
+    Ok(())
 }

@@ -11,9 +11,21 @@ use super::*;
 fn pending_inspection_keeps_runtime_supplied_command() {
     use mimir_tools::Tool;
     let mut transcript = TranscriptState::default();
-    let input = serde_json::json!({"action": "inspect", "session_id": 41, "command": "live command"});
-    transcript.start_tool(started("inspect", "shell", &input, mimir_tools::shell::ShellTool.presentation(&input)));
-    assert_eq!(tool_part(&transcript.progressing_parts()[0]).input.command.as_deref(), Some("live command"));
+    let input =
+        serde_json::json!({"action": "inspect", "session_id": 41, "command": "live command"});
+    transcript.start_tool(started(
+        "inspect",
+        "shell",
+        &input,
+        mimir_tools::shell::ShellTool.presentation(&input),
+    ));
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0])
+            .input
+            .command
+            .as_deref(),
+        Some("live command")
+    );
 }
 
 #[test]
@@ -128,6 +140,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
+        | TurnPart::PluginSnapshot(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }

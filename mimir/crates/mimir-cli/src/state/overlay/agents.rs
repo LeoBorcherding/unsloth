@@ -124,7 +124,22 @@ impl AgentsOverlay {
         let changed = self.runs != runs
             || self.definitions != definitions
             || self.catalog_warnings != catalog_warnings;
+        let selected_run = (self.section == AgentsSection::Runs)
+            .then(|| {
+                self.runs
+                    .get(self.selected)
+                    .map(|run| (run.id.clone(), run.attempt))
+            })
+            .flatten();
         self.runs = runs;
+        if let Some((run_id, attempt)) = selected_run
+            && let Some(index) = self
+                .runs
+                .iter()
+                .position(|run| run.id == run_id && run.attempt == attempt)
+        {
+            self.selected = index;
+        }
         self.definitions = definitions;
         self.catalog_warnings = catalog_warnings;
         if self
@@ -269,6 +284,12 @@ impl AgentsOverlay {
         };
         message.insert_str(text);
         true
+    }
+
+    pub(crate) fn selected_run(&self) -> Option<&SubagentSnapshot> {
+        (self.section == AgentsSection::Runs)
+            .then(|| self.runs.get(self.selected))
+            .flatten()
     }
 
     pub(crate) fn selected_definition(&self) -> Option<&SubagentType> {

@@ -33,6 +33,8 @@ impl App {
                 projection,
                 editor_text,
             } => {
+                self.tui_broker().retire_inline_surfaces();
+
                 self.apply_session_projection(projection);
                 if self.state.input_is_empty()
                     && let Some(editor_text) =

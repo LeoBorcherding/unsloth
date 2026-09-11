@@ -120,6 +120,8 @@ pub enum TurnPart {
     Shell(ShellTranscript),
     Checkpoint(HistoryCheckpointNotice),
     BranchSummary(String),
+    PluginSnapshot(Box<mimir_memory::PluginDisplaySnapshot>),
+
     SubagentNotice(SubagentNotice),
 }
 
@@ -502,6 +504,7 @@ impl Turn {
                 | TurnPart::Shell(_)
                 | TurnPart::Checkpoint(_)
                 | TurnPart::SubagentNotice(_)
+                | TurnPart::PluginSnapshot(_)
                 | TurnPart::BranchSummary(_) => {}
             }
         }
@@ -703,6 +706,20 @@ impl ToolCall {
         self.ask_user_response = Some(response);
     }
 
+    /// Freezes the currently visible portion and returns a live continuation for
+    /// deltas that arrive after an inline transcript boundary.
+    pub(crate) fn take_inline_continuation(&mut self) -> Option<Self> {
+        if self.status != ToolStatus::Running || self.output().is_none() {
+            return None;
+        }
+        let mut continuation = self.clone();
+        continuation.output = OutputState::live();
+        continuation.provisional_completion = false;
+        self.status = ToolStatus::Done;
+        self.provisional_completion = false;
+        Some(continuation)
+    }
+
     pub(crate) fn set_live_output(&mut self, output: impl AsRef<str>) -> bool {
         self.output.replace_live(output.as_ref())
     }
@@ -880,11 +897,47 @@ pub(crate) fn turns_from_display_items_with_artifact_root(
     artifact_root: Option<&Path>,
     plan_root: Option<&Path>,
 ) -> Vec<Turn> {
+    let mut snapshots = items
+        .iter()
+        .filter_map(|entry| match &entry.item {
+            SessionDisplayItem::PluginSnapshot(snapshot) => Some(snapshot.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     let items = items
         .iter()
+        .filter(|entry| !matches!(entry.item, SessionDisplayItem::PluginSnapshot(_)))
         .filter_map(|entry| transcript_item_from_display_item(session_id, &entry.item, plan_root))
         .collect::<Vec<_>>();
-    turns_from_transcript_items(&items, artifact_root)
+    let mut turns = turns_from_transcript_items(&items, artifact_root);
+    snapshots.sort_by_key(|snapshot| {
+        (
+            snapshot.anchor.turn,
+            snapshot.anchor.part,
+            snapshot.anchor.sequence,
+        )
+    });
+    let mut inserted_per_turn = std::collections::BTreeMap::<usize, usize>::new();
+    for snapshot in snapshots {
+        if snapshot.anchor.turn < turns.len() {
+            let inserted = inserted_per_turn.entry(snapshot.anchor.turn).or_default();
+            let part = snapshot
+                .anchor
+                .part
+                .saturating_add(*inserted)
+                .min(turns[snapshot.anchor.turn].parts.len());
+            turns[snapshot.anchor.turn]
+                .parts
+                .insert(part, TurnPart::PluginSnapshot(Box::new(snapshot)));
+            *inserted = inserted.saturating_add(1);
+        } else {
+            turns.push(Turn {
+                role: TurnRole::System,
+                parts: vec![TurnPart::PluginSnapshot(Box::new(snapshot))],
+            });
+        }
+    }
+    turns
 }
 
 #[derive(Debug, Clone)]
@@ -926,6 +979,7 @@ fn transcript_item_from_display_item(
         SessionDisplayItem::BranchSummary(summary) => {
             Some(TranscriptItem::BranchSummary(summary.clone()))
         }
+        SessionDisplayItem::PluginSnapshot(_) => None,
     }
 }
 
@@ -1126,6 +1180,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
             | TurnPart::SubagentNotice(_)
+            | TurnPart::PluginSnapshot(_)
             | TurnPart::BranchSummary(_),
         )
         | None => {
@@ -1296,6 +1351,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
+        | TurnPart::PluginSnapshot(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1313,6 +1369,7 @@ fn find_tool_index_rev(
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
+        | TurnPart::PluginSnapshot(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1328,6 +1385,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
             | TurnPart::SubagentNotice(_)
+            | TurnPart::PluginSnapshot(_)
             | TurnPart::BranchSummary(_),
         )
         | None => None,

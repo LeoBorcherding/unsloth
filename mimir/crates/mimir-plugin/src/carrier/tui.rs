@@ -200,6 +200,24 @@ impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore>
             })
             .map_err(|_| "question closed".to_string())
     }
+
+    async fn save(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        surface: Resource<wit::SurfaceHandle>,
+    ) -> Result<bool, String> {
+        let (broker, owner, generation) = accessor.with(|mut access| {
+            let store = access.get();
+            Ok::<_, String>((
+                store.tui_service()?,
+                store.tui_owner(),
+                store.tui_surface(&surface)?,
+            ))
+        })?;
+        broker
+            .save_snapshot(&owner, generation)
+            .await
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl wit::Host for GuestStore {
@@ -537,6 +555,17 @@ fn host_tui_block(block: wit::Block) -> SceneBlock {
             current: progress.current,
             total: progress.total,
         },
+        wit::Block::ActivityCalendar(calendar) => SceneBlock::ActivityCalendar {
+            days: calendar
+                .days
+                .into_iter()
+                .map(|day| crate::tui::ActivityDay {
+                    date: day.date,
+                    value: day.value,
+                })
+                .collect(),
+        },
+
         wit::Block::Divider => SceneBlock::Divider,
         wit::Block::Spacer(rows) => SceneBlock::Spacer(rows),
     }
@@ -608,6 +637,15 @@ fn host_tui_contribution(contribution: wit::Contribution) -> SurfaceContribution
             },
             Some(child.scenes),
         ),
+        wit::Surface::Inline(inline) => (
+            SurfaceKind::Inline {
+                title: inline.title,
+                fallback: inline.fallback,
+                saveable: inline.saveable,
+            },
+            Some(inline.scenes),
+        ),
+
         wit::Surface::Overlay(overlay) => (
             SurfaceKind::Overlay {
                 modal: overlay.modal,

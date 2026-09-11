@@ -139,7 +139,15 @@ pub(crate) fn prepare_app_view(
     if let Some(prepared) = app.prepared_transcript_cache.take() {
         *transcript_cache = *prepared;
     }
-    let (areas, scene, widget_markers) = prepare_app_layout(app, area, prompt_cache);
+    let (areas, mut scene, widget_markers) = prepare_app_layout(app, area, prompt_cache);
+
+    for anchor in app.tui_broker().take_inline_boundaries() {
+        if anchor.turn == app.state.transcript.turns.len() {
+            app.state
+                .transcript
+                .split_progressing_at_inline_boundary(anchor.part);
+        }
+    }
     app.state.view.messages_area = Some(areas.messages);
     app.state.view.root_area = Some(areas.root);
 
@@ -165,6 +173,17 @@ pub(crate) fn prepare_app_view(
             areas.messages.height,
         ))
     };
+
+    if let PreparedContent::Transcript(transcript) = &content {
+        let relative_messages = Rect::new(
+            areas.messages.x.saturating_sub(areas.root.x),
+            areas.messages.y.saturating_sub(areas.root.y),
+            areas.messages.width,
+            areas.messages.height,
+        );
+        app.tui_broker()
+            .place_inline_surfaces(&mut scene, &transcript.inline_placements(relative_messages));
+    }
 
     app.state.view.pending_tool_animation_visible = !app.state.view.overlay.is_open()
         && !app.state.mentions.is_active()
@@ -279,7 +298,7 @@ fn prepare_app_view_readonly(
 
     prompt_cache: &mut PromptRenderCache,
 ) -> PreparedAppFrame {
-    let (areas, scene, widget_markers) = prepare_app_layout(app, area, prompt_cache);
+    let (areas, mut scene, widget_markers) = prepare_app_layout(app, area, prompt_cache);
 
     let content = if scene.selected_view.is_some() {
         PreparedContent::Plugin
@@ -301,6 +320,17 @@ fn prepare_app_view_readonly(
             areas.messages.height,
         ))
     };
+
+    if let PreparedContent::Transcript(transcript) = &content {
+        let relative_messages = Rect::new(
+            areas.messages.x.saturating_sub(areas.root.x),
+            areas.messages.y.saturating_sub(areas.root.y),
+            areas.messages.width,
+            areas.messages.height,
+        );
+        app.tui_broker()
+            .place_inline_surfaces(&mut scene, &transcript.inline_placements(relative_messages));
+    }
 
     PreparedAppFrame {
         areas,
@@ -379,6 +409,9 @@ fn prepare_app_layout_at_width(
             inline_menu_height,
             transcript_gap_height: TRANSCRIPT_BOTTOM_GAP_HEIGHT,
             min_transcript_height: 1,
+
+            transcript_turns: app.state.transcript.turns.len(),
+            progressing_parts: app.state.transcript.progressing_parts().len(),
         },
     );
     let areas = app_areas(area, &scene, prompt_full_width);

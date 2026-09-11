@@ -4,7 +4,7 @@ mod plan;
 mod process;
 use attachments::{
     AgentRuntimeAttachment, HumanCommandsAttachment, McpRuntimeAttachment, ModelRuntimeAttachment,
-    ToolCatalogAttachment, TuiAttachment,
+    ToolCatalogAttachment, TuiAttachment, UsageQueryAttachment,
 };
 mod agent_adapter;
 use agent_adapter::guest_agent_run_service;
@@ -297,6 +297,123 @@ impl std::fmt::Debug for SessionHost {
     }
 }
 
+fn session_tui_broker(
+    memory: Arc<mimir_memory::JsonlSessionStore>,
+    session_id: String,
+) -> mimir_plugin::TuiBrokerService {
+    mimir_plugin::TuiBrokerService::with_snapshot_saver(move |snapshot, _anchor| {
+        let memory = Arc::clone(&memory);
+        let session_id = session_id.clone();
+        async move {
+            memory
+                .append_entries(
+                    &session_id,
+                    mimir_memory::SessionAppendParent::Active,
+                    &[mimir_memory::SessionAppendItem::PluginSnapshot(snapshot)],
+                )
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+    })
+}
+
+fn usage_query_service(
+    config_store: ConfigStore,
+    cwd: std::path::PathBuf,
+    project_trusted: bool,
+    frontend: SessionFrontend,
+    journal_path: std::path::PathBuf,
+    root_session_id: String,
+) -> mimir_plugin::UsageQueryService {
+    let usage = mimir_memory::UsageService::new(journal_path);
+    mimir_plugin::UsageQueryService::new(move |plugin_id, request| {
+        let config_store = config_store.clone();
+        let cwd = cwd.clone();
+        let usage = usage.clone();
+        let root_session_id = root_session_id.clone();
+        async move {
+            use super::plugins::{PluginUsageGrant, current_plugin_usage_grant};
+            let grant = current_plugin_usage_grant(
+                &config_store,
+                &cwd,
+                project_trusted,
+                frontend,
+                &plugin_id,
+            );
+            let authorized = match (grant, request.scope) {
+                (PluginUsageGrant::Global, _) => true,
+                (PluginUsageGrant::CurrentSession, mimir_plugin::UsageScope::CurrentRoot) => true,
+                (PluginUsageGrant::Denied | PluginUsageGrant::CurrentSession, _) => false,
+            };
+            if !authorized {
+                return Err(format!(
+                    "plugin `{plugin_id}` is not granted the requested usage scope"
+                ));
+            }
+            let parse_date = |value: &str| {
+                chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                    .map_err(|error| format!("invalid usage date `{value}`: {error}"))
+            };
+            let start_date = request.start_date.as_deref().map(parse_date).transpose()?;
+            let end_date = parse_date(&request.end_date)?;
+            let as_of = chrono::DateTime::parse_from_rfc3339(&request.as_of)
+                .map_err(|error| format!("invalid usage as-of timestamp: {error}"))?
+                .with_timezone(&chrono::Utc);
+            let result = usage
+                .query(&mimir_memory::UsageQuery {
+                    scope: match request.scope {
+                        mimir_plugin::UsageScope::CurrentRoot => {
+                            mimir_memory::UsageQueryScope::CurrentRoot
+                        }
+                        mimir_plugin::UsageScope::Global => mimir_memory::UsageQueryScope::Global,
+                    },
+                    root_session_id,
+                    start_date,
+                    end_date,
+                    as_of,
+                    timezone_offset_minutes: request.timezone_offset_minutes,
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(mimir_plugin::UsageQueryResponse {
+                totals: plugin_usage_totals(result.totals),
+                models: result
+                    .models
+                    .into_iter()
+                    .map(|model| mimir_plugin::UsageModel {
+                        provider: model.provider,
+                        model: model.model,
+                        totals: plugin_usage_totals(model.totals),
+                    })
+                    .collect(),
+                daily: result
+                    .daily
+                    .into_iter()
+                    .map(|day| mimir_plugin::UsageDay {
+                        date: day.date.format("%Y-%m-%d").to_string(),
+                        tokens: day.tokens,
+                        requests: day.requests,
+                    })
+                    .collect(),
+            })
+        }
+    })
+}
+
+fn plugin_usage_totals(value: mimir_memory::UsageTotals) -> mimir_plugin::UsageTotals {
+    mimir_plugin::UsageTotals {
+        input_tokens: value.input_tokens,
+        output_tokens: value.output_tokens,
+        reasoning_tokens: value.reasoning_tokens,
+        cache_read_tokens: value.cache_read_tokens,
+        cache_write_tokens: value.cache_write_tokens,
+        requests: value.requests,
+        sessions: value.sessions,
+        active_days: value.active_days,
+    }
+}
+
 impl SessionHost {
     pub(crate) fn plugin_names(&self) -> Vec<String> {
         self.plugin_mounts
@@ -315,7 +432,7 @@ impl SessionHost {
         if let Some(broker) = &self.tui_broker {
             return Ok(broker.clone());
         }
-        let broker = mimir_plugin::TuiBrokerService::new();
+        let broker = session_tui_broker(Arc::clone(&self.memory), self.session_config.id.clone());
         self.tui_mount = Some(
             self.context
                 .mount(Arc::new(TuiAttachment {
@@ -513,6 +630,23 @@ impl SessionHost {
             ))
         });
 
+        let usage_query = usage_query_service(
+            config_store.clone(),
+            request.session_config.cwd.clone(),
+            request.session_config.project_trusted,
+            request.frontend,
+            config_store.usage_journal_path(),
+            request.session_config.id.clone(),
+        );
+        if let Err(error) = context
+            .mount(Arc::new(UsageQueryAttachment(usage_query)))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
         let tool_runtime = Arc::new(mimir_agent::ToolExecutionRuntime::new(
             request.session_config.cwd.clone(),
             &request.session_config.id,
@@ -628,8 +762,8 @@ impl SessionHost {
             mcp.shutdown().await;
             return Err(error.into());
         }
-        let tui_broker =
-            (request.frontend == SessionFrontend::Tui).then(mimir_plugin::TuiBrokerService::new);
+        let tui_broker = (request.frontend == SessionFrontend::Tui)
+            .then(|| session_tui_broker(Arc::clone(&memory), request.session_config.id.clone()));
         let tui_mount = if let Some(broker) = &tui_broker {
             match context
                 .mount(Arc::new(TuiAttachment {

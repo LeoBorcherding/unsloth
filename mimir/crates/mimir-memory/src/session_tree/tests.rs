@@ -375,6 +375,7 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
             SessionDisplayItem::Message(_)
             | SessionDisplayItem::PlanLifecycle(_)
             | SessionDisplayItem::Compaction(_)
+            | SessionDisplayItem::PluginSnapshot(_)
             | SessionDisplayItem::BranchSummary(_) => None,
         })
         .collect::<Vec<_>>();

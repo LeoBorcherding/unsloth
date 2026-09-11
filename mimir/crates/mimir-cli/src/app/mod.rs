@@ -245,6 +245,7 @@ pub(crate) struct App {
     pending_sessions_request: Option<u64>,
 
     pending_stats_request: Option<u64>,
+    stats_refresh_dirty: bool,
     pending_transition: Option<transition::PendingTransition>,
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
     pending_shell_command: Option<PendingShellCommand>,
@@ -481,6 +482,7 @@ impl App {
             next_background_request_id: 0,
             pending_sessions_request: None,
             pending_stats_request: None,
+            stats_refresh_dirty: false,
             pending_transition: None,
             prepared_transcript_cache: None,
             pending_shell_command: None,

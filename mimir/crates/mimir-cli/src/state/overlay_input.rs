@@ -127,7 +127,7 @@ fn handle_stats_key(stats: &mut StatsOverlay, action: OverlayInputAction) -> Ove
             match edit.plain_character() {
                 Some('r' | 'R') => stats.select_next_period(),
                 Some('1') => stats.select_period(crate::state::StatsPeriod::Overall),
-                Some('2') => stats.select_period(crate::state::StatsPeriod::Day),
+                Some('2') => stats.select_period(crate::state::StatsPeriod::Session),
                 Some('3') => stats.select_period(crate::state::StatsPeriod::Week),
                 Some('4') => stats.select_period(crate::state::StatsPeriod::Month),
                 _ => {}
@@ -748,7 +748,7 @@ mod tests {
             OverlayInputAction::EditText(TextEdit::plain_char('2')),
         );
         assert_eq!(effect, OverlayEffect::None);
-        assert_eq!(stats.period, crate::state::StatsPeriod::Day);
+        assert_eq!(stats.period, crate::state::StatsPeriod::Session);
         assert_eq!(stats.model_index, 0);
         assert_eq!(
             handle_stats_key(&mut stats, OverlayInputAction::Back),

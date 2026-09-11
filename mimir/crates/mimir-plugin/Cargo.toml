@@ -10,9 +10,12 @@ categories.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+
+chrono.workspace = true
 futures.workspace = true
 fs2.workspace = true
 mimir-runtime.workspace = true
+mimir-memory.workspace = true
 
 nix.workspace = true
 

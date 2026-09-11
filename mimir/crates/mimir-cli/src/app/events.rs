@@ -65,7 +65,7 @@ pub enum AppEvent {
 
     StatsLoaded {
         request_id: u64,
-        result: Result<Vec<mimir_memory::UsageRecord>, String>,
+        result: Result<mimir_memory::UsageSnapshot, String>,
     },
 
     TransitionFinished {

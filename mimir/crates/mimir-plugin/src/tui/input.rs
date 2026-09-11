@@ -1016,6 +1016,20 @@ impl TuiBrokerService {
             else {
                 unreachable!()
             };
+            if matches!(
+                &input,
+                TuiInput::Key {
+                    key: InputKey::Escape,
+                    ..
+                }
+            ) && state.contributions.get(&generation).is_some_and(|stored| {
+                matches!(stored.contribution.kind, SurfaceKind::Inline { .. })
+            }) {
+                state.input.focus = Some(FocusTarget::Host(HostFocus::Composer));
+                self.inner.changes.send_replace(bump_revision(&mut state));
+                return Ok(InputOutcome::Consumed);
+            }
+
             if matches!(owner, TuiOwner::Native(_)) {
                 return Ok(InputOutcome::Native(state.input.host.focus()));
             }

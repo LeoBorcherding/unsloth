@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use fs2::FileExt;
 use mimir_types::{MimirError, Result, Usage};
 use serde::{Deserialize, Serialize};
@@ -75,14 +75,17 @@ pub struct UsageSnapshot {
     pub overview: UsagePeriods,
     pub models: Vec<ModelUsage>,
 
+    /// Global trailing 365-day activity.
     pub activity: Vec<DailyUsage>,
+    /// Invoking root session's trailing 365-day activity.
+    pub session_activity: Vec<DailyUsage>,
 }
 
-/// Usage totals for all time and the current local day, week, and month.
+/// Usage totals for all time, the invoking root session, and current week/month.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsagePeriods {
     pub overall: UsageTotals,
-    pub day: UsageTotals,
+    pub session: UsageTotals,
     pub week: UsageTotals,
     pub month: UsageTotals,
 }
@@ -114,6 +117,40 @@ pub struct ModelUsage {
     pub provider: String,
     pub model: String,
     pub periods: UsagePeriods,
+}
+
+/// Host-authorized scope for a bounded aggregate query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageQueryScope {
+    CurrentRoot,
+    Global,
+}
+
+/// One aggregate query. `start_date = None` requests all-time totals and no daily buckets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageQuery {
+    pub scope: UsageQueryScope,
+    pub root_session_id: String,
+    pub start_date: Option<NaiveDate>,
+    pub end_date: NaiveDate,
+    pub as_of: DateTime<Utc>,
+    pub timezone_offset_minutes: i16,
+}
+
+/// Provider/model totals for exactly the requested scope and date range.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageQueryModel {
+    pub provider: String,
+    pub model: String,
+    pub totals: UsageTotals,
+}
+
+/// Bounded aggregate response. It never includes request IDs, paths, prompts, or session IDs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageQueryResult {
+    pub totals: UsageTotals,
+    pub models: Vec<UsageQueryModel>,
+    pub daily: Vec<DailyUsage>,
 }
 
 impl UsageJournal {
@@ -276,18 +313,141 @@ pub fn global_usage_journal_path() -> PathBuf {
         .join("usage.jsonl")
 }
 
+/// Read-only aggregate usage backend. Callers receive bounded summaries, never raw records.
+#[derive(Debug, Clone)]
+pub struct UsageService {
+    journal: UsageJournal,
+}
+
+impl UsageService {
+    /// Maximum number of daily buckets returned by any query.
+    pub const MAX_DAILY_BUCKETS: usize = 365;
+
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            journal: UsageJournal::new(path),
+        }
+    }
+
+    /// Loads and aggregates completed requests for one invoking root session.
+    ///
+    /// # Errors
+    /// Returns journal validation or I/O errors.
+    pub async fn snapshot<Tz>(
+        &self,
+        root_session_id: &str,
+        now: DateTime<Utc>,
+        timezone: &Tz,
+    ) -> Result<UsageSnapshot>
+    where
+        Tz: TimeZone,
+    {
+        let records = self.journal.load().await?;
+        Ok(aggregate_usage(
+            records.as_slice(),
+            now,
+            timezone,
+            root_session_id,
+        ))
+    }
+
+    /// Queries an authorized root or global aggregate over an optional bounded daily range.
+    ///
+    /// # Errors
+    /// Returns an error for invalid bounds, offsets, root identity, or journal I/O.
+    pub async fn query(&self, query: &UsageQuery) -> Result<UsageQueryResult> {
+        let timezone = FixedOffset::east_opt(i32::from(query.timezone_offset_minutes) * 60)
+            .ok_or_else(|| MimirError::Config("Usage timezone offset is invalid".to_string()))?;
+        if query.scope == UsageQueryScope::CurrentRoot && query.root_session_id.trim().is_empty() {
+            return Err(MimirError::Config(
+                "Current-root usage requires an invoking root session".to_string(),
+            ));
+        }
+        let as_of_date = query.as_of.with_timezone(&timezone).date_naive();
+        if query.end_date > as_of_date {
+            return Err(MimirError::Config(
+                "Usage query cannot include dates after as-of".to_string(),
+            ));
+        }
+        let daily_len = if let Some(start) = query.start_date {
+            let days = query.end_date.signed_duration_since(start).num_days() + 1;
+            if !(1..=Self::MAX_DAILY_BUCKETS as i64).contains(&days) {
+                return Err(MimirError::Config(format!(
+                    "Usage date range must contain 1 to {} days",
+                    Self::MAX_DAILY_BUCKETS
+                )));
+            }
+            usize::try_from(days).unwrap_or(Self::MAX_DAILY_BUCKETS)
+        } else {
+            0
+        };
+
+        let records = self.journal.load().await?;
+        let mut seen = HashSet::new();
+        let mut totals = TotalsAccumulator::default();
+        let mut models = BTreeMap::<(String, String), TotalsAccumulator>::new();
+        let mut daily = BTreeMap::<NaiveDate, DailyUsage>::new();
+        for record in records
+            .iter()
+            .filter(|record| record.completed_at <= query.as_of)
+        {
+            if !seen.insert(record.id.as_str())
+                || query.scope == UsageQueryScope::CurrentRoot
+                    && record.root_session_id != query.root_session_id
+            {
+                continue;
+            }
+            let date = record.completed_at.with_timezone(&timezone).date_naive();
+            if date > query.end_date || query.start_date.is_some_and(|start| date < start) {
+                continue;
+            }
+            totals.record(record, date);
+            models
+                .entry((record.provider.clone(), record.model.clone()))
+                .or_default()
+                .record(record, date);
+            if query.start_date.is_some() {
+                record_activity(&mut daily, record, date);
+            }
+        }
+        let daily = query.start_date.map_or_else(Vec::new, |start| {
+            (0..daily_len)
+                .map(|offset| {
+                    let date = start + Duration::days(i64::try_from(offset).unwrap_or(i64::MAX));
+                    daily.remove(&date).unwrap_or(DailyUsage {
+                        date,
+                        ..DailyUsage::default()
+                    })
+                })
+                .collect()
+        });
+        Ok(UsageQueryResult {
+            totals: totals.finish(),
+            models: models
+                .into_iter()
+                .map(|((provider, model), totals)| UsageQueryModel {
+                    provider,
+                    model,
+                    totals: totals.finish(),
+                })
+                .collect(),
+            daily,
+        })
+    }
+}
+
 /// Produces deterministic overview and model snapshots as of `now`.
 ///
 /// Calendar membership is evaluated in `timezone`; weeks start on Monday.
-/// A timezone-aware value such as [`chrono::Local`] preserves daylight-saving
-/// transitions; [`chrono::FixedOffset`] remains useful for deterministic tests.
-/// Distinct session counts use root session ids so subagent requests remain
-/// part of the user session that launched them.
+/// `root_session_id` binds Session totals and activity to the invoking root,
+/// including completed child requests attributed to that root.
 #[must_use]
 pub fn aggregate_usage<Tz>(
     records: &[UsageRecord],
     now: DateTime<Utc>,
     timezone: &Tz,
+    root_session_id: &str,
 ) -> UsageSnapshot
 where
     Tz: TimeZone,
@@ -302,6 +462,8 @@ where
 
     let mut activity = BTreeMap::<NaiveDate, DailyUsage>::new();
 
+    let mut session_activity = BTreeMap::<NaiveDate, DailyUsage>::new();
+
     let mut seen_ids = HashSet::new();
     for record in records.iter().filter(|record| record.completed_at <= now) {
         if !seen_ids.insert(record.id.as_str()) {
@@ -310,7 +472,7 @@ where
         let local_completed = record.completed_at.with_timezone(timezone);
         let completed_date = local_completed.date_naive();
         let periods = PeriodMembership {
-            day: completed_date == now_date,
+            session: record.root_session_id == root_session_id,
             week: completed_date.iso_week() == now_week,
             month: completed_date.year() == now_date.year()
                 && completed_date.month() == now_date.month(),
@@ -321,18 +483,10 @@ where
             .or_default()
             .record(record, periods, completed_date);
         if completed_date >= activity_start {
-            let day = activity
-                .entry(completed_date)
-                .or_insert_with(|| DailyUsage {
-                    date: completed_date,
-                    ..DailyUsage::default()
-                });
-            day.tokens = day
-                .tokens
-                .saturating_add(record.usage.input_tokens)
-                .saturating_add(record.usage.output_tokens)
-                .saturating_add(record.usage.reasoning_tokens);
-            day.requests = day.requests.saturating_add(1);
+            record_activity(&mut activity, record, completed_date);
+            if record.root_session_id == root_session_id {
+                record_activity(&mut session_activity, record, completed_date);
+            }
         }
     }
 
@@ -347,16 +501,43 @@ where
             })
             .collect(),
 
-        activity: (0_i64..365)
-            .map(|offset| {
-                let date = activity_start + Duration::days(offset);
-                activity.remove(&date).unwrap_or(DailyUsage {
-                    date,
-                    ..DailyUsage::default()
-                })
-            })
-            .collect(),
+        activity: activity_series(&mut activity, activity_start),
+        session_activity: activity_series(&mut session_activity, activity_start),
     }
+}
+
+fn record_activity(
+    activity: &mut BTreeMap<NaiveDate, DailyUsage>,
+    record: &UsageRecord,
+    completed_date: NaiveDate,
+) {
+    let day = activity
+        .entry(completed_date)
+        .or_insert_with(|| DailyUsage {
+            date: completed_date,
+            ..DailyUsage::default()
+        });
+    day.tokens = day
+        .tokens
+        .saturating_add(record.usage.input_tokens)
+        .saturating_add(record.usage.output_tokens)
+        .saturating_add(record.usage.reasoning_tokens);
+    day.requests = day.requests.saturating_add(1);
+}
+
+fn activity_series(
+    activity: &mut BTreeMap<NaiveDate, DailyUsage>,
+    start: NaiveDate,
+) -> Vec<DailyUsage> {
+    (0_i64..UsageService::MAX_DAILY_BUCKETS as i64)
+        .map(|offset| {
+            let date = start + Duration::days(offset);
+            activity.remove(&date).unwrap_or(DailyUsage {
+                date,
+                ..DailyUsage::default()
+            })
+        })
+        .collect()
 }
 
 struct JournalLock {
@@ -475,7 +656,7 @@ fn invalid_line(path: &Path, line_number: usize, error: serde_json::Error) -> Mi
 
 #[derive(Debug, Clone, Copy)]
 struct PeriodMembership {
-    day: bool,
+    session: bool,
     week: bool,
     month: bool,
 }
@@ -483,7 +664,7 @@ struct PeriodMembership {
 #[derive(Default)]
 struct PeriodAccumulator {
     overall: TotalsAccumulator,
-    day: TotalsAccumulator,
+    session: TotalsAccumulator,
     week: TotalsAccumulator,
     month: TotalsAccumulator,
 }
@@ -496,8 +677,8 @@ impl PeriodAccumulator {
         completed_date: NaiveDate,
     ) {
         self.overall.record(record, completed_date);
-        if periods.day {
-            self.day.record(record, completed_date);
+        if periods.session {
+            self.session.record(record, completed_date);
         }
         if periods.week {
             self.week.record(record, completed_date);
@@ -510,7 +691,7 @@ impl PeriodAccumulator {
     fn finish(self) -> UsagePeriods {
         UsagePeriods {
             overall: self.overall.finish(),
-            day: self.day.finish(),
+            session: self.session.finish(),
             week: self.week.finish(),
             month: self.month.finish(),
         }
@@ -793,6 +974,7 @@ mod tests {
             &records,
             utc("2026-04-08T12:00:00Z"),
             &FixedOffset::east_opt(0).unwrap(),
+            "root-1",
         );
 
         assert_eq!(
@@ -809,7 +991,7 @@ mod tests {
                 active_days: 1,
             }
         );
-        assert_eq!(snapshot.overview.day, snapshot.overview.overall);
+        assert_eq!(snapshot.overview.session.requests, 2);
         assert_eq!(snapshot.models.len(), 2);
         assert_eq!(snapshot.models[0].provider, "anthropic");
         assert_eq!(snapshot.models[0].model, "claude-sonnet");
@@ -867,17 +1049,17 @@ mod tests {
         .collect::<Vec<_>>();
 
         // Wednesday 2026-04-08 12:00:00 at UTC+05:30.
-        let snapshot = aggregate_usage(&records, utc("2026-04-08T06:30:00Z"), &offset);
-        assert_eq!(snapshot.overview.day.requests, 1);
+        let snapshot = aggregate_usage(&records, utc("2026-04-08T06:30:00Z"), &offset, "day");
+        assert_eq!(snapshot.overview.session.requests, 1);
         assert_eq!(snapshot.overview.week.requests, 3);
         assert_eq!(snapshot.overview.month.requests, 5);
         assert_eq!(snapshot.overview.overall.requests, 6);
-        assert_eq!(snapshot.overview.day.input_tokens, 1);
+        assert_eq!(snapshot.overview.session.input_tokens, 1);
         assert_eq!(snapshot.overview.week.input_tokens, 3);
         assert_eq!(snapshot.overview.month.input_tokens, 5);
         assert_eq!(snapshot.overview.overall.input_tokens, 6);
 
-        assert_eq!(snapshot.overview.day.active_days, 1);
+        assert_eq!(snapshot.overview.session.active_days, 1);
         assert_eq!(snapshot.overview.week.active_days, 3);
         assert_eq!(snapshot.overview.month.active_days, 5);
         assert_eq!(snapshot.overview.overall.active_days, 6);
@@ -887,5 +1069,93 @@ mod tests {
             .single()
             .unwrap();
         assert_eq!(monday.weekday().num_days_from_monday(), 0);
+    }
+
+    #[tokio::test]
+    async fn bounded_query_scopes_models_days_and_rejects_oversized_ranges() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let journal = UsageJournal::new(&path);
+        journal
+            .append_all(&[
+                record(
+                    "root",
+                    "2026-04-08T10:00:00Z",
+                    "root-1",
+                    "root-1",
+                    "chatgpt",
+                    "gpt-5.6-sol",
+                    UsageSource::Main,
+                    Usage {
+                        input_tokens: 10,
+                        output_tokens: 2,
+                        ..Usage::default()
+                    },
+                ),
+                record(
+                    "child",
+                    "2026-04-09T10:00:00Z",
+                    "root-1",
+                    "child-1",
+                    "anthropic",
+                    "claude-sonnet",
+                    UsageSource::Classifier,
+                    Usage {
+                        input_tokens: 5,
+                        reasoning_tokens: 3,
+                        ..Usage::default()
+                    },
+                ),
+                record(
+                    "other",
+                    "2026-04-09T12:00:00Z",
+                    "root-2",
+                    "root-2",
+                    "chatgpt",
+                    "gpt-5.6-sol",
+                    UsageSource::Main,
+                    Usage {
+                        input_tokens: 99,
+                        ..Usage::default()
+                    },
+                ),
+            ])
+            .await
+            .unwrap();
+        let service = UsageService::new(path);
+        let query = UsageQuery {
+            scope: UsageQueryScope::CurrentRoot,
+            root_session_id: "root-1".to_string(),
+            start_date: Some(NaiveDate::from_ymd_opt(2026, 4, 8).unwrap()),
+            end_date: NaiveDate::from_ymd_opt(2026, 4, 10).unwrap(),
+            as_of: utc("2026-04-10T23:59:59Z"),
+            timezone_offset_minutes: 0,
+        };
+        let result = service.query(&query).await.unwrap();
+        assert_eq!(result.totals.requests, 2);
+        assert_eq!(result.totals.input_tokens, 15);
+        assert_eq!(result.totals.sessions, 1);
+        assert_eq!(result.models.len(), 2);
+        assert_eq!(result.daily.len(), 3);
+        assert_eq!(result.daily[2].requests, 0);
+
+        let global = service
+            .query(&UsageQuery {
+                scope: UsageQueryScope::Global,
+                ..query.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(global.totals.requests, 3);
+        assert_eq!(global.totals.input_tokens, 114);
+
+        let error = service
+            .query(&UsageQuery {
+                start_date: Some(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()),
+                ..query
+            })
+            .await
+            .expect_err("ranges over the contract cap must be rejected");
+        assert!(error.to_string().contains("1 to 365 days"));
     }
 }

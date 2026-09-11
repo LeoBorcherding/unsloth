@@ -57,6 +57,8 @@ mod driver;
 mod store;
 mod stream;
 mod tui;
+
+mod usage;
 pub(crate) use store::GuestStore;
 use store::{GuestActivation, GuestContributionHandlers};
 mod activation;

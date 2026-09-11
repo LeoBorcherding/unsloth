@@ -64,3 +64,22 @@ async fn stats_completion_ignores_stale_requests_and_reports_active_errors() {
     assert_eq!(stats.error.as_deref(), Some("journal unavailable"));
     assert_eq!(app.state.view.status, "Usage statistics unavailable");
 }
+
+#[tokio::test]
+async fn stats_refresh_burst_has_one_inflight_and_one_followup() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_stats();
+    let first = app.pending_stats_request.unwrap();
+    for _ in 0..20 {
+        app.refresh_open_stats();
+    }
+    assert_eq!(app.pending_stats_request, Some(first));
+    assert!(app.stats_refresh_dirty);
+    app.handle_stats_loaded(first, Err("first".into()));
+    let second = app.pending_stats_request.unwrap();
+    assert_eq!(second, first + 1);
+    assert!(!app.stats_refresh_dirty);
+    app.handle_stats_loaded(second, Err("second".into()));
+    assert_eq!(app.pending_stats_request, None);
+    assert!(!app.stats_refresh_dirty);
+}

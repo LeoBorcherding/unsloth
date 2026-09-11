@@ -20,6 +20,8 @@ mod state;
 
 mod tui;
 
+mod usage;
+
 #[cfg(test)]
 mod carrier_tests;
 
@@ -72,7 +74,7 @@ pub use state::{
 };
 
 pub use tui::{
-    ContributionGeneration, ControlEvent, Emphasis, FocusTarget, HostFocus, HostFrame,
+    ActivityDay, ContributionGeneration, ControlEvent, Emphasis, FocusTarget, HostFocus, HostFrame,
     HostInputState, HostRegion, HostSlot, HostSlotHeights, InputDisposition, InputHandlerId,
     InputKey, InputModifiers, InputOutcome, LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH,
     PanelRole, PointerAction, PreparedContent, PreparedHostFrame, PreparedRow, PreparedScene,
@@ -81,7 +83,12 @@ pub use tui::{
     SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceFocus, SurfaceKind, SurfaceRefresh,
     TUI_BROKER_SERVICE, TabPosition, Tone, TuiBrokerError, TuiBrokerService, TuiDiagnostic,
     TuiInput, TuiInputHandler, TuiInputTarget, TuiOwner, TuiRegistration, ViewExtent,
-    split_viewport, tab_positions,
+    activity_calendar_lines, split_viewport, tab_positions,
+};
+
+pub use usage::{
+    USAGE_QUERY_SERVICE, UsageDay, UsageModel, UsageQueryRequest, UsageQueryResponse,
+    UsageQueryService, UsageScope, UsageTotals,
 };
 
 mod package;

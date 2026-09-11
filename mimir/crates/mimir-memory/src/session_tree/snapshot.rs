@@ -80,6 +80,8 @@ pub enum SessionDisplayItem {
     PlanLifecycle(SessionPlanLifecycle),
     Compaction(SessionCompactionDisplay),
     BranchSummary(String),
+
+    PluginSnapshot(super::PluginDisplaySnapshot),
 }
 
 /// Summary-free metadata for a visible compaction checkpoint.
@@ -476,6 +478,9 @@ fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
         return Some(SessionDisplayItem::Message(Message::ToolResult(
             result.clone(),
         )));
+    }
+    if let Some(snapshot) = entry.plugin_snapshot() {
+        return Some(SessionDisplayItem::PluginSnapshot(snapshot.clone()));
     }
     if let Some(message) = entry.message() {
         let mut message = message.clone();

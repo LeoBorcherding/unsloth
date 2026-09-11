@@ -125,6 +125,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
+        | TurnPart::PluginSnapshot(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
@@ -141,6 +142,7 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
         | TurnPart::WorkDuration(_)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
+        | TurnPart::PluginSnapshot(_)
         | TurnPart::BranchSummary(_) => panic!("expected shell part"),
     }
 }
@@ -1453,4 +1455,43 @@ fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
             .text_content()
             .contains("invalid session identity metadata")
     );
+}
+
+#[test]
+fn plugin_snapshot_replays_at_its_original_turn_and_part_anchor() {
+    let items = vec![
+        mimir_memory::SessionDisplayEntry {
+            entry_id: "user".into(),
+            item: SessionDisplayItem::Message(Message::user("request")),
+        },
+        mimir_memory::SessionDisplayEntry {
+            entry_id: "assistant".into(),
+            item: SessionDisplayItem::Message(Message::assistant("before dashboard")),
+        },
+        mimir_memory::SessionDisplayEntry {
+            entry_id: "later".into(),
+            item: SessionDisplayItem::Message(Message::user("after dashboard")),
+        },
+        mimir_memory::SessionDisplayEntry {
+            entry_id: "saved".into(),
+            item: SessionDisplayItem::PluginSnapshot(mimir_memory::PluginDisplaySnapshot {
+                plugin_id: "usage.plugin".into(),
+                title: "Usage".into(),
+                revision: 7,
+                anchor: mimir_memory::PluginSnapshotAnchor {
+                    turn: 1,
+                    part: 1,
+                    sequence: 0,
+                },
+                lines: Vec::new(),
+                fallback: "frozen usage".into(),
+            }),
+        },
+    ];
+
+    let turns = turns_from_display_items_with_artifact_root("session", &items, None, None);
+    assert_eq!(turns.len(), 3);
+    assert!(matches!(turns[1].parts[0], TurnPart::Text(_)));
+    assert!(matches!(turns[1].parts[1], TurnPart::PluginSnapshot(_)));
+    assert_eq!(turns[2].text_content(), "after dashboard");
 }

@@ -26,6 +26,8 @@ world component {
     import mimir:host/process@1.0.0;
     import mimir:host/host-paths@1.0.0;
     import mimir:tui/tui-broker@1.0.0;
+
+    import mimir:usage/aggregate-usage@1.0.0;
     import mimir:json/types@1.0.0;
     import mimir:input/types@1.0.0;
     import mimir:presentation/types@1.0.0;

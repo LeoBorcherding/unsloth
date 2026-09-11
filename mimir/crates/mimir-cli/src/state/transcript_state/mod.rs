@@ -184,6 +184,19 @@ impl TranscriptState {
         self.progressing.parts()
     }
 
+    /// Splits active model stream blocks at an inline first-publication boundary.
+    /// Existing content remains before the block; later deltas target fresh parts after it.
+    pub(crate) fn split_progressing_at_inline_boundary(&mut self, part: usize) -> bool {
+        if self.progressing.parts.len() != part {
+            return false;
+        }
+        let changed = self.progressing.split_active_stream_blocks();
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
+    }
+
     pub fn active_thinking_animation_tick(&self) -> Option<u64> {
         self.progressing.active_thinking_animation_tick()
     }
@@ -825,12 +838,20 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn refresh_retained_terminals(&mut self, snapshots: &[mimir_tools::RetainedTerminalSnapshot]) {
+    pub(crate) fn refresh_retained_terminals(
+        &mut self,
+        snapshots: &[mimir_tools::RetainedTerminalSnapshot],
+    ) {
         let refresh = |parts: &mut [TurnPart]| {
             let mut changed = false;
             for part in parts {
-                let TurnPart::Tool(tool) = part else { continue; };
-                let status = tool.shell_execution.as_ref().and_then(|shell| shell.launch_id)
+                let TurnPart::Tool(tool) = part else {
+                    continue;
+                };
+                let status = tool
+                    .shell_execution
+                    .as_ref()
+                    .and_then(|shell| shell.launch_id)
                     .and_then(|id| snapshots.iter().find(|snapshot| snapshot.launch_id == id))
                     .map(|snapshot| snapshot.status);
                 if tool.live_shell_status != status {
@@ -850,8 +871,6 @@ impl TranscriptState {
             self.mark_progressing_changed();
         }
     }
-
-
 
     pub(crate) fn finish_tool_with_artifact_root(
         &mut self,
@@ -1390,6 +1409,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
+        | TurnPart::PluginSnapshot(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1466,6 +1486,55 @@ impl ProgressingTranscript {
             StreamEvent::ContentBlockStop { index } => self.finish_content_block(*index),
         }
     }
+    fn split_active_stream_blocks(&mut self) -> bool {
+        let mut active = self
+            .stream_blocks
+            .iter()
+            .map(|(index, block)| (*index, block.part_index, block.kind.clone()))
+            .collect::<Vec<_>>();
+        active.sort_by_key(|(_, part_index, _)| *part_index);
+        let tool_continuations = self
+            .parts
+            .iter_mut()
+            .filter_map(|part| match part {
+                TurnPart::Tool(tool) => tool.take_inline_continuation().map(TurnPart::Tool),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if active.is_empty() && tool_continuations.is_empty() {
+            return false;
+        }
+        for (index, _, kind) in active {
+            let part_index = self.parts.len();
+            let part = match kind {
+                ProgressingBlockKind::Text => TurnPart::Text(String::new().into()),
+                ProgressingBlockKind::Thinking => {
+                    let thinking_kind = self
+                        .stream_blocks
+                        .get(&index)
+                        .and_then(|block| self.parts.get(block.part_index))
+                        .and_then(|part| match part {
+                            TurnPart::Thinking(thinking) => Some(thinking.kind),
+                            _ => None,
+                        })
+                        .unwrap_or(ThinkingKind::Hidden);
+                    TurnPart::Thinking(ThinkingPart::streaming(
+                        String::new(),
+                        thinking_kind,
+                        self.thinking_expanded,
+                    ))
+                }
+            };
+            self.parts.push(part);
+            if let Some(block) = self.stream_blocks.get_mut(&index) {
+                block.part_index = part_index;
+            }
+        }
+        self.parts.extend(tool_continuations);
+
+        true
+    }
+
     fn finish_content_block(&mut self, index: usize) -> bool {
         let Some(block) = self.stream_blocks.remove(&index) else {
             return false;
@@ -1657,6 +1726,7 @@ impl ProgressingTranscript {
                 | TurnPart::Shell(_)
                 | TurnPart::Checkpoint(_)
                 | TurnPart::SubagentNotice(_)
+                | TurnPart::PluginSnapshot(_)
                 | TurnPart::BranchSummary(_) => true,
             })
             .collect::<Vec<_>>();

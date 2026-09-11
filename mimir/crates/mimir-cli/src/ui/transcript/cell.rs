@@ -39,6 +39,9 @@ pub(super) enum TranscriptCell<'a> {
     BranchSummary {
         content: &'a str,
     },
+    PluginSnapshot {
+        snapshot: &'a mimir_memory::PluginDisplaySnapshot,
+    },
     PlanReady {
         preview: &'a PlanReadyPreview,
     },
@@ -76,6 +79,7 @@ impl TranscriptCell<'_> {
             Self::Assistant { content } => assistant_message_lines(content, width),
             Self::System { content } => system_message_lines(content, width),
             Self::BranchSummary { content } => branch_summary_lines(content, width),
+            Self::PluginSnapshot { snapshot } => plugin_snapshot_lines(snapshot, width),
             Self::PlanReady { preview } => plan_ready_lines(preview, width),
             Self::Shell { transcript } => shell_transcript_lines(transcript, width),
             Self::Thinking {
@@ -107,6 +111,61 @@ impl TranscriptCell<'_> {
             _ => vec![self.display_lines(width).into()],
         }
     }
+}
+
+fn plugin_snapshot_lines(
+    snapshot: &mimir_memory::PluginDisplaySnapshot,
+    width: u16,
+) -> Vec<LinkedLine> {
+    let columns = usize::from(width.max(1));
+    let title = if snapshot.title.trim().is_empty() {
+        snapshot.plugin_id.as_str()
+    } else {
+        snapshot.title.as_str()
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("◆︎ ", theme::system_marker_style()),
+            Span::styled(
+                title.to_string(),
+                theme::body_style().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" · saved snapshot", theme::muted_style()),
+        ])
+        .into(),
+    ];
+    let options = WrapOptions::new(columns);
+    if snapshot.lines.is_empty() {
+        lines.extend(markdown::render_markdown(&snapshot.fallback, width.max(1)));
+        return lines;
+    }
+    for row in &snapshot.lines {
+        let line = Line::from(
+            row.spans
+                .iter()
+                .map(|span| {
+                    let style = match span.tone {
+                        mimir_memory::PluginSnapshotTone::Normal => theme::body_style(),
+                        mimir_memory::PluginSnapshotTone::Muted => theme::muted_style(),
+                        mimir_memory::PluginSnapshotTone::Accent => theme::tool_name_style(),
+                        mimir_memory::PluginSnapshotTone::Success => theme::running_style(),
+                        mimir_memory::PluginSnapshotTone::Warning => {
+                            theme::body_style().fg(theme::warning_color())
+                        }
+                        mimir_memory::PluginSnapshotTone::Error => theme::error_style(),
+                    };
+                    let modifier = match span.emphasis {
+                        mimir_memory::PluginSnapshotEmphasis::Plain => Modifier::empty(),
+                        mimir_memory::PluginSnapshotEmphasis::Bold => Modifier::BOLD,
+                        mimir_memory::PluginSnapshotEmphasis::Dim => Modifier::DIM,
+                    };
+                    Span::styled(span.text.clone(), style.add_modifier(modifier))
+                })
+                .collect::<Vec<_>>(),
+        );
+        lines.extend(LinkedLine::from(line).wrap(&options));
+    }
+    lines
 }
 
 fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<LinkedLine> {

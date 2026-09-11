@@ -129,6 +129,8 @@ impl App {
 
     pub(super) fn handle_turn_completed(&mut self, usage: &mimir_types::Usage) {
         self.state.stats.record_turn_usage(usage);
+
+        self.refresh_open_stats();
         self.state.request_redraw();
     }
 

@@ -98,25 +98,19 @@ fn section_line(selected: AgentsSection) -> Line<'static> {
 fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer: &mut Buffer) {
     match &agents.run_mode {
         AgentsRunMode::List => {
+            let list_height = area.height.min(agents.runs.len().max(1) as u16).min(6);
+            let list_area = Rect::new(area.x, area.y, area.width, list_height);
             let rows = agents
                 .runs
                 .iter()
                 .map(|run| {
                     let progress = crate::ui::subagents::time_progress_label(&run.presentation());
-                    let source = if run.parent_invocation_id.is_some() {
-                        " · tool"
-                    } else {
-                        ""
-                    };
-                    let continued = if run.continued { " · continued" } else { "" };
                     owned_row(
                         &format!(
-                            "{}  {}{continued} · {}{source} · {progress} · {} tools · {}",
+                            "{}  {} · {} · {progress}",
                             display_agent_name(&run.agent),
                             run.description,
                             run.status.label(),
-                            run.tool_uses,
-                            run.id
                         ),
                         row_width(area.width),
                     )
@@ -126,9 +120,52 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 rows,
                 Some(agents.selected),
                 "No subagent runs in this session",
-                area,
+                list_area,
                 buffer,
             );
+            if let Some(run) = agents.selected_run() {
+                let detail_y = list_area.bottom().saturating_add(1);
+                let activity_label = match run.status {
+                    crate::subagents::runs::SubagentStatus::Completed => "Result",
+                    crate::subagents::runs::SubagentStatus::Failed
+                    | crate::subagents::runs::SubagentStatus::Deadline => "Failure",
+                    _ => "Activity",
+                };
+
+                let detail = vec![
+                    detail_line(
+                        "Model",
+                        run.model.as_deref().unwrap_or("unknown (restored)"),
+                        area.width,
+                        false,
+                    ),
+                    detail_line(activity_label, &run.activity, area.width, false),
+                    detail_line(
+                        "Usage",
+                        &format!(
+                            "{} tokens · {} tools · {} turns",
+                            run.tokens, run.tool_uses, run.turns
+                        ),
+                        area.width,
+                        false,
+                    ),
+                    detail_line(
+                        "Run",
+                        &format!("{} · attempt {}", run.id, run.attempt),
+                        area.width,
+                        false,
+                    ),
+                ];
+                Paragraph::new(detail).render(
+                    Rect::new(
+                        area.x,
+                        detail_y,
+                        area.width,
+                        area.bottom().saturating_sub(detail_y),
+                    ),
+                    buffer,
+                );
+            }
         }
         AgentsRunMode::Actions {
             run_id, selected, ..

@@ -1338,6 +1338,8 @@ enum SessionSummaryEntryKind {
     PlanLifecycle,
 
     GoalChange,
+
+    PluginSnapshot,
 }
 
 #[derive(Debug)]
@@ -1554,6 +1556,13 @@ impl SessionSummaryParser {
                 parent_id,
                 timestamp,
                 SessionSummaryEntryKind::GoalChange,
+            ),
+
+            SessionEntryPayload::PluginSnapshot(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::PluginSnapshot,
             ),
         }
     }

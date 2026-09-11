@@ -24,18 +24,18 @@ impl StatsTab {
 pub enum StatsPeriod {
     #[default]
     Overall,
-    Day,
+    Session,
     Week,
     Month,
 }
 
 impl StatsPeriod {
-    pub const ALL: [Self; 4] = [Self::Overall, Self::Day, Self::Week, Self::Month];
+    pub const ALL: [Self; 4] = [Self::Overall, Self::Session, Self::Week, Self::Month];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Overall => "All time",
-            Self::Day => "Today",
+            Self::Session => "Session",
             Self::Week => "This week",
             Self::Month => "This month",
         }
@@ -43,8 +43,8 @@ impl StatsPeriod {
 
     pub const fn next(self) -> Self {
         match self {
-            Self::Overall => Self::Day,
-            Self::Day => Self::Week,
+            Self::Overall => Self::Session,
+            Self::Session => Self::Week,
             Self::Week => Self::Month,
             Self::Month => Self::Overall,
         }
@@ -54,8 +54,8 @@ impl StatsPeriod {
     pub const fn previous(self) -> Self {
         match self {
             Self::Overall => Self::Month,
-            Self::Day => Self::Overall,
-            Self::Week => Self::Day,
+            Self::Session => Self::Overall,
+            Self::Week => Self::Session,
             Self::Month => Self::Week,
         }
     }
@@ -63,7 +63,7 @@ impl StatsPeriod {
     pub const fn totals(self, periods: &UsagePeriods) -> &UsageTotals {
         match self {
             Self::Overall => &periods.overall,
-            Self::Day => &periods.day,
+            Self::Session => &periods.session,
             Self::Week => &periods.week,
             Self::Month => &periods.month,
         }
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(stats.tab, StatsTab::Models);
         stats.scroll_models(20);
         assert_eq!(stats.model_index, 1);
-        stats.select_period(StatsPeriod::Day);
+        stats.select_period(StatsPeriod::Session);
         assert_eq!(stats.model_index, 0);
         stats.scroll_models(-20);
         assert_eq!(stats.model_index, 0);

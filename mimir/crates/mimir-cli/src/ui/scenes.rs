@@ -310,7 +310,7 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
     }
 }
 
-fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
+pub(super) fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
     spans
         .iter()
         .map(|span| {

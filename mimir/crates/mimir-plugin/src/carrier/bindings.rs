@@ -25,6 +25,8 @@ wasmtime::component::bindgen!({
         "mimir:host/process.start": store,
         "mimir:host/process.[method]child.cancel": store,
         "mimir:tui/tui-broker.ask": store,
+
+        "mimir:usage/aggregate-usage.query": store,
         "mimir:model/model-runtime.infer": store,
         "mimir:mcp/mcp-runtime.list-tools": store,
         "mimir:mcp/mcp-runtime.call-tool": store,

@@ -1,7 +1,7 @@
 use super::{
-    ContributionGeneration, HostFrame, HostRegion, HostSlot, HostSlotHeights, LayoutClass,
-    PanelRole, PreparedHostFrame, PreparedScene, PreparedSurface, ResponsiveScenes, SceneBlock,
-    SceneRect, SceneSnapshot, SurfaceKind, TuiBrokerService, TuiOwner, ViewExtent,
+    ContributionGeneration, HostFrame, HostRegion, HostSlot, HostSlotHeights, InlineAnchor,
+    LayoutClass, PanelRole, PreparedHostFrame, PreparedScene, PreparedSurface, ResponsiveScenes,
+    SceneBlock, SceneRect, SceneSnapshot, SurfaceKind, TuiBrokerService, TuiOwner, ViewExtent,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +11,8 @@ enum Placement {
     Side,
     AboveTranscript,
     BelowTranscript,
+
+    Inline,
     AboveComposer,
     Region(HostRegion),
     Overlay,
@@ -25,6 +27,7 @@ struct Selected {
     desired: u16,
     allocated: u16,
     placement: Placement,
+    inline_anchor: Option<InlineAnchor>,
 }
 
 impl TuiBrokerService {
@@ -46,7 +49,7 @@ impl TuiBrokerService {
     ) -> PreparedScene {
         let class = LayoutClass::for_width(width);
         let (source_revision, selected_view, snapshot) = {
-            let Ok(state) = self.inner.state.lock() else {
+            let Ok(mut state) = self.inner.state.lock() else {
                 return PreparedScene {
                     class,
                     host_view: SceneRect::default(),
@@ -59,6 +62,29 @@ impl TuiBrokerService {
                     theme_revision,
                 };
             };
+            let unanchored = state
+                .contributions
+                .iter()
+                .filter(|(_, stored)| {
+                    state.live(stored)
+                        && stored.inline_anchor.is_none()
+                        && matches!(stored.contribution.kind, SurfaceKind::Inline { .. })
+                })
+                .map(|(generation, _)| *generation)
+                .collect::<Vec<_>>();
+            for generation in unanchored {
+                let sequence = state.next_inline_sequence;
+                state.next_inline_sequence = state.next_inline_sequence.saturating_add(1);
+                if let Some(stored) = state.contributions.get_mut(&generation) {
+                    let anchor = InlineAnchor {
+                        turn: host.transcript_turns,
+                        part: host.progressing_parts,
+                        sequence,
+                    };
+                    stored.inline_anchor = Some(anchor);
+                    state.pending_inline_boundaries.push(anchor);
+                }
+            }
             let mut visible = state
                 .contributions
                 .values()
@@ -193,6 +219,8 @@ impl TuiBrokerService {
                 SurfaceKind::HostSlot {
                     slot: HostSlot::BelowTranscript,
                 } => Placement::BelowTranscript,
+                SurfaceKind::Inline { .. } => Placement::Inline,
+
                 SurfaceKind::Overlay { .. } => Placement::Overlay,
                 SurfaceKind::Replacement { region }
                     if replacements.get(&region) != Some(&stored.generation) =>
@@ -224,6 +252,8 @@ impl TuiBrokerService {
                 desired,
                 allocated: desired,
                 placement,
+
+                inline_anchor: stored.inline_anchor,
             });
         }
         let side_width = selected
@@ -382,6 +412,12 @@ impl TuiBrokerService {
                     below_y += surface.allocated;
                     area
                 }
+                Placement::Inline => SceneRect {
+                    x: frame.messages.x,
+                    y: frame.messages.y,
+                    width: frame.messages.width,
+                    height: surface.allocated,
+                },
                 Placement::AboveComposer => {
                     let area = rect(composer_y, surface.allocated);
                     composer_y += surface.allocated;
@@ -426,6 +462,8 @@ impl TuiBrokerService {
                 scene: surface.scene,
                 area,
                 content: super::PreparedContent::default(),
+
+                inline_anchor: surface.inline_anchor,
             });
         }
         surfaces.sort_by_key(|surface| matches!(surface.kind, SurfaceKind::Overlay { .. }));
@@ -460,6 +498,8 @@ fn scene_height(scene: &SceneSnapshot) -> u16 {
             SceneBlock::SelectList { height, .. } | SceneBlock::Spacer(height) => {
                 usize::from(*height)
             }
+            SceneBlock::ActivityCalendar { .. } => 7,
+
             _ => 1,
         })
         .fold(0usize, usize::saturating_add);

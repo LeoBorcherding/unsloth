@@ -8,10 +8,20 @@ use serde_json::{Map, Value};
 
 use crate::{config::ConfigStore, trust::ProjectResource};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PluginUsageGrant {
+    #[default]
+    Denied,
+    CurrentSession,
+    Global,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SelectedPlugin {
     pub(crate) package: Package,
     pub(crate) config: Value,
+    pub(crate) usage: PluginUsageGrant,
 }
 
 /// Launch-fixed plugin selection computed from one fresh catalog scan.
@@ -60,6 +70,7 @@ struct SettingsEnvelope {
     enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_config")]
     config: ConfigOverride,
+    usage: Option<PluginUsageGrant>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -83,6 +94,43 @@ where
     D: Deserializer<'de>,
 {
     Value::deserialize(deserializer).map(|value| ConfigOverride(Some(value)))
+}
+
+/// Resolves the effective usage grant from current settings. This deliberately
+/// rereads both trusted sources for every authorization decision so revocation
+/// applies to already-mounted plugin activations.
+pub(crate) fn current_plugin_usage_grant(
+    store: &ConfigStore,
+    cwd: &Path,
+    project_trusted: bool,
+    frontend: Frontend,
+    plugin_id: &str,
+) -> PluginUsageGrant {
+    let mut diagnostics = Vec::new();
+    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
+    let project = if project_trusted {
+        read_plugin_settings(
+            &ProjectResource::Settings.path(cwd),
+            frontend,
+            &mut diagnostics,
+        )
+    } else {
+        PluginSettings::default()
+    };
+    if global.invalid_for(plugin_id) || project.invalid_for(plugin_id) {
+        return PluginUsageGrant::Denied;
+    }
+    let global = global.entries.get(plugin_id);
+    let project = project.entries.get(plugin_id);
+    let enabled = global.and_then(|entry| entry.enabled).unwrap_or(true)
+        && project.and_then(|entry| entry.enabled).unwrap_or(true);
+    if !enabled {
+        return PluginUsageGrant::Denied;
+    }
+    project
+        .and_then(|entry| entry.usage)
+        .or_else(|| global.and_then(|entry| entry.usage))
+        .unwrap_or_default()
 }
 
 pub(crate) fn select_plugins(
@@ -153,6 +201,11 @@ pub(crate) fn select_plugins(
         }
         let global = global.entries.get(&package.id);
         let project = project.entries.get(&package.id);
+
+        let usage = project
+            .and_then(|settings| settings.usage)
+            .or_else(|| global.and_then(|settings| settings.usage))
+            .unwrap_or_default();
         let globally_enabled = global.and_then(|settings| settings.enabled).unwrap_or(true);
         let enabled = globally_enabled
             && project
@@ -184,7 +237,11 @@ pub(crate) fn select_plugins(
                 "package does not apply to this frontend",
             ));
         } else {
-            selected.push(SelectedPlugin { package, config });
+            selected.push(SelectedPlugin {
+                package,
+                config,
+                usage,
+            });
         }
     }
     selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
@@ -405,6 +462,93 @@ mod tests {
             serde_json::json!({"array":[2],"nested":{"left":1,"right":2},"value":null})
         );
         assert!(plan.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn usage_scope_is_denied_by_default_and_only_explicit_trusted_settings_widen_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "com.example.plugin", None);
+
+        let denied = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            &cwd,
+            true,
+            Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
+        );
+        assert_eq!(denied.selected[0].usage, PluginUsageGrant::Denied);
+
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"usage":"current_session"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"usage":"global"}}}"#,
+        )
+        .unwrap();
+        let untrusted = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            &cwd,
+            false,
+            Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
+        );
+        assert_eq!(
+            untrusted.selected[0].usage,
+            PluginUsageGrant::CurrentSession
+        );
+        let trusted = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            &cwd,
+            true,
+            Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
+        );
+        assert_eq!(trusted.selected[0].usage, PluginUsageGrant::Global);
+    }
+
+    #[test]
+    fn usage_scope_revocation_is_visible_without_reselecting_plugins() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "com.example.plugin", None);
+        let store = ConfigStore::from_agent_dir(&agent);
+        fs::write(
+            store.settings_path(),
+            r#"{"plugins":{"com.example.plugin":{"usage":"global"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            current_plugin_usage_grant(&store, &cwd, true, Frontend::Tui, "com.example.plugin"),
+            PluginUsageGrant::Global
+        );
+
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"usage":"denied"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            current_plugin_usage_grant(&store, &cwd, true, Frontend::Tui, "com.example.plugin"),
+            PluginUsageGrant::Denied
+        );
+
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"usage":"current_session"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            current_plugin_usage_grant(&store, &cwd, true, Frontend::Tui, "com.example.plugin"),
+            PluginUsageGrant::CurrentSession
+        );
     }
 
     #[test]

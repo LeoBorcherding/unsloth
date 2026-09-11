@@ -689,6 +689,80 @@ async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
 }
 
 #[tokio::test]
+async fn inline_surface_is_a_chronological_transcript_cache_entry() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let mut app = App::new();
+    app.state.push_user("before inline");
+
+    app.state.begin_stream();
+    stream_text(&mut app, 0, "streamed before inline");
+    let broker = app.tui_broker();
+    broker
+        .commit(
+            mimir_plugin::TuiOwner::guest("test.inline", "activation"),
+            vec![mimir_plugin::SurfaceContribution {
+                stable_id: "chronological".into(),
+                author_order: 0,
+                kind: mimir_plugin::SurfaceKind::Inline {
+                    title: "Chronological".into(),
+                    fallback: "chronological plugin".into(),
+                    saveable: false,
+                },
+                scenes: Some(mimir_plugin::ResponsiveScenes {
+                    wide: mimir_plugin::SceneSnapshot {
+                        header: Vec::new(),
+                        footer: Vec::new(),
+                        bounds: mimir_plugin::SceneBounds {
+                            min_width: 1,
+                            preferred_width: 40,
+                            min_height: 1,
+                            max_height: 1,
+                        },
+                        callbacks: Vec::new(),
+                        blocks: vec![mimir_plugin::SceneBlock::Line(mimir_plugin::SceneLine {
+                            spans: vec![mimir_plugin::SceneSpan::plain("chronological plugin")],
+                            callback: None,
+                        })],
+                    },
+                    narrow: None,
+                    tiny: None,
+                }),
+            }],
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+    broker.prepare(
+        80,
+        24,
+        0,
+        mimir_plugin::HostFrame {
+            transcript_turns: app.state.transcript.turns.len(),
+            progressing_parts: app.state.transcript.progressing_parts().len(),
+            ..mimir_plugin::HostFrame::default()
+        },
+    );
+    for anchor in broker.take_inline_boundaries() {
+        assert!(
+            app.state
+                .transcript
+                .split_progressing_at_inline_boundary(anchor.part)
+        );
+    }
+    stream_text(&mut app, 0, " streamed after inline");
+
+    let text = rendered_text(&all_viewport_lines(
+        &app,
+        80,
+        &mut TranscriptRenderCache::default(),
+    ));
+    let before = text.find("streamed before inline").unwrap();
+    let inline = text.find("chronological plugin").unwrap();
+    let after = text.find("streamed after inline").unwrap();
+    assert!(before < inline && inline < after, "{text}");
+}
+
+#[tokio::test]
 async fn native_inspect_keeps_retained_command_across_background_completions() {
     use mimir_tools::shell::ShellTool;
     use serde_json::json;

@@ -46,6 +46,8 @@ impl TuiBrokerService {
                     identity: generation,
                     contribution,
                     publication: Arc::clone(&publication),
+
+                    inline_anchor: None,
                 },
             );
             registrations.push(TuiRegistration {
@@ -151,6 +153,8 @@ impl TuiBrokerService {
                     identity: generation,
                     contribution,
                     publication: Arc::clone(&publication),
+
+                    inline_anchor: None,
                 },
             );
 
@@ -215,6 +219,11 @@ impl TuiBrokerService {
             .get(&expected)
             .ok_or(TuiBrokerError::StaleGeneration(expected.get()))?
             .identity;
+
+        let inline_anchor = state
+            .contributions
+            .get(&expected)
+            .and_then(|stored| stored.inline_anchor);
         let was_selected = state.selected_view == Some(expected);
         let preserves_selection = matches!(&contribution.kind, SurfaceKind::View { .. });
         state.current.insert(key, generation);
@@ -227,6 +236,8 @@ impl TuiBrokerService {
                 identity,
                 contribution,
                 publication,
+
+                inline_anchor,
             },
         );
         if was_selected {
@@ -295,6 +306,11 @@ impl TuiBrokerService {
                 .expect("refresh targets were revalidated while holding the lock")
                 .publication
                 .clone();
+
+            let inline_anchor = state
+                .contributions
+                .get(&refresh.expected)
+                .and_then(|stored| stored.inline_anchor);
             state.contributions.remove(&refresh.expected);
             state.current.insert(
                 (owner.clone(), refresh.contribution.stable_id.clone()),
@@ -308,6 +324,8 @@ impl TuiBrokerService {
                     identity,
                     contribution: refresh.contribution,
                     publication,
+
+                    inline_anchor,
                 },
             );
             if was_selected {

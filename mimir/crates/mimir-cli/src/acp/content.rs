@@ -369,6 +369,9 @@ impl Transcript {
                 };
                 push_agent_text(updates, text);
             }
+            SessionDisplayItem::PluginSnapshot(snapshot) => {
+                push_agent_text(updates, &snapshot.fallback);
+            }
             SessionDisplayItem::Compaction(_) | SessionDisplayItem::BranchSummary(_) => {}
         }
     }

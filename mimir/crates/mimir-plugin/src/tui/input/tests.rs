@@ -219,6 +219,42 @@ async fn remembered_view_focus_and_eligibility_use_current_prepared_scene() {
             .is_err()
     );
 }
+#[tokio::test]
+async fn escape_from_inline_focus_returns_to_composer_without_guest_callback() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("usage", "1");
+    let (_context, _mount, handler) = source(&broker, &owner).await;
+    let generation = add(
+        &broker,
+        &owner,
+        contribution(
+            "usage",
+            SurfaceKind::Inline {
+                title: "Usage".into(),
+                fallback: "usage".into(),
+                saveable: false,
+            },
+        ),
+    );
+    prepare(&broker);
+    broker
+        .focus(
+            &owner,
+            generation,
+            &SurfaceFocus::Handler(InputHandlerId(1)),
+        )
+        .unwrap();
+
+    assert_eq!(
+        broker.route_input(key(InputKey::Escape)).await.unwrap(),
+        InputOutcome::Consumed
+    );
+    assert_eq!(
+        broker.focus_target(),
+        Some(FocusTarget::Host(HostFocus::Composer))
+    );
+    assert!(handler.events.lock().unwrap().is_empty());
+}
 
 #[tokio::test]
 async fn modal_scope_pointer_addressing_reserved_keys_and_exactly_once_dismissal() {

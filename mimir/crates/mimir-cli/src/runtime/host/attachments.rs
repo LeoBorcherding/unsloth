@@ -134,3 +134,19 @@ impl Component for SessionControlAttachment {
         Ok(())
     }
 }
+
+pub(super) struct UsageQueryAttachment(pub(super) mimir_plugin::UsageQueryService);
+
+#[async_trait]
+impl Component for UsageQueryAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(mimir_plugin::USAGE_QUERY_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(mimir_plugin::USAGE_QUERY_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}

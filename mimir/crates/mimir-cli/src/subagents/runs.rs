@@ -2292,10 +2292,21 @@ impl SubagentRuns {
                 SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. }) => {
                     record.snapshot.activity = "model responding".to_string();
                 }
+                SessionEvent::Stream(mimir_agent::StreamEvent::TextDelta { text, .. }) => {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        record.snapshot.activity =
+                            mimir_types::text::truncate_end_with_marker(text, 120, "…");
+                    }
+                }
                 SessionEvent::Tool(mimir_agent::ToolEvent::Started { presentation, .. }) => {
                     record.snapshot.tool_uses = record.snapshot.tool_uses.saturating_add(1);
                     record.snapshot.activity.clone_from(&presentation.title);
                 }
+                SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool)) if tool.is_error => {
+                    record.snapshot.activity = format!("failed: {}", tool.presentation.title);
+                }
+
                 SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool))
                     if !tool.is_error
                         && matches!(
@@ -2396,7 +2407,12 @@ impl SubagentRuns {
     ) {
         self.finish(run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Completed;
-            record.snapshot.activity = "completed".to_string();
+            let summary = output
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("completed");
+            record.snapshot.activity =
+                mimir_types::text::truncate_end_with_marker(summary, 120, "…");
             record.result = Some(output);
 
             record.report = report;
@@ -2406,7 +2422,8 @@ impl SubagentRuns {
     fn finish_failed(&self, run_id: &str, error: String, background: bool, session_id: &str) {
         self.finish(run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Failed;
-            record.snapshot.activity = "failed".to_string();
+            record.snapshot.activity =
+                mimir_types::text::truncate_end_with_marker(&error, 120, "…");
             record.error = Some(error);
         });
     }

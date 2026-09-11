@@ -7,13 +7,17 @@ use validation::validate_batch;
 
 mod input;
 pub use input::*;
+mod calendar;
+pub use calendar::activity_calendar_lines;
 mod controls;
 pub use controls::{PreparedContent, PreparedRow, TabPosition, split_viewport, tab_positions};
 mod question;
 pub use question::{Question, QuestionAnswer, QuestionChoice, QuestionHandle};
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    future::Future,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -33,6 +37,10 @@ pub const MAX_TEXT_BYTES_PER_SCENE: usize = 64 * 1_024;
 pub const MAX_SCENE_WIDTH: u16 = 512;
 pub const MAX_SCENE_HEIGHT: u16 = 512;
 
+type SnapshotFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+type SnapshotSaver =
+    Arc<dyn Fn(mimir_memory::PluginDisplaySnapshot, InlineAnchor) -> SnapshotFuture + Send + Sync>;
+
 #[derive(Clone)]
 pub struct TuiBrokerService {
     inner: Arc<BrokerInner>,
@@ -43,6 +51,7 @@ struct BrokerInner {
     state: Mutex<BrokerState>,
 
     changes: tokio::sync::watch::Sender<u64>,
+    snapshot_saver: Option<SnapshotSaver>,
 }
 
 #[derive(Default)]
@@ -56,6 +65,10 @@ struct BrokerState {
     input: input::InteractionState,
     preparation: Option<(u16, u16, u64, HostFrame)>,
     questions: BTreeMap<ContributionGeneration, question::QuestionState>,
+    saved_snapshots: HashSet<ContributionGeneration>,
+    next_inline_sequence: u64,
+
+    pending_inline_boundaries: Vec<InlineAnchor>,
 }
 
 #[derive(Clone)]
@@ -65,6 +78,7 @@ struct StoredContribution {
     identity: ContributionGeneration,
     contribution: SurfaceContribution,
     publication: Arc<std::sync::atomic::AtomicBool>,
+    inline_anchor: Option<InlineAnchor>,
 }
 
 impl Default for TuiBrokerService {
@@ -76,14 +90,113 @@ impl Default for TuiBrokerService {
 impl TuiBrokerService {
     #[must_use]
     pub fn new() -> Self {
+        Self::from_snapshot_saver(None)
+    }
+
+    #[must_use]
+    pub fn with_snapshot_saver<F, Fut>(save: F) -> Self
+    where
+        F: Fn(mimir_memory::PluginDisplaySnapshot, InlineAnchor) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self::from_snapshot_saver(Some(Arc::new(move |snapshot, anchor| {
+            Box::pin(save(snapshot, anchor))
+        })))
+    }
+
+    fn from_snapshot_saver(snapshot_saver: Option<SnapshotSaver>) -> Self {
         let (changes, _) = tokio::sync::watch::channel(0);
         Self {
             inner: Arc::new(BrokerInner {
                 next_generation: AtomicU64::new(1),
                 state: Mutex::new(BrokerState::default()),
                 changes,
+                snapshot_saver,
             }),
         }
+    }
+
+    /// Saves one current inline revision exactly once as an inert session entry.
+    pub async fn save_snapshot(
+        &self,
+        owner: &TuiOwner,
+        generation: ContributionGeneration,
+    ) -> Result<bool, TuiBrokerError> {
+        let (snapshot, anchor, saver) = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .map_err(|_| TuiBrokerError::Unavailable)?;
+            if state.saved_snapshots.contains(&generation) {
+                return Ok(false);
+            }
+            let stored = state
+                .contributions
+                .get(&generation)
+                .filter(|stored| state.live(stored) && &stored.owner == owner)
+                .ok_or(TuiBrokerError::StaleGeneration(generation.get()))?;
+            let SurfaceKind::Inline {
+                title,
+                fallback,
+                saveable: true,
+            } = &stored.contribution.kind
+            else {
+                return Err(TuiBrokerError::SnapshotUnavailable);
+            };
+            let TuiOwner::Guest { plugin_id, .. } = owner else {
+                return Err(TuiBrokerError::SnapshotUnavailable);
+            };
+            let rows = state
+                .input
+                .prepared
+                .iter()
+                .find(|surface| surface.generation == generation)
+                .map(|surface| surface.content.rows.clone())
+                .unwrap_or_default();
+            let lines = rows
+                .into_iter()
+                .take(mimir_memory::MAX_PLUGIN_SNAPSHOT_LINES)
+                .map(|row| mimir_memory::PluginSnapshotLine {
+                    spans: row
+                        .spans
+                        .into_iter()
+                        .take(mimir_memory::MAX_PLUGIN_SNAPSHOT_SPANS)
+                        .map(SurfaceKind::snapshot_span)
+                        .collect(),
+                })
+                .collect();
+            let anchor = stored
+                .inline_anchor
+                .ok_or(TuiBrokerError::SnapshotUnavailable)?;
+            let snapshot = mimir_memory::PluginDisplaySnapshot {
+                plugin_id: plugin_id.clone(),
+                title: title.clone(),
+                revision: generation.get(),
+
+                anchor: mimir_memory::PluginSnapshotAnchor {
+                    turn: anchor.turn,
+                    part: anchor.part,
+                    sequence: anchor.sequence,
+                },
+                lines,
+                fallback: fallback.clone(),
+            };
+            let saver = self
+                .inner
+                .snapshot_saver
+                .clone()
+                .ok_or(TuiBrokerError::SnapshotUnavailable)?;
+            state.saved_snapshots.insert(generation);
+            (snapshot, anchor, saver)
+        };
+        if let Err(error) = saver(snapshot, anchor).await {
+            if let Ok(mut state) = self.inner.state.lock() {
+                state.saved_snapshots.remove(&generation);
+            }
+            return Err(TuiBrokerError::SnapshotFailed(error));
+        }
+        Ok(true)
     }
 
     #[must_use]
@@ -157,6 +270,92 @@ impl TuiBrokerService {
             .into_iter()
             .map(|stored| (stored.owner, stored.generation, stored.contribution))
             .collect()
+    }
+
+    /// Current prepared inline blocks, including their immutable transcript anchors.
+    #[must_use]
+    pub fn prepared_inline_surfaces(&self) -> Vec<PreparedSurface> {
+        self.inner.state.lock().map_or_else(
+            |_| Vec::new(),
+            |state| {
+                state
+                    .input
+                    .prepared
+                    .iter()
+                    .filter(|surface| matches!(surface.kind, SurfaceKind::Inline { .. }))
+                    .cloned()
+                    .collect()
+            },
+        )
+    }
+
+    /// Drains first-publication boundaries so the host can split mutable stream parts.
+    #[must_use]
+    pub fn take_inline_boundaries(&self) -> Vec<InlineAnchor> {
+        self.inner.state.lock().map_or_else(
+            |_| Vec::new(),
+            |mut state| std::mem::take(&mut state.pending_inline_boundaries),
+        )
+    }
+
+    /// Retires all ephemeral inline surfaces when the host changes branch incarnation.
+    pub fn retire_inline_surfaces(&self) {
+        let Ok(mut state) = self.inner.state.lock() else {
+            return;
+        };
+        let retired = state
+            .contributions
+            .iter()
+            .filter_map(|(generation, stored)| {
+                matches!(stored.contribution.kind, SurfaceKind::Inline { .. }).then_some((
+                    *generation,
+                    stored.owner.clone(),
+                    stored.contribution.stable_id.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        if retired.is_empty() {
+            state.pending_inline_boundaries.clear();
+            return;
+        }
+        for (generation, owner, stable_id) in retired {
+            if let Some(stored) = state.contributions.remove(&generation) {
+                stored.publication.store(false, Ordering::Release);
+            }
+            state.current.remove(&(owner, stable_id));
+            state.saved_snapshots.remove(&generation);
+        }
+        state.pending_inline_boundaries.clear();
+        state.reconcile_input();
+        let revision = bump_revision(&mut state);
+        drop(state);
+        self.inner.changes.send_replace(revision);
+    }
+
+    /// Replaces virtual inline geometry with the current transcript viewport geometry.
+    /// Offscreen inline blocks remain chronological cache entries but are excluded from input.
+    pub fn place_inline_surfaces(
+        &self,
+        scene: &mut PreparedScene,
+        placements: &[(ContributionGeneration, SceneRect)],
+    ) {
+        let placement = placements.iter().copied().collect::<HashMap<_, _>>();
+        for surface in &mut scene.surfaces {
+            if matches!(surface.kind, SurfaceKind::Inline { .. })
+                && let Some(area) = placement.get(&surface.generation)
+            {
+                surface.area = *area;
+            }
+        }
+        scene.surfaces.retain(|surface| {
+            !matches!(surface.kind, SurfaceKind::Inline { .. })
+                || placement.contains_key(&surface.generation)
+        });
+        if let Ok(mut state) = self.inner.state.lock()
+            && state.revision == scene.source_revision
+        {
+            state.prepare_controls(&mut scene.surfaces);
+        }
     }
 
     /// Whether the native frontend may prepare and animate this region.
@@ -868,5 +1067,206 @@ mod tests {
             broker.commit(TuiOwner::guest("a.plugin", "1"), vec![invalid], visible),
             Err(TuiBrokerError::InvalidScene { .. })
         ));
+    }
+
+    #[test]
+    fn inline_anchor_is_chronological_refresh_stable_and_not_a_host_slot() {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("usage.plugin", "activation-1");
+        let first = broker
+            .commit(
+                owner.clone(),
+                vec![surface(
+                    "usage",
+                    0,
+                    SurfaceKind::Inline {
+                        title: "Usage".into(),
+                        fallback: "usage".into(),
+                        saveable: false,
+                    },
+                )],
+                Arc::new(AtomicBool::new(true)),
+            )
+            .unwrap()
+            .remove(0);
+        let prepared = broker.prepare(
+            80,
+            24,
+            0,
+            HostFrame {
+                transcript_turns: 3,
+                progressing_parts: 2,
+                ..HostFrame::default()
+            },
+        );
+        assert_eq!(prepared.host_slots.below_transcript, 0);
+        assert_eq!(
+            prepared.surfaces[0].inline_anchor,
+            Some(InlineAnchor {
+                turn: 3,
+                part: 2,
+                sequence: 0,
+            })
+        );
+
+        assert_eq!(
+            broker.take_inline_boundaries(),
+            vec![InlineAnchor {
+                turn: 3,
+                part: 2,
+                sequence: 0,
+            }]
+        );
+
+        let refreshed = broker
+            .refresh(
+                owner,
+                vec![SurfaceRefresh {
+                    expected: first.generation(),
+                    contribution: surface(
+                        "usage",
+                        0,
+                        SurfaceKind::Inline {
+                            title: "Usage".into(),
+                            fallback: "usage refreshed".into(),
+                            saveable: false,
+                        },
+                    ),
+                }],
+            )
+            .unwrap()
+            .remove(0);
+        let prepared = broker.prepare(
+            80,
+            24,
+            1,
+            HostFrame {
+                transcript_turns: 9,
+                progressing_parts: 7,
+                ..HostFrame::default()
+            },
+        );
+        let surface = prepared
+            .surfaces
+            .iter()
+            .find(|surface| surface.generation == refreshed.generation())
+            .unwrap();
+        assert_eq!(
+            surface.inline_anchor,
+            Some(InlineAnchor {
+                turn: 3,
+                part: 2,
+                sequence: 0,
+            })
+        );
+
+        assert!(broker.take_inline_boundaries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn inline_snapshot_is_explicit_frozen_and_once_per_revision() {
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let output = Arc::clone(&saved);
+        let broker = TuiBrokerService::with_snapshot_saver(move |snapshot, _anchor| {
+            let output = Arc::clone(&output);
+            async move {
+                output.lock().unwrap().push(snapshot);
+                Ok(())
+            }
+        });
+        let owner = TuiOwner::guest("usage.plugin", "activation-1");
+        let publication = Arc::new(AtomicBool::new(true));
+        let registration = broker
+            .commit(
+                owner.clone(),
+                vec![surface(
+                    "usage",
+                    0,
+                    SurfaceKind::Inline {
+                        title: "Usage".to_string(),
+                        fallback: "Usage: 12 requests".to_string(),
+                        saveable: true,
+                    },
+                )],
+                publication,
+            )
+            .unwrap()
+            .remove(0);
+        broker.prepare(80, 24, 1, HostFrame::default());
+
+        assert!(
+            broker
+                .save_snapshot(&owner, registration.generation())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !broker
+                .save_snapshot(&owner, registration.generation())
+                .await
+                .unwrap()
+        );
+        let snapshots = saved.lock().unwrap();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].plugin_id, "usage.plugin");
+        assert_eq!(snapshots[0].title, "Usage");
+        assert_eq!(snapshots[0].fallback, "Usage: 12 requests");
+        assert_eq!(snapshots[0].revision, registration.generation().get());
+
+        assert_eq!(
+            snapshots[0].anchor,
+            mimir_memory::PluginSnapshotAnchor {
+                turn: 0,
+                part: 0,
+                sequence: 0,
+            }
+        );
+        assert_eq!(snapshots[0].lines[0].spans[0].text, "narrow");
+    }
+
+    #[test]
+    fn branch_retirement_withdraws_inline_handles_and_rejects_stale_refresh() {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("usage.plugin", "activation-1");
+        let registration = broker
+            .commit(
+                owner.clone(),
+                vec![surface(
+                    "usage",
+                    0,
+                    SurfaceKind::Inline {
+                        title: "Usage".into(),
+                        fallback: "usage".into(),
+                        saveable: false,
+                    },
+                )],
+                Arc::new(AtomicBool::new(true)),
+            )
+            .unwrap()
+            .remove(0);
+        broker.prepare(80, 24, 0, HostFrame::default());
+
+        broker.retire_inline_surfaces();
+
+        assert!(broker.snapshot().is_empty());
+        assert!(
+            broker
+                .refresh(
+                    owner,
+                    vec![SurfaceRefresh {
+                        expected: registration.generation(),
+                        contribution: surface(
+                            "usage",
+                            0,
+                            SurfaceKind::Inline {
+                                title: "Usage".into(),
+                                fallback: "stale".into(),
+                                saveable: false,
+                            },
+                        ),
+                    }],
+                )
+                .is_err()
+        );
     }
 }

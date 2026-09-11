@@ -125,6 +125,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<LinkedLine> {
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::SubagentNotice(_)
+            | TurnPart::PluginSnapshot(_)
             | TurnPart::BranchSummary(_)
             | TurnPart::Checkpoint(_) => {}
         }
@@ -306,6 +307,9 @@ fn render_part_segments(
                 width,
                 output_mode,
             )],
+            TurnPart::PluginSnapshot(snapshot) => vec![RenderedSegment::from(
+                TranscriptCell::PluginSnapshot { snapshot }.display_lines(width),
+            )],
             TurnPart::Tool(tool) => vec![tool_lines(tool, width, output_mode)],
             TurnPart::PlanReady(preview) => vec![RenderedSegment::from(
                 TranscriptCell::PlanReady { preview }.display_lines(width),
@@ -427,9 +431,12 @@ fn render_group_at(
     if output_mode == ToolOutputMode::Preview
         && let Some((tools, next)) = super::tool::retained::group_at(parts, index)
     {
-        return Some((cached_group(cache, index, &parts[index..next], || {
-            super::tool::retained::preview(&tools, width).expect("native retained group")
-        }), next));
+        return Some((
+            cached_group(cache, index, &parts[index..next], || {
+                super::tool::retained::preview(&tools, width).expect("native retained group")
+            }),
+            next,
+        ));
     }
 
     if let Some((notices, next)) = completion_group_at(parts, index) {

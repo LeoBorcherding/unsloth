@@ -29,6 +29,11 @@ interface tui-broker {
     record line { spans: list<span>, callback: option<borrow<input-handler>> }
     record key-value { key: list<span>, value: list<span> }
     record progress { label: list<span>, current: u64, total: u64 }
+
+    /// One date-keyed intensity sample for a host-rendered activity calendar.
+    record activity-day { date: string, value: u64 }
+    /// Semantic trailing calendar; the host owns cell glyphs, spacing, and clipping.
+    record activity-calendar { days: list<activity-day> }
     record aligned-row { left: list<span>, right: list<span> }
     record control { id: string, handler: borrow<input-handler> }
     record item { id: string, label: list<span> }
@@ -47,6 +52,8 @@ interface tui-broker {
         item-list(list<line>),
         key-value(key-value),
         progress(progress),
+        activity-calendar(activity-calendar),
+
         divider,
         spacer(u16),
     }
@@ -76,9 +83,11 @@ interface tui-broker {
     // Wide fill panels share remaining column height; compact scenes stay content-sized.
     record panel { role: panel-role, fill-height: bool, scenes: responsive-scenes }
     record slot-child { slot: host-slot, scenes: responsive-scenes }
+    /// Temporary interactive transcript content. Save is always explicit.
+    record inline { title: string, fallback: string, saveable: bool, scenes: responsive-scenes }
     record overlay { modal: bool, scenes: responsive-scenes }
     record replacement { region: host-region, scenes: responsive-scenes }
-    variant surface { view(view), panel(panel), host-slot(slot-child), overlay(overlay), replacement(replacement), hidden(host-region) }
+    variant surface { view(view), panel(panel), host-slot(slot-child), inline(inline), overlay(overlay), replacement(replacement), hidden(host-region) }
     record contribution {
         stable-id: string,
         author-order: s32,
@@ -101,6 +110,9 @@ interface tui-broker {
     /// Open a view or restore a dismissed overlay.
     present: func(surface: borrow<surface-handle>) -> result<_, string>;
     dismiss: func(surface: borrow<surface-handle>) -> result<_, string>;
+    /// Freeze the current bounded display as an inert session entry.
+    /// Returns false when this exact surface revision was already saved.
+    save: async func(surface: borrow<surface-handle>) -> result<bool, string>;
 }
 
 /// Present only on Components which contribute interactive TUI scenes.

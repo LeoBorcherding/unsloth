@@ -7,6 +7,8 @@ use super::{
     TUI_BROKER_SERVICE, ToolCatalogMutation, async_trait, requirements,
 };
 
+use crate::USAGE_QUERY_SERVICE;
+
 #[expect(
     clippy::too_many_lines,
     reason = "the component lifecycle keeps staged effects and their exact inverse recoveries in one activation operation"
@@ -147,6 +149,12 @@ impl Component for GuestComponent {
         } else {
             None
         };
+
+        let usage_query = if imported(HostImport::UsageQuery) {
+            Some((*scope.require(USAGE_QUERY_SERVICE).await?).clone())
+        } else {
+            None
+        };
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
@@ -184,6 +192,8 @@ impl Component for GuestComponent {
             mcp_runtime,
 
             tui_broker,
+
+            usage_query,
             prompt_context: prompt_context.clone(),
 
             agent_runtime,

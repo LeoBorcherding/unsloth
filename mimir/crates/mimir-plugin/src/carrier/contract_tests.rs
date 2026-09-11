@@ -57,6 +57,8 @@ pub(crate) async fn store() -> (GuestStore, mimir_runtime::Context) {
         mcp_runtime: None,
 
         tui_broker: None,
+
+        usage_query: None,
         plugin_state: None,
         prompt_context: None,
 

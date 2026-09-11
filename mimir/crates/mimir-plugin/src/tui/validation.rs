@@ -26,6 +26,16 @@ pub(super) fn validate_batch(contributions: &[SurfaceContribution]) -> Result<()
                     contribution.stable_id.clone(),
                 ));
             }
+            SurfaceKind::Inline {
+                title, fallback, ..
+            } if title.trim().is_empty()
+                || fallback.trim().is_empty()
+                || fallback.len() > mimir_memory::MAX_PLUGIN_SNAPSHOT_TEXT_BYTES =>
+            {
+                return Err(TuiBrokerError::InvalidIdentity(
+                    contribution.stable_id.clone(),
+                ));
+            }
             _ => {}
         }
         match (&contribution.kind, &contribution.scenes) {
@@ -172,6 +182,15 @@ fn validate_block(
             }
             count_spans(label, spans, bytes);
         }
+        SceneBlock::ActivityCalendar { days } => {
+            if days.len() > 366 {
+                return invalid_scene(surface, "activity calendar has more than 366 days");
+            }
+            for day in days {
+                *bytes = bytes.saturating_add(day.date.len());
+            }
+        }
+
         SceneBlock::Spacer(rows) if *rows > MAX_SCENE_HEIGHT => {
             return invalid_scene(surface, "spacer is oversized");
         }

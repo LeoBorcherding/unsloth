@@ -1,6 +1,6 @@
+mod terminal;
 pub mod width;
 pub mod wrap;
-mod terminal;
 pub(crate) use terminal::terminal_text;
 
 /// Format cache reads as a share of total input without implying a full hit or

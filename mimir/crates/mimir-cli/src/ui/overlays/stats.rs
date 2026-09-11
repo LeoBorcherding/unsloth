@@ -1,5 +1,3 @@
-use chrono::Datelike;
-
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::{Constraint, Layout, Rect},
@@ -13,7 +11,7 @@ use crate::state::{StatsOverlay, StatsPeriod, StatsTab};
 use super::super::{
     layout::centered_rect,
     text::{cache_hit_percent, width::truncate_to_width_with_ellipsis},
-    theme::{accent_color, blend_color, modal_bg, muted_color, subtle_color, text_color},
+    theme::{accent_color, modal_bg, muted_color, subtle_color, text_color},
 };
 use super::shell::{render_dialog_header, render_modal_frame};
 
@@ -82,10 +80,14 @@ fn navigation_line(stats: &StatsOverlay, width: u16) -> Line<'static> {
         (
             " Overview ",
             " Models ",
-            ["All time", "Today", "This week", "This month"],
+            ["All time", "Session", "This week", "This month"],
         )
     } else if available >= 41 {
-        (" Overview ", " Models ", ["All", "Today", "Week", "Month"])
+        (
+            " Overview ",
+            " Models ",
+            ["All", "Session", "Week", "Month"],
+        )
     } else {
         ("Overview", "Models", ["A", "D", "W", "M"])
     };
@@ -166,25 +168,35 @@ fn render_overview(
     area: Rect,
     buf: &mut Buffer,
 ) {
-    if area.width < 58 || area.height < 16 || snapshot.activity.is_empty() {
+    let activity = if selected == StatsPeriod::Session {
+        &snapshot.session_activity
+    } else {
+        &snapshot.activity
+    };
+    if area.width < 24 || area.height < 17 || activity.is_empty() {
         render_compact_overview(snapshot, selected, area, buf);
         return;
     }
 
-    let [heatmap, legend, _, favorite, stats] = Layout::vertical([
-        Constraint::Length(8),
+    let [label, heatmap, favorite, stats] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(9),
+        Constraint::Length(2),
         Constraint::Length(5),
     ])
     .areas(area);
-    Paragraph::new(activity_heatmap_lines(&snapshot.activity, heatmap.width))
+    Paragraph::new(Span::styled(
+        if selected == StatsPeriod::Session {
+            "Activity · trailing 365 days · current root session"
+        } else {
+            "Activity · trailing 365 days · all sessions"
+        },
+        Style::default().fg(muted_color()).bg(modal_bg()),
+    ))
+    .render(label, buf);
+    Paragraph::new(activity_heatmap_lines(activity, heatmap.width))
         .style(Style::default().bg(modal_bg()))
         .render(heatmap, buf);
-    Paragraph::new(heatmap_legend_line())
-        .style(Style::default().bg(modal_bg()))
-        .render(legend, buf);
 
     let favorite_name = favorite_model(snapshot, selected).unwrap_or_else(|| "n/a".to_string());
     Paragraph::new(Line::from(vec![
@@ -272,115 +284,17 @@ fn render_compact_overview(
 }
 
 fn activity_heatmap_lines(activity: &[mimir_memory::DailyUsage], width: u16) -> Vec<Line<'static>> {
-    const LABEL_WIDTH: usize = 4;
-    let Some((first, last)) = activity.first().zip(activity.last()) else {
-        return Vec::new();
-    };
-    let leading = first.date.weekday().num_days_from_monday() as usize;
-    let trailing = 6 - last.date.weekday().num_days_from_monday() as usize;
-    let weeks = (leading + activity.len() + trailing) / 7;
-    let grid_width = usize::from(width).saturating_sub(LABEL_WIDTH);
-    if weeks == 0 || grid_width < weeks {
-        return Vec::new();
-    }
-    let week_start = |week: usize| week.saturating_mul(grid_width) / weeks;
-    let week_width = |week: usize| week_start(week + 1).saturating_sub(week_start(week));
-    let max_tokens = activity
+    let days = activity
         .iter()
-        .map(|day| day.tokens)
-        .max()
-        .unwrap_or_default();
-
-    let mut header = vec![' '; LABEL_WIDTH + grid_width];
-    let mut next_free = LABEL_WIDTH;
-    for (index, day) in activity
+        .map(|day| mimir_plugin::ActivityDay {
+            date: day.date.to_string(),
+            value: day.tokens,
+        })
+        .collect::<Vec<_>>();
+    mimir_plugin::activity_calendar_lines(&days, width)
         .iter()
-        .enumerate()
-        .filter(|(_, day)| day.date.day() == 1)
-    {
-        let week = (leading + index) / 7;
-        let start = LABEL_WIDTH + week_start(week);
-        if start < next_free || start >= header.len() {
-            continue;
-        }
-        let label = day.date.format("%b").to_string();
-        for (offset, character) in label.chars().enumerate() {
-            let column = start + offset;
-            if column >= header.len() {
-                break;
-            }
-            header[column] = character;
-        }
-        next_free = start + label.len() + 1;
-    }
-
-    let mut lines = vec![Line::from(Span::styled(
-        header.into_iter().collect::<String>(),
-        Style::default().fg(muted_color()).bg(modal_bg()),
-    ))];
-    for weekday in 0..7 {
-        let label = match weekday {
-            0 => "Mon ",
-            2 => "Wed ",
-            4 => "Fri ",
-            6 => "Sun ",
-            _ => "    ",
-        };
-        let mut spans = vec![Span::styled(
-            label,
-            Style::default().fg(muted_color()).bg(modal_bg()),
-        )];
-        for week in 0..weeks {
-            let cell_width = week_width(week);
-            let grid_index = week * 7 + weekday;
-            if grid_index < leading || grid_index - leading >= activity.len() {
-                spans.push(Span::raw(" ".repeat(cell_width)));
-                continue;
-            }
-            let day = &activity[grid_index - leading];
-            spans.push(heatmap_cell(day.tokens, max_tokens, cell_width));
-        }
-        lines.push(Line::from(spans));
-    }
-    lines
-}
-
-fn heatmap_cell(tokens: u64, max_tokens: u64, width: usize) -> Span<'static> {
-    let (symbol, color) = if tokens == 0 || max_tokens == 0 {
-        ('·', subtle_color())
-    } else {
-        let quartile = (u128::from(tokens) * 4 - 1) / u128::from(max_tokens);
-        let intensity = match quartile {
-            0 => 64,
-            1 => 128,
-            2 => 192,
-            _ => 255,
-        };
-        ('█', blend_color(modal_bg(), accent_color(), intensity))
-    };
-    Span::styled(
-        symbol.to_string().repeat(width),
-        Style::default().fg(color).bg(modal_bg()),
-    )
-}
-
-fn heatmap_legend_line() -> Line<'static> {
-    Line::from(vec![
-        Span::styled(
-            "    Less ",
-            Style::default().fg(muted_color()).bg(modal_bg()),
-        ),
-        heatmap_cell(0, 4, 1),
-        Span::raw(" "),
-        heatmap_cell(1, 4, 1),
-        Span::raw(" "),
-        heatmap_cell(2, 4, 1),
-        Span::raw(" "),
-        heatmap_cell(3, 4, 1),
-        Span::raw(" "),
-        heatmap_cell(4, 4, 1),
-        Span::styled(" More", Style::default().fg(muted_color()).bg(modal_bg())),
-    ])
+        .map(|spans| Line::from(crate::ui::scenes::scene_spans(spans)))
+        .collect()
 }
 
 fn favorite_model(snapshot: &mimir_memory::UsageSnapshot, selected: StatsPeriod) -> Option<String> {
@@ -608,7 +522,7 @@ mod tests {
                     sessions: 2,
                     ..UsageTotals::default()
                 },
-                day: UsageTotals {
+                session: UsageTotals {
                     requests: 1,
                     ..UsageTotals::default()
                 },
@@ -629,6 +543,8 @@ mod tests {
                 },
             }],
             activity: Vec::new(),
+
+            session_activity: Vec::new(),
         };
         let mut stats = StatsOverlay::loaded(snapshot);
         let area = Rect::new(0, 0, 80, 24);
@@ -659,10 +575,10 @@ mod tests {
         render(&stats, narrow, &mut buffer);
         assert!(buffer_text(&buffer).contains("1.5k tokens · 75% hit · 4 req"));
 
-        stats.select_period(StatsPeriod::Day);
+        stats.select_period(StatsPeriod::Session);
         let mut buffer = Buffer::empty(area);
         render(&stats, area, &mut buffer);
-        assert!(buffer_text(&buffer).contains("No model requests recorded for Today."));
+        assert!(buffer_text(&buffer).contains("No model requests recorded for Session."));
     }
 
     #[test]

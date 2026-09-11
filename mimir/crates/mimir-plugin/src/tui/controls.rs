@@ -336,6 +336,10 @@ fn prepare_rows(
                 });
                 rows.push(Row::text(spans));
             }
+            SceneBlock::ActivityCalendar { days } => {
+                rows.extend(activity_calendar_rows(days, columns));
+            }
+
             SceneBlock::Divider => rows.push(Row::text(vec![SceneSpan::plain(
                 "─".repeat(usize::from(columns)),
             )])),
@@ -343,6 +347,12 @@ fn prepare_rows(
         }
     }
     rows
+}
+fn activity_calendar_rows(days: &[super::ActivityDay], columns: u16) -> Vec<Row> {
+    super::activity_calendar_lines(days, columns)
+        .into_iter()
+        .map(Row::text)
+        .collect()
 }
 
 fn tab_row(

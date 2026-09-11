@@ -31,6 +31,70 @@ pub struct SessionForkOrigin {
     pub entry_id: String,
 }
 
+/// Maximum persisted size of one plugin snapshot plain-text fallback.
+pub const MAX_PLUGIN_SNAPSHOT_TEXT_BYTES: usize = 32 * 1024;
+/// Maximum number of semantic rows retained in one inert plugin snapshot.
+pub const MAX_PLUGIN_SNAPSHOT_LINES: usize = 256;
+/// Maximum number of styled spans retained in one inert plugin snapshot.
+pub const MAX_PLUGIN_SNAPSHOT_SPANS: usize = 1_024;
+
+/// Immutable, callback-free plugin display saved explicitly by the user.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDisplaySnapshot {
+    pub plugin_id: String,
+    pub title: String,
+    pub revision: u64,
+
+    pub anchor: PluginSnapshotAnchor,
+    pub lines: Vec<PluginSnapshotLine>,
+    pub fallback: String,
+}
+
+/// Immutable transcript coordinate captured when an inline surface first appeared.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSnapshotAnchor {
+    pub turn: usize,
+    pub part: usize,
+    pub sequence: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSnapshotLine {
+    pub spans: Vec<PluginSnapshotSpan>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSnapshotSpan {
+    pub text: String,
+    pub tone: PluginSnapshotTone,
+    pub emphasis: PluginSnapshotEmphasis,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSnapshotTone {
+    Normal,
+    Muted,
+    Accent,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSnapshotEmphasis {
+    Plain,
+    Bold,
+    Dim,
+}
+
 /// Common envelope for one typed session record.
 #[derive(Debug, Clone)]
 pub struct SessionEntry {
@@ -55,6 +119,8 @@ pub(crate) enum SessionEntryPayload {
     PlanLifecycle(SessionPlanLifecycle),
     GoalChange(GoalChange),
 
+    PluginSnapshot(PluginDisplaySnapshot),
+
     ActiveLeaf(Option<String>),
 }
 
@@ -73,6 +139,8 @@ enum SessionEntryKind {
     RunLifecycle,
     PlanLifecycle,
     GoalChange,
+
+    PluginSnapshot,
 
     ActiveLeaf,
 }
@@ -142,6 +210,11 @@ impl Serialize for SessionEntry {
                 (SessionEntryKind::GoalChange, serde_json::to_value(value))
             }
 
+            SessionEntryPayload::PluginSnapshot(value) => (
+                SessionEntryKind::PluginSnapshot,
+                serde_json::to_value(value),
+            ),
+
             SessionEntryPayload::ActiveLeaf(value) => {
                 (SessionEntryKind::ActiveLeaf, serde_json::to_value(value))
             }
@@ -199,6 +272,10 @@ impl<'de> Deserialize<'de> for SessionEntry {
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::GoalChange => SessionEntryPayload::GoalChange(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+
+            SessionEntryKind::PluginSnapshot => SessionEntryPayload::PluginSnapshot(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
 
@@ -431,6 +508,22 @@ impl SessionEntry {
         }
     }
 
+    /// Creates an inert, callback-free plugin display snapshot.
+    #[must_use]
+    pub fn new_plugin_snapshot(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        snapshot: PluginDisplaySnapshot,
+    ) -> Self {
+        Self {
+            id,
+            parent_id,
+            timestamp,
+            payload: SessionEntryPayload::PluginSnapshot(snapshot),
+        }
+    }
+
     /// Returns this entry's stable id.
     #[must_use]
     pub fn id(&self) -> &str {
@@ -548,6 +641,15 @@ impl SessionEntry {
     pub fn goal_change(&self) -> Option<&GoalChange> {
         match &self.payload {
             SessionEntryPayload::GoalChange(change) => Some(change),
+            _ => None,
+        }
+    }
+
+    /// Returns an inert plugin display snapshot when present.
+    #[must_use]
+    pub fn plugin_snapshot(&self) -> Option<&PluginDisplaySnapshot> {
+        match &self.payload {
+            SessionEntryPayload::PluginSnapshot(snapshot) => Some(snapshot),
             _ => None,
         }
     }

@@ -129,7 +129,17 @@ fn session_row_text(
     row_width: u16,
 ) -> String {
     let width = usize::from(row_width);
-    let time = relative_time(now, session.updated_at);
+    let relative = relative_time(now, session.updated_at);
+    let time = if width >= 64 {
+        let unit = if session.message_count == 1 {
+            "msg"
+        } else {
+            "msgs"
+        };
+        format!("{} {unit} · {relative}", session.message_count)
+    } else {
+        relative
+    };
     let time_width = usize::from(time.as_str().cell_width());
     if time_width.saturating_add(2) >= width {
         return pad_to_width(time, row_width);
