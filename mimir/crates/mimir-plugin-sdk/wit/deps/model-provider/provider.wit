@@ -8,18 +8,65 @@ interface provider-catalog {
     use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
     use mimir:model/model-runtime@1.0.0.{model};
 
+    use mimir:agent/agent-types@1.0.0.{reasoning-effort};
+    use mimir:json/types@1.0.0.{json-value};
+
+    enum native-api-format {
+        anthropic-messages,
+        openai-chat-completions,
+        openai-responses,
+        google-generative-ai,
+    }
+
+    record native-header {
+        name: string,
+        value: string,
+    }
+
+    /// An entry with no value disables that effort; omitted efforts keep the
+    /// native transport's standard label.
+    record native-thinking-level {
+        effort: reasoning-effort,
+        value: option<string>,
+    }
+
+    record native-model {
+        descriptor: model,
+        api-model-id: option<string>,
+        thinking-levels: list<native-thinking-level>,
+        thinking-toggle: bool,
+        headers: list<native-header>,
+        body-params: json-value,
+    }
+
+    /// Declarative configuration for one existing Mimir HTTP transport.
+    /// `api-key-env` names a host environment variable; it never carries the secret.
+    record native-provider {
+        name: string,
+        api-format: native-api-format,
+        base-url: string,
+        api-key-env: option<string>,
+        headers: list<native-header>,
+        models: list<native-model>,
+    }
+
     /// Retain while this provider should remain discoverable. Provider identity
     /// collisions are rejected. Every replacement preserves the stable provider ID.
     resource registration {
-        /// Atomically replace the complete model snapshot. A rejected update leaves
-        /// the previous snapshot visible and callable.
+        /// Atomically replace a callback provider's complete model snapshot.
         replace-models: async func(models: list<model>) -> result<_, string>;
+        /// Atomically replace a native provider's complete model snapshot and
+        /// per-model transport settings.
+        replace-native-models: async func(models: list<native-model>) -> result<_, string>;
         /// Close admission, cancel admitted calls, and await cleanup. Cancelling
         /// this wait leaves cleanup running.
         close: async func(context: borrow<call-context>) -> result<_, string>;
     }
 
+    /// Register a provider implemented by the optional provider callback export.
     add: async func(provider-id: string, models: list<model>) -> result<registration, string>;
+    /// Register a provider implemented by an existing Mimir native HTTP transport.
+    add-native: async func(provider-id: string, provider: native-provider) -> result<registration, string>;
 }
 
 /// Optional callback exported by an activation that contributes a provider.

@@ -301,12 +301,16 @@ struct CatalogState {
     providers: BTreeMap<String, Arc<Generation>>,
 }
 
+struct FactorySnapshot {
+    factory: Arc<dyn ProviderFactory>,
+    models: Vec<ModelDescriptor>,
+}
+
 struct Generation {
     provider_id: String,
     owner: String,
     generation: u64,
-    factory: Arc<dyn ProviderFactory>,
-    models: RwLock<Vec<ModelDescriptor>>,
+    snapshot: RwLock<FactorySnapshot>,
     accepting: AtomicBool,
     cancellation: CancellationToken,
     active: AtomicUsize,
@@ -419,8 +423,7 @@ impl ModelProviderCatalog {
             provider_id: provider_id.clone(),
             owner,
             generation,
-            factory,
-            models: RwLock::new(models),
+            snapshot: RwLock::new(FactorySnapshot { factory, models }),
             accepting: AtomicBool::new(true),
             cancellation: CancellationToken::new(),
             active: AtomicUsize::new(0),
@@ -459,9 +462,10 @@ impl ModelProviderCatalog {
             .collect::<Vec<_>>();
         models.extend(providers.into_iter().flat_map(|provider| {
             let provider_models = provider
-                .models
+                .snapshot
                 .read()
-                .expect("provider model snapshot lock poisoned")
+                .expect("provider snapshot lock poisoned")
+                .models
                 .clone();
             provider_models.into_iter().map(move |model| CatalogModel {
                 id: format!("{}/{}", provider.provider_id, model.id),
@@ -538,17 +542,18 @@ impl ModelProviderCatalog {
             })?;
             (entry, lease)
         };
-        let known = entry
-            .models
-            .read()
-            .expect("provider model snapshot lock poisoned")
-            .iter()
-            .any(|model| model.id == model_id);
-        if !known {
-            return Err(MimirError::Provider(format!(
-                "model `{qualified_model}` is unavailable"
-            )));
-        }
+        let factory = {
+            let snapshot = entry
+                .snapshot
+                .read()
+                .expect("provider snapshot lock poisoned");
+            if !snapshot.models.iter().any(|model| model.id == model_id) {
+                return Err(MimirError::Provider(format!(
+                    "model `{qualified_model}` is unavailable"
+                )));
+            }
+            Arc::clone(&snapshot.factory)
+        };
         request.model = model_id.to_string();
         let caller_cancel = context.cancellation.clone();
         let call_cancel = CancellationToken::new();
@@ -564,7 +569,7 @@ impl ModelProviderCatalog {
                 () = done.cancelled() => {},
             }
         });
-        let execution = match entry.factory.start(request, context).await {
+        let execution = match factory.start(request, context).await {
             Ok(execution) => execution,
             Err(error) => {
                 forwarding_done.cancel();
@@ -595,18 +600,51 @@ impl ModelProviderCatalog {
 
     async fn refresh(&self, provider_id: &str, generation: u64) -> Result<Vec<CatalogModel>> {
         let entry = self.exact(provider_id, generation)?;
-        let models = validate_models(entry.factory.discover().await?)?;
-        {
-            let current = self.exact(provider_id, generation)?;
-            *current
-                .models
-                .write()
-                .expect("provider model snapshot lock poisoned") = models;
-        }
+        let factory = Arc::clone(
+            &entry
+                .snapshot
+                .read()
+                .expect("provider snapshot lock poisoned")
+                .factory,
+        );
+        let models = validate_models(factory.discover().await?)?;
+        let current = self.exact(provider_id, generation)?;
+        current
+            .snapshot
+            .write()
+            .expect("provider snapshot lock poisoned")
+            .models = models;
         Ok(self
             .models()
             .into_iter()
             .filter(|model| model.provider_id == provider_id)
+            .collect())
+    }
+
+    async fn replace_factory(
+        &self,
+        provider_id: &str,
+        generation: u64,
+        factory: Arc<dyn ProviderFactory>,
+    ) -> Result<Vec<CatalogModel>> {
+        let models = validate_models(factory.discover().await?)?;
+        let current = self.exact(provider_id, generation)?;
+        *current
+            .snapshot
+            .write()
+            .expect("provider snapshot lock poisoned") = FactorySnapshot {
+            factory,
+            models: models.clone(),
+        };
+        Ok(models
+            .into_iter()
+            .map(|model| CatalogModel {
+                id: format!("{provider_id}/{}", model.id),
+                provider_id: provider_id.to_string(),
+                owner: current.owner.clone(),
+                generation,
+                model,
+            })
             .collect())
     }
 
@@ -674,6 +712,17 @@ impl ProviderRegistration {
     pub async fn refresh(&self) -> Result<Vec<CatalogModel>> {
         self.catalog
             .refresh(&self.provider_id, self.generation)
+            .await
+    }
+
+    /// Atomically replace a provider's model snapshot and factory after successful discovery.
+    /// Calls admitted before the swap remain pinned to the previous factory.
+    pub async fn replace_factory(
+        &self,
+        factory: Arc<dyn ProviderFactory>,
+    ) -> Result<Vec<CatalogModel>> {
+        self.catalog
+            .replace_factory(&self.provider_id, self.generation, factory)
             .await
     }
 
@@ -1106,6 +1155,55 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(replacement.generation(), generation);
+    }
+
+    #[tokio::test]
+    async fn factory_replacement_is_atomic_and_retirement_covers_admitted_calls() {
+        let catalog = ModelProviderCatalog::new();
+        let started = Arc::new(Notify::new());
+        let cancelled = Arc::new(Notify::new());
+        let registration = catalog
+            .register(
+                "guest",
+                "bridge",
+                Arc::new(BlockingFactory {
+                    started: started.clone(),
+                    cancelled: cancelled.clone(),
+                }),
+            )
+            .await
+            .unwrap();
+
+        let mut inference = catalog
+            .infer("bridge/m", CompletionRequest::new("ignored"), context())
+            .await
+            .unwrap();
+
+        let invalid = factory(vec![model("duplicate"), model("duplicate")]);
+        assert!(registration.replace_factory(invalid).await.is_err());
+        assert_eq!(catalog.models()[0].id, "bridge/m");
+
+        registration
+            .replace_factory(factory(vec![model("new")]))
+            .await
+            .unwrap();
+        assert_eq!(catalog.models()[0].id, "bridge/new");
+        assert!(
+            catalog
+                .infer("bridge/m", CompletionRequest::new("ignored"), context())
+                .await
+                .is_err()
+        );
+
+        let cancelled_wait = cancelled.notified();
+        let retirement = tokio::spawn(registration.retire());
+        cancelled_wait.await;
+        assert_eq!(
+            (&mut inference.outcome).await.unwrap().unwrap(),
+            ProviderTerminal::Cancelled
+        );
+        drop(inference);
+        retirement.await.unwrap().unwrap();
     }
 
     #[tokio::test]

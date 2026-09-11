@@ -246,18 +246,14 @@ pub(super) fn sanitize_model_runtime_event(
 
 #[derive(Clone)]
 struct GuestCatalogFactory {
-    models: Arc<std::sync::RwLock<Vec<mimir_provider::catalog::ModelDescriptor>>>,
+    models: Vec<mimir_provider::catalog::ModelDescriptor>,
     provider: mimir_plugin::GuestProvider,
 }
 
 #[async_trait::async_trait]
 impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
     async fn discover(&self) -> mimir_types::Result<Vec<mimir_provider::catalog::ModelDescriptor>> {
-        Ok(self
-            .models
-            .read()
-            .expect("guest model catalog poisoned")
-            .clone())
+        Ok(self.models.clone())
     }
 
     async fn start(
@@ -336,20 +332,69 @@ impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
         ))
     }
 }
+#[derive(Clone)]
+struct NativeCatalogFactory {
+    provider: mimir_provider::registry::ProviderSpec,
+}
+
+#[async_trait::async_trait]
+impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
+    async fn discover(&self) -> mimir_types::Result<Vec<mimir_provider::catalog::ModelDescriptor>> {
+        Ok(self
+            .provider
+            .models
+            .iter()
+            .map(native_model_descriptor)
+            .collect())
+    }
+
+    async fn start(
+        &self,
+        request: mimir_provider::CompletionRequest,
+        context: mimir_provider::catalog::InvocationContext,
+    ) -> mimir_types::Result<mimir_provider::catalog::ProviderExecution> {
+        let spec = &self.provider;
+        let registry = mimir_provider::registry::ProviderRegistry::with_configured([spec.clone()]);
+        let qualified_local_model = format!("{}/{}", spec.id, request.model);
+        let resolved = registry.resolve_model(
+            &spec.id,
+            &qualified_local_model,
+            &mimir_provider::registry::AuthStore::environment(),
+        )?;
+        let descriptor = native_model_descriptor(&resolved.model);
+        let provider = Arc::from(mimir_provider::registry::ProviderRegistry::build_provider(
+            &resolved,
+        ));
+        mimir_provider::catalog::NativeProviderFactory::from_models(vec![(descriptor, provider)])
+            .start(request, context)
+            .await
+    }
+}
+
+fn native_model_descriptor(
+    model: &mimir_provider::registry::ModelSpec,
+) -> mimir_provider::catalog::ModelDescriptor {
+    mimir_provider::catalog::ModelDescriptor {
+        id: model.id.clone(),
+        name: model.name.clone(),
+        context_window: model.context_window,
+        max_output_tokens: model.max_output_tokens,
+        capabilities: model.capabilities,
+    }
+}
 
 pub(super) fn provider_catalog_service(
     catalog: mimir_provider::catalog::ModelProviderCatalog,
 ) -> mimir_plugin::ProviderCatalogService {
-    mimir_plugin::ProviderCatalogService::new(
+    let native_catalog = catalog.clone();
+    mimir_plugin::ProviderCatalogService::with_native(
         move |plugin_id, activation_id, provider_id, models, provider| {
             let catalog = catalog.clone();
             async move {
-                let models = Arc::new(std::sync::RwLock::new(
-                    models.into_iter().map(provider_model_from_wit).collect(),
-                ));
+                let models = models.into_iter().map(provider_model_from_wit).collect();
                 let factory = Arc::new(GuestCatalogFactory {
-                    models: Arc::clone(&models),
-                    provider,
+                    models,
+                    provider: provider.clone(),
                 });
                 let registration = catalog
                     .register(format!("{plugin_id}:{activation_id}"), provider_id, factory)
@@ -361,27 +406,19 @@ pub(super) fn provider_catalog_service(
                 Ok(mimir_plugin::ProviderContributionRegistration::new(
                     generation,
                     move |next| {
-                        let models = Arc::clone(&models);
+                        let provider = provider.clone();
                         let registration = Arc::clone(&replacement);
                         async move {
-                            let next = next.into_iter().map(provider_model_from_wit).collect();
-                            let previous = std::mem::replace(
-                                &mut *models.write().expect("guest model catalog poisoned"),
-                                next,
-                            );
-                            let result = registration
+                            let models = next.into_iter().map(provider_model_from_wit).collect();
+                            registration
                                 .lock()
                                 .await
                                 .as_ref()
                                 .ok_or_else(|| "provider registration is closed".to_string())?
-                                .refresh()
+                                .replace_factory(Arc::new(GuestCatalogFactory { models, provider }))
                                 .await
                                 .map(|_| ())
-                                .map_err(|error| error.to_string());
-                            if result.is_err() {
-                                *models.write().expect("guest model catalog poisoned") = previous;
-                            }
-                            result
+                                .map_err(|error| error.to_string())
                         }
                     },
                     move || async move {
@@ -396,7 +433,214 @@ pub(super) fn provider_catalog_service(
                 ))
             }
         },
+        move |plugin_id, activation_id, provider_id, provider| {
+            let catalog = native_catalog.clone();
+            async move {
+                register_native_provider(
+                    catalog,
+                    format!("{plugin_id}:{activation_id}"),
+                    provider_id,
+                    provider,
+                )
+                .await
+            }
+        },
     )
+}
+async fn register_native_provider(
+    catalog: mimir_provider::catalog::ModelProviderCatalog,
+    owner: String,
+    provider_id: String,
+    provider: mimir_plugin::provider_catalog::NativeProvider,
+) -> Result<mimir_plugin::ProviderContributionRegistration, String> {
+    let provider = Arc::new(native_provider_from_wit(provider_id.clone(), provider)?);
+    let registration = catalog
+        .register(
+            owner,
+            provider_id,
+            Arc::new(NativeCatalogFactory {
+                provider: (*provider).clone(),
+            }),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let generation = registration.generation();
+    let registration = Arc::new(tokio::sync::Mutex::new(Some(registration)));
+    let replacement = Arc::clone(&registration);
+    Ok(mimir_plugin::ProviderContributionRegistration::new_native(
+        generation,
+        move |next| {
+            let provider = Arc::clone(&provider);
+            let registration = Arc::clone(&replacement);
+            async move {
+                let next = next
+                    .into_iter()
+                    .map(native_model_from_wit)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut next_provider = (*provider).clone();
+                next_provider.default_model = next
+                    .first()
+                    .map_or_else(String::new, |model| model.id.clone());
+                next_provider.models = next;
+                registration
+                    .lock()
+                    .await
+                    .as_ref()
+                    .ok_or_else(|| "provider registration is closed".to_string())?
+                    .replace_factory(Arc::new(NativeCatalogFactory {
+                        provider: next_provider,
+                    }))
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
+        },
+        move || async move {
+            if let Some(registration) = registration.lock().await.take() {
+                registration
+                    .retire()
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        },
+    ))
+}
+
+fn native_provider_from_wit(
+    provider_id: String,
+    provider: mimir_plugin::provider_catalog::NativeProvider,
+) -> Result<mimir_provider::registry::ProviderSpec, String> {
+    use mimir_provider::registry::{ApiFormat, AuthRequirement, CredentialKind, HeaderSpec};
+    let api_format = match provider.api_format {
+        mimir_plugin::provider_catalog::NativeApiFormat::AnthropicMessages => {
+            ApiFormat::AnthropicMessages
+        }
+        mimir_plugin::provider_catalog::NativeApiFormat::OpenaiChatCompletions => {
+            ApiFormat::OpenAiChatCompletions
+        }
+        mimir_plugin::provider_catalog::NativeApiFormat::OpenaiResponses => {
+            ApiFormat::OpenAiResponses
+        }
+        mimir_plugin::provider_catalog::NativeApiFormat::GoogleGenerativeAi => {
+            ApiFormat::GoogleGenerativeAi
+        }
+    };
+    let base_url = provider.base_url.trim();
+    if base_url.is_empty() {
+        return Err("native provider base URL must not be empty".into());
+    }
+    let base_url = if api_format == ApiFormat::OpenAiChatCompletions {
+        mimir_provider::registry::normalize_openai_chat_base_url(base_url)
+            .map_err(|error| error.to_string())?
+    } else {
+        base_url.trim_end_matches('/').to_string()
+    };
+    let env_keys = provider.api_key_env.into_iter().collect::<Vec<_>>();
+    Ok(mimir_provider::registry::ProviderSpec {
+        id: provider_id.clone(),
+        name: if provider.name.trim().is_empty() {
+            provider_id
+        } else {
+            provider.name
+        },
+        base_url,
+        api_format,
+        credential_kind: CredentialKind::ApiKey,
+        auth: if env_keys.is_empty() {
+            AuthRequirement::None
+        } else {
+            AuthRequirement::Required
+        },
+        env_keys,
+        headers: provider
+            .headers
+            .into_iter()
+            .map(|header| HeaderSpec {
+                name: header.name,
+                value: header.value,
+            })
+            .collect(),
+        cache_hints: api_format.default_cache_hint_policy(),
+        cache_hints_configured: false,
+        default_model: provider
+            .models
+            .first()
+            .map_or_else(String::new, |model| model.descriptor.id.clone()),
+        models: provider
+            .models
+            .into_iter()
+            .map(native_model_from_wit)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn native_model_from_wit(
+    model: mimir_plugin::provider_catalog::NativeModel,
+) -> Result<mimir_provider::registry::ModelSpec, String> {
+    use mimir_provider::registry::{
+        HeaderSpec, ReasoningEffort, ThinkingLevelMap, ThinkingLevelValue,
+    };
+    let descriptor = model.descriptor;
+    let mut levels = [None, None, None, None, None, None, None];
+    let has_levels = !model.thinking_levels.is_empty();
+    for level in model.thinking_levels {
+        let index = match level.effort {
+            mimir_plugin::provider_catalog::ReasoningEffort::Off => 0,
+            mimir_plugin::provider_catalog::ReasoningEffort::Minimal => 1,
+            mimir_plugin::provider_catalog::ReasoningEffort::Low => 2,
+            mimir_plugin::provider_catalog::ReasoningEffort::Medium => 3,
+            mimir_plugin::provider_catalog::ReasoningEffort::High => 4,
+            mimir_plugin::provider_catalog::ReasoningEffort::XHigh => 5,
+            mimir_plugin::provider_catalog::ReasoningEffort::Max => 6,
+        };
+        levels[index] = Some(
+            level
+                .value
+                .map_or(ThinkingLevelValue::Disabled, ThinkingLevelValue::label),
+        );
+    }
+    let body_params = crate::agent::guest_interception_codec::json_from_wit(model.body_params)?;
+    let serde_json::Value::Object(body_params) = body_params else {
+        return Err("native model body parameters must be a JSON object".into());
+    };
+    Ok(mimir_provider::registry::ModelSpec {
+        id: descriptor.id,
+        name: descriptor.name,
+        api_model_id: model.api_model_id,
+        api_format: None,
+        context_window: descriptor.context_window,
+        max_output_tokens: descriptor.max_output_tokens,
+        capabilities: mimir_provider::ProviderCapabilities {
+            streaming: descriptor.capabilities.streaming,
+            tool_use: descriptor.capabilities.tool_use,
+            vision: descriptor.capabilities.vision,
+            thinking: descriptor.capabilities.thinking,
+            system_prompt: descriptor.capabilities.system_prompt,
+            caching: descriptor.capabilities.caching,
+        },
+        thinking_level_map: has_levels.then(|| {
+            ThinkingLevelMap::new(
+                levels[ReasoningEffort::Off as usize].clone(),
+                levels[ReasoningEffort::Minimal as usize].clone(),
+                levels[ReasoningEffort::Low as usize].clone(),
+                levels[ReasoningEffort::Medium as usize].clone(),
+                levels[ReasoningEffort::High as usize].clone(),
+                levels[ReasoningEffort::XHigh as usize].clone(),
+                levels[ReasoningEffort::Max as usize].clone(),
+            )
+        }),
+        thinking_toggle: model.thinking_toggle,
+        headers: model
+            .headers
+            .into_iter()
+            .map(|header| HeaderSpec {
+                name: header.name,
+                value: header.value,
+            })
+            .collect(),
+        body_params,
+    })
 }
 
 fn provider_model_from_wit(
@@ -420,9 +664,68 @@ fn provider_model_from_wit(
 
 #[cfg(test)]
 mod model_runtime_adapter_tests {
-    use super::model_runtime_provider_error;
-    use mimir_plugin::agent_types::ProviderFailureKind;
+    use super::{NativeCatalogFactory, model_runtime_provider_error, native_provider_from_wit};
+    use mimir_plugin::{agent_types::ProviderFailureKind, provider_catalog as wit};
+    use mimir_provider::catalog::ProviderFactory;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    fn invocation_context() -> mimir_provider::catalog::InvocationContext {
+        mimir_provider::catalog::InvocationContext {
+            workspace: std::path::PathBuf::from("/workspace"),
+            workspace_id: "workspace".into(),
+            session_id: None,
+            conversation_revision: None,
+            operation_id: "operation".into(),
+            deadline: None,
+            cancellation: tokio_util::sync::CancellationToken::new(),
+        }
+    }
+
+    async fn capture_json_requests(
+        listener: tokio::net::TcpListener,
+        count: usize,
+    ) -> Vec<serde_json::Value> {
+        let mut requests = Vec::new();
+        for _ in 0..count {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let body_start = loop {
+                let mut chunk = [0; 1024];
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&chunk[..read]);
+                if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break index + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&bytes[..body_start]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(str::trim)
+                        .and_then(|value| value.parse::<usize>().ok())
+                })
+                .unwrap();
+            while bytes.len() - body_start < content_length {
+                let mut chunk = [0; 1024];
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&chunk[..read]);
+            }
+            requests.push(
+                serde_json::from_slice(&bytes[body_start..body_start + content_length]).unwrap(),
+            );
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 14\r\nconnection: close\r\n\r\ndata: [DONE]\n\n",
+                )
+                .await
+                .unwrap();
+        }
+        requests
+    }
     #[test]
     fn startup_failures_use_body_aware_provider_classification_without_leaking_bodies() {
         let context = model_runtime_provider_error(mimir_types::MimirError::ProviderStatus {
@@ -438,5 +741,91 @@ mod model_runtime_adapter_tests {
         });
         assert!(matches!(quota.kind, ProviderFailureKind::Fatal));
         assert_eq!(quota.message, "provider request failed");
+    }
+
+    #[test]
+    fn native_provider_rejects_blank_urls_for_every_format() {
+        let formats = [
+            wit::NativeApiFormat::AnthropicMessages,
+            wit::NativeApiFormat::OpenaiChatCompletions,
+            wit::NativeApiFormat::OpenaiResponses,
+            wit::NativeApiFormat::GoogleGenerativeAi,
+        ];
+        for api_format in formats {
+            let error = native_provider_from_wit(
+                "acme".into(),
+                wit::NativeProvider {
+                    name: "Acme".into(),
+                    api_format,
+                    base_url: "  ".into(),
+                    api_key_env: None,
+                    headers: Vec::new(),
+                    models: Vec::new(),
+                },
+            )
+            .unwrap_err();
+            assert!(error.contains("base URL"));
+        }
+    }
+
+    #[tokio::test]
+    async fn native_factory_preserves_slash_local_ids_and_sends_each_api_alias() {
+        use mimir_provider::registry::{
+            ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec,
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(capture_json_requests(listener, 2));
+        let mut slash = ModelSpec::new("acme/foo");
+        slash.api_model_id = Some("vendor-one".into());
+        slash
+            .body_params
+            .insert("route".into(), serde_json::json!("one"));
+        let mut plain = ModelSpec::new("plain");
+        plain.api_model_id = Some("vendor-two".into());
+        plain
+            .body_params
+            .insert("route".into(), serde_json::json!("two"));
+        let factory = NativeCatalogFactory {
+            provider: ProviderSpec {
+                id: "acme".into(),
+                name: "Acme".into(),
+                base_url,
+                api_format: ApiFormat::OpenAiChatCompletions,
+                credential_kind: CredentialKind::ApiKey,
+                auth: AuthRequirement::None,
+                env_keys: Vec::new(),
+                headers: Vec::new(),
+                cache_hints: ApiFormat::OpenAiChatCompletions.default_cache_hint_policy(),
+                cache_hints_configured: false,
+                default_model: "acme/foo".into(),
+                models: vec![slash, plain],
+            },
+        };
+
+        drop(
+            factory
+                .start(
+                    mimir_provider::CompletionRequest::new("acme/foo"),
+                    invocation_context(),
+                )
+                .await
+                .unwrap(),
+        );
+        drop(
+            factory
+                .start(
+                    mimir_provider::CompletionRequest::new("plain"),
+                    invocation_context(),
+                )
+                .await
+                .unwrap(),
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(requests[0]["model"], "vendor-one");
+        assert_eq!(requests[0]["route"], "one");
+        assert_eq!(requests[1]["model"], "vendor-two");
+        assert_eq!(requests[1]["route"], "two");
     }
 }

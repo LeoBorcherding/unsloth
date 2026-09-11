@@ -14,7 +14,11 @@ wasmtime::component::bindgen!({
         "mimir:sessions/session-control.[method]mcp-attachment.close": store,
         "mimir:commands/human-commands.[method]registration.close": store,
         "mimir:model-provider/provider-catalog.add": store,
+
+        "mimir:model-provider/provider-catalog.add-native": store,
         "mimir:model-provider/provider-catalog.[method]registration.replace-models": store,
+
+        "mimir:model-provider/provider-catalog.[method]registration.replace-native-models": store,
         "mimir:model-provider/provider-catalog.[method]registration.close": store,
 
         "mimir:tool-catalog/tool-catalog.[method]registration.close": store,

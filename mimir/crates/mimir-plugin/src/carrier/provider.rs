@@ -118,11 +118,14 @@ type ProviderRegistrar = Arc<
         + Send
         + Sync,
 >;
+type NativeProviderRegistrar =
+    Arc<dyn Fn(String, String, String, wit::NativeProvider) -> RegistrationFuture + Send + Sync>;
 
 /// Runtime service that connects guest contributions to the host's sole model catalog.
 #[derive(Clone)]
 pub struct ProviderCatalogService {
     register: ProviderRegistrar,
+    register_native: NativeProviderRegistrar,
 }
 
 impl std::fmt::Debug for ProviderCatalogService {
@@ -147,18 +150,44 @@ impl ProviderCatalogService {
             register: Arc::new(move |plugin, activation, provider, models, callback| {
                 Box::pin(register(plugin, activation, provider, models, callback))
             }),
+            register_native: Arc::new(|_, _, _, _| {
+                Box::pin(async { Err("native provider registration is unavailable".into()) })
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn with_native<F, Fut, N, NFut>(register: F, register_native: N) -> Self
+    where
+        F: Fn(String, String, String, Vec<wit::Model>, GuestProvider) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = Result<ProviderContributionRegistration, String>> + Send + 'static,
+        N: Fn(String, String, String, wit::NativeProvider) -> NFut + Send + Sync + 'static,
+        NFut: Future<Output = Result<ProviderContributionRegistration, String>> + Send + 'static,
+    {
+        Self {
+            register: Arc::new(move |plugin, activation, provider, models, callback| {
+                Box::pin(register(plugin, activation, provider, models, callback))
+            }),
+            register_native: Arc::new(move |plugin, activation, provider, spec| {
+                Box::pin(register_native(plugin, activation, provider, spec))
+            }),
         }
     }
 }
 
 type MutationFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 type ProviderMutation = Arc<dyn Fn(Vec<wit::Model>) -> MutationFuture + Send + Sync>;
+type NativeProviderMutation = Arc<dyn Fn(Vec<wit::NativeModel>) -> MutationFuture + Send + Sync>;
 type ProviderRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 /// Exact inverse and update authority returned by the host catalog adapter.
 pub struct ProviderContributionRegistration {
     generation: u64,
     replace_models: ProviderMutation,
+    replace_native_models: NativeProviderMutation,
     retire: Option<Box<dyn FnOnce() -> ProviderRetirement + Send>>,
 }
 
@@ -174,6 +203,31 @@ impl ProviderContributionRegistration {
         Self {
             generation,
             replace_models: Arc::new(move |models| Box::pin(replace_models(models))),
+            replace_native_models: Arc::new(|_| {
+                Box::pin(async { Err("registration is not native-backed".into()) })
+            }),
+            retire: Some(Box::new(move || Box::pin(retire()))),
+        }
+    }
+
+    #[must_use]
+    pub fn new_native<R, RFut, U, UFut>(
+        generation: u64,
+        replace_native_models: U,
+        retire: R,
+    ) -> Self
+    where
+        R: FnOnce() -> RFut + Send + 'static,
+        RFut: Future<Output = Result<(), String>> + Send + 'static,
+        U: Fn(Vec<wit::NativeModel>) -> UFut + Send + Sync + 'static,
+        UFut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self {
+            generation,
+            replace_models: Arc::new(|_| {
+                Box::pin(async { Err("registration is not callback-backed".into()) })
+            }),
+            replace_native_models: Arc::new(move |models| Box::pin(replace_native_models(models))),
             retire: Some(Box::new(move || Box::pin(retire()))),
         }
     }
@@ -202,6 +256,7 @@ type Completion = Shared<BoxFuture<'static, Result<(), String>>>;
 
 pub(super) struct RegisteredProvider {
     replace_models: ProviderMutation,
+    replace_native_models: NativeProviderMutation,
     recovery_id: u64,
     closing: Option<Completion>,
 }
@@ -287,6 +342,8 @@ impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore>
             let store = access.get();
             let generation = registration.generation();
             let replace_models = Arc::clone(&registration.replace_models);
+
+            let replace_native_models = Arc::clone(&registration.replace_native_models);
             let recovery_id = store
                 .activation()
                 .recovery_ledger
@@ -301,6 +358,54 @@ impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore>
                 rep,
                 RegisteredProvider {
                     replace_models,
+                    replace_native_models,
+                    recovery_id,
+                    closing: None,
+                },
+            );
+            Ok(Resource::new_own(rep))
+        })
+    }
+
+    async fn add_native(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        provider_id: String,
+        provider: wit::NativeProvider,
+    ) -> Result<Resource<wit::Registration>, String> {
+        let (service, plugin_id, activation_id) = accessor.with(|mut access| {
+            let store = access.get();
+            let activation = store.activation();
+            Ok::<_, String>((
+                activation
+                    .provider_catalog
+                    .clone()
+                    .ok_or("Model Provider Catalog service is unavailable")?,
+                store.plugin_id.clone(),
+                activation.activation_id.clone(),
+            ))
+        })?;
+        let registration =
+            (service.register_native)(plugin_id, activation_id, provider_id, provider).await?;
+        accessor.with(|mut access| {
+            let store = access.get();
+            let generation = registration.generation();
+            let replace_models = Arc::clone(&registration.replace_models);
+            let replace_native_models = Arc::clone(&registration.replace_native_models);
+            let recovery_id = store
+                .activation()
+                .recovery_ledger
+                .lock()
+                .map_err(|_| "guest recovery ledger is unavailable")?
+                .push(
+                    format!("guest provider generation {generation}"),
+                    move || registration.retire(),
+                );
+            let rep = store.next_callback_rep();
+            store.provider_registrations.insert(
+                rep,
+                RegisteredProvider {
+                    replace_models,
+                    replace_native_models,
                     recovery_id,
                     closing: None,
                 },
@@ -326,6 +431,25 @@ impl wit::HostRegistrationWithStore<GuestStore> for wasmtime::component::HasSelf
                 return Err("provider registration is closed".to_string());
             }
             Ok::<_, String>(Arc::clone(&registration.replace_models))
+        })?;
+        mutation(models).await
+    }
+
+    async fn replace_native_models(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        handle: Resource<wit::Registration>,
+        models: Vec<wit::NativeModel>,
+    ) -> Result<(), String> {
+        let mutation = accessor.with(|mut access| {
+            let registration = access
+                .get()
+                .provider_registrations
+                .get(&handle.rep())
+                .ok_or("unknown provider registration")?;
+            if registration.closing.is_some() {
+                return Err("provider registration is closed".to_string());
+            }
+            Ok::<_, String>(Arc::clone(&registration.replace_native_models))
         })?;
         mutation(models).await
     }
