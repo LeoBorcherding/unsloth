@@ -765,7 +765,12 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
         .await;
     wait_for_active_session_entry(&mut app).await;
     let controller = app.controller().clone();
-    let record = controller.host_for_test().session.goal_record().unwrap();
+    let record = controller
+        .host_for_test_async()
+        .await
+        .session
+        .goal_record()
+        .unwrap();
     assert_eq!(
         controller.presentation().stream_goal.as_ref(),
         Some(&record.id)
@@ -781,14 +786,21 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
         .unwrap();
     assert_eq!(
         controller
-            .host_for_test()
+            .host_for_test_async()
+            .await
             .session
             .goal_record()
             .unwrap()
             .objective,
         "new objective"
     );
-    assert!(!controller.host_for_test().session.is_cancelling_stream());
+    assert!(
+        !controller
+            .host_for_test_async()
+            .await
+            .session
+            .is_cancelling_stream()
+    );
     controller
         .execute_goal(crate::commands::GoalCommand::Pause, None)
         .await
@@ -796,7 +808,8 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
     drain_until_idle(&mut app).await;
     assert_eq!(
         controller
-            .host_for_test()
+            .host_for_test_async()
+            .await
             .session
             .goal_record()
             .unwrap()
@@ -1606,4 +1619,78 @@ async fn live_steering_submission_leaves_the_ui_responsive_while_host_is_busy() 
     drop(occupied);
     drain_until_idle(&mut app).await;
     assert_eq!(app.state.prompt.text(), "next draft");
+}
+
+#[tokio::test]
+async fn composer_completion_results_are_revision_and_request_scoped() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.insert_str(":old");
+    let revision = app.state.prompt.revision();
+    let candidate = mimir_plugin::CompletionCandidate {
+        label: "issue 42".into(),
+        description: Some("Fix the parser".into()),
+        replacement: "#42".into(),
+        range: 0..4,
+        cursor: 3,
+    };
+
+    app.pending_composer_completion = Some(PendingComposerCompletion {
+        request_id: 2,
+        revision,
+        cancellation: CancellationToken::new(),
+    });
+    app.handle_composer_completions_finished(
+        1,
+        &app.session.config.id.clone(),
+        revision,
+        Some(Ok(vec![candidate.clone()])),
+    );
+    assert!(
+        !app.state.mentions.is_active(),
+        "older request must be ignored"
+    );
+
+    app.handle_composer_completions_finished(
+        2,
+        &app.session.config.id.clone(),
+        revision,
+        Some(Ok(vec![candidate])),
+    );
+    assert!(app.state.mentions.is_completion());
+
+    app.state
+        .apply_prompt_edit(crate::state::TextEdit::plain_char('x'));
+    let current = app.state.prompt.revision();
+    app.pending_composer_completion = Some(PendingComposerCompletion {
+        request_id: 3,
+        revision,
+        cancellation: CancellationToken::new(),
+    });
+    app.handle_composer_completions_finished(
+        3,
+        &app.session.config.id.clone(),
+        revision,
+        Some(Ok(Vec::new())),
+    );
+    assert_eq!(app.state.prompt.revision(), current);
+    assert!(
+        app.state.mentions.is_completion(),
+        "stale reply must not replace current UI state"
+    );
+}
+
+#[tokio::test]
+async fn replacing_a_completion_request_cancels_the_obsolete_callback() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let cancellation = CancellationToken::new();
+    app.pending_composer_completion = Some(PendingComposerCompletion {
+        request_id: 1,
+        revision: app.state.prompt.revision(),
+        cancellation: cancellation.clone(),
+    });
+
+    app.cancel_composer_completion();
+
+    assert!(cancellation.is_cancelled());
+    assert!(app.pending_composer_completion.is_none());
 }

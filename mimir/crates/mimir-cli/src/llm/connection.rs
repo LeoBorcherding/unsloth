@@ -1,12 +1,14 @@
 use std::{
     collections::HashMap,
     hash::BuildHasher,
-    sync::{Arc, OnceLock},
+    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use mimir_provider::{
     Provider,
+    catalog::{CatalogModel, InvocationContext, ModelProviderCatalog, ProviderTerminal},
     registry::{
         ApiFormat, AuthStore, ModelRow, ProviderCredential, ProviderRegistry, ProviderSpec,
         ResolvedModel,
@@ -33,21 +35,45 @@ pub struct FetchedModels {
 
 #[derive(Clone)]
 pub struct Connection {
-    resolved: ResolvedModel,
-    provider: Arc<OnceLock<Arc<dyn Provider>>>,
+    model: ConnectionModel,
+}
+
+#[derive(Clone)]
+enum ConnectionModel {
+    Native {
+        resolved: ResolvedModel,
+    },
+    Contributed {
+        descriptor: CatalogModel,
+        catalog: ModelProviderCatalog,
+    },
 }
 
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Connection")
-            .field("resolved", &self.resolved)
+            .field("provider", &self.provider_id())
+            .field("model", &self.model())
             .finish_non_exhaustive()
     }
 }
 
 impl PartialEq for Connection {
     fn eq(&self, other: &Self) -> bool {
-        self.resolved == other.resolved
+        self.provider_id() == other.provider_id()
+            && self.model() == other.model()
+            && match (&self.model, &other.model) {
+                (
+                    ConnectionModel::Contributed {
+                        descriptor: left, ..
+                    },
+                    ConnectionModel::Contributed {
+                        descriptor: right, ..
+                    },
+                ) => left.generation == right.generation && left.model == right.model,
+                (ConnectionModel::Native { .. }, ConnectionModel::Native { .. }) => true,
+                _ => false,
+            }
     }
 }
 
@@ -87,10 +113,7 @@ impl ConnectionDraft {
         let resolved = registry
             .resolve_model(&self.provider.id, &model, &self.auth)
             .map_err(|error| error.to_string())?;
-        Ok(Connection {
-            resolved,
-            provider: Arc::default(),
-        })
+        Ok(Connection::native(resolved))
     }
 
     pub fn status_label(&self) -> String {
@@ -107,44 +130,390 @@ impl ConnectionDraft {
 }
 
 impl Connection {
+    fn native(resolved: ResolvedModel) -> Self {
+        Self {
+            model: ConnectionModel::Native { resolved },
+        }
+    }
+
+    fn contributed(descriptor: CatalogModel, catalog: ModelProviderCatalog) -> Self {
+        Self {
+            model: ConnectionModel::Contributed {
+                descriptor,
+                catalog,
+            },
+        }
+    }
+
     pub fn provider_id(&self) -> &str {
-        self.resolved.provider_id()
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => resolved.provider_id(),
+            ConnectionModel::Contributed { descriptor, .. } => &descriptor.provider_id,
+        }
     }
 
     pub fn model(&self) -> &str {
-        self.resolved.model_id()
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => resolved.model_id(),
+            ConnectionModel::Contributed { descriptor, .. } => &descriptor.model.id,
+        }
     }
 
-    pub fn resolved(&self) -> &ResolvedModel {
-        &self.resolved
+    pub fn resolved(&self) -> Option<&ResolvedModel> {
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => Some(resolved),
+            ConnectionModel::Contributed { .. } => None,
+        }
+    }
+
+    pub fn capabilities(&self) -> mimir_provider::ProviderCapabilities {
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => resolved.capabilities(),
+            ConnectionModel::Contributed { descriptor, .. } => descriptor.model.capabilities,
+        }
     }
 
     pub fn context_window(&self) -> u64 {
-        self.resolved.context_window().unwrap_or_default()
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => {
+                resolved.context_window().unwrap_or_default()
+            }
+            ConnectionModel::Contributed { descriptor, .. } => {
+                descriptor.model.context_window.unwrap_or_default()
+            }
+        }
     }
 
     pub fn max_output_tokens(&self) -> Option<u32> {
-        self.resolved.max_output_tokens()
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => resolved.max_output_tokens(),
+            ConnectionModel::Contributed { descriptor, .. } => descriptor.model.max_output_tokens,
+        }
     }
 
     pub fn display_label(&self) -> String {
         format!("{}/{}", self.provider_id(), self.model())
     }
 
+    pub async fn register_native_if_missing(
+        &self,
+        catalog: &ModelProviderCatalog,
+        owner: impl Into<String>,
+    ) -> mimir_types::Result<Option<mimir_provider::catalog::ProviderRegistration>> {
+        let qualified = self.display_label();
+        if catalog.models().iter().any(|model| model.id == qualified) {
+            return Ok(None);
+        }
+        let ConnectionModel::Native { resolved } = &self.model else {
+            return Err(MimirError::Provider(format!(
+                "selected model `{qualified}` is no longer registered"
+            )));
+        };
+        let model = resolved.model_id().to_string();
+        let descriptor = mimir_provider::catalog::ModelDescriptor {
+            id: model.clone(),
+            name: Some(model),
+            context_window: resolved.context_window(),
+            max_output_tokens: resolved.max_output_tokens(),
+            capabilities: resolved.capabilities(),
+        };
+        let provider = Arc::from(ProviderRegistry::build_provider(resolved));
+        catalog
+            .register(
+                owner,
+                resolved.provider_id(),
+                Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
+                    vec![(descriptor, provider)],
+                )),
+            )
+            .await
+            .map(Some)
+    }
+
+    #[cfg(test)]
+
     pub fn provider(&self) -> Arc<dyn Provider> {
-        Arc::clone(
-            self.provider
-                .get_or_init(|| Arc::from(ProviderRegistry::build_provider(&self.resolved))),
-        )
+        self.provider_for_session(Path::new("."), None, None)
+    }
+
+    pub fn provider_for_session(
+        &self,
+        workspace: &Path,
+        session_id: Option<&str>,
+        memory: Option<Arc<mimir_memory::JsonlSessionStore>>,
+    ) -> Arc<dyn Provider> {
+        match &self.model {
+            ConnectionModel::Native { resolved } => Arc::new(NativeCatalogProvider {
+                resolved: resolved.clone(),
+                catalog: ModelProviderCatalog::new(),
+                registration: Arc::new(tokio::sync::OnceCell::new()),
+                workspace: workspace.to_path_buf(),
+                session_id: session_id.map(str::to_owned),
+                memory,
+            }),
+            ConnectionModel::Contributed {
+                descriptor,
+                catalog,
+            } => Arc::new(CatalogProvider {
+                catalog: catalog.clone(),
+                descriptor: descriptor.clone(),
+                workspace: workspace.to_path_buf(),
+                session_id: session_id.map(str::to_owned),
+                memory,
+            }),
+        }
     }
 
     pub fn model_supports_thinking(&self) -> bool {
-        self.resolved.capabilities().thinking
+        self.capabilities().thinking
     }
 
     pub fn model_supports_image_input(&self) -> bool {
-        self.resolved.supports_image_input()
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => resolved.supports_image_input(),
+            ConnectionModel::Contributed { descriptor, .. } => descriptor.model.capabilities.vision,
+        }
     }
+}
+
+struct NativeCatalogProvider {
+    resolved: ResolvedModel,
+    catalog: ModelProviderCatalog,
+    registration: Arc<tokio::sync::OnceCell<Arc<mimir_provider::catalog::ProviderRegistration>>>,
+    workspace: PathBuf,
+    session_id: Option<String>,
+    memory: Option<Arc<mimir_memory::JsonlSessionStore>>,
+}
+
+impl NativeCatalogProvider {
+    async fn infer(
+        &self,
+        request: mimir_provider::CompletionRequest,
+        context: InvocationContext,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        let resolved = self.resolved.clone();
+        let catalog = self.catalog.clone();
+        let registration = self
+            .registration
+            .get_or_try_init(|| async move {
+                let model = resolved.model_id().to_string();
+                let descriptor = mimir_provider::catalog::ModelDescriptor {
+                    id: model.clone(),
+                    name: Some(model.clone()),
+                    context_window: resolved.context_window(),
+                    max_output_tokens: resolved.max_output_tokens(),
+                    capabilities: resolved.capabilities(),
+                };
+                let provider = Arc::from(ProviderRegistry::build_provider(&resolved));
+                catalog
+                    .register(
+                        "native-connection",
+                        resolved.provider_id(),
+                        Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
+                            vec![(descriptor, provider)],
+                        )),
+                    )
+                    .await
+                    .map(Arc::new)
+            })
+            .await?;
+        let qualified = format!(
+            "{}/{}",
+            self.resolved.provider_id(),
+            self.resolved.model_id()
+        );
+        let inference = self
+            .catalog
+            .infer_exact(&qualified, registration.generation(), request, context)
+            .await?;
+        Ok(catalog_completion_stream(inference))
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for NativeCatalogProvider {
+    fn name(&self) -> &str {
+        self.resolved.provider_id()
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        self.resolved.context_window().unwrap_or_default()
+    }
+
+    fn capabilities(&self, _model: &str) -> mimir_provider::ProviderCapabilities {
+        self.resolved.capabilities()
+    }
+
+    async fn complete(
+        &self,
+        request: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        let operation_id = request
+            .options
+            .provider_turn_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let conversation_revision = match (&self.memory, &self.session_id) {
+            (Some(memory), Some(session_id)) => memory
+                .session_revision(session_id)
+                .await
+                .ok()
+                .map(|revision| revision.generation),
+            _ => None,
+        };
+        self.infer(
+            request,
+            InvocationContext {
+                workspace: self.workspace.clone(),
+                workspace_id: self.workspace.display().to_string(),
+                session_id: self.session_id.clone(),
+                conversation_revision,
+                operation_id,
+                deadline: None,
+                cancellation: CancellationToken::new(),
+            },
+        )
+        .await
+    }
+
+    async fn complete_with_context(
+        &self,
+        request: mimir_provider::CompletionRequest,
+        context: InvocationContext,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        self.infer(request, context).await
+    }
+}
+
+struct CatalogProvider {
+    catalog: ModelProviderCatalog,
+    descriptor: CatalogModel,
+    workspace: PathBuf,
+    session_id: Option<String>,
+    memory: Option<Arc<mimir_memory::JsonlSessionStore>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for CatalogProvider {
+    fn name(&self) -> &str {
+        &self.descriptor.provider_id
+    }
+
+    fn context_window(&self, _model: &str) -> u64 {
+        self.descriptor.model.context_window.unwrap_or_default()
+    }
+
+    fn capabilities(&self, _model: &str) -> mimir_provider::ProviderCapabilities {
+        self.descriptor.model.capabilities
+    }
+
+    async fn complete(
+        &self,
+        request: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        let qualified = self.descriptor.id.clone();
+        let operation_id = request
+            .options
+            .provider_turn_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let conversation_revision = match (&self.memory, &self.session_id) {
+            (Some(memory), Some(session_id)) => {
+                let target = memory.active_leaf_target(session_id).await.ok();
+                match target {
+                    Some(target) => memory
+                        .project_session(session_id, target)
+                        .await
+                        .ok()
+                        .map(|projection| projection.generation),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+
+        let inference = self
+            .catalog
+            .infer_exact(
+                &qualified,
+                self.descriptor.generation,
+                request,
+                InvocationContext {
+                    workspace: self.workspace.clone(),
+                    workspace_id: self.workspace.display().to_string(),
+                    session_id: self.session_id.clone(),
+                    conversation_revision,
+                    operation_id,
+                    deadline: None,
+                    cancellation: CancellationToken::new(),
+                },
+            )
+            .await?;
+        Ok(catalog_completion_stream(inference))
+    }
+    async fn complete_with_context(
+        &self,
+        request: mimir_provider::CompletionRequest,
+        context: InvocationContext,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        let inference = self
+            .catalog
+            .infer_exact(
+                &self.descriptor.id,
+                self.descriptor.generation,
+                request,
+                context,
+            )
+            .await?;
+        Ok(catalog_completion_stream(inference))
+    }
+
+    async fn list_models(&self) -> mimir_types::Result<Vec<String>> {
+        Ok(self
+            .catalog
+            .models()
+            .into_iter()
+            .filter(|model| model.provider_id == self.descriptor.provider_id)
+            .map(|model| model.model.id)
+            .collect())
+    }
+}
+
+fn catalog_completion_stream(
+    mut inference: mimir_provider::catalog::CatalogInference,
+) -> mimir_provider::CompletionStream {
+    let (sender, receiver) = tokio::sync::mpsc::channel(64);
+    tokio::spawn(async move {
+        while let Some(event) = inference.events.recv().await {
+            if sender.send(event).await.is_err() {
+                return;
+            }
+        }
+        let terminal = (&mut inference.outcome).await;
+        let failure = match terminal {
+            Ok(Ok(ProviderTerminal::End(_))) => None,
+            Ok(Ok(ProviderTerminal::Cancelled)) => Some(mimir_types::ProviderFailure::fatal(
+                "provider request was cancelled",
+                None,
+            )),
+            Ok(Ok(ProviderTerminal::Deadline)) => Some(mimir_types::ProviderFailure::fatal(
+                "provider request deadline expired",
+                None,
+            )),
+            Ok(Ok(ProviderTerminal::Failed(failure))) => Some(failure),
+            Ok(Err(error)) => Some(mimir_types::ProviderFailure::fatal(error.to_string(), None)),
+            Err(_) => Some(mimir_types::ProviderFailure::fatal(
+                "provider ended without a terminal outcome",
+                None,
+            )),
+        };
+        if let Some(failure) = failure {
+            let _ = sender
+                .send(mimir_types::StreamEvent::Error { failure })
+                .await;
+        }
+    });
+    mimir_provider::CompletionStream::new(receiver)
 }
 
 pub fn registry_for_session(session_config: &crate::session::SessionConfig) -> ProviderRegistry {
@@ -196,10 +565,7 @@ fn available_environment_connection_with_auth(
     let resolved = registry
         .resolve_model(&entry.id, &model, auth)
         .map_err(|error| error.to_string())?;
-    Ok(Some(Connection {
-        resolved,
-        provider: Arc::default(),
-    }))
+    Ok(Some(Connection::native(resolved)))
 }
 
 pub fn saved_default_connection<S: BuildHasher>(
@@ -273,21 +639,20 @@ pub fn first_available_connection<S: BuildHasher>(
         )
     });
     for row in rows {
-        if session_config
-            .hidden_models
-            .get(&row.provider_id)
-            .is_some_and(|models| models.iter().any(|model| model == &row.model_id))
-        {
+        if model_is_hidden(session_config, &row.provider_id, &row.model_id) {
             continue;
         }
         if let Ok(resolved) = registry.resolve_model(&row.provider_id, &row.model_id, &auth) {
-            return Some(Connection {
-                resolved,
-                provider: Arc::default(),
-            });
+            return Some(Connection::native(resolved));
         }
     }
-    None
+    session_config
+        .model_catalog
+        .0
+        .models()
+        .into_iter()
+        .find(|model| !model_is_hidden(session_config, &model.provider_id, &model.model.id))
+        .map(|model| Connection::contributed(model, session_config.model_catalog.0.clone()))
 }
 
 pub fn connection_for_saved_model<SAuth: BuildHasher>(
@@ -296,13 +661,76 @@ pub fn connection_for_saved_model<SAuth: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
 ) -> mimir_types::Result<Connection> {
+    let qualified = format!("{provider_id}/{model}");
+    if let Some(descriptor) = session_config
+        .model_catalog
+        .0
+        .models()
+        .into_iter()
+        .find(|candidate| candidate.id == qualified)
+    {
+        return Ok(Connection::contributed(
+            descriptor,
+            session_config.model_catalog.0.clone(),
+        ));
+    }
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
-    let resolved = registry.resolve_model(provider_id, model, &auth)?;
-    Ok(Connection {
-        resolved,
-        provider: Arc::default(),
-    })
+    registry
+        .resolve_model(provider_id, model, &auth)
+        .map(Connection::native)
+}
+pub async fn prepare_session_catalog<SAuth: BuildHasher>(
+    session_config: &mut crate::session::SessionConfig,
+    runtime_catalog: ModelProviderCatalog,
+    credentials: &HashMap<String, ProviderCredential, SAuth>,
+) -> mimir_types::Result<Vec<mimir_provider::catalog::ProviderRegistration>> {
+    let catalog = ModelProviderCatalog::scoped(runtime_catalog);
+    let registry = registry_for_session(session_config);
+    let auth = AuthStore::with_credentials(credentials);
+    let mut providers: HashMap<
+        String,
+        Vec<(
+            mimir_provider::catalog::ModelDescriptor,
+            Arc<dyn mimir_provider::Provider>,
+        )>,
+    > = HashMap::new();
+    for row in registry.available_model_rows(&auth) {
+        if !model_provider_is_enabled(&row.provider_id, credentials)
+            || model_is_hidden(session_config, &row.provider_id, &row.model_id)
+        {
+            continue;
+        }
+        let resolved = registry.resolve_model(&row.provider_id, &row.model_id, &auth)?;
+        let capabilities = resolved.capabilities();
+        let descriptor = mimir_provider::catalog::ModelDescriptor {
+            id: row.model_id,
+            name: row.model_name,
+            context_window: resolved.context_window(),
+            max_output_tokens: resolved.max_output_tokens(),
+            capabilities,
+        };
+        providers.entry(row.provider_id).or_default().push((
+            descriptor,
+            Arc::from(ProviderRegistry::build_provider(&resolved)),
+        ));
+    }
+    let mut registrations = Vec::new();
+    for (provider_id, models) in providers {
+        registrations.push(
+            catalog
+                .register(
+                    format!("native-session:{}", session_config.id),
+                    provider_id,
+                    Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
+                        models,
+                    )),
+                )
+                .await?,
+        );
+    }
+    session_config.model_catalog.0 = catalog;
+    Ok(registrations)
 }
 
 pub fn selectable_model_rows<SAuth: BuildHasher>(
@@ -311,11 +739,44 @@ pub fn selectable_model_rows<SAuth: BuildHasher>(
 ) -> Vec<ModelRow> {
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
-    registry
+    let native_provider_ids = registry
+        .providers()
+        .iter()
+        .map(|provider| provider.id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let mut rows = registry
         .available_model_rows(&auth)
         .into_iter()
         .filter(|row| model_provider_is_enabled(&row.provider_id, credentials))
-        .collect()
+        .collect::<Vec<_>>();
+    rows.extend(
+        session_config
+            .model_catalog
+            .0
+            .models()
+            .into_iter()
+            .filter(|model| !native_provider_ids.contains(model.provider_id.as_str()))
+            .map(|model| ModelRow {
+                provider_name: model.provider_id.clone(),
+                provider_id: model.provider_id,
+                model_id: model.model.id,
+                model_name: model.model.name,
+                api_format: ApiFormat::OpenAiChatCompletions,
+                is_default: false,
+            }),
+    );
+    rows
+}
+
+fn model_is_hidden(
+    session_config: &crate::session::SessionConfig,
+    provider_id: &str,
+    model_id: &str,
+) -> bool {
+    session_config
+        .hidden_models
+        .get(provider_id)
+        .is_some_and(|models| models.iter().any(|model| model == model_id))
 }
 pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
     store: &crate::config::ConfigStore,
@@ -894,7 +1355,7 @@ mod tests {
         assert_eq!(connection.provider_id(), "openai");
         assert_eq!(connection.model(), "custom-default");
         assert_eq!(
-            connection.resolved().api_format,
+            connection.resolved().expect("native model").api_format,
             ApiFormat::OpenAiChatCompletions
         );
     }
@@ -1050,5 +1511,172 @@ mod tests {
         };
 
         assert!(!is_auth_error(&error));
+    }
+
+    #[tokio::test]
+    async fn refreshed_contributed_metadata_forces_next_preparation_to_use_new_facts() {
+        use mimir_provider::catalog::{
+            InvocationContext, ModelDescriptor, ProviderExecution, ProviderFactory,
+        };
+        use std::sync::Mutex;
+
+        struct RefreshFactory(Mutex<ModelDescriptor>);
+
+        #[async_trait::async_trait]
+        impl ProviderFactory for RefreshFactory {
+            async fn discover(&self) -> mimir_types::Result<Vec<ModelDescriptor>> {
+                Ok(vec![self.0.lock().unwrap().clone()])
+            }
+
+            async fn start(
+                &self,
+                _request: mimir_provider::CompletionRequest,
+                _context: InvocationContext,
+            ) -> mimir_types::Result<ProviderExecution> {
+                unreachable!("metadata refresh does not start inference")
+            }
+        }
+
+        let factory = Arc::new(RefreshFactory(Mutex::new(ModelDescriptor {
+            id: "model".into(),
+            name: Some("Before".into()),
+            context_window: Some(4_096),
+            max_output_tokens: Some(128),
+            capabilities: mimir_provider::ProviderCapabilities::default(),
+        })));
+        let catalog = ModelProviderCatalog::new();
+        let registration = catalog
+            .register("fixture", "bridge", factory.clone())
+            .await
+            .unwrap();
+        let mut session = crate::session::SessionConfig::with_id(".", "session-a");
+        session.model_catalog.0 = catalog;
+        let credentials = HashMap::<String, ProviderCredential>::new();
+        let before = connection_for_saved_model("bridge", "model", &session, &credentials).unwrap();
+
+        *factory.0.lock().unwrap() = ModelDescriptor {
+            id: "model".into(),
+            name: Some("After".into()),
+            context_window: Some(32_768),
+            max_output_tokens: Some(1_024),
+            capabilities: mimir_provider::ProviderCapabilities {
+                thinking: true,
+                vision: true,
+                ..Default::default()
+            },
+        };
+        registration.refresh().await.unwrap();
+        let after = connection_for_saved_model("bridge", "model", &session, &credentials).unwrap();
+
+        assert_ne!(
+            before, after,
+            "refreshed metadata must rebuild the generation"
+        );
+        assert_eq!(after.context_window(), 32_768);
+        assert_eq!(after.max_output_tokens(), Some(1_024));
+        assert!(after.model_supports_thinking());
+        assert!(after.model_supports_image_input());
+    }
+
+    #[tokio::test]
+    async fn contributed_models_share_selection_and_inference_without_native_credentials() {
+        use mimir_provider::catalog::{
+            InvocationContext, ModelDescriptor, ProviderExecution, ProviderFactory,
+            ProviderTerminal,
+        };
+        use std::sync::Mutex;
+        use tokio::sync::{mpsc, oneshot};
+
+        struct Fixture {
+            calls: Arc<Mutex<Vec<InvocationContext>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ProviderFactory for Fixture {
+            async fn discover(&self) -> mimir_types::Result<Vec<ModelDescriptor>> {
+                Ok(vec![ModelDescriptor {
+                    id: "bridge-model".into(),
+                    name: Some("Bridge model".into()),
+                    context_window: Some(32_000),
+                    max_output_tokens: Some(512),
+                    capabilities: mimir_provider::ProviderCapabilities {
+                        streaming: true,
+                        tool_use: true,
+                        ..Default::default()
+                    },
+                }])
+            }
+
+            async fn start(
+                &self,
+                request: mimir_provider::CompletionRequest,
+                context: InvocationContext,
+            ) -> mimir_types::Result<ProviderExecution> {
+                assert_eq!(request.model, "bridge-model");
+                self.calls.lock().unwrap().push(context);
+                let (events, receiver) = mpsc::channel(1);
+                let (finished, outcome) = oneshot::channel();
+                tokio::spawn(async move {
+                    events
+                        .send(mimir_types::StreamEvent::MessageStop)
+                        .await
+                        .unwrap();
+                    let _ =
+                        finished.send(Ok(ProviderTerminal::End(mimir_types::StopReason::EndTurn)));
+                });
+                Ok(ProviderExecution::new(receiver, outcome))
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let catalog = ModelProviderCatalog::new();
+        let _registration = catalog
+            .register(
+                "fixture",
+                "bridge",
+                Arc::new(Fixture {
+                    calls: Arc::clone(&calls),
+                }),
+            )
+            .await
+            .unwrap();
+        let mut session = crate::session::SessionConfig::with_id(temp.path(), "session-a");
+        session.model_catalog.0 = catalog;
+        let credentials = HashMap::<String, ProviderCredential>::new();
+
+        let rows = selectable_model_rows(&session, &credentials);
+        assert!(
+            rows.iter()
+                .any(|row| { row.provider_id == "bridge" && row.model_id == "bridge-model" })
+        );
+        let connection =
+            connection_for_saved_model("bridge", "bridge-model", &session, &credentials).unwrap();
+        let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
+            session.dir.clone(),
+            &session.cwd,
+        ));
+        let provider =
+            connection.provider_for_session(&session.cwd, Some(&session.id), Some(memory));
+        for operation in ["request-1", "request-2"] {
+            let mut request = mimir_provider::CompletionRequest::new("bridge-model");
+            request.options.provider_turn_id = Some(operation.into());
+            let mut stream = provider.complete(request).await.unwrap();
+            assert!(matches!(
+                stream.recv().await,
+                Some(mimir_types::StreamEvent::MessageStop)
+            ));
+        }
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|call| call.workspace == session.cwd));
+        assert!(
+            calls
+                .iter()
+                .all(|call| call.session_id.as_deref() == Some("session-a"))
+        );
+        assert_eq!(calls[0].operation_id, "request-1");
+        assert_eq!(calls[1].operation_id, "request-2");
     }
 }

@@ -545,6 +545,32 @@ impl Agent {
             .expect("agent session id is assigned during build")
     }
 
+    async fn provider_call_context(
+        &self,
+        operation_id: String,
+        deadline: Option<tokio::time::Instant>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> mimir_provider::catalog::InvocationContext {
+        let session_id = self.session_id().to_string();
+        let conversation_revision = match &self.integrations.memory {
+            Some(memory) => memory
+                .session_revision(&session_id)
+                .await
+                .ok()
+                .map(|revision| revision.generation),
+            None => None,
+        };
+        mimir_provider::catalog::InvocationContext {
+            workspace: self.runtime.tools.working_dir.clone(),
+            workspace_id: self.runtime.tools.working_dir.display().to_string(),
+            session_id: Some(session_id),
+            conversation_revision,
+            operation_id,
+            deadline,
+            cancellation,
+        }
+    }
+
     fn cache_scope_id(&self) -> &str {
         &self.conversation.cache_scope_id
     }

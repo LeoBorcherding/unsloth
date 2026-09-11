@@ -58,6 +58,12 @@ pub enum AppEvent {
     },
 
     MentionSearchUpdated,
+    ComposerCompletionsFinished {
+        request_id: u64,
+        session_id: String,
+        revision: u64,
+        result: Option<Result<Vec<mimir_plugin::CompletionCandidate>, String>>,
+    },
     SessionsLoaded {
         request_id: u64,
         result: Result<SessionListResult, String>,

@@ -150,7 +150,7 @@ pub(crate) fn stream_event_to_wit(event: &StreamEvent) -> Result<wit::ModelStrea
     })
 }
 
-pub(super) fn stream_event_from_wit(event: wit::ModelStreamEvent) -> Result<StreamEvent, String> {
+pub(crate) fn stream_event_from_wit(event: wit::ModelStreamEvent) -> Result<StreamEvent, String> {
     Ok(match event {
         wit::ModelStreamEvent::CacheDecision(decision) => {
             StreamEvent::CacheDecision(cache_decision_from_wit(decision))
@@ -1088,7 +1088,7 @@ fn stop_reason_to_wit(reason: &StopReason) -> wit::StopReason {
     }
 }
 
-fn stop_reason_from_wit(reason: wit::StopReason) -> StopReason {
+pub(crate) fn stop_reason_from_wit(reason: wit::StopReason) -> StopReason {
     match reason {
         wit::StopReason::EndTurn => StopReason::EndTurn,
         wit::StopReason::MaxTokens => StopReason::MaxTokens,

@@ -2,15 +2,15 @@ use super::{
     AgentInterceptionService, AgentRuntimeService, AtomicBool, AtomicU64, DiagnosticsService,
     GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestRecoveryLedger,
     GuestToolExecutionNext, HumanCommandsService, McpRuntimeService, ModelRuntimeService,
-    MountFailure, MountRevision, OwnedProcess, PluginStateService, StateCursor, StoreLimits,
-    ToolCatalogService, TuiBrokerService,
+    MountFailure, MountRevision, OwnedProcess, PluginStateService, ProviderCatalogService,
+    StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
 };
 use super::{
-    AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, HashMap, HashSet,
-    HostSystemService, HostSystemState, MAX_CORE_INSTANCES, MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES,
-    MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation, ModelInference, Mutex, OperationContext,
-    OptionalExports, Ordering, Resource, StoreLimitsBuilder, ToolCatalogMutation, agent_types,
-    bindings, tool_catalog, tui,
+    AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestProviderCallback,
+    HashMap, HashSet, HostSystemService, HostSystemState, MAX_CORE_INSTANCES,
+    MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES, MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation,
+    ModelInference, Mutex, OperationContext, OptionalExports, Resource, StoreLimitsBuilder,
+    ToolCatalogMutation, agent_types, bindings, tui,
 };
 
 impl GuestStore {
@@ -34,6 +34,8 @@ impl GuestStore {
         &mut self,
         operation: OperationContext,
         tool_context: Option<mimir_tools::ToolContext>,
+
+        tool_generation: Option<mimir_tools::ToolGeneration>,
         model_next: Option<GuestModelStreamNext>,
         tool_next: Option<GuestToolExecutionNext>,
         command_generation: Option<u64>,
@@ -45,6 +47,8 @@ impl GuestStore {
             GuestCallContext {
                 operation,
                 tool_context,
+
+                tool_generation,
                 model_next,
                 tool_next,
                 command_generation,
@@ -67,40 +71,6 @@ impl GuestStore {
         self.call_contexts
             .get(&context.rep())
             .ok_or_else(|| "call context has expired".into())
-    }
-
-    pub(super) fn stage_tool(
-        &mut self,
-        callback: GuestAgentInterceptorCallback,
-        descriptor: tool_catalog::Descriptor,
-        expected: Option<mimir_tools::ToolGeneration>,
-        pin_predecessor: bool,
-    ) -> Result<(), String> {
-        let activation = self.activation();
-        if activation.publication.load(Ordering::Acquire) {
-            return Err("Tool Catalog mutations are only available during Activation".to_string());
-        }
-        let mut mutations = activation
-            .tool_mutations
-            .lock()
-            .map_err(|_| "guest tool mutation set is unavailable".to_string())?;
-        if mutations
-            .iter()
-            .any(|mutation| mutation.descriptor.name == descriptor.name)
-        {
-            return Err(format!(
-                "Activation stages tool `{}` more than once",
-                descriptor.name
-            ));
-        }
-        mutations.push(ToolCatalogMutation {
-            callback,
-            descriptor,
-            expected,
-            pin_predecessor,
-            predecessor: Arc::new(Mutex::new(None)),
-        });
-        Ok(())
     }
 }
 
@@ -137,8 +107,13 @@ impl GuestStore {
             dropped_processes: Vec::new(),
             next_callback_rep: 0,
             human_callbacks: HashSet::new(),
+            provider_callbacks: HashSet::new(),
             prompts: HashMap::new(),
             commands: HashMap::new(),
+            provider_registrations: HashMap::new(),
+
+            tool_registrations: HashMap::new(),
+            tool_suppressions: HashMap::new(),
             tui_resources: tui::Resources::default(),
             lazy_skill_callbacks: HashSet::new(),
             agent_callbacks: HashMap::new(),
@@ -234,6 +209,14 @@ impl GuestStore {
         Resource::new_own(rep)
     }
 
+    pub(super) fn new_provider_callback(
+        &mut self,
+    ) -> Resource<bindings::mimir::model_provider::provider_handlers::Provider> {
+        let rep = self.next_callback_rep();
+        self.provider_callbacks.insert(rep);
+        Resource::new_own(rep)
+    }
+
     pub(super) fn new_lazy_skill_callback(
         &mut self,
     ) -> Resource<bindings::mimir::prompt::skill_handlers::LazySkill> {
@@ -283,8 +266,13 @@ pub(crate) struct GuestStore {
     pub(super) dropped_processes: Vec<OwnedProcess>,
     pub(super) next_callback_rep: u32,
     pub(super) human_callbacks: HashSet<u32>,
+    pub(super) provider_callbacks: HashSet<u32>,
     pub(super) prompts: HashMap<u32, super::prompt::RegisteredPrompt>,
     pub(super) commands: HashMap<u32, super::commands::RegisteredCommand>,
+    pub(super) provider_registrations: HashMap<u32, super::provider::RegisteredProvider>,
+
+    pub(super) tool_registrations: HashMap<u32, super::tools::RegisteredToolBatch>,
+    pub(super) tool_suppressions: HashMap<u32, super::tools::RegisteredToolSuppression>,
     pub(super) tui_resources: tui::Resources,
     pub(super) lazy_skill_callbacks: HashSet<u32>,
     pub(super) agent_callbacks: HashMap<u32, String>,
@@ -323,6 +311,7 @@ pub(crate) struct GuestStore {
 pub(super) struct GuestContributionHandlers {
     pub(super) lazy_skill: Option<GuestLazySkillCallback>,
     pub(super) human_command: Option<GuestHumanCommandCallback>,
+    pub(super) model_provider: Option<GuestProviderCallback>,
 }
 
 type ToolChecks = Arc<Mutex<Vec<(String, Option<mimir_tools::ToolGeneration>)>>>;
@@ -343,6 +332,7 @@ pub(super) struct GuestActivation {
     pub(super) diagnostics: Option<DiagnosticsService>,
     pub(super) host_system: Option<HostSystemService>,
     pub(super) model_runtime: Option<ModelRuntimeService>,
+    pub(super) provider_catalog: Option<ProviderCatalogService>,
     pub(super) session_control: Option<crate::session_control::SessionControlService>,
 
     pub(super) mcp_runtime: Option<McpRuntimeService>,
@@ -398,6 +388,8 @@ impl GuestActivation {
 pub(super) struct GuestCallContext {
     pub(super) operation: OperationContext,
     pub(super) tool_context: Option<mimir_tools::ToolContext>,
+
+    pub(super) tool_generation: Option<mimir_tools::ToolGeneration>,
     pub(super) model_next: Option<GuestModelStreamNext>,
     pub(super) tool_next: Option<GuestToolExecutionNext>,
     pub(super) command_generation: Option<u64>,

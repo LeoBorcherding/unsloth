@@ -1055,6 +1055,161 @@ fn selected_directory_inserts_trailing_slash_reference() {
         .expect("directory token should stay active");
     assert_eq!(token.search_query, "docs/");
 }
+#[test]
+fn draft_edit_rejects_stale_revision_without_mutating_input() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("first");
+    let stale = prompt.revision();
+    prompt.insert_str(" second");
+
+    assert_eq!(
+        prompt.edit_draft(stale, 0..5, "changed", "changed".len()),
+        Err(ComposerDraftEditError::StaleRevision {
+            requested: stale,
+            current: prompt.revision(),
+        })
+    );
+    assert_eq!(prompt.text(), "first second");
+}
+
+#[test]
+fn draft_snapshot_and_edit_are_bounded() {
+    let mut prompt = PromptComposer::new();
+    let oversized = "x".repeat(MAX_COMPOSER_DRAFT_BYTES + 1);
+    prompt.insert_str(&oversized);
+    assert_eq!(
+        prompt.draft_snapshot(),
+        Err(ComposerDraftEditError::DraftTooLarge {
+            bytes: oversized.len(),
+            max_bytes: MAX_COMPOSER_DRAFT_BYTES,
+        })
+    );
+
+    let mut prompt = PromptComposer::new();
+    let revision = prompt.revision();
+    assert_eq!(
+        prompt.edit_draft(revision, 0..0, &oversized, 0),
+        Err(ComposerDraftEditError::DraftTooLarge {
+            bytes: oversized.len(),
+            max_bytes: MAX_COMPOSER_DRAFT_BYTES,
+        })
+    );
+    assert!(prompt.is_empty());
+    assert_eq!(prompt.revision(), revision);
+}
+
+#[test]
+fn draft_edit_validates_utf8_ranges_and_preserves_revision_on_rejection() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("héllo");
+    let revision = prompt.revision();
+
+    assert_eq!(
+        prompt.edit_draft(revision, 1..2, "x", 0),
+        Err(ComposerDraftEditError::InvalidRange)
+    );
+    assert_eq!(prompt.text(), "héllo");
+    assert_eq!(prompt.revision(), revision);
+
+    assert_eq!(
+        prompt.edit_draft(revision, 0..0, "", 2),
+        Err(ComposerDraftEditError::InvalidCursor)
+    );
+    assert_eq!(prompt.text(), "héllo");
+    assert_eq!(prompt.revision(), revision);
+}
+
+#[test]
+fn draft_edit_rejects_structured_content_intersections() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("before ");
+    prompt.insert_image(test_image_source("image-data"));
+    let payload = prompt.inline_payload_ranges()[0].clone();
+    let revision = prompt.revision();
+
+    assert_eq!(
+        prompt.edit_draft(
+            revision,
+            payload.start + 1..payload.end,
+            "flattened",
+            payload.start + "flattened".len(),
+        ),
+        Err(ComposerDraftEditError::StructuredContent)
+    );
+    assert_eq!(prompt.image_count(), 1);
+    assert_eq!(prompt.revision(), revision);
+}
+
+#[test]
+fn draft_edit_outside_structured_content_preserves_all_metadata() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("draft @sam");
+    let token = prompt.active_reference_token().expect("reference token");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+    prompt.insert_str(" use @dep");
+    let token = prompt.active_reference_token().expect("skill token");
+    prompt.insert_skill_mention(
+        &token,
+        &SkillMeta {
+            name: "deploy".to_string(),
+            description: "Deploy application".to_string(),
+            path: Some(".mimir/skills/deploy/SKILL.md".to_string()),
+            bundled: false,
+        },
+    );
+    prompt.insert_image(test_image_source("image-data"));
+    prompt.insert_str(" ");
+    let pasted = large_paste('z');
+    prompt.insert_paste(&pasted);
+    prompt.insert_str(" ask @xpl");
+    let token = prompt.active_reference_token().expect("subagent token");
+    prompt.insert_subagent_mention(
+        &token,
+        &crate::file_reference::SubagentMention::new("explore", "Search the codebase"),
+    );
+
+    let revision = prompt.revision();
+    let snapshot = prompt
+        .edit_draft(revision, 0.."draft".len(), "updated", "updated".len())
+        .expect("plain-text edit should apply");
+    assert_eq!(snapshot.revision, revision + 1);
+    assert_eq!(snapshot.cursor, "updated".len());
+    assert_eq!(snapshot.text, prompt.text());
+
+    let input = prompt
+        .prepare_submission()
+        .expect("rich prompt")
+        .into_agent_input();
+    assert!(input.visible_text().starts_with("updated @sample.txt"));
+    assert!(input.visible_text().contains(&pasted));
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(input.references()[0].path(), Path::new("sample.txt"));
+    assert_eq!(input.skills().len(), 1);
+    assert_eq!(input.skills()[0].name(), "deploy");
+    assert_eq!(input.subagent_mentions().len(), 1);
+    assert_eq!(input.subagent_mentions()[0].name(), "explore");
+    assert_eq!(input.images().len(), 1);
+    assert_eq!(input.images()[0].source(), &test_image_source("image-data"));
+}
+
+#[test]
+fn draft_edit_uses_native_undo_history() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("hello world");
+    let revision = prompt.revision();
+    prompt
+        .edit_draft(revision, 0..0, "say ", "say ".len())
+        .expect("draft edit");
+
+    prompt.apply_edit(TextEdit::ctrl_char('u'));
+
+    assert_eq!(prompt.text(), "hello world");
+}
 
 #[test]
 fn handle_key_supports_backspace() {

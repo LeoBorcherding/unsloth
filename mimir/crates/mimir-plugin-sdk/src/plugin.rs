@@ -19,6 +19,16 @@ pub trait Services: Plugin {
     ) -> Result<(), String>;
 }
 
+/// Normalized inference callback for an activation-owned provider contribution.
+pub trait ModelProvider: Plugin {
+    async fn infer(
+        &self,
+        context: &Context,
+        invocation: exports::provider_handler::Invocation,
+        request: agent_types::ModelRequest,
+    ) -> Result<exports::provider_handler::Response, String>;
+}
+
 pub trait Commands: Plugin {
     async fn command(
         &self,
@@ -51,6 +61,14 @@ pub trait Tui: Plugin {
         surface: &crate::raw::tui_broker::SurfaceHandle,
         event: crate::raw::tui_broker::InputEvent,
     ) -> Result<crate::raw::tui_broker::Disposition, String>;
+}
+
+pub trait Completions: Plugin {
+    async fn complete(
+        &self,
+        context: &Context,
+        request: crate::exports::completion_handler::Request,
+    ) -> Result<Vec<crate::exports::completion_handler::Candidate>, String>;
 }
 
 pub trait TurnInput: Plugin {

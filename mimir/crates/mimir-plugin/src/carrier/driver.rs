@@ -41,6 +41,8 @@ pub(super) struct Invocation {
     pub(super) model_next: Option<GuestModelStreamNext>,
     pub(super) tool_next: Option<GuestToolExecutionNext>,
     pub(super) tool_context: Option<mimir_tools::ToolContext>,
+
+    pub(super) tool_generation: Option<mimir_tools::ToolGeneration>,
     pub(super) deadline: Option<tokio::time::Instant>,
     pub(super) cancel: CancellationToken,
 }
@@ -289,6 +291,7 @@ impl AccessorTask<GuestStore> for Task {
             access.get().begin_call(
                 operation,
                 call.tool_context.clone(),
+                call.tool_generation,
                 call.model_next,
                 call.tool_next,
                 call.command_generation,

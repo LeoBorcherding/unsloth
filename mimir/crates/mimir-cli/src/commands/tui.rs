@@ -440,11 +440,13 @@ mod tests {
     fn ps_is_a_native_no_argument_command() {
         let registry = tui_registry();
         assert_eq!(filtered_commands(&registry.snapshot(), "/ps")[0].name, "ps");
-        let (descriptor, parse) = tui_commands().into_iter().find(|(descriptor, _)| descriptor.name == "ps").unwrap();
+        let (descriptor, parse) = tui_commands()
+            .into_iter()
+            .find(|(descriptor, _)| descriptor.name == "ps")
+            .unwrap();
         assert_eq!(descriptor.argument, CommandArgument::None);
         assert_eq!(parse(String::new()).unwrap(), TuiCommand::Ps);
     }
-
 
     #[test]
     fn palette_is_a_projection_of_the_live_registry() {

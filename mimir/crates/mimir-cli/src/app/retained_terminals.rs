@@ -15,9 +15,14 @@ pub(super) struct RetainedTerminals {
 }
 
 impl RetainedTerminals {
-    pub(super) fn next_refresh(&self, now: Instant) -> Instant {
-        self.refreshed_at
-            .map_or(now, |last| last + REFRESH_INTERVAL)
+    pub(super) fn next_refresh(&self, now: Instant) -> Option<Instant> {
+        self.snapshots
+            .iter()
+            .any(|terminal| terminal.status == RetainedTerminalStatus::Running)
+            .then(|| {
+                self.refreshed_at
+                    .map_or(now, |last| last + REFRESH_INTERVAL)
+            })
     }
 
     fn for_session(&self, session_id: &str) -> &[RetainedTerminalSnapshot] {
@@ -35,7 +40,10 @@ impl App {
         let session_id = self.session_id().to_string();
         if !force
             && self.retained_terminals.session_id == session_id
-            && now < self.retained_terminals.next_refresh(now)
+            && self
+                .retained_terminals
+                .next_refresh(now)
+                .is_some_and(|deadline| now < deadline)
         {
             return;
         }
@@ -135,5 +143,10 @@ mod tests {
         assert_eq!(cache.for_session("old").len(), 1);
         assert!(cache.for_session("new").is_empty());
         assert!(RetainedTerminals::default().for_session("old").is_empty());
+
+        assert_eq!(
+            RetainedTerminals::default().next_refresh(Instant::now()),
+            None
+        );
     }
 }

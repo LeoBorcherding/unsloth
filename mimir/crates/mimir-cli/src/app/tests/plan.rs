@@ -369,6 +369,8 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
         default_model: None,
         hidden_models: std::collections::HashMap::new(),
         custom_providers: std::collections::HashMap::new(),
+
+        model_catalog: Default::default(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
         web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),

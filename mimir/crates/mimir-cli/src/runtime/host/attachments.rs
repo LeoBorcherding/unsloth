@@ -82,6 +82,21 @@ impl Component for ToolCatalogAttachment {
         Ok(())
     }
 }
+pub(super) struct ProviderCatalogAttachment(pub(super) mimir_plugin::ProviderCatalogService);
+
+#[async_trait]
+impl Component for ProviderCatalogAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(mimir_plugin::PROVIDER_CATALOG_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(mimir_plugin::PROVIDER_CATALOG_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
 
 pub(super) struct ModelRuntimeAttachment(pub(super) mimir_plugin::ModelRuntimeService);
 

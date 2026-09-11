@@ -40,10 +40,28 @@ impl App {
         let Some(input) = broker::key_input(key_event) else {
             return Ok(());
         };
+        let shortcut = self.tui_broker().shortcut_command(&input);
         let Some(target) = self.route_tui_input(input).await else {
             self.rewind_escape_at = None;
             return Ok(());
         };
+        if target == mimir_plugin::HostFocus::Composer
+            && let Some(command_name) = shortcut
+        {
+            let command_text = format!("/{command_name}");
+            if let Some(command) = self
+                .controller()
+                .command_snapshot()
+                .expect("attached TUI session is active")
+                .accept(&command_text)
+            {
+                match command {
+                    Ok(command) => self.execute_accepted_command(command, None).await,
+                    Err(error) => self.state.set_status(format!("Command rejected: {error}")),
+                }
+            }
+            return Ok(());
+        }
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key_event.code, KeyCode::Char('c' | 'C'))
             && self.copy_active_selection()

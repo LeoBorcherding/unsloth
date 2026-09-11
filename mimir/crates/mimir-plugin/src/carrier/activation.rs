@@ -3,8 +3,8 @@ use super::{
     Component, ComponentResult, Effect, GuestActivation, GuestComponent, GuestContributionHandlers,
     GuestLease, GuestRecoveryLedger, HOST_SYSTEM_SERVICE, HUMAN_COMMANDS_SERVICE, HashSet,
     HostImport, MCP_RUNTIME_SERVICE, MODEL_RUNTIME_SERVICE, Mutex, OperationContext, Ordering,
-    PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE, TOOL_CATALOG_SERVICE,
-    TUI_BROKER_SERVICE, ToolCatalogMutation, async_trait, requirements,
+    PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE, PROVIDER_CATALOG_SERVICE,
+    TOOL_CATALOG_SERVICE, TUI_BROKER_SERVICE, ToolCatalogMutation, async_trait, requirements,
 };
 
 use crate::USAGE_QUERY_SERVICE;
@@ -137,6 +137,11 @@ impl Component for GuestComponent {
         } else {
             None
         };
+        let provider_catalog = if imported(HostImport::ProviderCatalog) {
+            Some((*scope.require(PROVIDER_CATALOG_SERVICE).await?).clone())
+        } else {
+            None
+        };
 
         let mcp_runtime = if imported(HostImport::McpRuntime) {
             Some((*scope.require(MCP_RUNTIME_SERVICE).await?).clone())
@@ -144,7 +149,7 @@ impl Component for GuestComponent {
             None
         };
 
-        let tui_broker = if imported(HostImport::TuiBroker) {
+        let tui_broker = if imported(HostImport::TuiBroker) || imported(HostImport::Composer) {
             Some((*scope.require(TUI_BROKER_SERVICE).await?).clone())
         } else {
             None
@@ -187,6 +192,7 @@ impl Component for GuestComponent {
             plugin_state,
 
             model_runtime,
+            provider_catalog,
             session_control,
 
             mcp_runtime,
@@ -308,18 +314,8 @@ impl Component for GuestComponent {
                     Arc::clone(&activation.publication),
                 )
                 .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)?;
-            let mut ledger = activation.recovery_ledger.lock().map_err(|_| {
-                Box::new(std::io::Error::other(
-                    "guest recovery ledger is unavailable",
-                )) as BoxError
-            })?;
-            for registration in registrations {
-                let generation = registration.generation();
-                ledger.push(
-                    format!("guest tool generation {generation}"),
-                    move || async move { registration.retire().await },
-                );
-            }
+            super::tools::retain_tool_registrations(&activation.recovery_ledger, registrations)
+                .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)?;
         }
 
         if let Some(service) = observation_service {

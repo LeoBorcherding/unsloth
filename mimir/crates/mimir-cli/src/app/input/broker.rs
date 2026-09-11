@@ -18,9 +18,47 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn sync_tui_composer(&mut self) {
+        let mut changed = false;
+        for edit in self.tui_broker().take_composer_edits() {
+            if edit.session_id != self.session.config.id {
+                continue;
+            }
+            match self.state.prompt.edit_draft(
+                edit.revision,
+                edit.range,
+                &edit.replacement,
+                edit.cursor,
+            ) {
+                Ok(_) => changed = true,
+                Err(error) => self
+                    .state
+                    .set_status(format!("Composer edit rejected: {error:?}")),
+            }
+        }
+        if let Ok(draft) = self.state.prompt.draft_snapshot() {
+            self.tui_broker().sync_composer(
+                mimir_plugin::ComposerDraft {
+                    session_id: self.session.config.id.clone(),
+                    text: draft.text,
+                    cursor: draft.cursor,
+                    revision: draft.revision,
+                },
+                self.state.prompt.structured_ranges(),
+            );
+        }
+        if changed {
+            self.state.view.dirty = true;
+            self.refresh_mention_picker();
+        }
+    }
+
     pub(super) async fn route_tui_input(&mut self, input: TuiInput) -> Option<HostFocus> {
+        self.sync_tui_composer();
         self.sync_tui_input();
-        match self.tui_broker().route_input(input).await {
+        let outcome = self.tui_broker().route_input(input).await;
+        self.sync_tui_composer();
+        match outcome {
             Ok(InputOutcome::Consumed) => {
                 self.state.request_redraw();
                 None

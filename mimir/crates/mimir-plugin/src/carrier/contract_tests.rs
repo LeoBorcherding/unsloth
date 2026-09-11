@@ -52,6 +52,7 @@ pub(crate) async fn store() -> (GuestStore, mimir_runtime::Context) {
         diagnostics: None,
         host_system: None,
         model_runtime: None,
+        provider_catalog: None,
         session_control: None,
 
         mcp_runtime: None,
@@ -126,7 +127,7 @@ pub(super) async fn run(
     let operation = operation(store.data());
     let context = store
         .data_mut()
-        .begin_call(operation, None, None, None, None);
+        .begin_call(operation, None, None, None, None, None);
     let rep = context.rep();
     let result = store
         .run_concurrent(async |accessor| function.call_concurrent(accessor, (context,)).await)

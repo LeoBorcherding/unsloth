@@ -194,8 +194,13 @@ impl SessionController {
         self.tool_runtime.state().retained_terminal_snapshots(32)
     }
 
-    pub(crate) fn retained_terminal_tail(&self, launch_id: uuid::Uuid) -> std::io::Result<Option<String>> {
-        self.tool_runtime.state().retained_terminal_tail(launch_id, 4096)
+    pub(crate) fn retained_terminal_tail(
+        &self,
+        launch_id: uuid::Uuid,
+    ) -> std::io::Result<Option<String>> {
+        self.tool_runtime
+            .state()
+            .retained_terminal_tail(launch_id, 4096)
     }
 
     #[cfg(test)]
@@ -203,10 +208,18 @@ impl SessionController {
         self.tool_runtime.state()
     }
 
-
     #[cfg(test)]
     pub(crate) fn host_for_test(&self) -> tokio::sync::MappedMutexGuard<'_, SessionHost> {
         tokio::sync::MutexGuard::map(self.host.try_lock().expect("test host is idle"), |host| {
+            host.as_mut().expect("test session is open")
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn host_for_test_async(
+        &self,
+    ) -> tokio::sync::MappedMutexGuard<'_, SessionHost> {
+        tokio::sync::MutexGuard::map(self.host.lock().await, |host| {
             host.as_mut().expect("test session is open")
         })
     }

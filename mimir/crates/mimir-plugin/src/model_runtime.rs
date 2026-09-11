@@ -1,8 +1,4 @@
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::{Arc, RwLock},
-};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::{ServiceKey, UseGate};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
@@ -94,16 +90,13 @@ impl ModelEventStream {
 type StartFuture = Pin<Box<dyn Future<Output = Result<ModelEventStream, ProviderFailure>> + Send>>;
 type StartInference = dyn Fn(ModelRequest, ModelCallContext) -> StartFuture + Send + Sync + 'static;
 
-#[derive(Clone)]
-pub struct ModelRuntimeService {
-    provider: Arc<RwLock<ModelRuntimeProvider>>,
-    concurrency: Arc<Semaphore>,
-}
+type ModelCatalog = dyn Fn() -> Vec<ModelDescriptor> + Send + Sync + 'static;
 
 #[derive(Clone)]
-struct ModelRuntimeProvider {
-    catalog: Vec<ModelDescriptor>,
+pub struct ModelRuntimeService {
+    catalog: Arc<ModelCatalog>,
     start: Arc<StartInference>,
+    concurrency: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for ModelRuntimeService {
@@ -122,11 +115,19 @@ impl ModelRuntimeService {
         F: Fn(ModelRequest, ModelCallContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<ModelEventStream, ProviderFailure>> + Send + 'static,
     {
+        Self::dynamic(move || catalog.clone(), start)
+    }
+
+    #[must_use]
+    pub fn dynamic<C, F, Fut>(catalog: C, start: F) -> Self
+    where
+        C: Fn() -> Vec<ModelDescriptor> + Send + Sync + 'static,
+        F: Fn(ModelRequest, ModelCallContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<ModelEventStream, ProviderFailure>> + Send + 'static,
+    {
         Self {
-            provider: Arc::new(RwLock::new(ModelRuntimeProvider {
-                catalog,
-                start: Arc::new(move |request, context| Box::pin(start(request, context))),
-            })),
+            catalog: Arc::new(catalog),
+            start: Arc::new(move |request, context| Box::pin(start(request, context))),
             concurrency: Arc::new(Semaphore::new(MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES)),
         }
     }
@@ -135,36 +136,15 @@ impl ModelRuntimeService {
     /// Panics if the provider lock was poisoned.
     #[must_use]
     pub fn catalog(&self) -> Vec<ModelDescriptor> {
-        self.provider
-            .read()
-            .expect("model provider lock poisoned")
-            .catalog
-            .clone()
+        (self.catalog)()
     }
-
-    /// Change the provider without withdrawing the service from its consumers.
-    /// Admitted inferences retain their provider and the shared concurrency limit.
-    ///
-    /// # Panics
-    /// Panics if either provider lock was poisoned.
-    pub fn replace_with(&self, replacement: &Self) {
-        let replacement = replacement
-            .provider
-            .read()
-            .expect("model provider lock poisoned")
-            .clone();
-        *self.provider.write().expect("model provider lock poisoned") = replacement;
-    }
-
     pub(crate) fn infer(
         &self,
         request: ModelRequest,
         context: ModelCallContext,
         runtime: &tokio::runtime::Handle,
     ) -> Result<ModelInference, String> {
-        let provider = self.provider.read().expect("model provider lock poisoned");
-        if !provider
-            .catalog
+        if !(self.catalog)()
             .iter()
             .any(|model| model.id == request.model)
         {
@@ -196,7 +176,7 @@ impl ModelRuntimeService {
         runtime.spawn(run_inference(
             request,
             context,
-            Arc::clone(&provider.start),
+            Arc::clone(&self.start),
             permit,
             events,
             finished,
@@ -462,26 +442,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_replacement_keeps_consumers_and_admitted_inferences() {
+    async fn dynamic_catalog_is_consulted_for_each_inference() {
+        let catalog = Arc::new(Mutex::new(vec![descriptor("p/old")]));
+        let visible = Arc::clone(&catalog);
         let observed = Arc::new(Mutex::new(Vec::new()));
-        let captured = observed.clone();
-        let service = ModelRuntimeService::new(vec![descriptor("p/old")], move |request, _| {
-            captured.lock().unwrap().push(request.model);
-            async { Ok(ModelEventStream::new(std::future::pending)) }
-        });
-        let consumer = service.clone();
-        let runtime = tokio::runtime::Handle::current();
-        let mut admitted = Vec::new();
-        for _ in 0..MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES {
-            admitted.push(
-                service
-                    .infer(request("p/old"), context(None), &runtime)
-                    .unwrap(),
-            );
-        }
-        let captured = observed.clone();
-        service.replace_with(&ModelRuntimeService::new(
-            vec![descriptor("p/new")],
+        let captured = Arc::clone(&observed);
+        let service = ModelRuntimeService::dynamic(
+            move || visible.lock().unwrap().clone(),
             move |request, _| {
                 captured.lock().unwrap().push(request.model);
                 async {
@@ -490,30 +457,25 @@ mod tests {
                     }))
                 }
             },
-        ));
-        assert_eq!(consumer.catalog()[0].id, "p/new");
+        );
+        let runtime = tokio::runtime::Handle::current();
+        let old = service
+            .infer(request("p/old"), context(None), &runtime)
+            .unwrap();
+        assert!(matches!(terminal(&old).await, ModelTerminal::End(_)));
+
+        *catalog.lock().unwrap() = vec![descriptor("p/new")];
+        assert_eq!(service.catalog()[0].id, "p/new");
         assert!(
-            consumer
+            service
                 .infer(request("p/old"), context(None), &runtime)
                 .is_err()
         );
-        assert!(
-            matches!(consumer.infer(request("p/new"), context(None), &runtime), Err(error) if error.contains("limit"))
-        );
-        tokio::task::yield_now().await;
-        assert_eq!(
-            *observed.lock().unwrap(),
-            vec!["p/old"; MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES]
-        );
-        assert!(admitted.iter().all(|inference| !inference.is_finished()));
-        for inference in admitted {
-            inference.shutdown().await;
-        }
-        let next = consumer
+        let next = service
             .infer(request("p/new"), context(None), &runtime)
             .unwrap();
         assert!(matches!(terminal(&next).await, ModelTerminal::End(_)));
-        assert_eq!(observed.lock().unwrap().last().unwrap(), "p/new");
+        assert_eq!(*observed.lock().unwrap(), vec!["p/old", "p/new"]);
     }
 
     #[tokio::test]

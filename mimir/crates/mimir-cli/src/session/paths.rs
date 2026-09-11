@@ -185,6 +185,15 @@ impl ThinkingEffort {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SessionModelCatalog(pub(crate) mimir_provider::catalog::ModelProviderCatalog);
+
+impl PartialEq for SessionModelCatalog {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Session storage settings for a Mimir launch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionConfig {
@@ -201,6 +210,8 @@ pub struct SessionConfig {
     pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
+
+    pub(crate) model_catalog: SessionModelCatalog,
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
     pub(crate) subagents: crate::config::SubagentSettings,
@@ -292,6 +303,8 @@ impl SessionConfig {
             brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
+
+            model_catalog: SessionModelCatalog::default(),
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
             subagents: crate::config::SubagentSettings::default(),

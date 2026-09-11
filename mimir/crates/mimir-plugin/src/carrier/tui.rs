@@ -5,23 +5,34 @@ use super::{
     async_trait, bindings,
 };
 use crate::tui::{
-    ContributionGeneration, InputDisposition, InputHandlerId, InputKey, InputModifiers,
-    PointerAction, SceneCallback, TuiInput, TuiInputHandler, TuiInputTarget,
+    CompletionCandidate, CompletionHandler, CompletionRequest, ComposerDraft, ComposerEdit,
+    ComposerRegistration, ContributionGeneration, InputDisposition, InputHandlerId, InputKey,
+    InputModifiers, PointerAction, SceneCallback, Shortcut, TuiInput, TuiInputHandler,
+    TuiInputTarget,
 };
 pub use bindings::mimir::tui::tui_broker as wit;
+
+pub use bindings::mimir::tui::composer as composer_wit;
 
 pub(super) mod callback {
     wasmtime::component::bindgen!({
         path: "../mimir-plugin-sdk/wit",
         world: "tui-callback",
         exports: { default: async | store },
-        with: { "mimir:tui/tui-broker@1.0.0": super::wit, "mimir:plugin-core/plugin-runtime@1.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime },
+        with: {
+            "mimir:tui/tui-broker@1.0.0": super::wit,
+            "mimir:plugin-core/plugin-runtime@1.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
+        },
     });
 }
 
 #[derive(Default)]
 pub(super) struct Resources {
     pub has_handler_export: bool,
+
+    pub has_completion_export: bool,
+    completion_callbacks: HashSet<u32>,
+    composer_registrations: HashMap<u32, ComposerRegistration>,
     callbacks: HashSet<u32>,
     surfaces: HashMap<u32, ContributionGeneration>,
     bound: bool,
@@ -151,6 +162,18 @@ impl wit::HostInputHandler for GuestStore {
     }
 }
 
+pub(super) mod completion_callback {
+    wasmtime::component::bindgen!({
+        path: "../mimir-plugin-sdk/wit",
+        world: "completion-callback",
+        exports: { default: async | store },
+        with: {
+            "mimir:tui/composer@1.0.0": super::composer_wit,
+            "mimir:plugin-core/plugin-runtime@1.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
+        },
+    });
+}
+
 impl wit::HostSurfaceHandle for GuestStore {
     fn drop(&mut self, surface: Resource<wit::SurfaceHandle>) -> wasmtime::Result<()> {
         if let Some(generation) = self.tui_resources.surfaces.remove(&surface.rep())
@@ -160,6 +183,284 @@ impl wit::HostSurfaceHandle for GuestStore {
         }
         Ok(())
     }
+}
+
+impl composer_wit::Host for GuestStore {
+    fn bind_shortcut(
+        &mut self,
+        binding: composer_wit::Shortcut,
+        command: Resource<bindings::mimir::commands::human_commands::Registration>,
+    ) -> Result<Resource<composer_wit::ShortcutRegistration>, String> {
+        let command_name = self
+            .commands
+            .get(&command.rep())
+            .filter(|registration| registration.closing.is_none())
+            .ok_or("unknown or closed Human Command registration")?
+            .name
+            .clone();
+        self.bind_tui()?;
+        let registration = self
+            .tui_service()?
+            .register_shortcut(
+                self.tui_owner(),
+                Shortcut {
+                    key: host_key(binding.key),
+                    modifiers: host_modifiers(binding.modifiers),
+                    command: format!("{}:{command_name}", self.plugin_id),
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(self.composer_registration(registration))
+    }
+
+    fn register_completions(
+        &mut self,
+        trigger: String,
+        provider: Resource<composer_wit::CompletionProvider>,
+    ) -> Result<Resource<composer_wit::CompletionRegistration>, String> {
+        if !self
+            .tui_resources
+            .completion_callbacks
+            .contains(&provider.rep())
+        {
+            return Err("unknown completion provider resource".into());
+        }
+        self.bind_tui()?;
+        let activation = self.activation().clone();
+        let guest = activation.interceptor();
+        let registration = self
+            .tui_service()?
+            .register_completion(
+                self.tui_owner(),
+                trigger,
+                activation.gate,
+                Arc::new(GuestCompletionHandler {
+                    guest,
+                    provider: provider.rep(),
+                }),
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(self.completion_registration(registration))
+    }
+
+    fn snapshot(&mut self) -> Result<composer_wit::Draft, String> {
+        self.bind_tui()?;
+        self.tui_service()?
+            .composer_draft()
+            .map(guest_draft)
+            .ok_or_else(|| "native composer is not attached".into())
+    }
+
+    fn edit(&mut self, edit: composer_wit::TextEdit) -> Result<composer_wit::Draft, String> {
+        self.bind_tui()?;
+        let edit = host_edit(edit)?;
+        self.tui_service()?.edit_composer(edit).map(guest_draft)
+    }
+}
+
+impl GuestStore {
+    fn composer_registration(
+        &mut self,
+        registration: ComposerRegistration,
+    ) -> Resource<composer_wit::ShortcutRegistration> {
+        let rep = self.next_callback_rep();
+        self.tui_resources
+            .composer_registrations
+            .insert(rep, registration);
+        Resource::new_own(rep)
+    }
+
+    fn completion_registration(
+        &mut self,
+        registration: ComposerRegistration,
+    ) -> Resource<composer_wit::CompletionRegistration> {
+        let rep = self.next_callback_rep();
+        self.tui_resources
+            .composer_registrations
+            .insert(rep, registration);
+        Resource::new_own(rep)
+    }
+}
+
+impl composer_wit::HostCompletionProvider for GuestStore {
+    fn new(&mut self) -> Resource<composer_wit::CompletionProvider> {
+        if !self.tui_resources.has_completion_export {
+            self.activation()
+                .mount_failure
+                .report("completion provider requires the exact completion-handler export".into());
+        }
+        let rep = self.next_callback_rep();
+        self.tui_resources.completion_callbacks.insert(rep);
+        Resource::new_own(rep)
+    }
+
+    fn drop(
+        &mut self,
+        provider: Resource<composer_wit::CompletionProvider>,
+    ) -> wasmtime::Result<()> {
+        self.tui_resources
+            .completion_callbacks
+            .remove(&provider.rep());
+        Ok(())
+    }
+}
+
+impl composer_wit::HostShortcutRegistration for GuestStore {
+    fn drop(
+        &mut self,
+        registration: Resource<composer_wit::ShortcutRegistration>,
+    ) -> wasmtime::Result<()> {
+        self.tui_resources
+            .composer_registrations
+            .remove(&registration.rep());
+        Ok(())
+    }
+}
+
+impl composer_wit::HostCompletionRegistration for GuestStore {
+    fn drop(
+        &mut self,
+        registration: Resource<composer_wit::CompletionRegistration>,
+    ) -> wasmtime::Result<()> {
+        self.tui_resources
+            .composer_registrations
+            .remove(&registration.rep());
+        Ok(())
+    }
+}
+
+struct GuestCompletionHandler {
+    guest: GuestInterceptor,
+    provider: u32,
+}
+
+#[async_trait]
+impl CompletionHandler for GuestCompletionHandler {
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<Vec<CompletionCandidate>, String> {
+        let expected_session_id = request.draft.session_id.clone();
+        let expected_revision = request.draft.revision;
+        let provider = self.provider;
+        self.guest
+            .endpoint()?
+            .call(
+                super::driver::Invocation {
+                    point: "tui-completion",
+                    ..Default::default()
+                },
+                move |bindings, accessor, context| {
+                    Box::pin(async move {
+                        let callback = bindings
+                            .completion
+                            .as_ref()
+                            .ok_or_else(|| wasmtime::format_err!("completion export missing"))?;
+                        let outcome = callback
+                            .mimir_tui_completion_handler()
+                            .call_complete(
+                                accessor,
+                                Resource::new_borrow(provider),
+                                context,
+                                guest_completion_request(request),
+                            )
+                            .await?;
+                        Ok(outcome.map(|items| {
+                            items
+                                .into_iter()
+                                .filter_map(|candidate| {
+                                    host_completion_candidate(
+                                        candidate,
+                                        &expected_session_id,
+                                        expected_revision,
+                                    )
+                                })
+                                .collect()
+                        }))
+                    })
+                },
+            )
+            .await
+    }
+}
+
+fn host_modifiers(flags: wit::Modifiers) -> InputModifiers {
+    InputModifiers {
+        control: flags.contains(wit::Modifiers::CONTROL),
+        alt: flags.contains(wit::Modifiers::ALT),
+        shift: flags.contains(wit::Modifiers::SHIFT),
+        super_key: flags.contains(wit::Modifiers::SUPER_KEY),
+    }
+}
+
+fn host_key(key: wit::Key) -> InputKey {
+    match key {
+        wit::Key::Character(character) => InputKey::Character(character),
+        wit::Key::Escape => InputKey::Escape,
+        wit::Key::Tab => InputKey::Tab,
+        wit::Key::BackTab => InputKey::BackTab,
+        wit::Key::Enter => InputKey::Enter,
+        wit::Key::Backspace => InputKey::Backspace,
+        wit::Key::Delete => InputKey::Delete,
+        wit::Key::Up => InputKey::Up,
+        wit::Key::Down => InputKey::Down,
+        wit::Key::Left => InputKey::Left,
+        wit::Key::Right => InputKey::Right,
+        wit::Key::Home => InputKey::Home,
+        wit::Key::End => InputKey::End,
+        wit::Key::PageUp => InputKey::PageUp,
+        wit::Key::PageDown => InputKey::PageDown,
+        wit::Key::Function(number) => InputKey::Function(number),
+    }
+}
+
+fn guest_draft(draft: ComposerDraft) -> composer_wit::Draft {
+    composer_wit::Draft {
+        token: composer_wit::DraftToken {
+            session_id: draft.session_id,
+            revision: draft.revision,
+        },
+        text: draft.text,
+        cursor: u32::try_from(draft.cursor).unwrap_or(u32::MAX),
+    }
+}
+
+fn host_edit(edit: composer_wit::TextEdit) -> Result<ComposerEdit, String> {
+    Ok(ComposerEdit {
+        session_id: edit.token.session_id,
+        revision: edit.token.revision,
+        range: usize::try_from(edit.start).unwrap_or(usize::MAX)
+            ..usize::try_from(edit.end).unwrap_or(usize::MAX),
+        replacement: edit.replacement,
+        cursor: usize::try_from(edit.cursor).unwrap_or(usize::MAX),
+    })
+}
+
+fn guest_completion_request(
+    request: CompletionRequest,
+) -> completion_callback::exports::mimir::tui::completion_handler::Request {
+    completion_callback::exports::mimir::tui::completion_handler::Request {
+        draft: guest_draft(request.draft),
+        query: request.query,
+    }
+}
+
+fn host_completion_candidate(
+    candidate: completion_callback::exports::mimir::tui::completion_handler::Candidate,
+    expected_session_id: &str,
+    expected_revision: u64,
+) -> Option<CompletionCandidate> {
+    let edit = host_edit(candidate.edit).ok()?;
+    if edit.session_id != expected_session_id || edit.revision != expected_revision {
+        return None;
+    }
+    Some(CompletionCandidate {
+        label: candidate.label,
+        description: candidate.description,
+        replacement: edit.replacement,
+        range: edit.range,
+        cursor: edit.cursor,
+    })
 }
 
 impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {

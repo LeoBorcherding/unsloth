@@ -12,9 +12,10 @@ use futures::{
 type Completion = Shared<BoxFuture<'static, Result<(), String>>>;
 
 pub(super) struct RegisteredCommand {
+    pub(super) name: String,
     generation: u64,
     recovery_id: u64,
-    closing: Option<Completion>,
+    pub(super) closing: Option<Completion>,
 }
 
 impl GuestStore {
@@ -23,6 +24,7 @@ impl GuestStore {
         descriptor: human_commands::Descriptor,
         expected: Option<u64>,
     ) -> Result<Resource<human_commands::Registration>, String> {
+        let command_name = descriptor.name.clone();
         let activation = self.activation().clone();
         let handler = activation
             .contribution_handlers
@@ -57,6 +59,7 @@ impl GuestStore {
         self.commands.insert(
             rep,
             RegisteredCommand {
+                name: command_name,
                 generation,
                 recovery_id,
                 closing: None,

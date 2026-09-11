@@ -8,7 +8,8 @@ use wasmtime::{Engine, component};
 
 use crate::{
     carrier::{
-        AGENT_RUNTIME_SERVICE, GuestStore, HUMAN_COMMANDS_SERVICE, TOOL_CATALOG_SERVICE, bindings,
+        AGENT_RUNTIME_SERVICE, GuestStore, HUMAN_COMMANDS_SERVICE, PROVIDER_CATALOG_SERVICE,
+        TOOL_CATALOG_SERVICE, bindings,
     },
     foundation::{PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE},
     host_system::HOST_SYSTEM_SERVICE,
@@ -37,8 +38,11 @@ pub(crate) enum HostImport {
     ToolCatalog,
     ToolInvocation,
     ModelRuntime,
+    ProviderCatalog,
     McpRuntime,
     TuiBroker,
+
+    Composer,
 
     UsageQuery,
     CommandHandlers,
@@ -63,7 +67,7 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 }
 
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
-const IMPORT_REGISTRY: [ImportEntry; 24] = [
+const IMPORT_REGISTRY: [ImportEntry; 27] = [
     entry(
         "mimir:host/host-paths@1.0.0",
         HostImport::HostPaths,
@@ -125,7 +129,7 @@ const IMPORT_REGISTRY: [ImportEntry; 24] = [
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:tools/tool-catalog@1.0.0",
+        "mimir:tool-catalog/tool-catalog@2.0.0",
         HostImport::ToolCatalog,
         "src/tool_catalog_guest.wasm",
     ),
@@ -135,6 +139,16 @@ const IMPORT_REGISTRY: [ImportEntry; 24] = [
         "src/model_runtime_guest.wasm",
     ),
     entry(
+        "mimir:model-provider/provider-handlers@1.0.0",
+        HostImport::ProviderCatalog,
+        "src/provider_contribution_guest.wasm",
+    ),
+    entry(
+        "mimir:model-provider/provider-catalog@1.0.0",
+        HostImport::ProviderCatalog,
+        "src/provider_contribution_guest.wasm",
+    ),
+    entry(
         "mimir:mcp/mcp-runtime@1.0.0",
         HostImport::McpRuntime,
         "src/mcp_runtime_guest.wasm",
@@ -142,6 +156,11 @@ const IMPORT_REGISTRY: [ImportEntry; 24] = [
     entry(
         "mimir:tui/tui-broker@1.0.0",
         HostImport::TuiBroker,
+        "src/tui_broker_import.wat",
+    ),
+    entry(
+        "mimir:tui/composer@1.0.0",
+        HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
     entry(
@@ -206,10 +225,11 @@ impl HostImport {
             Self::ToolCatalog => "Tool Catalog",
             Self::ToolInvocation => "Tool Invocation",
             Self::ModelRuntime => "Model Runtime",
+            Self::ProviderCatalog => "Model Provider Catalog",
 
             Self::McpRuntime => "MCP Runtime",
 
-            Self::TuiBroker => "TUI Broker",
+            Self::TuiBroker | Self::Composer => "TUI Broker",
 
             Self::UsageQuery => "Aggregate Usage",
 
@@ -233,10 +253,11 @@ impl HostImport {
             Self::AgentRuntime | Self::AgentInterception => spec.require(AGENT_RUNTIME_SERVICE),
             Self::ToolCatalog => spec.require(TOOL_CATALOG_SERVICE),
             Self::ModelRuntime => spec.require(MODEL_RUNTIME_SERVICE),
+            Self::ProviderCatalog => spec.require(PROVIDER_CATALOG_SERVICE),
 
             Self::McpRuntime => spec.require(MCP_RUNTIME_SERVICE),
 
-            Self::TuiBroker => spec.require(TUI_BROKER_SERVICE),
+            Self::TuiBroker | Self::Composer => spec.require(TUI_BROKER_SERVICE),
 
             Self::UsageQuery => spec.require(USAGE_QUERY_SERVICE),
 
@@ -250,8 +271,8 @@ impl HostImport {
         linker: &mut component::Linker<GuestStore>,
     ) -> Result<(), String> {
         use bindings::mimir::{
-            agent, agents, commands, host, mcp, model, plugin_core, prompt, services, sessions,
-            state, tools, tui, usage,
+            agent, agents, commands, host, mcp, model, model_provider, plugin_core, prompt,
+            services, sessions, state, tool_catalog, tools, tui, usage,
         };
         // Generated implementations all share this store; each arm links only
         // the interface selected by the component's actual imports.
@@ -278,10 +299,16 @@ impl HostImport {
             Self::AgentRuntime => link!(agents::agent_runtime),
             Self::AgentInterception => link!(agent::agent_interception),
             Self::ToolInvocation => link!(tools::tool_invocation),
-            Self::ToolCatalog => link!(tools::tool_catalog),
+            Self::ToolCatalog => link!(tool_catalog::tool_catalog),
             Self::ModelRuntime => link!(model::model_runtime),
+            Self::ProviderCatalog => {
+                link!(model_provider::provider_handlers).map_err(|error| error.to_string())?;
+                link!(model_provider::provider_catalog)
+            }
             Self::McpRuntime => link!(mcp::mcp_runtime),
             Self::TuiBroker => link!(tui::tui_broker),
+
+            Self::Composer => link!(tui::composer),
 
             Self::UsageQuery => link!(usage::aggregate_usage),
             Self::CommandHandlers => link!(commands::command_handlers),
@@ -541,6 +568,22 @@ mod tests {
         assert!(
             error.contains("supported compatible line: mimir:plugin-core/plugin-runtime@1.0.0")
         );
+    }
+
+    #[test]
+    fn retired_tool_catalog_mutation_contract_is_rejected_clearly() {
+        let engine = Engine::default();
+        let bytes = wat::parse_str(
+            r#"(component
+                (type $service (instance))
+                (import "mimir:tools/tool-catalog@1.0.0"
+                    (instance (type $service))))"#,
+        )
+        .unwrap();
+        let component = component::Component::new(&engine, bytes).unwrap();
+        let error = inspect_imports(&engine, &component).unwrap_err();
+        assert!(error.contains("mimir:tools/tool-catalog@1.0.0"));
+        assert!(error.contains("no host contract provides this interface"));
     }
 
     #[test]

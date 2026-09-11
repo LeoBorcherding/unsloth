@@ -2478,7 +2478,11 @@ async fn configuration_updates_model_runtime_without_reactivating_consumers() {
     );
     let mut current =
         open_connected_test_host(&runtime, tempdir.path(), "model-runtime-replacement").await;
-    let provider = current.connected_provider.as_ref().unwrap().provider();
+    let selected_model = current
+        .connected_provider
+        .as_ref()
+        .map(Connection::display_label)
+        .unwrap();
     let mut effective =
         crate::runtime::config::SessionConfiguration::from_host(&current, current.mode).effective();
     effective.reasoning = crate::session::ThinkingEffort::High;
@@ -2491,10 +2495,14 @@ async fn configuration_updates_model_runtime_without_reactivating_consumers() {
         .apply_configuration(&runtime, &effective, &settings, true, None)
         .await
         .unwrap();
-    assert!(Arc::ptr_eq(
-        &provider,
-        &current.connected_provider.as_ref().unwrap().provider()
-    ));
+    assert_eq!(
+        current
+            .connected_provider
+            .as_ref()
+            .map(Connection::display_label)
+            .as_deref(),
+        Some(selected_model.as_str())
+    );
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
     current
         .context()
@@ -2506,16 +2514,23 @@ async fn configuration_updates_model_runtime_without_reactivating_consumers() {
     configure_test_host(&runtime, &mut current, Some("replacement-model"))
         .await
         .unwrap();
-    assert!(!Arc::ptr_eq(
-        &provider,
-        &current.connected_provider.as_ref().unwrap().provider()
-    ));
-    assert_eq!(retained_service.catalog()[0].id, "replacement-model");
+    assert_ne!(
+        current
+            .connected_provider
+            .as_ref()
+            .map(Connection::display_label)
+            .as_deref(),
+        Some(selected_model.as_str())
+    );
+    assert_eq!(
+        retained_service.catalog()[0].id,
+        "host-replacement-provider/replacement-model"
+    );
     assert_eq!(
         *observed
             .lock()
             .expect("model runtime observations are available"),
-        ["host-replacement-model"]
+        ["host-replacement-provider/host-replacement-model"]
     );
     assert!(runtime.close_session(&mut current).await.completed());
 }
@@ -3157,14 +3172,14 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
             .thinking_effort,
         crate::session::ThinkingEffort::Low
     );
+    let runtime_models = controller.host_for_test().model_runtime_service.catalog();
     assert!(
-        controller
-            .host_for_test()
-            .model_runtime_service
-            .catalog()
+        runtime_models
             .iter()
-            .any(|model| model.id == "model-b")
+            .any(|model| model.id == "host-replacement-provider/model-b"),
+        "restored Model Runtime catalog: {runtime_models:?}"
     );
+    assert!(!runtime_models.iter().any(|model| model.id == "model-b"));
     let mut updates = controller.subscribe();
     controller.refresh_capabilities();
     controller

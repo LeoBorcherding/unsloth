@@ -36,12 +36,14 @@ pub use carrier::{
     GuestAgentBackgroundHint, GuestAgentInterceptorCallback, GuestAgentIsolation,
     GuestAgentProfile, GuestAgentRequirements, GuestComponent, GuestHumanCommandCallback,
     GuestInterceptor, GuestModelStream, GuestModelStreamNext, GuestObservation,
-    GuestObservationSource, GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE, HumanCommandArgument,
-    HumanCommandDescriptor, HumanCommandInvocation, HumanCommandRegistration, HumanCommandsService,
-    InstanceFactory, MountedPlugin, PluginRuntime, SessionObservationRegistration,
+    GuestObservationSource, GuestProvider, GuestProviderCallback, GuestProviderExecution,
+    GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor,
+    HumanCommandInvocation, HumanCommandRegistration, HumanCommandsService, InstanceFactory,
+    MountedPlugin, PROVIDER_CATALOG_SERVICE, PluginRuntime, ProviderCallContext,
+    ProviderCatalogService, ProviderContributionRegistration, SessionObservationRegistration,
     SessionObservationService, TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation,
     ToolCatalogRegistration, ToolCatalogService, agent_types, human_command_handler,
-    human_commands, session_observation, tool_catalog,
+    human_commands, provider_catalog, provider_handler, session_observation, tool_catalog,
 };
 
 /// Shared value contracts, exported from their single WIT owners.
@@ -74,16 +76,18 @@ pub use state::{
 };
 
 pub use tui::{
-    ActivityDay, ContributionGeneration, ControlEvent, Emphasis, FocusTarget, HostFocus, HostFrame,
-    HostInputState, HostRegion, HostSlot, HostSlotHeights, InputDisposition, InputHandlerId,
-    InputKey, InputModifiers, InputOutcome, LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH,
+    ActivityDay, CompletionCandidate, CompletionHandler, CompletionRequest, ComposerDraft,
+    ComposerEdit, ComposerRegistration, ContributionGeneration, ControlEvent, Emphasis,
+    FocusTarget, HostFocus, HostFrame, HostInputState, HostRegion, HostSlot, HostSlotHeights,
+    InputDisposition, InputHandlerId, InputKey, InputModifiers, InputOutcome, LayoutClass,
+    MAX_COMPLETION_CANDIDATES, MAX_COMPLETION_TEXT_BYTES, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH,
     PanelRole, PointerAction, PreparedContent, PreparedHostFrame, PreparedRow, PreparedScene,
     PreparedSurface, Question, QuestionAnswer, QuestionChoice, QuestionHandle, ResponsiveScenes,
     SceneBlock, SceneBounds, SceneCallback, SceneControl, SceneItem, SceneLine, SceneRect,
-    SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceFocus, SurfaceKind, SurfaceRefresh,
-    TUI_BROKER_SERVICE, TabPosition, Tone, TuiBrokerError, TuiBrokerService, TuiDiagnostic,
-    TuiInput, TuiInputHandler, TuiInputTarget, TuiOwner, TuiRegistration, ViewExtent,
-    activity_calendar_lines, split_viewport, tab_positions,
+    SceneSnapshot, SceneSpan, Shortcut, SurfaceContribution, SurfaceFocus, SurfaceKind,
+    SurfaceRefresh, TUI_BROKER_SERVICE, TabPosition, Tone, TuiBrokerError, TuiBrokerService,
+    TuiDiagnostic, TuiInput, TuiInputHandler, TuiInputTarget, TuiOwner, TuiRegistration,
+    ViewExtent, activity_calendar_lines, split_viewport, tab_positions,
 };
 
 pub use usage::{

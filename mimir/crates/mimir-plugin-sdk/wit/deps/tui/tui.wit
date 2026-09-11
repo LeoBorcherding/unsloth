@@ -121,3 +121,34 @@ interface tui-input-handler {
     use tui-broker.{input-handler, surface-handle, input-event, disposition};
     input: async func(handler: borrow<input-handler>, context: borrow<call-context>, surface: borrow<surface-handle>, event: input-event) -> result<disposition, string>;
 }
+
+
+/// Native composer access scoped to the attached TUI session.
+interface composer {
+    use mimir:commands/human-commands@1.0.0.{registration};
+    use tui-broker.{key, modifiers};
+
+    record draft-token { session-id: string, revision: u64 }
+    record draft { token: draft-token, text: string, cursor: u32 }
+    record text-edit { token: draft-token, start: u32, end: u32, replacement: string, cursor: u32 }
+
+    resource completion-provider { constructor(); }
+    resource shortcut-registration;
+    resource completion-registration;
+
+    record shortcut { key: key, modifiers: modifiers }
+    bind-shortcut: func(binding: shortcut, command: borrow<registration>) -> result<shortcut-registration, string>;
+    register-completions: func(trigger: string, provider: borrow<completion-provider>) -> result<completion-registration, string>;
+
+    snapshot: func() -> result<draft, string>;
+    edit: func(edit: text-edit) -> result<draft, string>;
+}
+
+/// Optional bounded completion callback exported by composer-aware plugins.
+interface completion-handler {
+    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use composer.{completion-provider, draft, text-edit};
+    record request { draft: draft, query: string }
+    record candidate { label: string, description: option<string>, edit: text-edit }
+    complete: async func(provider: borrow<completion-provider>, context: borrow<call-context>, request: request) -> result<list<candidate>, string>;
+}

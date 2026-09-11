@@ -176,6 +176,7 @@ impl TuiBrokerService {
     ///
     /// Returns an error if broker state is unavailable.
     pub fn retire_owner(&self, owner: &TuiOwner) -> Result<(), TuiBrokerError> {
+        self.retire_composer_owner(owner);
         self.sync_owner(owner.clone(), Vec::new())?;
         let mut state = self
             .inner

@@ -486,12 +486,13 @@ impl SessionControl for RuntimeHost {
     }
 
     fn catalog(&self) -> Vec<api::ProviderChoice> {
-        let (config, _) = SessionConfig::for_cwd_with_launch_options(
+        let (mut config, _) = SessionConfig::for_cwd_with_launch_options(
             self.config_store(),
             std::env::current_dir().unwrap_or_default(),
             None,
             crate::trust::ProjectTrustInteraction::Headless,
         );
+        config.model_catalog.0 = self.model_catalog().clone();
         // Session-control clients need the same usable choices as the native
         // picker, not the registry's complete login/configuration inventory.
         let (credentials, _) = self.config_store().load_auth();
@@ -617,6 +618,8 @@ impl RuntimeHost {
                 None,
                 crate::trust::ProjectTrustInteraction::Headless,
             );
+
+            config.model_catalog.0 = self.model_catalog().clone();
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session configuration");
             }

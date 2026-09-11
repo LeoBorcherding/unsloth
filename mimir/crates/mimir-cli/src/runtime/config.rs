@@ -294,7 +294,7 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
                     provider.default_model.clone(),
                 ));
             }
-            let mut models = models
+            let models = models
                 .into_iter()
                 .map(|model| ModelChoice {
                     name: model.name.unwrap_or_else(|| model.id.clone()),
@@ -305,7 +305,6 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
                     ),
                 })
                 .collect::<Vec<_>>();
-            models.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
             ProviderChoice {
                 id: provider.id,
                 name: provider.name,
@@ -314,6 +313,44 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
             }
         })
         .collect::<Vec<_>>();
+
+    for contributed in config.model_catalog.0.models() {
+        let provider = if let Some(provider) = providers
+            .iter_mut()
+            .find(|provider| provider.id == contributed.provider_id)
+        {
+            provider
+        } else {
+            providers.push(ProviderChoice {
+                id: contributed.provider_id.clone(),
+                name: contributed.provider_id.clone(),
+                default_model: contributed.model.id.clone(),
+                models: Vec::new(),
+            });
+            providers
+                .last_mut()
+                .expect("contributed provider was inserted")
+        };
+        if provider
+            .models
+            .iter()
+            .any(|model| model.id == contributed.model.id)
+        {
+            continue;
+        }
+        let model = contributed.model;
+        provider.models.push(ModelChoice {
+            name: model.name.unwrap_or_else(|| model.id.clone()),
+            id: model.id,
+            reasoning: ThinkingEffort::supported_for_model(model.capabilities.thinking, None),
+        });
+    }
+
+    for provider in &mut providers {
+        provider
+            .models
+            .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    }
     providers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
     providers
 }

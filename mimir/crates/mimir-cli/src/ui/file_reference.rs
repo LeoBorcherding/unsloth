@@ -314,6 +314,7 @@ fn mention_kind_label(kind: MentionKind) -> &'static str {
         MentionKind::Subagent => "Agent",
         MentionKind::File => "File",
         MentionKind::Directory => "Dir",
+        MentionKind::Completion => "Plugin",
     }
 }
 
@@ -328,6 +329,7 @@ fn kind_style(kind: MentionKind, selected: bool) -> Style {
             MentionKind::Subagent => Style::default().fg(accent_color()),
             MentionKind::File => Style::default().fg(link_color()),
             MentionKind::Directory => Style::default().fg(text_color()),
+            MentionKind::Completion => Style::default().fg(accent_color()),
         }
     }
 }

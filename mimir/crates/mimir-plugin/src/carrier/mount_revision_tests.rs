@@ -48,17 +48,19 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
             subagent: None,
         },
     };
-    let callback = store.new_agent_callback("add".into());
-    let add =
-        bindings::mimir::tools::tool_catalog::Host::add(&mut store, callback, descriptor.clone())
-            .unwrap_err();
-    let callback = store.new_agent_callback("takeover".into());
-    let takeover = bindings::mimir::tools::tool_catalog::Host::takeover(
-        &mut store, 1, callback, descriptor, false,
+    let callback = store.new_agent_callback("publish".into());
+    let error = bindings::mimir::tool_catalog::tool_catalog::Host::publish(
+        &mut store,
+        vec![tool_catalog::Contribution {
+            callback,
+            descriptor,
+
+            expected_generation: None,
+            pin_predecessor: false,
+        }],
     )
     .unwrap_err();
-    assert_eq!(add, takeover);
-    assert!(add.contains("tool-execution-handler@1.0.0"));
+    assert!(error.contains("tool-execution-handler@1.0.0"));
 
     store
         .callback_exports

@@ -455,6 +455,9 @@ pub enum TuiBrokerError {
     #[error("saving the snapshot failed: {0}")]
     SnapshotFailed(String),
 
+    #[error("composer contribution is invalid: {0}")]
+    InvalidInput(String),
+
     #[error("TUI Broker state is unavailable")]
     Unavailable,
 }

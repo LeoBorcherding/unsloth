@@ -5,9 +5,11 @@ use crate::{
 };
 use mimir_types::{ImageDetail, ImageSource};
 
-use super::super::App;
+use tokio_util::sync::CancellationToken;
+
 use super::super::events::{AppEvent, Event};
 use super::super::ui_action::PromptInputAction;
+use super::super::{App, PendingComposerCompletion};
 
 // Keep a single user turn below common provider payload limits and avoid expensive JSON writes.
 const MAX_PROMPT_IMAGES: usize = 4;
@@ -274,11 +276,15 @@ impl App {
             PromptInputAction::EditText(edit) if edit.is_tab() => {
                 self.accept_mention_selection();
             }
-            PromptInputAction::EditText(edit) if edit.is_plain_left() => {
+            PromptInputAction::EditText(edit)
+                if edit.is_plain_left() && !self.state.mentions.is_completion() =>
+            {
                 self.state.mentions.cycle_mode_previous();
                 self.refresh_filesystem_mentions_for_active_mode();
             }
-            PromptInputAction::EditText(edit) if edit.is_plain_right() => {
+            PromptInputAction::EditText(edit)
+                if edit.is_plain_right() && !self.state.mentions.is_completion() =>
+            {
                 self.state.mentions.cycle_mode_next();
                 self.refresh_filesystem_mentions_for_active_mode();
             }
@@ -306,11 +312,31 @@ impl App {
     }
 
     fn accept_mention_selection(&mut self) {
-        let Some(token) = self.state.mentions.active_token().cloned() else {
-            return;
-        };
         let Some(selected) = self.state.mentions.selected_mention() else {
             self.state.mentions.close();
+            return;
+        };
+        if let MentionSelection::Completion(candidate) = selected.selection {
+            let revision = self.state.prompt.revision();
+            match self.state.prompt.edit_draft(
+                revision,
+                candidate.range,
+                &candidate.replacement,
+                candidate.cursor,
+            ) {
+                Ok(_) => {
+                    self.state.mentions.close();
+                    self.state.view.dirty = true;
+                }
+                Err(error) => {
+                    self.state.mentions.close();
+                    self.state
+                        .set_status(format!("Completion edit rejected: {error:?}"));
+                }
+            }
+            return;
+        }
+        let Some(token) = self.state.mentions.active_token().cloned() else {
             return;
         };
         match selected.selection {
@@ -342,6 +368,7 @@ impl App {
                     self.state.mentions.close();
                 }
             }
+            MentionSelection::Completion(_) => unreachable!("handled above"),
         }
     }
 
@@ -373,7 +400,7 @@ impl App {
         true
     }
 
-    fn refresh_mention_picker(&mut self) {
+    pub(in crate::app) fn refresh_mention_picker(&mut self) {
         if self.state.is_shell_mode() {
             self.state.mentions.close();
             self.mention_file_search = None;
@@ -382,6 +409,7 @@ impl App {
         let Some(token) = self.state.prompt.active_reference_token() else {
             self.state.mentions.close();
             self.mention_file_search = None;
+            self.request_composer_completions();
             return;
         };
         let skills = crate::skills::skill_metas(&self.session.prompt_context.clone());
@@ -404,6 +432,84 @@ impl App {
             && let Some(search) = self.mention_file_search_session()
         {
             search.update_query(&token.search_query);
+        }
+        self.state.request_redraw();
+    }
+
+    fn request_composer_completions(&mut self) {
+        self.cancel_composer_completion();
+        if self.state.is_shell_mode() {
+            return;
+        }
+        let Ok(draft) = self.state.prompt.draft_snapshot() else {
+            return;
+        };
+        let session_id = self.session.config.id.clone();
+        let broker = self.tui_broker().clone();
+        let composer_draft = mimir_plugin::ComposerDraft {
+            session_id: session_id.clone(),
+            text: draft.text,
+            cursor: draft.cursor,
+            revision: draft.revision,
+        };
+        if !broker.composer_completion_available(&composer_draft) {
+            if self.state.mentions.is_completion() {
+                self.state.mentions.close();
+            }
+            return;
+        }
+        let request_id = self.next_background_request_id();
+        let cancellation = CancellationToken::new();
+        self.pending_composer_completion = Some(PendingComposerCompletion {
+            request_id,
+            revision: draft.revision,
+            cancellation: cancellation.clone(),
+        });
+        let sender = self.events.sender();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                () = cancellation.cancelled() => return,
+                result = broker.complete_composer(composer_draft) => result,
+            };
+            let _ = sender.send(Event::App(AppEvent::ComposerCompletionsFinished {
+                request_id,
+                session_id,
+                revision: draft.revision,
+                result,
+            }));
+        });
+    }
+
+    pub(in crate::app) fn cancel_composer_completion(&mut self) {
+        if let Some(pending) = self.pending_composer_completion.take() {
+            pending.cancellation.cancel();
+        }
+    }
+
+    pub(crate) fn handle_composer_completions_finished(
+        &mut self,
+        request_id: u64,
+        session_id: &str,
+        revision: u64,
+        result: Option<Result<Vec<mimir_plugin::CompletionCandidate>, String>>,
+    ) {
+        if !self
+            .pending_composer_completion
+            .as_ref()
+            .is_some_and(|pending| pending.request_id == request_id && pending.revision == revision)
+            || session_id != self.session.config.id
+            || self.state.prompt.revision() != revision
+        {
+            return;
+        }
+        self.cancel_composer_completion();
+        match result {
+            Some(Ok(candidates)) => self.state.mentions.open_completions(candidates),
+            Some(Err(error)) => {
+                self.state.mentions.close();
+                self.state.set_status(format!("Completion failed: {error}"));
+            }
+            None => self.state.mentions.close(),
         }
         self.state.request_redraw();
     }

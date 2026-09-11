@@ -23,13 +23,16 @@ use mimir::json::types::{JsonField, JsonNode};
 use mimir::{
     agent::{agent_handlers, agent_interception, agent_types},
     plugin_core::plugin_runtime as runtime,
-    tools::tool_catalog,
+    tool_catalog::tool_catalog,
 };
 
 struct ToolCatalogGuest;
 
 thread_local! {
     static ESCAPED_SNAPSHOT: RefCell<Option<tool_invocation::Snapshot>> = const { RefCell::new(None) };
+    static REGISTRATIONS: RefCell<Vec<tool_catalog::Registration>> = const { RefCell::new(Vec::new()) };
+
+    static LIVE_REGISTRATION: RefCell<Option<tool_catalog::Registration>> = const { RefCell::new(None) };
 }
 
 fn exported_generic_profile() -> ai::JsonValue {
@@ -114,69 +117,71 @@ fn descriptor(name: &str) -> tool_catalog::Descriptor {
     }
 }
 
+fn contribution(
+    handler: &str,
+    name: &str,
+    expected_generation: Option<u64>,
+    pin_predecessor: bool,
+) -> tool_catalog::Contribution {
+    tool_catalog::Contribution {
+        callback: agent_handlers::AgentInterceptor::new(handler),
+        descriptor: descriptor(name),
+        expected_generation,
+        pin_predecessor,
+    }
+}
+
+fn retain(registration: tool_catalog::Registration) {
+    REGISTRATIONS.with(|registrations| registrations.borrow_mut().push(registration));
+}
+
 impl exports::mimir::plugin_core::lifecycle::Guest for ToolCatalogGuest {
     async fn activate(_context: &runtime::CallContext) {
         let configuration = runtime::configuration();
+        if configuration == "partial-batch" {
+            retain(
+                tool_catalog::publish(vec![contribution("keep", "StagedKeep", None, false)])
+                    .unwrap(),
+            );
+            assert!(
+                tool_catalog::publish(vec![
+                    contribution("new", "StagedNew", None, false),
+                    contribution("duplicate", "StagedKeep", None, false),
+                ])
+                .is_err()
+            );
+            return;
+        }
         for (role, name) in [("sender", "WebSaveSource"), ("receiver", "SourceSave")] {
             if configuration == format!(r#"{{"role":"{role}"}}"#) {
-                tool_catalog::add(
-                    agent_handlers::AgentInterceptor::new(role),
-                    &descriptor(name),
-                )
-                .unwrap();
+                retain(tool_catalog::publish(vec![contribution(role, name, None, false)]).unwrap());
                 return;
             }
         }
-        if let Some(echo) = tool_catalog::inspect("GuestEcho") {
-            tool_catalog::takeover(
-                echo.generation,
-                agent_handlers::AgentInterceptor::new("echo"),
-                &descriptor("GuestEcho"),
-                true,
-            )
-            .unwrap();
-        } else {
-            tool_catalog::add(
-                agent_handlers::AgentInterceptor::new("echo"),
-                &descriptor("GuestEcho"),
-            )
-            .unwrap();
-        }
+        let echo = tool_catalog::inspect("GuestEcho");
+        let mut contributions = vec![contribution(
+            "echo",
+            "GuestEcho",
+            echo.as_ref().map(|inspection| inspection.generation),
+            echo.is_some(),
+        )];
+        retain(tool_catalog::publish(contributions).unwrap());
         assert!(
             configuration != "trap-after-register",
             "requested activation trap"
         );
-        tool_catalog::add(
-            agent_handlers::AgentInterceptor::new("temporary"),
-            &descriptor("GuestTemporary"),
-        )
-        .unwrap();
-        tool_catalog::add(
-            agent_handlers::AgentInterceptor::new("nested"),
-            &descriptor("GuestNested"),
-        )
-        .unwrap();
-        tool_catalog::add(
-            agent_handlers::AgentInterceptor::new("blocking"),
-            &descriptor("GuestBlocking"),
-        )
-        .unwrap();
-        tool_catalog::add(
-            agent_handlers::AgentInterceptor::new("self-withdraw"),
-            &descriptor("GuestSelfWithdraw"),
-        )
-        .unwrap();
-
-        tool_catalog::add(
-            agent_handlers::AgentInterceptor::new("retain-snapshot"),
-            &descriptor("GuestRetainSnapshot"),
-        )
-        .unwrap();
-        tool_catalog::add(
-            agent_handlers::AgentInterceptor::new("use-retained-snapshot"),
-            &descriptor("GuestUseRetainedSnapshot"),
-        )
-        .unwrap();
+        contributions = [
+            ("temporary", "GuestTemporary"),
+            ("nested", "GuestNested"),
+            ("blocking", "GuestBlocking"),
+            ("self-withdraw", "GuestSelfWithdraw"),
+            ("retain-snapshot", "GuestRetainSnapshot"),
+            ("use-retained-snapshot", "GuestUseRetainedSnapshot"),
+        ]
+        .into_iter()
+        .map(|(handler, name)| contribution(handler, name, None, false))
+        .collect();
+        retain(tool_catalog::publish(contributions).unwrap());
         if configuration == "late-interceptor" {
             agent_interception::register(
                 agent_handlers::AgentInterceptor::new("late-register"),
@@ -205,10 +210,44 @@ impl exports::mimir::agent::turn_input_handler::Guest for ToolCatalogGuest {
     ) -> Result<ai::TurnInputOutcome, String> {
         let handler_id = handler.id();
         if handler_id == "late-register" {
-            tool_catalog::add(
-                agent_handlers::AgentInterceptor::new("late"),
-                &descriptor("GuestLate"),
-            )?;
+            match input.visible_text.as_str() {
+                "late" => {
+                    let registration = tool_catalog::publish(vec![contribution(
+                        "late",
+                        "GuestLate",
+                        None,
+                        false,
+                    )])?;
+                    LIVE_REGISTRATION.with(|live| *live.borrow_mut() = Some(registration));
+                }
+                "bad-replace" => {
+                    LIVE_REGISTRATION.with(|live| {
+                        let live = live.borrow();
+                        let registration = live.as_ref().ok_or("no live registration")?;
+                        if registration
+                            .replace(vec![contribution("bad", "WrongName", None, false)])
+                            .is_ok()
+                        {
+                            Err("invalid replacement unexpectedly succeeded".to_string())
+                        } else {
+                            Ok(())
+                        }
+                    })?;
+                }
+                "replace" => {
+                    let replacement = LIVE_REGISTRATION.with(|live| {
+                        live.borrow()
+                            .as_ref()
+                            .ok_or("no live registration")?
+                            .replace(vec![contribution("late-v2", "GuestLate", None, false)])
+                    })?;
+                    LIVE_REGISTRATION.with(|live| *live.borrow_mut() = Some(replacement));
+                }
+                "remove" => {
+                    LIVE_REGISTRATION.with(|live| drop(live.borrow_mut().take()));
+                }
+                _ => {}
+            }
         }
         Ok(ai::TurnInputOutcome::Continue(input))
     }

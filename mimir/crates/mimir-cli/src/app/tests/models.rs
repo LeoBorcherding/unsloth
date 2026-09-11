@@ -704,7 +704,7 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
         .connection_for_model("gpt-5.6-sol")
         .expect("a projected ChatGPT model should resolve");
     assert_eq!(
-        connection.resolved().api_format,
+        connection.resolved().unwrap().api_format,
         mimir_provider::registry::ApiFormat::ChatGptResponses
     );
 }

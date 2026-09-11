@@ -13,6 +13,12 @@ wasmtime::component::bindgen!({
         "mimir:sessions/session-control.[method]session.attach-mcp": store,
         "mimir:sessions/session-control.[method]mcp-attachment.close": store,
         "mimir:commands/human-commands.[method]registration.close": store,
+        "mimir:model-provider/provider-catalog.add": store,
+        "mimir:model-provider/provider-catalog.[method]registration.replace-models": store,
+        "mimir:model-provider/provider-catalog.[method]registration.close": store,
+
+        "mimir:tool-catalog/tool-catalog.[method]registration.close": store,
+        "mimir:tool-catalog/tool-catalog.[method]suppression.close": store,
         "mimir:plugin-core/plugin-runtime.[method]call-context.cancelled": store,
         "mimir:services/plugin-services.[method]service.wait": store,
         "mimir:services/plugin-services.[method]service.stop": store,

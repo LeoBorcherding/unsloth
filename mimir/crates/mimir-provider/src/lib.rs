@@ -20,6 +20,7 @@
 
 mod anthropic;
 mod body_params;
+pub mod catalog;
 mod gemini;
 mod openai;
 
@@ -71,6 +72,16 @@ pub trait Provider: Send + Sync {
     /// Send a streaming completion request.
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream>;
 
+    /// Send a completion with host-only invocation authority. Native transports
+    /// ignore this metadata; catalog-backed providers preserve it.
+    async fn complete_with_context(
+        &self,
+        request: CompletionRequest,
+        _context: catalog::InvocationContext,
+    ) -> Result<CompletionStream> {
+        self.complete(request).await
+    }
+
     /// List models exposed by the provider, when supported.
     async fn list_models(&self) -> Result<Vec<String>> {
         Err(MimirError::Provider(format!(
@@ -97,6 +108,13 @@ impl Provider for Box<dyn Provider> {
     }
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
         (**self).complete(request).await
+    }
+    async fn complete_with_context(
+        &self,
+        request: CompletionRequest,
+        context: catalog::InvocationContext,
+    ) -> Result<CompletionStream> {
+        (**self).complete_with_context(request, context).await
     }
     async fn list_models(&self) -> Result<Vec<String>> {
         (**self).list_models().await

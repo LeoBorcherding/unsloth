@@ -705,7 +705,9 @@ impl App {
         };
         current.next_for_model(
             connection.model_supports_thinking(),
-            connection.resolved().model.thinking_level_map.as_ref(),
+            connection
+                .resolved()
+                .and_then(|resolved| resolved.model.thinking_level_map.as_ref()),
         )
     }
 
@@ -715,7 +717,9 @@ impl App {
         };
         effort.clamp_for_model(
             connection.model_supports_thinking(),
-            connection.resolved().model.thinking_level_map.as_ref(),
+            connection
+                .resolved()
+                .and_then(|resolved| resolved.model.thinking_level_map.as_ref()),
         )
     }
 

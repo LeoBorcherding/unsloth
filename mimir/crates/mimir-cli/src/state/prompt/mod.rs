@@ -20,6 +20,25 @@ pub(crate) use references::ReferenceToken;
 /// Threshold for hiding large pasted text behind a placeholder.
 pub(crate) const LARGE_PASTE_CHAR_THRESHOLD: usize = 1000;
 
+/// Maximum draft size exposed through the TUI composer capability.
+pub(crate) const MAX_COMPOSER_DRAFT_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComposerDraftSnapshot {
+    pub(crate) text: String,
+    pub(crate) cursor: usize,
+    pub(crate) revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ComposerDraftEditError {
+    StaleRevision { requested: u64, current: u64 },
+    DraftTooLarge { bytes: usize, max_bytes: usize },
+    InvalidRange,
+    InvalidCursor,
+    StructuredContent,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PromptPayload {
     range: Range<usize>,
@@ -245,6 +264,88 @@ impl PromptComposer {
         self.revision
     }
 
+    pub(crate) fn draft_snapshot(&self) -> Result<ComposerDraftSnapshot, ComposerDraftEditError> {
+        let text = self.text();
+        if text.len() > MAX_COMPOSER_DRAFT_BYTES {
+            return Err(ComposerDraftEditError::DraftTooLarge {
+                bytes: text.len(),
+                max_bytes: MAX_COMPOSER_DRAFT_BYTES,
+            });
+        }
+        let cursor = self
+            .cursor_byte_offset()
+            .filter(|cursor| text.is_char_boundary(*cursor))
+            .ok_or(ComposerDraftEditError::InvalidCursor)?;
+        Ok(ComposerDraftSnapshot {
+            text,
+            cursor,
+            revision: self.revision,
+        })
+    }
+
+    pub(crate) fn edit_draft(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        replacement: &str,
+        cursor: usize,
+    ) -> Result<ComposerDraftSnapshot, ComposerDraftEditError> {
+        if revision != self.revision {
+            return Err(ComposerDraftEditError::StaleRevision {
+                requested: revision,
+                current: self.revision,
+            });
+        }
+
+        let text = self.text();
+        if range.start > range.end || text.get(range.clone()).is_none() {
+            return Err(ComposerDraftEditError::InvalidRange);
+        }
+        let new_len = text
+            .len()
+            .checked_sub(range.end - range.start)
+            .and_then(|len| len.checked_add(replacement.len()))
+            .ok_or(ComposerDraftEditError::DraftTooLarge {
+                bytes: usize::MAX,
+                max_bytes: MAX_COMPOSER_DRAFT_BYTES,
+            })?;
+        if new_len > MAX_COMPOSER_DRAFT_BYTES {
+            return Err(ComposerDraftEditError::DraftTooLarge {
+                bytes: new_len,
+                max_bytes: MAX_COMPOSER_DRAFT_BYTES,
+            });
+        }
+
+        let new_text = format!(
+            "{}{}{}",
+            &text[..range.start],
+            replacement,
+            &text[range.end..]
+        );
+        debug_assert_eq!(new_text.len(), new_len);
+        if !new_text.is_char_boundary(cursor) {
+            return Err(ComposerDraftEditError::InvalidCursor);
+        }
+        if self.edit_intersects_structured_content(&range) {
+            return Err(ComposerDraftEditError::StructuredContent);
+        }
+
+        // Apply to a clone first so an edit adjacent to rich content cannot
+        // silently invalidate metadata before it is rejected.
+        let mut edited = self.clone();
+        edited.leave_history_browse();
+        if !edited.replace_range(range.start, range.end, replacement) {
+            return Err(ComposerDraftEditError::InvalidRange);
+        }
+        edited.editor.move_cursor_to_byte_offset(cursor);
+        if !self.has_same_structured_content(&edited) {
+            return Err(ComposerDraftEditError::StructuredContent);
+        }
+        let snapshot = edited.draft_snapshot()?;
+        *self = edited;
+        Ok(snapshot)
+    }
+
     pub(crate) const fn visual_width(&self) -> u16 {
         self.visual_width
     }
@@ -296,6 +397,16 @@ impl PromptComposer {
         self.payloads
             .iter()
             .map(|payload| payload.range.clone())
+            .collect()
+    }
+
+    pub(crate) fn structured_ranges(&self) -> Vec<Range<usize>> {
+        self.payloads
+            .iter()
+            .map(|item| item.range.clone())
+            .chain(self.references.iter().map(|item| item.range.clone()))
+            .chain(self.skills.iter().map(|item| item.range.clone()))
+            .chain(self.subagents.iter().map(|item| item.range.clone()))
             .collect()
     }
 
@@ -765,6 +876,56 @@ impl PromptComposer {
             }
         }
         range
+    }
+
+    fn edit_intersects_structured_content(&self, edit: &Range<usize>) -> bool {
+        let intersects = |structured: &Range<usize>| {
+            if edit.is_empty() {
+                structured.start < edit.start && edit.start < structured.end
+            } else {
+                ranges_intersect(edit, structured)
+            }
+        };
+        self.payloads.iter().any(|item| intersects(&item.range))
+            || self.references.iter().any(|item| intersects(&item.range))
+            || self.skills.iter().any(|item| intersects(&item.range))
+            || self.subagents.iter().any(|item| intersects(&item.range))
+    }
+
+    fn has_same_structured_content(&self, other: &Self) -> bool {
+        self.payloads.len() == other.payloads.len()
+            && self
+                .payloads
+                .iter()
+                .zip(&other.payloads)
+                .all(|(left, right)| left.kind == right.kind)
+            && self.references.len() == other.references.len()
+            && self
+                .references
+                .iter()
+                .zip(&other.references)
+                .all(|(left, right)| {
+                    left.visible_path == right.visible_path
+                        && left.path == right.path
+                        && left.kind == right.kind
+                        && left.line_range == right.line_range
+                })
+            && self.skills.len() == other.skills.len()
+            && self.skills.iter().zip(&other.skills).all(|(left, right)| {
+                left.visible_text == right.visible_text
+                    && left.name == right.name
+                    && left.path == right.path
+            })
+            && self.subagents.len() == other.subagents.len()
+            && self
+                .subagents
+                .iter()
+                .zip(&other.subagents)
+                .all(|(left, right)| {
+                    left.visible_text == right.visible_text
+                        && left.name == right.name
+                        && left.description == right.description
+                })
     }
 
     fn sort_payloads(&mut self) {

@@ -179,8 +179,28 @@ impl InstanceFactory {
         } else {
             None
         };
+        let completion_bindings = if raw
+            .get_export(&mut store, None, super::COMPLETION_EXPORT)
+            .is_some()
+        {
+            Some(
+                tui::completion_callback::CompletionCallback::new(&mut store, &raw).map_err(
+                    |error| {
+                        CarrierDiagnostic::new(
+                            &self.package,
+                            CarrierStage::Instantiation,
+                            error.to_string(),
+                        )
+                    },
+                )?,
+            )
+        } else {
+            None
+        };
         store.data_mut().tui_resources.has_handler_export = tui_bindings.is_some();
+        store.data_mut().tui_resources.has_completion_export = completion_bindings.is_some();
         bindings.tui = tui_bindings;
+        bindings.completion = completion_bindings;
         self.counters.live_instances.fetch_add(1, Ordering::SeqCst);
         Ok(GuestInstance {
             store,

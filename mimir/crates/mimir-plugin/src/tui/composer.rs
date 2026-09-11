@@ -1,0 +1,628 @@
+use super::{
+    ContributionGeneration, InputKey, InputModifiers, TuiBrokerError, TuiBrokerService, TuiInput,
+    TuiOwner,
+};
+use async_trait::async_trait;
+use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
+
+pub const MAX_COMPLETION_CANDIDATES: usize = 20;
+pub const MAX_COMPLETION_TEXT_BYTES: usize = 4 * 1024;
+
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComposerDraft {
+    pub session_id: String,
+    pub text: String,
+    pub cursor: usize,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComposerEdit {
+    pub session_id: String,
+    pub revision: u64,
+    pub range: Range<usize>,
+    pub replacement: String,
+    pub cursor: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompletionRequest {
+    pub draft: ComposerDraft,
+    pub query: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompletionCandidate {
+    pub label: String,
+    pub description: Option<String>,
+    pub replacement: String,
+    pub range: Range<usize>,
+    pub cursor: usize,
+}
+
+#[async_trait]
+pub trait CompletionHandler: Send + Sync {
+    async fn complete(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<Vec<CompletionCandidate>, String>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Shortcut {
+    pub key: InputKey,
+    pub modifiers: InputModifiers,
+    pub command: String,
+}
+
+#[derive(Default)]
+pub(super) struct ComposerState {
+    draft: Option<ComposerDraft>,
+    structured: Vec<Range<usize>>,
+    pending: Vec<ComposerEdit>,
+    shortcuts: BTreeMap<ContributionGeneration, (TuiOwner, Shortcut)>,
+    completions: BTreeMap<ContributionGeneration, CompletionEntry>,
+}
+
+struct CompletionEntry {
+    owner: TuiOwner,
+    trigger: String,
+    handler: Arc<dyn CompletionHandler>,
+    gate: mimir_runtime::UseGate,
+}
+
+impl TuiBrokerService {
+    pub fn sync_composer(&self, draft: ComposerDraft, structured: Vec<Range<usize>>) {
+        if let Ok(mut state) = self.inner.composer.lock() {
+            // A guest edit can race the host's drain-and-apply pass. Preserve a
+            // newer optimistic draft until the host acknowledges that exact value.
+            if !state.pending.is_empty() && state.draft.as_ref() != Some(&draft) {
+                return;
+            }
+            state.draft = Some(draft);
+            state.structured = structured;
+            state.pending.clear();
+        }
+    }
+
+    #[must_use]
+    pub fn composer_draft(&self) -> Option<ComposerDraft> {
+        self.inner.composer.lock().ok()?.draft.clone()
+    }
+
+    pub fn edit_composer(&self, edit: ComposerEdit) -> Result<ComposerDraft, String> {
+        let mut state = self
+            .inner
+            .composer
+            .lock()
+            .map_err(|_| "TUI composer unavailable")?;
+        let current = state.draft.as_ref().ok_or("TUI composer unavailable")?;
+        if current.session_id != edit.session_id || current.revision != edit.revision {
+            return Err("stale composer draft".into());
+        }
+        if edit.range.start > edit.range.end || current.text.get(edit.range.clone()).is_none() {
+            return Err("invalid UTF-8 replacement range".into());
+        }
+        if state.structured.iter().any(|range| {
+            if edit.range.is_empty() {
+                range.start < edit.range.start && edit.range.start < range.end
+            } else {
+                edit.range.start < range.end && range.start < edit.range.end
+            }
+        }) {
+            return Err("edit intersects structured composer content".into());
+        }
+        let text = format!(
+            "{}{}{}",
+            &current.text[..edit.range.start],
+            edit.replacement,
+            &current.text[edit.range.end..]
+        );
+        if text.len() > 64 * 1024 || !text.is_char_boundary(edit.cursor) {
+            return Err("invalid or oversized composer edit".into());
+        }
+        let removed_len = edit.range.end - edit.range.start;
+        let inserted_len = edit.replacement.len();
+        let next = ComposerDraft {
+            session_id: current.session_id.clone(),
+            text,
+            cursor: edit.cursor,
+            revision: current.revision.wrapping_add(1),
+        };
+        for range in &mut state.structured {
+            if edit.range.end <= range.start {
+                range.start = shifted_offset(range.start, removed_len, inserted_len);
+                range.end = shifted_offset(range.end, removed_len, inserted_len);
+            }
+        }
+
+        state.pending.push(edit);
+        state.draft = Some(next.clone());
+        drop(state);
+        self.notify_composer_change();
+        Ok(next)
+    }
+    fn notify_composer_change(&self) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            let revision = super::bump_revision(&mut state);
+            drop(state);
+            self.inner.changes.send_replace(revision);
+        }
+    }
+
+    pub fn take_composer_edits(&self) -> Vec<ComposerEdit> {
+        self.inner.composer.lock().map_or_else(
+            |_| Vec::new(),
+            |mut state| std::mem::take(&mut state.pending),
+        )
+    }
+
+    pub fn register_shortcut(
+        &self,
+        owner: TuiOwner,
+        shortcut: Shortcut,
+    ) -> Result<ComposerRegistration, TuiBrokerError> {
+        let generation = self.reserve_generations(1)?[0];
+        let mut state = self
+            .inner
+            .composer
+            .lock()
+            .map_err(|_| TuiBrokerError::Unavailable)?;
+        if reserved_shortcut(&shortcut)
+            || state.shortcuts.values().any(|(_, current)| {
+                current.key == shortcut.key && current.modifiers == shortcut.modifiers
+            })
+        {
+            return Err(TuiBrokerError::InvalidInput(
+                "shortcut is reserved or already registered".into(),
+            ));
+        }
+        state
+            .shortcuts
+            .insert(generation, (owner.clone(), shortcut));
+        Ok(ComposerRegistration {
+            service: self.clone(),
+            owner,
+            generation,
+        })
+    }
+
+    pub fn register_completion(
+        &self,
+        owner: TuiOwner,
+        trigger: String,
+        gate: mimir_runtime::UseGate,
+        handler: Arc<dyn CompletionHandler>,
+    ) -> Result<ComposerRegistration, TuiBrokerError> {
+        if trigger.is_empty() || trigger.len() > 16 || trigger.chars().any(char::is_whitespace) {
+            return Err(TuiBrokerError::InvalidInput(
+                "completion trigger must be 1-16 non-whitespace bytes".into(),
+            ));
+        }
+        let generation = self.reserve_generations(1)?[0];
+        let mut state = self
+            .inner
+            .composer
+            .lock()
+            .map_err(|_| TuiBrokerError::Unavailable)?;
+        if state
+            .completions
+            .values()
+            .any(|entry| entry.trigger == trigger)
+        {
+            return Err(TuiBrokerError::InvalidInput(
+                "completion trigger is already registered".into(),
+            ));
+        }
+        state.completions.insert(
+            generation,
+            CompletionEntry {
+                owner: owner.clone(),
+                trigger,
+                handler,
+                gate,
+            },
+        );
+        Ok(ComposerRegistration {
+            service: self.clone(),
+            owner,
+            generation,
+        })
+    }
+
+    #[must_use]
+    pub fn shortcut_command(&self, input: &TuiInput) -> Option<String> {
+        let TuiInput::Key { key, modifiers } = input else {
+            return None;
+        };
+        self.inner
+            .composer
+            .lock()
+            .ok()?
+            .shortcuts
+            .values()
+            .find_map(|(_, shortcut)| {
+                (shortcut.key == *key && shortcut.modifiers == *modifiers)
+                    .then(|| shortcut.command.clone())
+            })
+    }
+
+    #[must_use]
+    pub fn composer_completion_available(&self, draft: &ComposerDraft) -> bool {
+        let Some(prefix) = draft.text.get(..draft.cursor) else {
+            return false;
+        };
+        self.inner.composer.lock().is_ok_and(|state| {
+            state.completions.values().any(|entry| {
+                entry.gate.is_accepting() && active_trigger_offset(prefix, &entry.trigger).is_some()
+            })
+        })
+    }
+
+    pub async fn complete_composer(
+        &self,
+        draft: ComposerDraft,
+    ) -> Option<Result<Vec<CompletionCandidate>, String>> {
+        let (query, handler, gate) = {
+            let state = self.inner.composer.lock().ok()?;
+            let prefix = draft.text.get(..draft.cursor)?;
+            state
+                .completions
+                .values()
+                .filter(|entry| entry.gate.is_accepting())
+                .filter_map(|entry| {
+                    active_trigger_offset(prefix, &entry.trigger).map(|offset| {
+                        (
+                            offset,
+                            entry,
+                            prefix[offset + entry.trigger.len()..].to_string(),
+                        )
+                    })
+                })
+                .max_by_key(|(offset, entry, _)| (*offset, entry.trigger.len()))
+                .map(|(_, entry, query)| (query, Arc::clone(&entry.handler), entry.gate.clone()))?
+        };
+        let _lease = gate.acquire().ok()?;
+        let result = tokio::time::timeout(
+            COMPLETION_TIMEOUT,
+            handler.complete(CompletionRequest { draft, query }),
+        )
+        .await
+        .map_err(|_| "completion request timed out".to_string())
+        .and_then(|result| result)
+        .map(|items| {
+            items
+                .into_iter()
+                .filter(|item| {
+                    item.label.len() <= 256 && item.replacement.len() <= MAX_COMPLETION_TEXT_BYTES
+                })
+                .take(MAX_COMPLETION_CANDIDATES)
+                .collect()
+        });
+        Some(result)
+    }
+
+    pub(super) fn retire_composer_owner(&self, owner: &TuiOwner) {
+        if let Ok(mut state) = self.inner.composer.lock() {
+            state.shortcuts.retain(|_, (current, _)| current != owner);
+            state.completions.retain(|_, entry| &entry.owner != owner);
+        }
+    }
+
+    fn withdraw_composer(&self, owner: &TuiOwner, generation: ContributionGeneration) {
+        if let Ok(mut state) = self.inner.composer.lock() {
+            if state
+                .shortcuts
+                .get(&generation)
+                .is_some_and(|(current, _)| current == owner)
+            {
+                state.shortcuts.remove(&generation);
+            }
+            if state
+                .completions
+                .get(&generation)
+                .is_some_and(|entry| &entry.owner == owner)
+            {
+                state.completions.remove(&generation);
+            }
+        }
+    }
+}
+
+pub struct ComposerRegistration {
+    service: TuiBrokerService,
+    owner: TuiOwner,
+    generation: ContributionGeneration,
+}
+impl Drop for ComposerRegistration {
+    fn drop(&mut self) {
+        self.service.withdraw_composer(&self.owner, self.generation);
+    }
+}
+
+fn shifted_offset(offset: usize, removed_len: usize, inserted_len: usize) -> usize {
+    if inserted_len >= removed_len {
+        offset + (inserted_len - removed_len)
+    } else {
+        offset - (removed_len - inserted_len)
+    }
+}
+
+fn active_trigger_offset(prefix: &str, trigger: &str) -> Option<usize> {
+    let offset = prefix.rfind(trigger)?;
+    let starts_token = prefix[..offset]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace);
+    let query_is_active = !prefix[offset + trigger.len()..]
+        .chars()
+        .any(char::is_whitespace);
+    (starts_token && query_is_active).then_some(offset)
+}
+
+fn reserved_shortcut(shortcut: &Shortcut) -> bool {
+    let modifiers = shortcut.modifiers;
+    match shortcut.key {
+        InputKey::Character(character) => {
+            let command_modifier = modifiers.control || modifiers.alt || modifiers.super_key;
+            !command_modifier
+                || modifiers.control
+                    && matches!(
+                        character.to_ascii_lowercase(),
+                        'c' | 'i' | 'j' | 'k' | 'm' | 'o' | 'p' | 't' | 'u' | 'v'
+                    )
+        }
+        InputKey::Function(_) => false,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use mimir_runtime::{
+        ActivationScope, Component, ComponentResult, ComponentSpec, Context, UseGate,
+    };
+    use std::sync::Mutex;
+
+    struct CaptureGate(Arc<Mutex<Option<UseGate>>>);
+
+    #[async_trait]
+    impl Component for CaptureGate {
+        fn spec(&self) -> ComponentSpec {
+            ComponentSpec::new()
+        }
+
+        async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+            *self.0.lock().unwrap() = Some(scope.use_gate().await?);
+            Ok(())
+        }
+    }
+
+    async fn gate() -> (Context, UseGate) {
+        let captured = Arc::new(Mutex::new(None));
+        let context = Context::new();
+        context
+            .mount(Arc::new(CaptureGate(Arc::clone(&captured))))
+            .await
+            .unwrap();
+        let gate = captured.lock().unwrap().take().unwrap();
+        (context, gate)
+    }
+
+    struct HangingCompletion;
+
+    #[async_trait]
+    impl CompletionHandler for HangingCompletion {
+        async fn complete(&self, _: CompletionRequest) -> Result<Vec<CompletionCandidate>, String> {
+            std::future::pending().await
+        }
+    }
+
+    fn draft(text: &str, cursor: usize, revision: u64) -> ComposerDraft {
+        ComposerDraft {
+            session_id: "session".into(),
+            text: text.into(),
+            cursor,
+            revision,
+        }
+    }
+
+    #[test]
+    fn edits_are_revision_checked_utf8_safe_and_preserve_structured_ranges() {
+        let broker = TuiBrokerService::new();
+        broker.sync_composer(draft("aé [Image #1]", 3, 7), vec![4..14]);
+
+        assert_eq!(
+            broker
+                .edit_composer(ComposerEdit {
+                    session_id: "session".into(),
+                    revision: 6,
+                    range: 0..1,
+                    replacement: "A".into(),
+                    cursor: 1,
+                })
+                .unwrap_err(),
+            "stale composer draft"
+        );
+        assert_eq!(
+            broker
+                .edit_composer(ComposerEdit {
+                    session_id: "session".into(),
+                    revision: 7,
+                    range: 2..3,
+                    replacement: String::new(),
+                    cursor: 1,
+                })
+                .unwrap_err(),
+            "invalid UTF-8 replacement range"
+        );
+        assert_eq!(
+            broker
+                .edit_composer(ComposerEdit {
+                    session_id: "session".into(),
+                    revision: 7,
+                    range: 5..5,
+                    replacement: "x".into(),
+                    cursor: 6,
+                })
+                .unwrap_err(),
+            "edit intersects structured composer content"
+        );
+
+        let next = broker
+            .edit_composer(ComposerEdit {
+                session_id: "session".into(),
+                revision: 7,
+                range: 0..1,
+                replacement: "A".into(),
+                cursor: 1,
+            })
+            .unwrap();
+        assert_eq!(next, draft("Aé [Image #1]", 1, 8));
+        assert_eq!(broker.take_composer_edits().len(), 1);
+        assert!(broker.take_composer_edits().is_empty());
+    }
+    #[test]
+    fn chained_edits_shift_structured_ranges_before_validating_the_next_revision() {
+        let broker = TuiBrokerService::new();
+        broker.sync_composer(draft("prefix[Image]", 6, 0), vec![6..13]);
+        assert_eq!(
+            broker
+                .edit_composer(ComposerEdit {
+                    session_id: "session".into(),
+                    revision: 0,
+                    range: 0..6,
+                    replacement: String::new(),
+                    cursor: 0,
+                })
+                .unwrap(),
+            draft("[Image]", 0, 1)
+        );
+        assert_eq!(
+            broker
+                .edit_composer(ComposerEdit {
+                    session_id: "session".into(),
+                    revision: 1,
+                    range: 2..2,
+                    replacement: "x".into(),
+                    cursor: 3,
+                })
+                .unwrap_err(),
+            "edit intersects structured composer content"
+        );
+        assert_eq!(broker.take_composer_edits().len(), 1);
+    }
+
+    #[test]
+    fn shortcut_registration_is_owned_unique_and_reserves_safety_keys() {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("issues", "activation-1");
+        let shortcut = Shortcut {
+            key: InputKey::Character('g'),
+            modifiers: InputModifiers {
+                control: true,
+                ..InputModifiers::default()
+            },
+            command: "issues:create".into(),
+        };
+        let registration = broker
+            .register_shortcut(owner.clone(), shortcut.clone())
+            .unwrap();
+        assert_eq!(
+            broker.shortcut_command(&TuiInput::Key {
+                key: shortcut.key.clone(),
+                modifiers: shortcut.modifiers,
+            }),
+            Some("issues:create".into())
+        );
+        assert!(broker.register_shortcut(owner.clone(), shortcut).is_err());
+        assert!(
+            broker
+                .register_shortcut(
+                    owner.clone(),
+                    Shortcut {
+                        key: InputKey::Escape,
+                        modifiers: InputModifiers::default(),
+                        command: "issues:create".into(),
+                    },
+                )
+                .is_err()
+        );
+        for shortcut in [
+            Shortcut {
+                key: InputKey::Enter,
+                modifiers: InputModifiers::default(),
+                command: "issues:create".into(),
+            },
+            Shortcut {
+                key: InputKey::Tab,
+                modifiers: InputModifiers::default(),
+                command: "issues:create".into(),
+            },
+            Shortcut {
+                key: InputKey::Character('i'),
+                modifiers: InputModifiers {
+                    control: true,
+                    ..InputModifiers::default()
+                },
+                command: "issues:create".into(),
+            },
+            Shortcut {
+                key: InputKey::Character('k'),
+                modifiers: InputModifiers {
+                    control: true,
+                    ..InputModifiers::default()
+                },
+                command: "issues:create".into(),
+            },
+            Shortcut {
+                key: InputKey::Character('q'),
+                modifiers: InputModifiers::default(),
+                command: "issues:create".into(),
+            },
+        ] {
+            assert!(broker.register_shortcut(owner.clone(), shortcut).is_err());
+        }
+
+        broker.retire_composer_owner(&owner);
+        drop(registration);
+        assert!(
+            broker
+                .shortcut_command(&TuiInput::Key {
+                    key: InputKey::Character('g'),
+                    modifiers: InputModifiers {
+                        control: true,
+                        ..InputModifiers::default()
+                    },
+                })
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn completion_trigger_must_be_the_active_cursor_token() {
+        assert_eq!(active_trigger_offset("Discuss #", "#"), Some(8));
+        assert_eq!(active_trigger_offset("Discuss #42", "#"), Some(8));
+        assert_eq!(active_trigger_offset("#42 then text", "#"), None);
+        assert_eq!(active_trigger_offset("prefix#42", "#"), None);
+        assert_eq!(active_trigger_offset("old #42 new #10", "#"), Some(12));
+    }
+
+    #[tokio::test]
+    async fn hanging_completion_has_a_bounded_deadline() {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("issues", "activation-1");
+        let (_context, gate) = gate().await;
+        let _registration = broker
+            .register_completion(owner, "#".into(), gate, Arc::new(HangingCompletion))
+            .unwrap();
+        let result = broker
+            .complete_composer(draft("Discuss #", 9, 0))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err(), "completion request timed out");
+    }
+}

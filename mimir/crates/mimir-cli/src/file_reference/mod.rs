@@ -52,6 +52,7 @@ pub(crate) enum MentionKind {
     Subagent,
     File,
     Directory,
+    Completion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub(crate) enum MentionSelection {
     Skill(SkillMeta),
     Subagent(SubagentMention),
     File(FileReferenceMatch),
+    Completion(mimir_plugin::CompletionCandidate),
 }
 
 /// A subagent row available to the prompt mention picker.
@@ -108,6 +110,7 @@ pub(crate) struct MentionPicker {
     snapshot: FileReferenceSnapshot,
     skill_matches: Vec<SkillMeta>,
     subagent_matches: Vec<SubagentMention>,
+    completion_matches: Vec<mimir_plugin::CompletionCandidate>,
     mode: MentionSearchMode,
     selected: usize,
 }
@@ -135,6 +138,7 @@ impl MentionPicker {
             .as_ref()
             .is_none_or(|previous| previous.search_query != query);
         self.skill_matches = filtered_skill_matches(skills, &query);
+        self.completion_matches.clear();
         self.subagent_matches = filtered_subagent_matches(subagents, &query);
         self.active_token = Some(token);
         if query_changed {
@@ -150,11 +154,37 @@ impl MentionPicker {
         query_changed
     }
 
+    pub(crate) fn open_completions(&mut self, candidates: Vec<mimir_plugin::CompletionCandidate>) {
+        let selected = self.completion_matches.get(self.selected).cloned();
+        if candidates.is_empty() {
+            self.close();
+            return;
+        }
+        self.active_token = Some(ReferenceToken::new(0, 0, String::new()));
+        self.snapshot = FileReferenceSnapshot::default();
+        self.skill_matches.clear();
+        self.subagent_matches.clear();
+        self.mode = MentionSearchMode::All;
+        self.completion_matches = candidates;
+        self.selected = selected
+            .and_then(|selected| {
+                self.completion_matches
+                    .iter()
+                    .position(|candidate| candidate == &selected)
+            })
+            .unwrap_or(0);
+    }
+
+    pub(crate) const fn is_completion(&self) -> bool {
+        !self.completion_matches.is_empty()
+    }
+
     pub(crate) fn close(&mut self) {
         self.active_token = None;
         self.snapshot = FileReferenceSnapshot::default();
         self.skill_matches.clear();
         self.subagent_matches.clear();
+        self.completion_matches.clear();
         self.mode = MentionSearchMode::All;
         self.selected = 0;
     }
@@ -246,6 +276,19 @@ impl MentionPicker {
 
     pub(crate) fn mention_rows(&self) -> Vec<MentionMatch> {
         let mut rows = Vec::new();
+        if !self.completion_matches.is_empty() {
+            return self
+                .completion_matches
+                .iter()
+                .cloned()
+                .map(|candidate| MentionMatch {
+                    display_name: candidate.label.clone(),
+                    description: candidate.description.clone(),
+                    kind: MentionKind::Completion,
+                    selection: MentionSelection::Completion(candidate),
+                })
+                .collect();
+        }
         if self.mode.accepts_skills() {
             rows.extend(self.skill_matches.iter().cloned().map(skill_mention_match));
         }

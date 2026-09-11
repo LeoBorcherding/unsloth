@@ -25,6 +25,8 @@ pub(crate) fn service(catalog: ToolCatalog) -> ToolCatalogService {
         catalog,
         move |mutation: ToolCatalogMutation, guest, gate, publication| {
             let predecessor = Arc::clone(&mutation.predecessor);
+
+            let generation = Arc::clone(&mutation.generation);
             let tool = Arc::new(GuestTool::new(
                 mutation.callback,
                 mutation.descriptor,
@@ -32,6 +34,7 @@ pub(crate) fn service(catalog: ToolCatalog) -> ToolCatalogService {
                 gate,
                 publication,
                 predecessor.clone(),
+                generation,
             )?);
             Ok((tool, predecessor))
         },
@@ -96,6 +99,8 @@ struct GuestTool {
     gate: UseGate,
     publication: Arc<AtomicBool>,
     predecessor: Arc<Mutex<Option<PinnedTool>>>,
+
+    generation: Arc<Mutex<Option<mimir_tools::ToolGeneration>>>,
 }
 
 impl GuestTool {
@@ -106,6 +111,8 @@ impl GuestTool {
         gate: UseGate,
         publication: Arc<AtomicBool>,
         predecessor: Arc<Mutex<Option<PinnedTool>>>,
+
+        generation: Arc<Mutex<Option<mimir_tools::ToolGeneration>>>,
     ) -> Result<Self, String> {
         let schema = json_from_wit(descriptor.input_schema)?;
         let presentation =
@@ -139,6 +146,8 @@ impl GuestTool {
             gate,
             publication,
             predecessor,
+
+            generation,
         })
     }
 }
@@ -208,9 +217,17 @@ impl Tool for GuestTool {
             Ok(invocation) => callback_context.extensions.insert(invocation),
             Err(error) => return ToolResult::error(error),
         }
-        let invocation =
-            self.guest
-                .execute_contributed_tool(self.callback, execution, callback_context);
+        let generation = self
+            .generation
+            .lock()
+            .expect("guest tool generation mutex poisoned")
+            .expect("guest tool generation is assigned before publication");
+        let invocation = self.guest.execute_contributed_tool_at_generation(
+            self.callback,
+            execution,
+            callback_context,
+            generation,
+        );
         tokio::pin!(invocation);
         let outcome = tokio::select! {
             biased;

@@ -182,7 +182,7 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
 
     let options = reasoning_options_for_connection(
         &connection,
-        connection.resolved().capabilities(),
+        connection.capabilities(),
         Some(ThinkingEffort::Medium),
     );
 

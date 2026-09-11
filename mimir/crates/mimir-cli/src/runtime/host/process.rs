@@ -32,6 +32,8 @@ impl RuntimeHost {
             config_store: Arc::new(config_store),
             frontend,
             sessions: Arc::new(crate::runtime::session_registry::LiveSessions::default()),
+
+            model_catalog: mimir_provider::catalog::ModelProviderCatalog::new(),
             commands: crate::commands::HumanCommandRegistry::new(),
             process_plugins: Arc::new(tokio::sync::Mutex::new(None)),
             process_plugin_names: Arc::new(std::sync::OnceLock::new()),
@@ -73,6 +75,13 @@ impl RuntimeHost {
             cwd,
         ));
         plugins.context.mount(foundation.clone()).await?;
+
+        plugins
+            .context
+            .mount(Arc::new(super::attachments::ProviderCatalogAttachment(
+                super::model::provider_catalog_service(self.model_catalog.clone()),
+            )))
+            .await?;
         plugins
             .context
             .mount(Arc::new(super::HumanCommandsAttachment(

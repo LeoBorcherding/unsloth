@@ -27,6 +27,28 @@ macro_rules! export {
             $($crate::export!(@domain $plugin, $domain);)*
         }
     };
+    (@domain $plugin:ty, provider) => {
+        impl $crate::exports::provider_handler::Guest for Adapter {
+            fn get_provider() -> $crate::raw::provider_handlers::Provider {
+                $crate::raw::provider_handlers::Provider::new()
+            }
+            async fn infer(
+                handler: &$crate::raw::provider_handlers::Provider,
+                context: &$crate::Context,
+                invocation: $crate::exports::provider_handler::Invocation,
+                request: $crate::raw::agent_types::ModelRequest,
+            ) -> Result<$crate::exports::provider_handler::Response, String> {
+                $crate::__cancellable(
+                    context,
+                    <$plugin as $crate::ModelProvider>::infer(&state(), context, invocation, request),
+                )
+                .await
+                .unwrap_or_else(|| Err("provider inference cancelled".into()))
+            }
+        }
+        $crate::export_raw!(@domain Adapter, provider_handler);
+    };
+
     (@domain $plugin:ty, services) => {
         impl $crate::exports::service_handler::Guest for Adapter {
             async fn run(context: &$crate::Context, name: String, input: $crate::raw::json::JsonValue) -> Result<(), String> {
@@ -68,6 +90,19 @@ macro_rules! export {
             }
         }
         $crate::export_raw!(@domain Adapter, tui_input_handler);
+    };
+
+    (@domain $plugin:ty, completions) => {
+        impl $crate::exports::completion_handler::Guest for Adapter {
+            async fn complete(
+                _: &$crate::raw::composer::CompletionProvider,
+                context: &$crate::Context,
+                request: $crate::exports::completion_handler::Request,
+            ) -> Result<Vec<$crate::exports::completion_handler::Candidate>, String> {
+                $crate::__cancellable(context, <$plugin as $crate::Completions>::complete(&state(), context, request)).await.unwrap_or_else(|| Err("completion cancelled".into()))
+            }
+        }
+        $crate::export_raw!(@domain Adapter, completion_handler);
     };
     (@domain $plugin:ty, turn_input) => {
         impl $crate::exports::turn_input_handler::Guest for Adapter {

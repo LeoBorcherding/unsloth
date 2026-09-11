@@ -11,7 +11,7 @@ use agent_adapter::guest_agent_run_service;
 mod mcp;
 use mcp::mcp_runtime_service;
 mod model;
-use model::model_runtime_service;
+use model::{model_catalog_source, model_runtime_service};
 pub(crate) mod observation;
 use observation::guest_observation;
 mod subscriptions;
@@ -65,6 +65,8 @@ pub(crate) struct RuntimeHost {
     config_store: Arc<ConfigStore>,
     pub(crate) frontend: super::SessionFrontend,
     pub(crate) sessions: Arc<super::session_registry::LiveSessions>,
+
+    model_catalog: mimir_provider::catalog::ModelProviderCatalog,
 
     plugin_runtime: Result<Arc<PluginRuntime>, Arc<str>>,
     commands: crate::commands::HumanCommandRegistry,
@@ -270,7 +272,12 @@ pub(crate) struct SessionHost {
     tui_broker: Option<mimir_plugin::TuiBrokerService>,
     tui_mount: Option<MountHandle>,
 
+    model_catalog_source: Arc<std::sync::RwLock<mimir_provider::catalog::ModelProviderCatalog>>,
+
+    #[cfg(test)]
     model_runtime_service: mimir_plugin::ModelRuntimeService,
+
+    model_provider_registrations: Vec<mimir_provider::catalog::ProviderRegistration>,
 
     plugin_mounts: Vec<MountedPlugin>,
 
@@ -284,6 +291,12 @@ pub(crate) struct SessionHost {
 
     #[cfg(test)]
     forced_retired_agent_outcomes: VecDeque<mimir_agent::HostCleanupStatus>,
+}
+
+impl RuntimeHost {
+    pub(crate) fn model_catalog(&self) -> &mimir_provider::catalog::ModelProviderCatalog {
+        &self.model_catalog
+    }
 }
 
 impl std::fmt::Debug for SessionHost {
@@ -301,7 +314,8 @@ fn session_tui_broker(
     memory: Arc<mimir_memory::JsonlSessionStore>,
     session_id: String,
 ) -> mimir_plugin::TuiBrokerService {
-    mimir_plugin::TuiBrokerService::with_snapshot_saver(move |snapshot, _anchor| {
+    let composer_session_id = session_id.clone();
+    let broker = mimir_plugin::TuiBrokerService::with_snapshot_saver(move |snapshot, _anchor| {
         let memory = Arc::clone(&memory);
         let session_id = session_id.clone();
         async move {
@@ -315,7 +329,17 @@ fn session_tui_broker(
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-    })
+    });
+    broker.sync_composer(
+        mimir_plugin::ComposerDraft {
+            session_id: composer_session_id,
+            text: String::new(),
+            cursor: 0,
+            revision: 0,
+        },
+        Vec::new(),
+    );
+    broker
 }
 
 fn usage_query_service(
@@ -474,7 +498,29 @@ impl SessionHost {
         let config_store = runtime.config_store();
         request.session_config.agent_dir = config_store.agent_dir().to_path_buf();
         let (credentials, mut warnings) = config_store.load_auth();
-
+        let requested_connection = request.connection.take();
+        let mut model_provider_registrations = crate::llm::connection::prepare_session_catalog(
+            &mut request.session_config,
+            runtime.model_catalog.clone(),
+            &credentials,
+        )
+        .await?;
+        if let Some(connection) = &requested_connection
+            && let Some(registration) = connection
+                .register_native_if_missing(
+                    &request.session_config.model_catalog.0,
+                    format!("native-session:{}", request.session_config.id),
+                )
+                .await?
+        {
+            model_provider_registrations.push(registration);
+        }
+        let requested_connection = requested_connection.map(|connection| {
+            (
+                connection.provider_id().to_string(),
+                connection.model().to_string(),
+            )
+        });
         let plugin_selection = select_plugins(
             config_store,
             &request.session_config.cwd,
@@ -483,8 +529,13 @@ impl SessionHost {
             mimir_plugin::PluginLifetime::Session,
         );
         warnings.extend(plugin_selection.diagnostics().iter().cloned());
-        let connection = if let Some(connection) = request.connection.take() {
-            Some(connection)
+        let mut connection = if let Some((provider, model)) = requested_connection {
+            Some(crate::llm::connection::connection_for_saved_model(
+                &provider,
+                &model,
+                &request.session_config,
+                &credentials,
+            )?)
         } else if request.resolve_default {
             let (connection, resolution_warnings) =
                 resolve_default_connection(config_store, &mut request.session_config, &credentials)
@@ -494,6 +545,25 @@ impl SessionHost {
         } else {
             None
         };
+        if let Some(selected) = connection.take() {
+            let provider = selected.provider_id().to_string();
+            let model = selected.model().to_string();
+            if let Some(registration) = selected
+                .register_native_if_missing(
+                    &request.session_config.model_catalog.0,
+                    format!("native-session:{}", request.session_config.id),
+                )
+                .await?
+            {
+                model_provider_registrations.push(registration);
+            }
+            connection = Some(crate::llm::connection::connection_for_saved_model(
+                &provider,
+                &model,
+                &request.session_config,
+                &credentials,
+            )?);
+        }
 
         let (mcp, mcp_warnings, required_mcp) = McpRuntime::load_for_session(
             config_store.agent_dir(),
@@ -663,8 +733,13 @@ impl SessionHost {
             memory: Arc::clone(&memory),
         }));
 
-        let model_runtime_service =
-            model_runtime_service(connection.as_ref(), trace_recorder.clone());
+        let model_catalog_source = model_catalog_source(&request.session_config);
+        let model_runtime_service = model_runtime_service(
+            &request.session_config,
+            Arc::clone(&model_catalog_source),
+            Arc::clone(&memory),
+            trace_recorder.clone(),
+        );
         if let Err(error) = context
             .mount(Arc::new(ModelRuntimeAttachment(
                 model_runtime_service.clone(),
@@ -872,6 +947,8 @@ impl SessionHost {
 
                 interactive: request.interactive,
                 connected_provider: connection,
+
+                model_provider_registrations,
                 connected_model_supports_thinking,
                 trace_recorder,
                 memory,
@@ -905,6 +982,9 @@ impl SessionHost {
                 tui_broker,
                 tui_mount,
 
+                model_catalog_source,
+
+                #[cfg(test)]
                 model_runtime_service,
 
                 plugin_mounts,
@@ -983,6 +1063,14 @@ impl SessionHost {
         let commands = crate::commands::HumanCommandRegistry::new();
         crate::commands::register_test_tui_commands(&commands);
 
+        let model_catalog_source = model_catalog_source(&session_config);
+        let model_runtime_service = model_runtime_service(
+            &session_config,
+            Arc::clone(&model_catalog_source),
+            Arc::clone(&memory),
+            None,
+        );
+
         Self {
             mode: SessionMode::Build,
 
@@ -991,6 +1079,8 @@ impl SessionHost {
             plan_store,
             session_config,
             connected_provider: None,
+
+            model_provider_registrations: Vec::new(),
             connected_model_supports_thinking: false,
             trace_recorder: None,
             session: MimirSession::new(),
@@ -1019,7 +1109,9 @@ impl SessionHost {
             tui_broker: Some(mimir_plugin::TuiBrokerService::new()),
             tui_mount: None,
 
-            model_runtime_service: model_runtime_service(None, None),
+            model_catalog_source,
+
+            model_runtime_service,
 
             plugin_mounts: Vec::new(),
 

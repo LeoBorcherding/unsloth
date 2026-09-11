@@ -52,6 +52,8 @@ impl GuestInterceptor {
         model_next: Option<GuestModelStreamNext>,
         tool_next: Option<GuestToolExecutionNext>,
         tool_context: Option<mimir_tools::ToolContext>,
+
+        tool_generation: Option<mimir_tools::ToolGeneration>,
         call: F,
     ) -> Result<T, String>
     where
@@ -71,6 +73,8 @@ impl GuestInterceptor {
                     model_next,
                     tool_next,
                     tool_context,
+
+                    tool_generation,
                     ..Default::default()
                 },
                 move |bindings, accessor, context| call(&bindings.callbacks, accessor, context),
@@ -165,6 +169,7 @@ impl GuestInterceptor {
             None,
             None,
             None,
+            None,
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -193,6 +198,7 @@ impl GuestInterceptor {
     ) -> Result<agent_types::ModelRequestOutcome, String> {
         self.invoke_async(
             "model-request",
+            None,
             None,
             None,
             None,
@@ -302,6 +308,7 @@ impl GuestInterceptor {
             None,
             None,
             Some(context),
+            None,
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -335,6 +342,7 @@ impl GuestInterceptor {
             None,
             Some(next),
             Some(context),
+            None,
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -358,17 +366,19 @@ impl GuestInterceptor {
     /// # Errors
     ///
     /// Returns an error if the activation has retired, admission is cancelled, the deadline expires, or the guest callback traps or returns an error.
-    pub async fn execute_contributed_tool(
+    pub async fn execute_contributed_tool_at_generation(
         &self,
         callback: GuestAgentInterceptorCallback,
         input: agent_types::ToolExecution,
         context: mimir_tools::ToolContext,
+        generation: mimir_tools::ToolGeneration,
     ) -> Result<agent_types::ToolResult, String> {
         self.invoke_async(
             "contributed-tool",
             None,
             None,
             Some(context),
+            Some(generation),
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -401,6 +411,7 @@ impl GuestInterceptor {
             None,
             None,
             Some(context),
+            None,
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -432,6 +443,7 @@ impl GuestInterceptor {
             None,
             None,
             None,
+            None,
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -451,6 +463,7 @@ impl GuestInterceptor {
 }
 
 impl bindings::mimir::commands::command_handlers::Host for GuestStore {}
+impl bindings::mimir::model_provider::provider_handlers::Host for GuestStore {}
 impl bindings::mimir::prompt::skill_handlers::Host for GuestStore {}
 impl bindings::mimir::agent::agent_handlers::Host for GuestStore {}
 
@@ -467,6 +480,22 @@ impl bindings::mimir::commands::command_handlers::HostHumanCommand for GuestStor
             .remove(&callback.rep())
             .then_some(())
             .ok_or_else(|| wasmtime::Error::msg("unknown Human Command callback resource"))
+    }
+}
+
+impl bindings::mimir::model_provider::provider_handlers::HostProvider for GuestStore {
+    fn new(&mut self) -> Resource<bindings::mimir::model_provider::provider_handlers::Provider> {
+        self.new_provider_callback()
+    }
+
+    fn drop(
+        &mut self,
+        callback: Resource<bindings::mimir::model_provider::provider_handlers::Provider>,
+    ) -> wasmtime::Result<()> {
+        self.provider_callbacks
+            .remove(&callback.rep())
+            .then_some(())
+            .ok_or_else(|| wasmtime::Error::msg("unknown Model Provider callback resource"))
     }
 }
 

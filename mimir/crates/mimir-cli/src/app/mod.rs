@@ -255,6 +255,7 @@ pub(crate) struct App {
     pending_compression: Option<PendingCompression>,
 
     pending_clipboard_paste: Option<u64>,
+    pending_composer_completion: Option<PendingComposerCompletion>,
 
     pending_chatgpt_oauth: Option<ChatGptOAuthRequest>,
 
@@ -281,6 +282,13 @@ struct PendingShellCommand {
 struct PendingMcpCommand {
     request_id: u64,
     session_id: String,
+}
+
+#[derive(Debug)]
+struct PendingComposerCompletion {
+    request_id: u64,
+    revision: u64,
+    cancellation: CancellationToken,
 }
 #[derive(Debug)]
 struct PendingCompression {
@@ -490,10 +498,12 @@ impl App {
             pending_human_commands: std::collections::HashMap::new(),
             pending_compression: None,
             pending_clipboard_paste: None,
+            pending_composer_completion: None,
             pending_chatgpt_oauth: None,
             pending_tree_fork: None,
             catalog_refresh: None,
         };
+        app.sync_tui_composer();
         app.show_startup_warnings(warnings);
         app
     }
@@ -895,7 +905,12 @@ impl App {
             tokio::select! {
                 biased;
                 event = self.events.next() => self.handle_event(event?).await?,
-                changed = tui_changes.changed() => { if changed.is_ok() { self.state.request_redraw(); } }
+                changed = tui_changes.changed() => {
+                    if changed.is_ok() {
+                        self.sync_tui_composer();
+                        self.state.request_redraw();
+                    }
+                }
                 () = frame_schedule::wait_until(schedule.deadline()) => {},
                 update = self.updates.recv() => self.handle_session_update(update).await,
             }
@@ -905,7 +920,9 @@ impl App {
 
     fn schedule_visual_deadline(&self, schedule: &mut frame_schedule::FrameSchedule) {
         let now = Instant::now();
-        schedule.request(self.retained_terminals.next_refresh(now));
+        if let Some(deadline) = self.retained_terminals.next_refresh(now) {
+            schedule.request(deadline);
+        }
         if self
             .state
             .view
@@ -962,6 +979,7 @@ impl App {
             },
             Event::App(app_event) => self.handle_app_event(app_event).await?,
         }
+        self.sync_tui_composer();
         Ok(())
     }
 
@@ -1019,6 +1037,15 @@ impl App {
                     self.state.request_redraw();
                 }
             }
+            AppEvent::ComposerCompletionsFinished {
+                request_id,
+                session_id,
+                revision,
+                result,
+            } => {
+                self.handle_composer_completions_finished(request_id, &session_id, revision, result)
+            }
+
             AppEvent::SessionsLoaded { request_id, result } => {
                 self.handle_sessions_loaded(request_id, result);
             }

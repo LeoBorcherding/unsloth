@@ -141,3 +141,75 @@ async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
         assert_eq!(runtime.live_instance_count(), 0);
     }
 }
+
+#[tokio::test]
+async fn shipped_composer_guest_activates_and_serves_shortcut_and_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let package = package(
+        temp.path(),
+        "example.composer",
+        include_bytes!("../composer_example_guest.wasm"),
+    );
+    let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
+    let broker = TuiBrokerService::new();
+    broker.sync_composer(
+        crate::ComposerDraft {
+            session_id: "fixture".into(),
+            text: "Discuss #".into(),
+            cursor: 9,
+            revision: 0,
+        },
+        Vec::new(),
+    );
+    let generations = Arc::new(AtomicUsize::new(0));
+    let next_generation = Arc::clone(&generations);
+    let commands = HumanCommandsService::new(move |_, _, _, _, _, _, _, _| {
+        let generation = next_generation.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+        Ok(HumanCommandRegistration::new(generation, || async {
+            Ok(())
+        }))
+    });
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Tui,
+            "fixture",
+            temp.path(),
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(HumanCommandsAttachment(commands)))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(TuiAttachment(broker.clone())))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(
+        mount.failure().await.is_none(),
+        "{:?}",
+        mount.failure().await
+    );
+    assert_eq!(
+        broker.shortcut_command(&TuiInput::Key {
+            key: InputKey::Character('g'),
+            modifiers: InputModifiers {
+                control: true,
+                ..InputModifiers::default()
+            },
+        }),
+        Some("example.composer:draft-issue".into())
+    );
+    let draft = broker.composer_draft().unwrap();
+    assert!(broker.composer_completion_available(&draft));
+    let candidates = broker.complete_composer(draft).await.unwrap().unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0].replacement, "#42");
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}

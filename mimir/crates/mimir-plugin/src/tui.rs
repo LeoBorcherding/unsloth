@@ -7,6 +7,9 @@ use validation::validate_batch;
 
 mod input;
 pub use input::*;
+
+mod composer;
+pub use composer::*;
 mod calendar;
 pub use calendar::activity_calendar_lines;
 mod controls;
@@ -49,6 +52,8 @@ pub struct TuiBrokerService {
 struct BrokerInner {
     next_generation: AtomicU64,
     state: Mutex<BrokerState>,
+
+    composer: Mutex<composer::ComposerState>,
 
     changes: tokio::sync::watch::Sender<u64>,
     snapshot_saver: Option<SnapshotSaver>,
@@ -110,6 +115,8 @@ impl TuiBrokerService {
             inner: Arc::new(BrokerInner {
                 next_generation: AtomicU64::new(1),
                 state: Mutex::new(BrokerState::default()),
+
+                composer: Mutex::new(composer::ComposerState::default()),
                 changes,
                 snapshot_saver,
             }),

@@ -67,6 +67,11 @@ mod commands;
 mod compilation;
 mod mcp;
 mod model;
+mod provider;
+pub use provider::{
+    GuestProvider, GuestProviderCallback, GuestProviderExecution, PROVIDER_CATALOG_SERVICE,
+    ProviderCallContext, ProviderCatalogService, ProviderContributionRegistration,
+};
 mod sessions;
 pub use commands::{
     HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor, HumanCommandInvocation,
@@ -100,7 +105,7 @@ pub mod session_observation {
 
 /// Owned Tool Catalog values from the exact current WIT contract.
 pub mod tool_catalog {
-    pub use super::bindings::mimir::tools::tool_catalog::*;
+    pub use super::bindings::mimir::tool_catalog::tool_catalog::*;
 }
 
 /// Owned Human Command descriptor values from the exact current WIT contract.
@@ -125,6 +130,18 @@ pub use session_observation::{Observation as GuestObservation, Source as GuestOb
 /// Owned values from the exact Agent Interception WIT contract.
 pub mod agent_types {
     pub use super::bindings::mimir::agent::agent_types::*;
+}
+
+/// Owned Model Provider contribution values from the current WIT contract.
+pub mod provider_catalog {
+    pub use super::bindings::mimir::model_provider::provider_catalog::*;
+}
+
+/// Owned values returned by guest Model Provider callbacks.
+pub mod provider_handler {
+    pub use super::bindings::exports::mimir::model_provider::provider_handler::*;
+
+    pub use super::bindings::mimir::model::model_runtime::Terminal;
 }
 
 use bindings::mimir::{
@@ -311,6 +328,7 @@ type CallContext = Resource<bindings::mimir::plugin_core::plugin_runtime::CallCo
 type AgentCallback = Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>;
 type CommandCallback = Resource<bindings::mimir::commands::command_handlers::HumanCommand>;
 type SkillCallback = Resource<bindings::mimir::prompt::skill_handlers::LazySkill>;
+type ProviderCallback = Resource<bindings::mimir::model_provider::provider_handlers::Provider>;
 optional_exports! {
     service: services::service_handler = "mimir:services/service-handler@1.0.0" {
         "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
@@ -318,6 +336,10 @@ optional_exports! {
     human_command: commands::human_command_handler = "mimir:commands/human-command-handler@1.0.0" {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
+    },
+    provider: model_provider::provider_handler = "mimir:model-provider/provider-handler@1.0.0" {
+        "get-provider": () => (ProviderCallback,),
+        "infer": (ProviderCallback, CallContext, provider_handler::Invocation, agent_types::ModelRequest) => (Result<provider_handler::Response, String>,),
     },
     lazy_skill: prompt::lazy_skill_handler = "mimir:prompt/lazy-skill-handler@1.0.0" {
         "get-handler": () => (SkillCallback,),
@@ -348,6 +370,7 @@ optional_exports! {
 const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@1.0.0";
 const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@1.0.0";
 const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@1.0.0";
+const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@1.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
     pre.component().get_export_index(None, name).is_some()
@@ -394,6 +417,7 @@ fn validate_exports(pre: &GuestPre) -> Result<(), String> {
             LIFECYCLE_EXPORT,
             SESSION_OBSERVER_EXPORT,
             TUI_INPUT_EXPORT,
+            COMPLETION_EXPORT,
         ])
     };
     for (name, _) in pre.component().component_type().exports(pre.engine()) {
@@ -720,6 +744,7 @@ struct GuestBindings {
     observe: Option<bindings::exports::mimir::observations::session_observer::Guest>,
     callbacks: OptionalExports,
     tui: Option<tui::callback::TuiCallback>,
+    completion: Option<tui::completion_callback::CompletionCallback>,
 }
 
 impl GuestBindings {
@@ -741,6 +766,7 @@ impl GuestBindings {
                 .transpose()?,
             callbacks: OptionalExports::new(pre, store, raw)?,
             tui: None,
+            completion: None,
         })
     }
 }
@@ -888,6 +914,13 @@ impl GuestLease {
                         } else {
                             None
                         };
+                        let model_provider = if let Some(guest) = &bindings.callbacks.provider {
+                            Some(GuestProviderCallback(
+                                guest.call_get_provider(accessor).await?.rep(),
+                            ))
+                        } else {
+                            None
+                        };
                         accessor.with(|mut access| {
                             *access
                                 .get()
@@ -898,6 +931,7 @@ impl GuestLease {
                                 GuestContributionHandlers {
                                     lazy_skill,
                                     human_command,
+                                    model_provider,
                                 };
                         });
                         bindings.activate.call_activate(accessor, context).await?;

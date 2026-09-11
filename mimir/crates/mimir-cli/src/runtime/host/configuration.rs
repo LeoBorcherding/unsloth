@@ -33,7 +33,7 @@ impl SessionHost {
         }
         let options = crate::agent::reasoning_options_for_connection(
             connection,
-            connection.resolved().capabilities(),
+            connection.capabilities(),
             Some(effective.reasoning),
         );
         if persist {
@@ -89,6 +89,30 @@ impl SessionHost {
         next_config.default_provider = Some(provider.clone());
         next_config.default_model = Some(model.clone());
         next_config.thinking_effort = effective.reasoning;
+
+        let (credentials, _) = runtime.config_store().load_auth();
+        let mut next_model_provider_registrations =
+            crate::llm::connection::prepare_session_catalog(
+                &mut next_config,
+                runtime.model_catalog.clone(),
+                &credentials,
+            )
+            .await?;
+        let selected = crate::llm::connection::connection_for_saved_model(
+            provider,
+            model,
+            &next_config,
+            &credentials,
+        )?;
+        if let Some(registration) = selected
+            .register_native_if_missing(
+                &next_config.model_catalog.0,
+                format!("native-session:{}", next_config.id),
+            )
+            .await?
+        {
+            next_model_provider_registrations.push(registration);
+        }
         let (next_config, connection, agent, staged_subagents, mut warnings) = self
             .prepare_agent_generation(runtime, next_config, effective.mode)
             .await
@@ -116,13 +140,6 @@ impl SessionHost {
                 .map_err(|error| eyre!("failed to persist config: {error}"))?;
         }
         self.set_web_search_provider(settings.web_search_provider)?;
-        if self.connected_provider.as_ref() != Some(&connection) {
-            self.model_runtime_service
-                .replace_with(&super::model_runtime_service(
-                    Some(&connection),
-                    self.trace_recorder.clone(),
-                ));
-        }
         warnings.extend(self.commit_agent_generation_context(
             runtime,
             &next_config,
@@ -139,6 +156,13 @@ impl SessionHost {
             .map_err(|error| eyre!(error))?;
 
         self.session_config = next_config;
+
+        *self
+            .model_catalog_source
+            .write()
+            .expect("model catalog source poisoned") = self.session_config.model_catalog.0.clone();
+
+        self.model_provider_registrations = next_model_provider_registrations;
         self.mode = effective.mode;
         self.connected_model_supports_thinking = connection.model_supports_thinking();
         self.connected_provider = Some(connection);

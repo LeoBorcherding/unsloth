@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, net::TcpListener, process::Command};
+use std::{
+    collections::BTreeSet,
+    net::TcpListener,
+    process::Command,
+    sync::{Arc, RwLock},
+};
 
 use mimir_plugin::session_control::SessionControl;
 use mimir_provider::registry::ProviderCredential;
@@ -14,6 +19,42 @@ use crate::{
 const CHILD: &str = "MIMIR_SESSION_CATALOG_TEST_CHILD";
 const ENV_KEY: &str = "MIMIR_SESSION_CATALOG_TEST_KEY";
 const SECRET: &str = "catalog-regression-private-credential";
+
+struct ContributedFixture {
+    models: Arc<RwLock<Vec<mimir_provider::catalog::ModelDescriptor>>>,
+}
+
+#[async_trait::async_trait]
+impl mimir_provider::catalog::ProviderFactory for ContributedFixture {
+    async fn discover(&self) -> mimir_types::Result<Vec<mimir_provider::catalog::ModelDescriptor>> {
+        Ok(self.models.read().unwrap().clone())
+    }
+
+    async fn start(
+        &self,
+        _: mimir_provider::CompletionRequest,
+        _: mimir_provider::catalog::InvocationContext,
+    ) -> mimir_types::Result<mimir_provider::catalog::ProviderExecution> {
+        unreachable!("catalog projection does not invoke the provider")
+    }
+}
+
+fn contributed_model(
+    id: &str,
+    name: &str,
+    thinking: bool,
+) -> mimir_provider::catalog::ModelDescriptor {
+    mimir_provider::catalog::ModelDescriptor {
+        id: id.into(),
+        name: Some(name.into()),
+        context_window: Some(16_384),
+        max_output_tokens: Some(512),
+        capabilities: mimir_provider::ProviderCapabilities {
+            thinking,
+            ..Default::default()
+        },
+    }
+}
 
 #[test]
 fn session_catalog_matches_picker_availability_without_exposing_credentials() {
@@ -59,6 +100,90 @@ async fn exercise() {
     std::fs::create_dir_all(root.join("agent")).unwrap();
     // An unconfigured installation can still open tool-only plugin sessions.
     let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+
+    let contributed_models = Arc::new(RwLock::new(vec![contributed_model(
+        "guest-old",
+        "Guest old",
+        true,
+    )]));
+    let registration = runtime
+        .model_catalog()
+        .register(
+            "fixture.plugin",
+            "fixture-guest",
+            Arc::new(ContributedFixture {
+                models: Arc::clone(&contributed_models),
+            }),
+        )
+        .await
+        .unwrap();
+    let guest = runtime
+        .catalog()
+        .into_iter()
+        .find(|provider| provider.id == "fixture-guest")
+        .expect("Session Control catalog must include contributed providers");
+    assert_eq!(guest.models[0].id, "guest-old");
+    assert!(guest.models[0].reasoning_levels.contains(&"high".into()));
+
+    let mut guest_settings = SessionConfig::with_id(&root, "guest-configuration");
+    guest_settings.model_catalog.0 = runtime.model_catalog().clone();
+    let guest_host = crate::runtime::SessionHost::for_test(guest_settings);
+    let mut guest_configuration = crate::runtime::config::SessionConfiguration::from_host(
+        &guest_host,
+        mimir_agent::SessionMode::Build,
+    );
+    guest_configuration
+        .apply(&crate::runtime::config::SessionConfigChange {
+            provider: Some("fixture-guest".into()),
+            model: Some("guest-old".into()),
+            reasoning: Some(crate::session::ThinkingEffort::High),
+            ..Default::default()
+        })
+        .expect("shared session configuration must accept a contributed model");
+    assert_eq!(
+        guest_configuration.effective().provider.as_deref(),
+        Some("fixture-guest")
+    );
+
+    let configured = runtime
+        .create(
+            root.display().to_string(),
+            mimir_plugin::session_control::ConfigurationChange {
+                provider: Some("fixture-guest".into()),
+                model: Some("guest-old".into()),
+                reasoning: Some("high".into()),
+                mode: Some(mimir_plugin::session_control::Mode::Build),
+            },
+        )
+        .await
+        .expect("Session Control must create a session with the contributed selection");
+    let configured_snapshot = configured.snapshot().await.unwrap();
+    assert_eq!(
+        configured_snapshot.configuration.provider.as_deref(),
+        Some("fixture-guest")
+    );
+    assert_eq!(
+        configured_snapshot.configuration.model.as_deref(),
+        Some("guest-old")
+    );
+    configured.release().await.unwrap();
+
+    *contributed_models.write().unwrap() = vec![contributed_model("guest-new", "Guest new", false)];
+    registration.refresh().await.unwrap();
+    let refreshed = runtime
+        .catalog()
+        .into_iter()
+        .find(|provider| provider.id == "fixture-guest")
+        .unwrap();
+    assert_eq!(refreshed.models[0].id, "guest-new");
+    assert_eq!(refreshed.models[0].reasoning_levels, ["off"]);
+    registration.retire().await.unwrap();
+    assert!(
+        runtime
+            .catalog()
+            .iter()
+            .all(|provider| provider.id != "fixture-guest")
+    );
     let session = runtime
         .create(
             root.display().to_string(),

@@ -325,11 +325,29 @@ pub(crate) fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     }
 }
 
+struct ProviderCatalogAttachment(crate::ProviderCatalogService);
+
+#[async_trait]
+impl Component for ProviderCatalogAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(crate::PROVIDER_CATALOG_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(crate::PROVIDER_CATALOG_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
 const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.wasm");
 
 const TOOL_CATALOG_GUEST: &[u8] = include_bytes!("tool_catalog_guest.wasm");
 
 const HUMAN_COMMAND_GUEST: &[u8] = include_bytes!("human_command_guest.wasm");
+
+const PROVIDER_CONTRIBUTION_GUEST: &[u8] = include_bytes!("provider_contribution_guest.wasm");
 
 pub(crate) fn component(source: &str) -> Vec<u8> {
     wat::parse_str(source).unwrap()
@@ -2198,15 +2216,46 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
             nodes: vec![crate::json_types::JsonNode::Object(Vec::new())],
         },
     };
+    let guest_echo_generation = catalog
+        .inspect("GuestEcho")
+        .expect("GuestEcho should remain live")
+        .generation();
+    let guest_nested_generation = catalog
+        .inspect("GuestNested")
+        .expect("GuestNested should remain live")
+        .generation();
+    let guest_self_withdraw_generation = catalog
+        .inspect("GuestSelfWithdraw")
+        .expect("GuestSelfWithdraw should remain live")
+        .generation();
+    let guest_retain_snapshot_generation = catalog
+        .inspect("GuestRetainSnapshot")
+        .expect("GuestRetainSnapshot should remain live")
+        .generation();
+    let guest_use_retained_snapshot_generation = catalog
+        .inspect("GuestUseRetainedSnapshot")
+        .expect("GuestUseRetainedSnapshot should remain live")
+        .generation();
+
     let echo = registrations[0]
         .3
-        .execute_contributed_tool(registrations[0].0, input.clone(), tool_context.clone())
+        .execute_contributed_tool_at_generation(
+            registrations[0].0,
+            input.clone(),
+            tool_context.clone(),
+            guest_echo_generation,
+        )
         .await
         .unwrap();
     assert_eq!(echo.content, "host-target");
     let nested = registrations[2]
         .3
-        .execute_contributed_tool(registrations[2].0, input.clone(), tool_context.clone())
+        .execute_contributed_tool_at_generation(
+            registrations[2].0,
+            input.clone(),
+            tool_context.clone(),
+            guest_nested_generation,
+        )
         .await
         .unwrap();
     assert_eq!(nested.content, "host-target");
@@ -2224,7 +2273,12 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     let withdraw_context = tool_context.clone();
     let withdrawal = tokio::spawn(async move {
         self_withdraw
-            .execute_contributed_tool(self_withdraw_callback, withdraw_input, withdraw_context)
+            .execute_contributed_tool_at_generation(
+                self_withdraw_callback,
+                withdraw_input,
+                withdraw_context,
+                guest_self_withdraw_generation,
+            )
             .await
     });
     let mut first_release =
@@ -2238,7 +2292,12 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     let concurrent_context = tool_context.clone();
     let concurrent = tokio::spawn(async move {
         concurrent_interceptor
-            .execute_contributed_tool(concurrent_callback, concurrent_input, concurrent_context)
+            .execute_contributed_tool_at_generation(
+                concurrent_callback,
+                concurrent_input,
+                concurrent_context,
+                guest_self_withdraw_generation,
+            )
             .await
     });
     let second_release =
@@ -2266,12 +2325,22 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 
     registrations[5]
         .3
-        .execute_contributed_tool(registrations[5].0, input.clone(), tool_context.clone())
+        .execute_contributed_tool_at_generation(
+            registrations[5].0,
+            input.clone(),
+            tool_context.clone(),
+            guest_retain_snapshot_generation,
+        )
         .await
         .expect("snapshot should be created inside its callback");
     let escaped = registrations[6]
         .3
-        .execute_contributed_tool(registrations[6].0, input, tool_context)
+        .execute_contributed_tool_at_generation(
+            registrations[6].0,
+            input,
+            tool_context,
+            guest_use_retained_snapshot_generation,
+        )
         .await
         .unwrap_err();
     assert!(
@@ -2454,7 +2523,68 @@ async fn activation_recovery_excludes_uncommitted_tool_mutations() {
 }
 
 #[tokio::test]
-async fn tool_mutations_after_activation_are_rejected() {
+async fn failed_activation_tool_batch_does_not_leak_staged_prefix() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let guest_package = package(
+        temp.path(),
+        "com.example.tool-catalog-partial-batch",
+        TOOL_CATALOG_GUEST,
+    );
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate_with_configuration("partial-batch".to_string())
+        .unwrap();
+
+    let catalog = mimir_tools::ToolCatalog::new();
+    let tool_service = crate::ToolCatalogService::new(catalog.clone(), |mutation, _, _, _| {
+        let predecessor = Arc::clone(&mutation.predecessor);
+        Ok((
+            Arc::new(CarrierCatalogTool::from_descriptor(
+                &mutation.descriptor,
+                None,
+            )),
+            predecessor,
+        ))
+    });
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            temp.path(),
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ToolCatalogAttachment(tool_service)))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(InterceptionAttachment(
+            unused_interception_service(),
+        )))
+        .await
+        .unwrap();
+
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert_eq!(mount.failure().await, None);
+    assert!(catalog.inspect("StagedKeep").is_some());
+    assert!(
+        catalog.inspect("StagedNew").is_none(),
+        "a failed batch must not publish its prefix"
+    );
+
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn tool_publication_after_activation_is_live_and_recovered() {
     use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
@@ -2519,7 +2649,7 @@ async fn tool_mutations_after_activation_are_rejected() {
         .unwrap()
         .clone()
         .expect("guest interceptor should be registered");
-    let error = interceptor
+    interceptor
         .intercept_turn_input(
             callback_resource,
             ai::TurnInput {
@@ -2527,11 +2657,186 @@ async fn tool_mutations_after_activation_are_rejected() {
             },
         )
         .await
-        .expect_err("post-Activation Tool Catalog mutation must be rejected");
-    assert!(error.contains("Tool Catalog mutations are only available during Activation"));
-    assert!(catalog.inspect("GuestLate").is_none());
+        .expect("post-activation publication should succeed");
+    let first = catalog.inspect("GuestLate").unwrap().generation();
+
+    interceptor
+        .intercept_turn_input(
+            callback_resource,
+            ai::TurnInput {
+                visible_text: "bad-replace".into(),
+            },
+        )
+        .await
+        .expect("failed replacement should be handled by the gateway");
+    assert_eq!(catalog.inspect("GuestLate").unwrap().generation(), first);
+
+    interceptor
+        .intercept_turn_input(
+            callback_resource,
+            ai::TurnInput {
+                visible_text: "replace".into(),
+            },
+        )
+        .await
+        .expect("exact-generation replacement should succeed");
+    let second = catalog.inspect("GuestLate").unwrap().generation();
+    assert!(second > first);
+
+    interceptor
+        .intercept_turn_input(
+            callback_resource,
+            ai::TurnInput {
+                visible_text: "remove".into(),
+            },
+        )
+        .await
+        .expect("live gateway removal should succeed");
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while catalog.inspect("GuestLate").is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dropped registration should finish cleanup");
 
     context.shutdown().await;
+
+    assert!(catalog.inspect("GuestLate").is_none());
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn sdk_provider_guest_registers_streams_and_retires_its_exact_callback() {
+    use crate::agent_types as ai;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let guest_package = package(
+        temp.path(),
+        "com.example.provider-contribution",
+        PROVIDER_CONTRIBUTION_GUEST,
+    );
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate()
+        .unwrap();
+
+    let captured = Arc::new(Mutex::new(None));
+    let registered = Arc::clone(&captured);
+    let retired = Arc::new(AtomicUsize::new(0));
+    let retire_count = Arc::clone(&retired);
+    let service = crate::ProviderCatalogService::new(
+        move |plugin_id, activation_id, provider_id, models, provider| {
+            *registered.lock().unwrap() =
+                Some((plugin_id, activation_id, provider_id, models, provider));
+            let retire_count = Arc::clone(&retire_count);
+            async move {
+                Ok(crate::ProviderContributionRegistration::new(
+                    17,
+                    |_| async { Ok(()) },
+                    move || async move {
+                        retire_count.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                ))
+            }
+        },
+    );
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            temp.path(),
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ProviderCatalogAttachment(service)))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    let failure = mount.failure().await;
+    assert!(failure.is_none(), "{failure:#?}");
+
+    let (plugin_id, activation_id, provider_id, models, provider) =
+        captured.lock().unwrap().take().unwrap();
+    assert_eq!(plugin_id, guest_package.id);
+    assert!(!activation_id.is_empty());
+    assert_eq!(provider_id, "fixture");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "org/model");
+
+    let mut execution = provider
+        .infer(
+            ai::ModelRequest {
+                model: "org/model".into(),
+                messages: Vec::new(),
+                stable_instructions: None,
+                request_local_instructions: None,
+                tools: Vec::new(),
+                max_tokens: 64,
+                temperature: None,
+                stop_sequences: Vec::new(),
+                options: ai::ProviderOptions {
+                    provider_turn_id: None,
+                    thinking_budget: None,
+                    reasoning_effort: None,
+                    cache_affinity: ai::CacheAffinity {
+                        prompt_cache_key: None,
+                        provider_session_id: None,
+                    },
+                    prompt_cache_breakpoint: false,
+                    local_cache_prompt: false,
+                    tool_choice: ai::ToolChoice::Auto,
+                    openai: ai::OpenaiOptions {
+                        reasoning_summary: None,
+                        text_verbosity: None,
+                        service_tier: None,
+                        oauth_transport: None,
+                    },
+                },
+            },
+            crate::ProviderCallContext {
+                workspace_id: "workspace-1".into(),
+                session_id: Some("session-1".into()),
+                conversation_revision: Some(9),
+                operation_id: "operation-1".into(),
+                deadline: None,
+                cancellation: tokio_util::sync::CancellationToken::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        execution.events.recv().await,
+        Some(ai::ModelStreamEvent::TextDelta(ai::TextDelta { text, .. })) if text == "provider-guest"
+    ));
+    assert!(matches!(
+        execution.events.recv().await,
+        Some(ai::ModelStreamEvent::MessageDelta(ai::MessageDelta {
+            stop_reason: Some(ai::StopReason::EndTurn),
+            ..
+        }))
+    ));
+
+    assert!(matches!(
+        execution.events.recv().await,
+        Some(ai::ModelStreamEvent::MessageStop)
+    ));
+    let outcome = execution.outcome.await.unwrap();
+    assert!(matches!(
+        outcome.terminal,
+        crate::provider_handler::Terminal::End(ai::StopReason::EndTurn)
+    ));
+
+    context.shutdown().await;
+    assert_eq!(retired.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.live_instance_count(), 0);
 }
 

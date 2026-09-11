@@ -242,6 +242,13 @@ pub(super) async fn open_stream(
             response: None,
         });
     }
+    let provider_context = agent
+        .provider_call_context(
+            execution.provider_turn_id().to_string(),
+            grant.map(|grant| grant.deadline),
+            run_cancel.clone(),
+        )
+        .await;
 
     let complete_result = tokio::select! {
         biased;
@@ -280,7 +287,11 @@ pub(super) async fn open_stream(
         () = tokio::time::sleep(MODEL_PROGRESS_TIMEOUT) => {
             return Err(model_stalled("provider setup", false));
         }
-        result = admit_provider_call(execution, grant, agent.provider.complete(request)) => {
+        result = admit_provider_call(
+            execution,
+            grant,
+            agent.provider.complete_with_context(request, provider_context),
+        ) => {
             match result {
                 Ok(result) => result,
                 Err(boundary) => {

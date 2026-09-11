@@ -280,7 +280,10 @@ impl ShellExecutionMetadata {
                 .get("sessionId")
                 .and_then(Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok()),
-            launch_id: metadata.get("launchId").and_then(Value::as_str).and_then(|id| id.parse().ok()),
+            launch_id: metadata
+                .get("launchId")
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse().ok()),
             output_empty: metadata.get("outputEmpty").and_then(Value::as_bool),
             status: metadata
                 .get("status")

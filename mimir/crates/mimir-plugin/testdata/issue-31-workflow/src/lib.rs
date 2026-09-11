@@ -27,11 +27,11 @@ use mimir::{
     commands::{command_handlers, human_commands},
     plugin_core::plugin_runtime as runtime,
     prompt::{prompt_context, skill_handlers},
-    tools::tool_catalog,
+    tool_catalog::tool_catalog,
 };
 
 struct WorkspaceScout;
-thread_local! { static REGISTRATIONS: std::cell::RefCell<Option<(prompt_context::Section, prompt_context::Skill, human_commands::Registration)>> = const { std::cell::RefCell::new(None) }; }
+thread_local! { static REGISTRATIONS: std::cell::RefCell<Option<(prompt_context::Section, prompt_context::Skill, human_commands::Registration, tool_catalog::Registration)>> = const { std::cell::RefCell::new(None) }; }
 
 static TOOL_TRAPPED: AtomicBool = AtomicBool::new(false);
 
@@ -235,11 +235,9 @@ impl exports::mimir::plugin_core::lifecycle::Guest for WorkspaceScout {
             order: 30,
         })
         .expect("workspace-scout command should register");
-        REGISTRATIONS
-            .with(|registrations| *registrations.borrow_mut() = Some((section, skill, command)));
-        tool_catalog::add(
-            agent_handlers::AgentInterceptor::new("workspace-scout"),
-            &tool_catalog::Descriptor {
+        let tools = tool_catalog::publish(vec![tool_catalog::Contribution {
+            callback: agent_handlers::AgentInterceptor::new("workspace-scout"),
+            descriptor: tool_catalog::Descriptor {
                 name: "WorkspaceScout".into(),
                 summary:
                     "Read one workspace file and search the workspace through the host Tool Catalog"
@@ -253,8 +251,13 @@ impl exports::mimir::plugin_core::lifecycle::Guest for WorkspaceScout {
                 use_scope: tool_catalog::UseScope::AllModes,
                 presentation: presentation(),
             },
-        )
+            expected_generation: None,
+            pin_predecessor: false,
+        }])
         .expect("workspace-scout tool should register");
+        REGISTRATIONS.with(|registrations| {
+            *registrations.borrow_mut() = Some((section, skill, command, tools));
+        });
         agent_runtime::contribute_profile(&agent_runtime::Profile {
             name: "workspace-scout".into(),
             description: "Investigate repository evidence with the installed workspace workflow"

@@ -1,0 +1,47 @@
+/// Callback identity is carried by a resource rather than a string dispatch key.
+interface provider-handlers {
+    resource provider { constructor(); }
+}
+
+/// Runtime-scoped, activation-owned model provider contributions.
+interface provider-catalog {
+    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:model/model-runtime@1.0.0.{model};
+
+    /// Retain while this provider should remain discoverable. Provider identity
+    /// collisions are rejected. Every replacement preserves the stable provider ID.
+    resource registration {
+        /// Atomically replace the complete model snapshot. A rejected update leaves
+        /// the previous snapshot visible and callable.
+        replace-models: async func(models: list<model>) -> result<_, string>;
+        /// Close admission, cancel admitted calls, and await cleanup. Cancelling
+        /// this wait leaves cleanup running.
+        close: async func(context: borrow<call-context>) -> result<_, string>;
+    }
+
+    add: async func(provider-id: string, models: list<model>) -> result<registration, string>;
+}
+
+/// Optional callback exported by an activation that contributes a provider.
+/// Stream EOF is not success; `completion` is the sole terminal outcome.
+interface provider-handler {
+    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:agent/agent-types@1.0.0.{model-request, model-stream-event};
+    use mimir:model/model-runtime@1.0.0.{outcome};
+    use provider-handlers.{provider};
+
+    record invocation {
+        workspace-id: string,
+        session-id: option<string>,
+        conversation-revision: option<u64>,
+        operation-id: string,
+    }
+
+    record response {
+        events: stream<model-stream-event>,
+        completion: future<outcome>,
+    }
+
+    get-provider: func() -> provider;
+    infer: async func(handler: borrow<provider>, context: borrow<call-context>, invocation: invocation, request: model-request) -> result<response, string>;
+}

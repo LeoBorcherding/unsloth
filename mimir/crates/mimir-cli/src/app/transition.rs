@@ -316,6 +316,7 @@ impl App {
                 self.subagent_wait_eligible = false;
                 self.pending_mcp_command = None;
                 self.pending_clipboard_paste = None;
+                self.cancel_composer_completion();
                 let draft = std::mem::take(&mut self.state.prompt);
                 self.state = *prepared;
                 self.prepared_transcript_cache = render_cache;
@@ -330,6 +331,7 @@ impl App {
                 {
                     self.state.restore_prompt_text(&text);
                 }
+                self.sync_tui_composer();
                 self.state.set_status(if self.session.connection.is_some() {
                     message.to_string()
                 } else {

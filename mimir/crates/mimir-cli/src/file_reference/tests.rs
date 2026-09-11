@@ -460,6 +460,25 @@ fn search_snapshot_notifies_the_ui_without_polling() {
     assert!(notifications.load(Ordering::Relaxed) > 0);
     assert!(session.drain_latest().is_some());
 }
+#[test]
+fn completion_refresh_preserves_the_same_selected_candidate() {
+    let candidate = |label: &str| mimir_plugin::CompletionCandidate {
+        label: label.into(),
+        description: None,
+        replacement: label.into(),
+        range: 0..1,
+        cursor: label.len(),
+    };
+    let mut picker = MentionPicker::default();
+    picker.open_completions(vec![candidate("#1"), candidate("#2"), candidate("#3")]);
+    picker.select_next();
+    assert_eq!(picker.selected_index(), 1);
+
+    picker.open_completions(vec![candidate("#0"), candidate("#2"), candidate("#3")]);
+
+    assert_eq!(picker.selected_index(), 1);
+    assert_eq!(picker.selected_mention().unwrap().display_name, "#2");
+}
 
 fn wait_for_snapshot(
     session: &FileReferenceSearchSession,
