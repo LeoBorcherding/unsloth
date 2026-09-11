@@ -11,7 +11,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Widget},
+    widgets::{Block, BorderType, Borders, Paragraph, Widget},
 };
 use ratatui_textarea::DataCursor;
 
@@ -57,6 +57,7 @@ pub(super) fn render_full_prompt_border(
 
     Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(prompt_border_style_for(input_mode).bg(app_bg()))
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(area, buf);

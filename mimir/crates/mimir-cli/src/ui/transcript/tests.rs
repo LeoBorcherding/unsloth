@@ -333,12 +333,13 @@ fn subagent_rows_keep_assignments_outcomes_and_expanded_evidence() {
         parts,
     };
     let preview = rendered_text(&turn_lines(&turn, 120));
-    assert!(preview.contains("✓ Assignment 0"));
-    assert!(preview.contains("✗ Assignment 1 · failed"));
-    assert!(preview.contains("■ Assignment 2 · stopped"));
-    assert!(preview.contains("■ Assignment 3 · interrupted"));
-    assert!(preview.contains("○ Queued · Assignment 4"));
-    assert!(preview.contains("◆ Assignment 5"));
+    assert!(preview.contains("✓ Subagent finished: Assignment 0"));
+    assert!(preview.contains("✗ Subagent failed: Assignment 1"));
+    assert!(preview.contains("■ Subagent stopped: Assignment 2"));
+    assert!(preview.contains("■ Subagent interrupted: Assignment 3"));
+    assert!(preview.contains("○ Subagent queued: Assignment 4"));
+    assert!(preview.contains("◆ Subagent running: Assignment 5"));
+    assert!(!preview.contains("searching"));
     for bookkeeping in [
         "General-purpose",
         "worker-",
@@ -351,14 +352,20 @@ fn subagent_rows_keep_assignments_outcomes_and_expanded_evidence() {
     }
     let full = rendered_text(&turn_lines_with_mode(&turn, 120, ToolOutputMode::Full));
     for evidence in [
+        "Model: chatgpt/gpt-5.6-luna",
+        "Result: Evidence first line",
+        "Activity: searching…",
+    ] {
+        assert!(full.contains(evidence), "{evidence}: {full}");
+    }
+    for bookkeeping in [
         "worker-0",
         "attempt 2",
-        "chatgpt/gpt-5.6-luna",
         "31 tools",
         "123.5k tokens",
         "Evidence last line",
     ] {
-        assert!(full.contains(evidence), "{evidence}: {full}");
+        assert!(!full.contains(bookkeeping), "{bookkeeping}: {full}");
     }
     for width in [1, 4, 18, 40] {
         for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
@@ -443,10 +450,13 @@ fn continued_assignment_keeps_history_and_uses_one_pending_header() {
     continuation.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline);
     let historical = tool::grouped_subagent_lines(&[&historical], 100, ToolOutputMode::Preview);
     let continuation = tool::grouped_subagent_lines(&[&continuation], 100, ToolOutputMode::Preview);
-    assert_eq!(rendered_text(&historical.lines), "✓ Inspect auth");
+    assert_eq!(
+        rendered_text(&historical.lines),
+        "✓ Subagent finished: Inspect auth"
+    );
     assert!(historical.pending_headers.is_empty());
     assert_eq!(continuation.pending_headers.as_slice(), &[0]);
-    assert!(rendered_text(&continuation.lines).starts_with("⠋ Running · Verify auth"));
+    assert!(rendered_text(&continuation.lines).starts_with("⠋ Subagent running: Verify auth"));
     assert!(!rendered_text(&continuation.lines).contains("continued"));
 }
 
@@ -869,6 +879,67 @@ async fn completion_notice_keeps_foreground_text_in_streaming_cache() {
     );
     assert!(std::sync::Arc::ptr_eq(&before[0].lines, &after[0].lines));
     assert_eq!(active, None);
+}
+
+#[tokio::test]
+async fn expanded_subagent_activity_updates_in_place_and_preserves_spawn_model() {
+    let mut app = App::new();
+    let mut started = ToolStartedUpdate::from_arguments(
+        "live-agent",
+        "agent",
+        &serde_json::json!({"agent":"explore", "description":"Inspect auth", "run_in_background":false}),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Run agent"),
+    );
+    started.invocation_id = Some("live-agent".into());
+    app.state.start_tool(started);
+    let mut run = SubagentRunPresentation::new(
+        "private-id",
+        "explore",
+        "Inspect auth",
+        SubagentRunStatus::Running,
+    );
+    run.model = Some("provider/spawn-model".into());
+    let mut cache = LivePartsRenderCache::default();
+    let mut line_count = None;
+    for activity in ["Reading auth.rs", "Testing auth.rs"] {
+        let update = app.state.update_live_subagent(
+            Some("live-agent"),
+            activity,
+            &run,
+            crate::state::SubagentAnimationOwner::Inline,
+        );
+        assert!(update.matched && update.changed);
+        let (segments, _) = render_live_parts_segments_with_cache(
+            app.state.transcript.progressing_parts(),
+            100,
+            ToolOutputMode::Full,
+            ThinkingState::Complete,
+            &mut cache,
+        );
+        let lines = segments
+            .iter()
+            .flat_map(|segment| segment.lines.iter())
+            .map(line_text)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("Activity:"))
+                .count(),
+            1
+        );
+        let text = lines.join("\n");
+        assert!(text.contains(&format!("Activity: {activity}")));
+        assert!(text.contains("Model: provider/spawn-model"));
+        assert!(!text.contains("private-id"));
+        if activity.starts_with("Testing") {
+            assert!(!text.contains("Reading auth.rs"));
+        }
+        if let Some(previous) = line_count {
+            assert_eq!(lines.len(), previous);
+        }
+        line_count = Some(lines.len());
+    }
 }
 
 #[tokio::test]
@@ -3144,6 +3215,7 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
     ] {
         let mut run = SubagentRunPresentation::new(id, "general-purpose", id, status);
         run.background = true;
+        run.model = Some("provider/spawn-model".into());
         let mut tool = ToolCall::running(
             id,
             "get_subagent_result",
@@ -3227,7 +3299,7 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
         rendered_text(
             &tool::grouped_subagent_lines(&[running], 100, ToolOutputMode::Preview).lines
         ),
-        "◆ Waiting for agent · running"
+        "◆ Waiting for subagent: running"
     );
     let TurnPart::Tool(completed) = &mut parts[0] else {
         unreachable!()
@@ -3240,8 +3312,8 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
         ToolOutputMode::Preview,
         ThinkingState::Complete,
     ));
-    assert!(rendered.contains("✓ queued"));
-    assert!(rendered.contains("Waiting for agent · running"));
+    assert!(rendered.contains("✓ Subagent finished: queued"));
+    assert!(rendered.contains("Waiting for subagent: running"));
     assert!(!rendered.contains("2 assignments"));
 }
 

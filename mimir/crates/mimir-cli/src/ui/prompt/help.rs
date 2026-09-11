@@ -1,16 +1,15 @@
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
 
 use crate::app::App;
+use crate::ui::theme::{accent_color, app_bg, muted_color};
 
-use crate::ui::theme::{app_bg, muted_color, subtle_color};
-
-const SEPARATOR: &str = "  ·  ";
+const SEPARATOR: &str = " | ";
 
 #[derive(Clone, Copy)]
 struct HelpItem {
@@ -20,23 +19,27 @@ struct HelpItem {
 
 const SEND: HelpItem = HelpItem {
     key: "Enter",
-    description: " send",
+    description: "send",
+};
+const MODE: HelpItem = HelpItem {
+    key: "Shift+Tab",
+    description: "mode",
 };
 const NEWLINE: HelpItem = HelpItem {
     key: "Shift+Enter",
-    description: " newline",
+    description: "newline",
 };
 const INTERRUPT: HelpItem = HelpItem {
     key: "Esc",
-    description: " interrupt",
+    description: "interrupt",
 };
 const HELP: HelpItem = HelpItem {
     key: "/help",
-    description: "",
+    description: "shortcuts",
 };
 const THINKING: HelpItem = HelpItem {
     key: "Ctrl+O",
-    description: " thinking",
+    description: "thinking",
 };
 
 pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffer) {
@@ -45,61 +48,49 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
     }
 
     buf.set_style(area, Style::default().bg(app_bg()));
-    let active = app.state.view.is_streaming || app.is_compressing_context();
-    let candidates: &[&[HelpItem]] = if active {
-        &[
-            &[SEND, NEWLINE, INTERRUPT, THINKING, HELP],
-            &[SEND, INTERRUPT, THINKING, HELP],
-            &[INTERRUPT, THINKING, HELP],
-            &[INTERRUPT, HELP],
-            &[HELP],
-        ]
+    Paragraph::new(help_line(
+        app.state.view.is_streaming,
+        app.is_compressing_context(),
+        area.width,
+    ))
+    .render(area, buf);
+}
+
+fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
+    // Keep actionable primary hints before optional editing and display hints.
+    let items: &[HelpItem] = if compressing {
+        &[INTERRUPT, HELP, NEWLINE, THINKING]
+    } else if streaming {
+        &[INTERRUPT, SEND, HELP, NEWLINE, THINKING]
     } else {
-        &[
-            &[SEND, NEWLINE, THINKING, HELP],
-            &[SEND, THINKING, HELP],
-            &[SEND, HELP],
-            &[HELP],
-        ]
+        &[SEND, MODE, HELP, NEWLINE, THINKING]
     };
-    let items = candidates
-        .iter()
-        .copied()
-        .find(|items| help_width(items) <= usize::from(area.width))
-        .unwrap_or(&[HELP]);
-
-    Paragraph::new(help_line(items)).render(area, buf);
-}
-
-fn help_width(items: &[HelpItem]) -> usize {
-    items
-        .iter()
-        .map(|item| usize::from(item.key.cell_width()) + usize::from(item.description.cell_width()))
-        .sum::<usize>()
-        .saturating_add(
-            usize::from(SEPARATOR.cell_width()).saturating_mul(items.len().saturating_sub(1)),
-        )
-}
-
-fn help_line(items: &[HelpItem]) -> Line<'static> {
     let mut spans = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(
-                SEPARATOR,
-                Style::default().fg(muted_color()).bg(app_bg()),
-            ));
+    let mut used = 0;
+    let description_style = Style::default().fg(muted_color()).bg(app_bg());
+    for item in items {
+        let separator_width = if spans.is_empty() {
+            0
+        } else {
+            SEPARATOR.cell_width()
+        };
+        let item_width = item.key.cell_width() + 2 + item.description.cell_width();
+        if used + separator_width + item_width > width {
+            continue;
+        }
+        used += separator_width + item_width;
+        if !spans.is_empty() {
+            spans.push(Span::styled(SEPARATOR, description_style));
         }
         spans.push(Span::styled(
             item.key,
-            Style::default().fg(subtle_color()).bg(app_bg()),
+            Style::default()
+                .fg(accent_color())
+                .bg(app_bg())
+                .add_modifier(Modifier::BOLD),
         ));
-        if !item.description.is_empty() {
-            spans.push(Span::styled(
-                item.description,
-                Style::default().fg(subtle_color()).bg(app_bg()),
-            ));
-        }
+        spans.push(Span::styled(": ", description_style));
+        spans.push(Span::styled(item.description, description_style));
     }
     Line::from(spans)
 }
@@ -115,40 +106,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_help_uses_real_bindings_without_interrupt_or_button() {
+    async fn idle_help_uses_emphasized_real_bindings() {
         let app = App::new();
-        let area = Rect::new(0, 0, 80, 1);
+        let area = Rect::new(0, 0, 120, 1);
         let mut buffer = Buffer::empty(area);
-
         render_composer_help(&app, area, &mut buffer);
-
         let text = row_text(&buffer, area);
-        assert!(text.contains("Enter send"));
-        assert!(text.contains("Shift+Enter newline"));
-        assert!(text.contains("/help"));
-        assert!(!text.contains("Esc interrupt"));
-        assert!(!text.contains("Send"));
-
-        assert_eq!(buffer[(0, area.y)].fg, subtle_color());
-        assert_eq!(buffer[(6, area.y)].fg, subtle_color());
+        assert!(text.starts_with("Enter: send | Shift+Tab: mode | /help: shortcuts"));
+        assert!(text.contains("Shift+Enter: newline | Ctrl+O: thinking"));
+        assert!(!text.contains("Esc"));
+        assert_eq!(buffer[(0, 0)].fg, accent_color());
+        assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(7, 0)].fg, muted_color());
+        assert!(!buffer[(7, 0)].modifier.contains(Modifier::BOLD));
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
     }
 
     #[tokio::test]
-    async fn active_and_narrow_help_prioritizes_interrupt_and_help() {
+    async fn streaming_prioritizes_interrupt_without_mode() {
         let mut app = App::new();
         app.state.begin_stream();
-        let wide = Rect::new(0, 0, 80, 1);
-        let mut wide_buffer = Buffer::empty(wide);
-        render_composer_help(&app, wide, &mut wide_buffer);
-        assert!(row_text(&wide_buffer, wide).contains("Esc interrupt"));
+        let area = Rect::new(0, 0, 120, 1);
+        let mut buffer = Buffer::empty(area);
+        render_composer_help(&app, area, &mut buffer);
+        let text = row_text(&buffer, area);
+        assert!(text.starts_with("Esc: interrupt | Enter: send | /help: shortcuts"));
+        assert!(!text.contains("Shift+Tab"));
+    }
 
-        let narrow = Rect::new(0, 0, 24, 1);
-        let mut narrow_buffer = Buffer::empty(narrow);
-        render_composer_help(&app, narrow, &mut narrow_buffer);
-        let text = row_text(&narrow_buffer, narrow);
-        assert!(text.contains("Esc interrupt"), "{text:?}");
-        assert!(text.contains("/help"), "{text:?}");
-        assert!(!text.contains("Shift+Enter"), "{text:?}");
+    #[test]
+    fn compression_never_advertises_send() {
+        for streaming in [false, true] {
+            let text = help_line(streaming, true, 120).to_string();
+            assert!(text.starts_with("Esc: interrupt | /help: shortcuts"));
+            assert!(!text.contains("Enter: send"));
+            assert!(!text.contains("Shift+Tab"));
+        }
+    }
+
+    #[test]
+    fn responsive_help_keeps_complete_prioritized_items() {
+        assert_eq!(
+            help_line(false, false, 48).to_string(),
+            "Enter: send | Shift+Tab: mode | /help: shortcuts"
+        );
+        assert_eq!(
+            help_line(false, false, 29).to_string(),
+            "Enter: send | Shift+Tab: mode"
+        );
+        assert_eq!(
+            help_line(true, false, 33).to_string(),
+            "Esc: interrupt | Enter: send"
+        );
+        for streaming in [false, true] {
+            for compressing in [false, true] {
+                for width in 0..=120 {
+                    let line = help_line(streaming, compressing, width);
+                    assert!(line.width() <= usize::from(width));
+                    assert!(!line.to_string().ends_with(SEPARATOR));
+                }
+            }
+        }
+        assert_eq!(help_line(false, false, 10).to_string(), "");
     }
 }

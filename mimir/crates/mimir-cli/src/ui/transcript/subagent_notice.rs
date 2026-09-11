@@ -1,8 +1,7 @@
-use super::{cell::TranscriptCell, tool::ToolOutputMode};
+use super::tool::ToolOutputMode;
 use crate::state::SubagentNotice;
 use crate::ui::hyperlink::LinkedLine;
 use ratatui::text::Line;
-use std::fmt::Write as _;
 
 pub(super) fn notice_lines(
     notice: &SubagentNotice,
@@ -54,20 +53,15 @@ pub(super) fn completion_lines(
         ]).into());
     }
     for (index, notice) in notices.iter().enumerate() {
-        let SubagentNotice::Completion {
-            completion,
-            delivered,
-            ..
-        } = notice
-        else {
+        let SubagentNotice::Completion { completion, .. } = notice else {
             continue;
         };
         let (marker, suffix, style) = match completion.run.status {
-            SubagentRunStatus::Completed => ("✓", "", theme::tool_name_style()),
-            SubagentRunStatus::Deadline => ("◷", " · timed out", theme::error_style()),
-            SubagentRunStatus::Stopped => ("■", " · stopped", theme::error_style()),
-            SubagentRunStatus::Interrupted => ("■", " · interrupted", theme::error_style()),
-            SubagentRunStatus::Failed => ("✗", " · failed", theme::error_style()),
+            SubagentRunStatus::Completed => ("✓", "finished", theme::tool_name_style()),
+            SubagentRunStatus::Deadline => ("◷", "timed out", theme::error_style()),
+            SubagentRunStatus::Stopped => ("■", "stopped", theme::error_style()),
+            SubagentRunStatus::Interrupted => ("■", "interrupted", theme::error_style()),
+            SubagentRunStatus::Failed => ("✗", "failed", theme::error_style()),
             SubagentRunStatus::Queued | SubagentRunStatus::Running => {
                 unreachable!("completion is terminal")
             }
@@ -83,16 +77,16 @@ pub(super) fn completion_lines(
             format!("{marker} ")
         };
         let available = usize::from(width).saturating_sub(prefix.chars().count());
+        let label = truncate_to_width(&format!("Subagent {suffix}: "), available);
+        let description_width = available.saturating_sub(label.chars().count());
         lines.push(
             Line::from(vec![
                 Span::styled(truncate_to_width(&prefix, usize::from(width)), style),
+                Span::styled(label, style),
                 Span::styled(
                     truncate_to_width(
-                        &format!(
-                            "{}{suffix}",
-                            crate::ui::subagents::single_line(&completion.run.description)
-                        ),
-                        available,
+                        &crate::ui::subagents::single_line(&completion.run.description),
+                        description_width,
                     ),
                     theme::tool_activity_detail_style(),
                 ),
@@ -102,64 +96,48 @@ pub(super) fn completion_lines(
         if mode != ToolOutputMode::Full {
             continue;
         }
-        lines.extend(completion_details(completion, *delivered, width));
+        lines.extend(completion_details(completion, width));
     }
     lines.into()
 }
 
 fn completion_details(
     completion: &mimir_types::PromptCommandSubagentCompletion,
-    delivered: bool,
     width: u16,
 ) -> Vec<LinkedLine> {
     let mut lines = Vec::new();
-    let run = &completion.run;
-    let mut identity = format!(
-        "{} · {}",
-        crate::ui::subagents::display_agent_name(&run.agent),
-        run.agent_id
-    );
-    if let Some(attempt) = run.attempt {
-        let _ = write!(identity, " · attempt {attempt}");
+    if let Some(model) = completion
+        .run
+        .model
+        .as_ref()
+        .filter(|model| !model.trim().is_empty())
+    {
+        lines.push(detail_line(
+            &format!("Model: {}", crate::ui::subagents::single_line(model)),
+            width,
+        ));
     }
-    identity.push_str(if delivered {
-        " · result delivered"
-    } else {
-        " · awaiting delivery"
-    });
-    lines.extend(TranscriptCell::System { content: &identity }.display_lines(width));
-    lines.extend(
-        TranscriptCell::System {
-            content: &crate::ui::subagents::presentation_work_metrics(run),
-        }
-        .display_lines(width),
-    );
-    if !delivered {
-        return lines;
-    }
-    if completion.result_truncated {
-        lines.extend(
-            TranscriptCell::System {
-                content: "Model-delivered preview was shortened.",
-            }
-            .display_lines(width),
-        );
-    }
-    lines.extend(
-        TranscriptCell::Assistant {
-            content: &completion.result_preview,
-        }
-        .display_lines(width),
-    );
-    if let Some(report) = &completion.report {
-        lines.extend(
-            TranscriptCell::Assistant {
-                content: &report.render_markdown(),
-            }
-            .display_lines(width),
-        );
+    let summary = completion
+        .report
+        .as_ref()
+        .map(|report| report.summary.as_str())
+        .filter(|summary| !summary.trim().is_empty())
+        .unwrap_or(&completion.result_preview);
+    if let Some(first) = summary.lines().find(|line| !line.trim().is_empty()) {
+        lines.push(detail_line(
+            &format!("Result: {}", crate::ui::subagents::single_line(first)),
+            width,
+        ));
     }
     lines
+}
+
+fn detail_line(content: &str, width: u16) -> LinkedLine {
+    Line::from(ratatui::text::Span::styled(
+        crate::ui::text::width::truncate_to_width(&format!("  {content}"), usize::from(width)),
+        crate::ui::theme::tool_activity_detail_style(),
+    ))
+    .into()
 }
 
 #[cfg(test)]
@@ -182,58 +160,92 @@ mod tests {
     }
 
     #[test]
-    fn subagent_notice_expands_exact_delivered_preview_and_complete_report() {
-        use std::fmt::Write as _;
-        let mut preview = String::new();
-        for index in 0..250 {
-            let _ = writeln!(preview, "Delivered line {index:03}: exact response.");
+    fn completion_labels_are_semantic_and_expanded_rows_are_bounded() {
+        use crate::ui::theme;
+        for (status, label, style) in [
+            (
+                SubagentRunStatus::Completed,
+                "Subagent finished: ",
+                theme::tool_name_style(),
+            ),
+            (
+                SubagentRunStatus::Failed,
+                "Subagent failed: ",
+                theme::error_style(),
+            ),
+            (
+                SubagentRunStatus::Deadline,
+                "Subagent timed out: ",
+                theme::error_style(),
+            ),
+        ] {
+            let mut completion = PromptCommandSubagentCompletion::new(
+                "private-id",
+                "explore",
+                "Inspect auth: routes",
+                status,
+                "Connection refused\nSupporting details",
+            );
+            completion.run.model = Some(format!("provider/{}\nmodel", "界".repeat(100)));
+            let notice = SubagentNotice::Completion {
+                completion: Box::new(completion),
+                delivered: true,
+                tool_call_id: None,
+            };
+            let segment = notice_lines(&notice, 120, ToolOutputMode::Full);
+            let header = &segment.lines[0];
+            assert_eq!(header.spans[1].content, label);
+            assert_eq!(header.spans[1].style, style);
+            assert_eq!(header.spans[2].content, "Inspect auth: routes");
+            assert_eq!(header.spans[2].style, theme::tool_activity_detail_style());
+            assert!(
+                rendered(&notice, ToolOutputMode::Full, 120).contains("Result: Connection refused")
+            );
+            for width in [0, 1, 4, 18, 40, 120] {
+                let segment = notice_lines(&notice, width, ToolOutputMode::Full);
+                assert_eq!(
+                    segment.lines.len(),
+                    3,
+                    "one header, one model row, one result row"
+                );
+                assert!(
+                    segment
+                        .lines
+                        .iter()
+                        .all(|line| line.width() <= usize::from(width))
+                );
+            }
         }
-        assert!(preview.len() > 4_000);
+    }
+
+    #[test]
+    fn subagent_notice_shows_concise_result_and_spawn_model_without_bookkeeping() {
         let mut completion = PromptCommandSubagentCompletion::new(
-            "run",
+            "private-run-id",
             "explore",
             "Inspect",
             SubagentRunStatus::Completed,
-            preview.clone(),
+            "Found the cause\nLong supporting evidence",
         );
-        completion.report = Some(mimir_types::SubagentReport {
-            role: mimir_types::SubagentRole::Explore,
-            summary: "Structured report summary".into(),
-            payload: mimir_types::SubagentReportPayload::Investigation(
-                mimir_types::InvestigationReport {
-                    findings: Vec::new(),
-                    uncertainties: vec!["Preserved uncertainty".into()],
-                    recommended_next_steps: vec!["Preserved final report field".into()],
-                },
-            ),
-        });
-        let mut notice = SubagentNotice::Completion {
+        completion.run.model = Some("provider/spawn-model".into());
+        completion.run.attempt = Some(2);
+        let notice = SubagentNotice::Completion {
             completion: Box::new(completion),
-            delivered: true,
-            tool_call_id: Some("launch".into()),
+            delivered: false,
+            tool_call_id: None,
         };
-        for width in [40, 120] {
-            let full = rendered(&notice, ToolOutputMode::Full, width);
-            for line in preview.lines() {
-                assert!(full.contains(line), "missing {line}");
-            }
-            assert!(full.contains("Preserved final report field"));
-            assert!(!full.contains("shortened"));
-            assert!(!rendered(&notice, ToolOutputMode::Preview, width).contains("Delivered line"));
-        }
-        if let SubagentNotice::Completion { completion, .. } = &mut notice {
-            completion.result_truncated = true;
-            completion.result_preview = "Only this shortened preview reached the model".into();
-        }
+        let preview = rendered(&notice, ToolOutputMode::Preview, 120);
+        assert_eq!(preview, "✓ Subagent finished: Inspect");
         let full = rendered(&notice, ToolOutputMode::Full, 120);
-        assert!(full.contains("Model-delivered preview was shortened."));
-        assert!(full.contains("Only this shortened preview reached the model"));
-        assert!(!full.contains("Delivered line"));
-        if let SubagentNotice::Completion { delivered, .. } = &mut notice {
-            *delivered = false;
+        assert!(full.contains("Model: provider/spawn-model"));
+        assert!(full.contains("Result: Found the cause"));
+        for hidden in [
+            "private-run-id",
+            "attempt",
+            "delivery",
+            "Long supporting evidence",
+        ] {
+            assert!(!full.contains(hidden), "unexpected {hidden}: {full}");
         }
-        let pending = rendered(&notice, ToolOutputMode::Full, 120);
-        assert!(pending.contains("awaiting delivery"));
-        assert!(!pending.contains("Only this shortened preview"));
     }
 }

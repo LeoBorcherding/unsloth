@@ -960,6 +960,7 @@ mod tests {
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()
             || cell.bg == theme::chrome_bg()
             || cell.bg == theme::highlight_bg()
+            || cell.bg == theme::subtle_color()
             || cell.bg == theme::accent_color()));
     }
 
@@ -1207,7 +1208,8 @@ mod tests {
         assert_eq!(prepared.areas.header.height, 1);
         assert_eq!(status.bottom(), prepared.areas.input.top());
         assert_eq!(buffer[(status.x, status.y)].bg, app_bg());
-        assert!(row_text(&buffer, area, prepared.areas.header.y).contains("↑0 ↓0"));
+        assert!(row_text(&buffer, area, prepared.areas.header.y).contains("—%"));
+        assert!(!row_text(&buffer, area, prepared.areas.header.y).contains("↑0 ↓0"));
         assert!(!row_text(&buffer, area, prepared.areas.header.y).contains("no model"));
         assert!(row_text(&buffer, area, status.y).contains("no model"));
         assert!(!row_text(&buffer, area, status.y).contains("↑0 ↓0"));
@@ -1267,8 +1269,8 @@ mod tests {
         let text = buffer_text(&buffer);
         assert!(text.contains("Esc to exit"));
         assert!(text.contains("Ctrl+N to show more"));
-        assert!(!text.contains("Enter send"));
-        assert!(!text.contains("Shift+Enter newline"));
+        assert!(!text.contains("Enter: send"));
+        assert!(!text.contains("Shift+Enter: newline"));
     }
 
     #[tokio::test]
@@ -1332,7 +1334,7 @@ mod tests {
             (
                 "eight by four",
                 Rect::new(0, 0, 8, 4),
-                vec!["  ↑0 ↓0 ", " ┌────┐ ", " │ >  │ ", " └────┘ "],
+                vec![" ... —% ", " ╭────╮ ", " │ >  │ ", " ╰────╯ "],
             ),
         ];
         for (case, area, expected_rows) in cases {

@@ -112,7 +112,8 @@ fn plain_shell_output_does_not_use_diff_kind_for_plus_text() {
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
 
-    assert_eq!(lines[1].spans[1].style.fg, theme::muted_style().fg);
+    assert_eq!(lines[1].spans[1].content, "+ not a diff");
+    assert_eq!(lines[1].spans[1].style, theme::shell_output_style());
 }
 
 #[test]

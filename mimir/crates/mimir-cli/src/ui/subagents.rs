@@ -381,20 +381,6 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
     [full, compact, minimal]
 }
 
-pub(crate) fn presentation_work_metrics(run: &SubagentRunPresentation) -> String {
-    format!(
-        "{} · {} · {}",
-        work_count(u64::from(run.turns), "turn"),
-        work_count(u64::from(run.tool_uses), "tool"),
-        work_count(run.tokens, "token"),
-    )
-}
-
-fn work_count(value: u64, noun: &str) -> String {
-    let suffix = if value == 1 { "" } else { "s" };
-    format!("{} {noun}{suffix}", compact_count(value))
-}
-
 pub(crate) fn time_progress_label(run: &SubagentRunPresentation) -> String {
     let remaining = remaining_label(run);
     if run.phase.is_empty() {
@@ -449,11 +435,10 @@ pub(crate) fn inline_progress(
         return output.to_string();
     }
     let activity = single_line(&snapshot.activity);
-    let activity = if activity.is_empty() {
-        "working"
-    } else {
-        activity.trim_end_matches(['.', '…'])
-    };
+    if activity.is_empty() {
+        return String::new();
+    }
+    let activity = activity.trim_end_matches(['.', '…']);
     format!("{activity}…")
 }
 

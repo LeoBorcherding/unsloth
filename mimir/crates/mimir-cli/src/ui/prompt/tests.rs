@@ -80,10 +80,10 @@ async fn ordinary_prompt_uses_input_well_background_and_keeps_complete_border() 
     assert!(buffer.content.iter().all(|cell| {
         cell.bg == super::super::theme::app_bg() || cell.bg == super::super::theme::accent_color()
     }));
-    assert_eq!(buffer[(0, 0)].symbol(), "┌");
-    assert_eq!(buffer[(39, 0)].symbol(), "┐");
-    assert_eq!(buffer[(0, 2)].symbol(), "└");
-    assert_eq!(buffer[(39, 2)].symbol(), "┘");
+    assert_eq!(buffer[(0, 0)].symbol(), "╭");
+    assert_eq!(buffer[(39, 0)].symbol(), "╮");
+    assert_eq!(buffer[(0, 2)].symbol(), "╰");
+    assert_eq!(buffer[(39, 2)].symbol(), "╯");
 }
 
 #[tokio::test]
@@ -363,7 +363,7 @@ async fn prompt_bottom_border_shows_right_aligned_input_mode() {
         render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
 
         let bottom = row_text(&buffer, area, area.bottom() - 1);
-        assert!(bottom.ends_with(&format!("{label}┘")), "{bottom:?}");
+        assert!(bottom.ends_with(&format!("{label}╯")), "{bottom:?}");
     }
 }
 
@@ -378,7 +378,7 @@ fn active_goal_overrides_only_the_chat_badge() {
         let mut buffer = Buffer::empty(area);
         super::editor::render_full_prompt_border(area, mode, true, &mut buffer);
         let bottom = row_text(&buffer, area, area.bottom() - 1);
-        assert!(bottom.ends_with(&format!("{label}┘")), "{bottom:?}");
+        assert!(bottom.ends_with(&format!("{label}╯")), "{bottom:?}");
     }
 }
 
