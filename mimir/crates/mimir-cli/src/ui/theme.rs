@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 use std::sync::RwLock;
 
 use opaline::{
-    OpalineColor, OpalineStyle, Theme, ThemeInfo, list_available_themes, load_by_name,
+    OpalineColor, OpalineStyle, Theme, ThemeInfo, ThemeVariant, list_available_themes,
+    load_by_name,
     names::{styles, tokens},
 };
 use ratatui::style::{Color, Modifier, Style};
@@ -15,7 +16,7 @@ pub(crate) fn pending_tool_marker_color(bright: Color, elapsed: std::time::Durat
     blend_color(muted_color(), bright, intensity)
 }
 
-pub(crate) const DEFAULT_THEME_NAME: &str = "silkcircuit-neon";
+pub(crate) const DEFAULT_THEME_NAME: &str = "nord";
 
 const PROMPT_BG_TOKEN: &str = "mimir.prompt.bg";
 const PROMPT_MARKER_TOKEN: &str = "mimir.prompt.marker";
@@ -62,6 +63,9 @@ fn active_theme() -> &'static RwLock<ActiveTheme> {
 
 pub(crate) fn available_themes() -> Vec<ThemeInfo> {
     list_available_themes()
+        .into_iter()
+        .filter(|theme| theme.variant == ThemeVariant::Dark)
+        .collect()
 }
 
 pub(crate) fn available_theme_names() -> Vec<String> {
@@ -617,14 +621,14 @@ mod tests {
     }
 
     #[test]
-    fn theme_picker_includes_light_themes() {
-        let names = available_theme_names();
-        assert!(!names.is_empty());
+    fn theme_picker_excludes_light_themes() {
+        let themes = available_themes();
+        assert!(!themes.is_empty());
         assert!(
-            names
+            themes
                 .iter()
-                .any(|name| app_theme(name).is_some_and(|theme| theme.is_light())),
-            "light themes must be selectable in the settings picker"
+                .all(|theme| theme.variant == ThemeVariant::Dark),
+            "light themes must not be selectable in the settings picker"
         );
     }
 
