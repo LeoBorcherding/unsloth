@@ -920,7 +920,7 @@ fn semantic_links_follow_labels_tables_and_fallback_without_linking_code() {
         format!("- {input}"),
     ] {
         for width in [24, 100] {
-            let lines = super::render_markdown_uncached(&source, width, true);
+            let lines = super::render_markdown_with_links(&source, width, true);
             let text = lines
                 .iter()
                 .map(LinkedLine::text)
@@ -955,7 +955,7 @@ fn semantic_links_follow_labels_tables_and_fallback_without_linking_code() {
             }
         }
     }
-    let plain = super::render_markdown_uncached(
+    let plain = super::render_markdown_with_links(
         "[docs](https://example.com) [](https://empty.example)",
         100,
         false,
@@ -964,7 +964,7 @@ fn semantic_links_follow_labels_tables_and_fallback_without_linking_code() {
         plain[0].text(),
         "docs (https://example.com) https://empty.example"
     );
-    let enabled = super::render_markdown_uncached(
+    let enabled = super::render_markdown_with_links(
         "[](https://empty.example) [mail](mailto:help@example.com)",
         100,
         true,

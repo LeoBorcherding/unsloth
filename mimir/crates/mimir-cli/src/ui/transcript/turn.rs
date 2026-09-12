@@ -19,6 +19,22 @@ use super::{
     },
 };
 
+// Only these parts change presentation between preview and expanded transcript.
+pub(super) fn parts_output_mode(
+    parts: &[TurnPart],
+    mode: ToolOutputMode,
+) -> Option<ToolOutputMode> {
+    parts
+        .iter()
+        .any(|part| {
+            matches!(
+                part,
+                TurnPart::Tool(_) | TurnPart::Checkpoint(_) | TurnPart::SubagentNotice(_)
+            )
+        })
+        .then_some(mode)
+}
+
 #[derive(Debug, Default, Clone)]
 pub(super) struct LivePartsRenderCache {
     assistant_markdown: StreamingAssistantMessageCache,
@@ -35,10 +51,15 @@ struct CachedBlock {
 impl LivePartsRenderCache {
     fn prepare(&mut self, width: u16, mode: ToolOutputMode, count: usize) {
         let configuration = (width, mode, theme::theme_revision());
-        if self.configuration != Some(configuration) {
-            self.blocks.clear();
-            self.configuration = Some(configuration);
+        if let Some((old_width, old_mode, old_theme)) = self.configuration {
+            if old_width != width || old_theme != configuration.2 {
+                self.blocks.clear();
+            } else if old_mode != mode {
+                self.blocks
+                    .retain(|_, block| parts_output_mode(&block.source, mode).is_none());
+            }
         }
+        self.configuration = Some(configuration);
         self.blocks.retain(|index, _| *index < count);
     }
 

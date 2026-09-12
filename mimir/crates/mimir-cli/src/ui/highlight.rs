@@ -5,8 +5,7 @@
 //! bundled themes, guardrails, and conversion from syntect styles to
 //! Ratatui spans.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use super::theme;
 use ratatui::style::{Color, Modifier, Style};
@@ -17,72 +16,14 @@ use syntect::parsing::{SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
-static HIGHLIGHT_CACHE: OnceLock<Mutex<HighlightCache>> = OnceLock::new();
 
 // Large generated blocks should stay responsive, so they render as plain code.
 const MAX_HIGHLIGHT_BYTES: usize = 128 * 1024;
 const MAX_HIGHLIGHT_LINES: usize = 2_000;
-const MAX_CACHED_CODE_BYTES: usize = MAX_HIGHLIGHT_BYTES;
-// A short chat history can contain several code blocks; this bounds memory use.
-const HIGHLIGHT_CACHE_LIMIT: usize = 64;
 const CODE_BODY_INDENT: &str = "  ";
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct HighlightCacheKey {
-    code: String,
-    lang: String,
-
-    theme_revision: u64,
-}
-
-impl HighlightCacheKey {
-    fn new(code: &str, lang: &str) -> Option<Self> {
-        if code.len() > MAX_CACHED_CODE_BYTES {
-            return None;
-        }
-
-        Some(Self {
-            code: code.to_string(),
-            lang: lang.to_string(),
-
-            theme_revision: theme::theme_revision(),
-        })
-    }
-}
-
-#[derive(Debug, Default)]
-struct HighlightCache {
-    spans_by_key: HashMap<HighlightCacheKey, Vec<Vec<Span<'static>>>>,
-    order: VecDeque<HighlightCacheKey>,
-}
-
-impl HighlightCache {
-    fn get(&self, key: &HighlightCacheKey) -> Option<Vec<Vec<Span<'static>>>> {
-        self.spans_by_key.get(key).cloned()
-    }
-
-    fn insert(&mut self, key: HighlightCacheKey, spans: Vec<Vec<Span<'static>>>) {
-        if self.spans_by_key.contains_key(&key) {
-            return;
-        }
-
-        if self.spans_by_key.len() >= HIGHLIGHT_CACHE_LIMIT
-            && let Some(expired_key) = self.order.pop_front()
-        {
-            self.spans_by_key.remove(&expired_key);
-        }
-
-        self.order.push_back(key.clone());
-        self.spans_by_key.insert(key, spans);
-    }
-}
 
 fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(two_face::syntax::extra_newlines)
-}
-
-fn highlight_cache() -> &'static Mutex<HighlightCache> {
-    HIGHLIGHT_CACHE.get_or_init(|| Mutex::new(HighlightCache::default()))
 }
 
 /// Highlights code into indented Ratatui lines.
@@ -92,22 +33,8 @@ pub fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'static>> {
         |lines| lines.into_iter().map(indented_code_line).collect(),
     )
 }
-/// Converts code into cached, unindented styled spans when highlighting is within guardrails.
+/// Converts code into unindented styled spans when highlighting is within guardrails.
 pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<Span<'static>>>> {
-    let cache_key = HighlightCacheKey::new(code, normalized_language(lang))?;
-    if let Some(spans) = cached_highlight(&cache_key) {
-        return Some(spans);
-    }
-
-    let spans = highlight_code_to_styled_spans_uncached(code, lang)?;
-    cache_highlight(cache_key, &spans);
-    Some(spans)
-}
-
-fn highlight_code_to_styled_spans_uncached(
-    code: &str,
-    lang: &str,
-) -> Option<Vec<Vec<Span<'static>>>> {
     if code.is_empty() {
         return None;
     }
@@ -202,20 +129,6 @@ fn indented_code_line(mut spans: Vec<Span<'static>>) -> Line<'static> {
     Line::from(spans)
 }
 
-fn cached_highlight(key: &HighlightCacheKey) -> Option<Vec<Vec<Span<'static>>>> {
-    let cache = highlight_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.get(key)
-}
-
-fn cache_highlight(key: HighlightCacheKey, spans: &[Vec<Span<'static>>]) {
-    let mut cache = highlight_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.insert(key, spans.to_vec());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,24 +162,6 @@ mod tests {
         let bash = highlight_code_to_styled_spans(code, "bash").unwrap();
 
         assert_eq!(shell, bash);
-    }
-
-    #[test]
-    fn shell_spans_reuse_theme_aware_cache() {
-        let code = "if [ -f unique-mimir-cache-probe ]; then\nprintf ok\nfi";
-        let key = HighlightCacheKey::new(code, "bash").expect("cacheable shell command");
-        let first = highlight_code_to_styled_spans(code, "bash").expect("highlighted shell");
-
-        assert_eq!(first.len(), 3);
-        assert!(first.iter().flatten().any(|span| span.style.fg.is_some()));
-        assert_eq!(cached_highlight(&key), Some(first.clone()));
-        assert_eq!(highlight_code_to_styled_spans(code, "shell"), Some(first));
-
-        let other_theme = HighlightCacheKey {
-            theme_revision: key.theme_revision.saturating_add(1),
-            ..key
-        };
-        assert!(cached_highlight(&other_theme).is_none());
     }
 
     #[test]

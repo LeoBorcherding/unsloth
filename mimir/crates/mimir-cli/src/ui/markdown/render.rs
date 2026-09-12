@@ -15,13 +15,10 @@ use crate::ui::{
     theme,
 };
 
-mod cache;
 mod mermaid;
 
 #[cfg(test)]
 mod tests;
-
-use self::cache::{MarkdownCacheKey, cache_markdown, cached_markdown};
 
 #[derive(Clone, Copy, Debug)]
 struct MarkdownStyles {
@@ -707,21 +704,10 @@ fn markdown_options() -> Options {
 }
 
 pub fn render_markdown(text: &str, width: u16) -> Vec<LinkedLine> {
-    let cache_key = MarkdownCacheKey::new(text, width);
-    if let Some(cache_key) = &cache_key
-        && let Some(lines) = cached_markdown(cache_key)
-    {
-        return lines;
-    }
-
-    let lines = render_markdown_uncached(text, width, hyperlink::enabled());
-    if let Some(cache_key) = cache_key {
-        cache_markdown(cache_key, &lines);
-    }
-    lines
+    render_markdown_with_links(text, width, hyperlink::enabled())
 }
 
-fn render_markdown_uncached(text: &str, width: u16, hyperlinks: bool) -> Vec<LinkedLine> {
+fn render_markdown_with_links(text: &str, width: u16, hyperlinks: bool) -> Vec<LinkedLine> {
     let options = markdown_options();
     let mut state = RenderState::new(hyperlinks);
     let parser = Parser::new_ext(text, options);

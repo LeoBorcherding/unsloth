@@ -929,6 +929,7 @@ impl SessionHost {
                 Err(error) => {
                     context.shutdown().await;
                     mcp.shutdown().await;
+                    subagents.retire_session_runtime().await;
                     return Err(error);
                 }
             };
@@ -1505,6 +1506,9 @@ impl SessionHost {
     pub(crate) async fn shutdown(&mut self) -> SessionHostShutdownOutcome {
         #[cfg(test)]
         if let Some(outcome) = self.forced_shutdown_outcomes.pop_front() {
+            if outcome.completed() {
+                self.subagents.retire_session_runtime().await;
+            }
             self.shutdown = outcome.completed();
             return outcome;
         }
@@ -1548,6 +1552,9 @@ impl SessionHost {
 
             retired_settled,
         };
+        if outcome.completed() {
+            self.subagents.retire_session_runtime().await;
+        }
         self.shutdown = outcome.completed();
         outcome
     }

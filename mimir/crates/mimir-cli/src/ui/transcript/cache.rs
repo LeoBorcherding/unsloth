@@ -27,7 +27,7 @@ use super::{
     cell::ThinkingState,
     tool::ToolOutputMode,
     turn::{
-        LivePartsRenderCache, render_active_thinking_segment,
+        LivePartsRenderCache, parts_output_mode, render_active_thinking_segment,
         render_live_parts_segments_with_cache, render_turn,
     },
 };
@@ -35,17 +35,11 @@ use super::{
 #[derive(Debug, Default)]
 pub(crate) struct TranscriptRenderCache {
     epoch: Option<TranscriptCacheEpoch>,
-    progressing_preview: Option<CachedTranscriptSegments>,
-    progressing_full: Option<CachedTranscriptSegments>,
-    normal_layout: Option<CachedTranscriptLayout>,
-    latest_assistant_layout: Option<CachedTranscriptLayout>,
-    full_session_layout: Option<CachedTranscriptLayout>,
-
-    normal_committed: Option<CachedTranscriptPart>,
-    full_session_committed: Option<CachedTranscriptPart>,
+    progressing: Option<CachedTranscriptSegments>,
+    current_layout: Option<CachedTranscriptLayout>,
+    committed: Option<CachedTranscriptPart>,
     segments: HashMap<TranscriptSegmentKey, RenderedSegment>,
-    live_preview: LivePartsRenderCache,
-    live_full: LivePartsRenderCache,
+    live: LivePartsRenderCache,
     #[cfg(test)]
     committed_preview_render_key: Option<TranscriptRenderKey>,
     #[cfg(test)]
@@ -69,6 +63,7 @@ struct TranscriptCacheEpoch {
     transcript_generation: u64,
     progressing_generation: u64,
     theme_revision: u64,
+    view: TranscriptExpansion,
 }
 
 #[derive(Debug, Clone)]
@@ -203,7 +198,7 @@ enum TranscriptSegmentKey {
         index: usize,
         version: u64,
         width: u16,
-        output_mode: ToolOutputMode,
+        output_mode: Option<ToolOutputMode>,
         theme_revision: u64,
     },
     NoResponse {
@@ -215,7 +210,7 @@ enum TranscriptSegmentKey {
         session_scope: u64,
         command_id: String,
         width: u16,
-        output_mode: ToolOutputMode,
+        output_mode: Option<ToolOutputMode>,
         theme_revision: u64,
     },
 }
@@ -267,6 +262,7 @@ impl TranscriptRenderCache {
                 transcript_generation: state.transcript_generation(),
                 progressing_generation: state.progressing_generation(),
                 theme_revision: theme::theme_revision(),
+                view: TranscriptExpansion::None,
             }),
             ..Self::default()
         };
@@ -334,6 +330,7 @@ impl TranscriptRenderCache {
             transcript_generation: app.state.transcript_generation(),
             progressing_generation: app.state.progressing_generation(),
             theme_revision: theme::theme_revision(),
+            view: app.state.transcript_expansion(),
         };
         let Some(current) = self.epoch else {
             self.epoch = Some(next);
@@ -348,25 +345,37 @@ impl TranscriptRenderCache {
         } else if current.transcript_generation != next.transcript_generation {
             self.retain_current_transcript_segments(app, next);
         }
+        if current.view != next.view {
+            self.current_layout = None;
+            self.committed = None;
+            self.progressing = None;
+            let mode = if next.view == TranscriptExpansion::None {
+                ToolOutputMode::Preview
+            } else {
+                ToolOutputMode::Full
+            };
+            // Keep one shared tree for mode-independent turns; discard only old
+            // tool/notice presentation. Toggling must not re-highlight history.
+            self.segments.retain(|key, _| match key {
+                TranscriptSegmentKey::Turn { output_mode, .. }
+                | TranscriptSegmentKey::OptimisticTurn { output_mode, .. } => {
+                    output_mode.is_none_or(|cached| cached == mode)
+                }
+                _ => false,
+            });
+        }
         if current.progressing_generation != next.progressing_generation {
-            self.progressing_preview = None;
-            self.progressing_full = None;
+            self.progressing = None;
         }
         self.epoch = Some(next);
     }
 
     fn clear_rendered_entries(&mut self) {
-        self.progressing_preview = None;
-        self.progressing_full = None;
-        self.normal_layout = None;
-        self.latest_assistant_layout = None;
-        self.full_session_layout = None;
-
-        self.normal_committed = None;
-        self.full_session_committed = None;
+        self.progressing = None;
+        self.current_layout = None;
+        self.committed = None;
         self.segments.clear();
-        self.live_preview = LivePartsRenderCache::default();
-        self.live_full = LivePartsRenderCache::default();
+        self.live = LivePartsRenderCache::default();
     }
 
     fn retain_current_transcript_segments(&mut self, app: &App, epoch: TranscriptCacheEpoch) {
@@ -417,24 +426,20 @@ impl TranscriptRenderCache {
             } => *width == epoch.width && *theme_revision == epoch.theme_revision,
             TranscriptSegmentKey::Blank { .. } => true,
         });
-        self.normal_layout = None;
-        self.latest_assistant_layout = None;
-        self.full_session_layout = None;
-
-        self.normal_committed = None;
-        self.full_session_committed = None;
+        self.current_layout = None;
+        self.committed = None;
     }
 
     fn normal_layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         let key = layout_key(app, width, TranscriptLayoutView::Normal);
-        if let Some(cached) = &self.normal_layout
+        if let Some(cached) = &self.current_layout
             && cached.key == key
         {
             return cached.layout.clone();
         }
         let committed_key = committed_layout_key(key);
         if self
-            .normal_committed
+            .committed
             .as_ref()
             .is_none_or(|cached| cached.key != committed_key)
         {
@@ -447,17 +452,13 @@ impl TranscriptRenderCache {
                 segments.push(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
                 segments.extend(content);
             }
-            self.normal_committed = Some(CachedTranscriptPart {
+            self.committed = Some(CachedTranscriptPart {
                 key: committed_key,
                 layout: Arc::new(TranscriptLayout::from_line_segments(segments)),
                 content_present,
             });
         }
-        let committed = self
-            .normal_committed
-            .as_ref()
-            .expect("committed layout")
-            .clone();
+        let committed = self.committed.as_ref().expect("committed layout").clone();
         let mut tail = Vec::new();
         let mut active_thinking_segment = self.append_live_tail_segments(
             &mut tail,
@@ -477,7 +478,7 @@ impl TranscriptRenderCache {
                 active_thinking_segment,
             )),
         ]));
-        self.normal_layout = Some(CachedTranscriptLayout {
+        self.current_layout = Some(CachedTranscriptLayout {
             key,
             layout: layout.clone(),
         });
@@ -486,7 +487,7 @@ impl TranscriptRenderCache {
 
     fn latest_assistant_layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         let key = layout_key(app, width, TranscriptLayoutView::LatestAssistant);
-        if let Some(cached) = &self.latest_assistant_layout
+        if let Some(cached) = &self.current_layout
             && cached.key == key
         {
             return cached.layout.clone();
@@ -517,7 +518,7 @@ impl TranscriptRenderCache {
                 active_thinking_segment,
             )),
         ]));
-        self.latest_assistant_layout = Some(CachedTranscriptLayout {
+        self.current_layout = Some(CachedTranscriptLayout {
             key,
             layout: layout.clone(),
         });
@@ -526,14 +527,14 @@ impl TranscriptRenderCache {
 
     fn full_session_layout(&mut self, app: &App, width: u16) -> Arc<ChainedTranscriptLayout> {
         let key = layout_key(app, width, TranscriptLayoutView::FullSession);
-        if let Some(cached) = &self.full_session_layout
+        if let Some(cached) = &self.current_layout
             && cached.key == key
         {
             return cached.layout.clone();
         }
         let committed_key = committed_layout_key(key);
         if self
-            .full_session_committed
+            .committed
             .as_ref()
             .is_none_or(|cached| cached.key != committed_key)
         {
@@ -549,17 +550,13 @@ impl TranscriptRenderCache {
             let content = self.committed_turn_segments(app, width, ToolOutputMode::Full);
             let content_present = !content.is_empty();
             segments.extend(content);
-            self.full_session_committed = Some(CachedTranscriptPart {
+            self.committed = Some(CachedTranscriptPart {
                 key: committed_key,
                 layout: Arc::new(TranscriptLayout::from_line_segments(segments)),
                 content_present,
             });
         }
-        let committed = self
-            .full_session_committed
-            .as_ref()
-            .expect("committed layout")
-            .clone();
+        let committed = self.committed.as_ref().expect("committed layout").clone();
         let mut tail = Vec::new();
         let active_thinking_segment = self.append_live_tail_segments(
             &mut tail,
@@ -575,7 +572,7 @@ impl TranscriptRenderCache {
                 active_thinking_segment,
             )),
         ]));
-        self.full_session_layout = Some(CachedTranscriptLayout {
+        self.current_layout = Some(CachedTranscriptLayout {
             key,
             layout: layout.clone(),
         });
@@ -844,7 +841,7 @@ impl TranscriptRenderCache {
                 session_scope: transcript_session_scope(app),
                 command_id: optimistic.command_id().to_string(),
                 width,
-                output_mode,
+                output_mode: parts_output_mode(&optimistic.turn().parts, output_mode),
 
                 theme_revision: theme::theme_revision(),
             };
@@ -921,7 +918,7 @@ impl TranscriptRenderCache {
                 index,
                 version,
                 width,
-                output_mode,
+                output_mode: parts_output_mode(&turn.parts, output_mode),
 
                 theme_revision: theme::theme_revision(),
             },
@@ -985,11 +982,7 @@ impl TranscriptRenderCache {
             app.state.active_thinking_elapsed_secs(),
             output_mode,
         );
-        let cached = match output_mode {
-            ToolOutputMode::Preview => &self.progressing_preview,
-            ToolOutputMode::Full => &self.progressing_full,
-        };
-        if let Some(progressing) = cached
+        if let Some(progressing) = &self.progressing
             && progressing.key == key
         {
             return progressing.clone();
@@ -1000,27 +993,20 @@ impl TranscriptRenderCache {
                 self.progressing_segment_render_count.saturating_add(1);
         }
 
-        let live_cache = match output_mode {
-            ToolOutputMode::Preview => &mut self.live_preview,
-            ToolOutputMode::Full => &mut self.live_full,
-        };
         let parts = app.state.transcript.progressing_parts();
         let (segments, active_thinking_segment) = render_live_parts_segments_with_cache(
             parts,
             width,
             output_mode,
             ThinkingState::Streaming,
-            live_cache,
+            &mut self.live,
         );
         let cached = CachedTranscriptSegments {
             key,
             segments,
             active_thinking_segment,
         };
-        match output_mode {
-            ToolOutputMode::Preview => self.progressing_preview = Some(cached.clone()),
-            ToolOutputMode::Full => self.progressing_full = Some(cached.clone()),
-        }
+        self.progressing = Some(cached.clone());
         cached
     }
     #[cfg(test)]
@@ -1045,7 +1031,7 @@ impl TranscriptRenderCache {
 
     #[cfg(test)]
     pub(super) fn progressing_preview_segment_ptrs(&self) -> Vec<usize> {
-        self.progressing_preview
+        self.progressing
             .as_ref()
             .map(|cached| {
                 cached

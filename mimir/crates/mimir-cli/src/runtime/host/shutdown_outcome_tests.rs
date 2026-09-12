@@ -2927,6 +2927,64 @@ async fn replacement_agent_restores_persisted_projection_before_cutover() {
 }
 
 #[tokio::test]
+async fn successful_host_shutdown_retires_runtime_and_reclaims_ownership() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let mut host =
+        open_connected_test_host(&runtime, tempdir.path(), "memory-ownership-shutdown").await;
+    let ownership = host.subagents.memory_ownership_probe();
+
+    assert!(!host.subagents.session_runtime_is_retired());
+    assert!(host.shutdown().await.completed());
+    assert!(host.subagents.session_runtime_is_retired());
+    assert!(
+        host.shutdown().await.completed(),
+        "shutdown must be idempotent"
+    );
+    drop(host);
+    drop(runtime);
+
+    assert!(
+        ownership.is_reclaimed(),
+        "successful host shutdown must close every subagent catalog backedge"
+    );
+}
+
+#[tokio::test]
+async fn incomplete_shutdown_preserves_runtime_until_successful_retry() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let mut host =
+        open_connected_test_host(&runtime, tempdir.path(), "memory-ownership-retry").await;
+    let incomplete = SessionHostShutdownOutcome {
+        parent: mimir_agent::HostCleanupStatus::TimedOut,
+        ..SessionHostShutdownOutcome::already_completed()
+    };
+    host.force_shutdown_outcomes([
+        incomplete.clone(),
+        SessionHostShutdownOutcome::already_completed(),
+    ]);
+
+    assert_eq!(host.shutdown().await, incomplete);
+    assert!(
+        !host.subagents.session_runtime_is_retired(),
+        "failed shutdown must preserve continuation state for retry"
+    );
+    assert!(host.shutdown().await.completed());
+    assert!(host.subagents.session_runtime_is_retired());
+    assert!(
+        host.shutdown().await.completed(),
+        "completed retry is idempotent"
+    );
+}
+
+#[tokio::test]
 async fn unsettled_agent_generation_remains_owned_until_retry_settles() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let runtime = RuntimeHost::new(

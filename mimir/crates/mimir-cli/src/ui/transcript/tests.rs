@@ -1345,8 +1345,8 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(rendered_text(&latest).contains("first reply"));
     assert_eq!(
         cache.segment_count(),
-        7,
-        "latest view adds only its header and full turn"
+        4,
+        "latest view reuses text turns and replaces the preview chrome"
     );
 
     app.state.show_full_session_transcript();
@@ -1354,8 +1354,8 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(rendered_text(&full).contains("stable prompt"));
     assert_eq!(
         cache.segment_count(),
-        9,
-        "full view retains preview entries by design"
+        4,
+        "full view reuses text turns without retaining old chrome or copies"
     );
 
     app.state.replace_history(&[
@@ -1368,8 +1368,8 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(!rendered.contains("first reply"));
     assert_eq!(
         cache.segment_count(),
-        7,
-        "mutation should retain no stale turn segments"
+        5,
+        "history replacement returns to normal view without stale turn segments"
     );
 
     theme::set_active_theme(theme::DEFAULT_THEME_NAME).expect("default theme should load");
@@ -3230,6 +3230,244 @@ async fn shell_streaming_profile() {
         uncached_total.as_micros(),
         cache.progressing_segment_render_count(),
     );
+}
+
+#[tokio::test]
+async fn expansion_keeps_only_current_view_and_preserves_rendering() {
+    let mut app = App::new();
+    app.state.transcript.turns = vec![Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Text("[docs](https://example.com)\n\n```rust\nfn main() {}\n```".into()),
+            TurnPart::Tool(finished_tool(
+                "shell",
+                "shell",
+                &serde_json::json!({"command":"ls"}),
+                &"output\n".repeat(40),
+            )),
+        ],
+    }];
+    let mut cache = TranscriptRenderCache::default();
+    for _ in 0..3 {
+        for view in 0..4 {
+            match view {
+                1 => app.state.transcript.open_latest_assistant(),
+                2 => {
+                    assert!(app.state.transcript.show_full_session());
+                }
+                _ => app.state.close_transcript_expansion(),
+            }
+            let viewport = prepare_transcript_viewport(&app, 80, &mut cache, 0, 60);
+            let mut fresh = TranscriptRenderCache::default();
+            let expected = prepare_transcript_viewport(&app, 80, &mut fresh, 0, 60);
+            assert_eq!(viewport.visible_lines, expected.visible_lines);
+            assert_eq!(viewport.annotations.len(), expected.annotations.len());
+            for (actual, expected) in viewport.annotations.iter().zip(&expected.annotations) {
+                assert_eq!(actual.row, expected.row);
+                assert_eq!(actual.annotations, expected.annotations);
+            }
+            assert_eq!(viewport.total_height, expected.total_height);
+            assert_eq!(
+                cache.segment_count(),
+                fresh.segment_count(),
+                "old view segments survived"
+            );
+            assert_eq!(
+                app.state.transcript.turns.len(),
+                1,
+                "durable source is untouched"
+            );
+        }
+    }
+}
+
+// glibc statistics observe live malloc storage without replacing the allocator.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tui_profile_sample(phase: &str, fields: serde_json::Value) {
+    #[repr(C)]
+    struct Mallinfo2 {
+        arena: usize,
+        ordblks: usize,
+        smblks: usize,
+        hblks: usize,
+        hblkhd: usize,
+        usmblks: usize,
+        fsmblks: usize,
+        uordblks: usize,
+        fordblks: usize,
+        keepcost: usize,
+    }
+    unsafe extern "C" {
+        fn mallinfo2() -> Mallinfo2;
+    }
+    // SAFETY: glibc's no-argument, by-value statistics API; layout matches malloc.h.
+    let heap = unsafe { mallinfo2() };
+    let memory = std::fs::read_to_string("/proc/self/smaps_rollup").expect("Linux memory stats");
+    let memory = memory
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            matches!(key, "Rss" | "Pss" | "Anonymous")
+                .then(|| (key.to_string(), value.trim().to_string()))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut record = serde_json::json!({"kind":"tui_memory", "phase":phase,
+        "live_malloc_bytes":heap.uordblks + heap.hblkhd, "free_arena_bytes":heap.fordblks,
+        "memory":memory});
+    record["fields"] = fields;
+    println!("{record}");
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tui_profile_interactions(app: &mut App, cache: &mut TranscriptRenderCache) {
+    let mut toggles = Vec::new();
+    for _ in 0..4 {
+        let started = Instant::now();
+        app.state.transcript.open_latest_assistant();
+        assert!(app.state.transcript.show_full_session());
+        drop(prepare_transcript_viewport(app, 80, cache, 0, 24));
+        let open_us = started.elapsed().as_micros();
+        let started = Instant::now();
+        app.state.close_transcript_expansion();
+        drop(prepare_transcript_viewport(app, 80, cache, 0, 24));
+        toggles.push((open_us, started.elapsed().as_micros()));
+    }
+    tui_profile_sample(
+        "repeated_toggles",
+        serde_json::json!({"open_close_us":toggles}),
+    );
+    let visits = cache.committed_segment_visits();
+    let height = prepare_transcript_viewport(app, 80, cache, 0, 24).total_height;
+    let started = Instant::now();
+    for index in 0..100 {
+        drop(prepare_transcript_viewport(
+            app,
+            80,
+            cache,
+            index * height / 100,
+            24,
+        ));
+    }
+    tui_profile_sample(
+        "scroll",
+        serde_json::json!({"frames":100,"elapsed_us":started.elapsed().as_micros()}),
+    );
+    let mut stream_us = Vec::new();
+    for _ in 0..32 {
+        let started = Instant::now();
+        stream_text(app, 0, "streamed text\n");
+        drop(prepare_transcript_viewport(app, 80, cache, height, 24));
+        stream_us.push(started.elapsed().as_micros());
+    }
+    assert_eq!(
+        cache.committed_segment_visits(),
+        visits,
+        "scroll/stream must not walk committed history"
+    );
+    tui_profile_sample(
+        "stream",
+        serde_json::json!({"frames":32,"frame_us":stream_us}),
+    );
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[tokio::test]
+#[ignore = "manual production transcript ownership/memory probe"]
+async fn tui_memory_profile() {
+    use std::hash::{Hash, Hasher};
+    let env = |name: &str, default: usize| {
+        std::env::var(name).ok().map_or(default, |value| {
+            value.parse::<usize>().expect("integer profile setting")
+        })
+    };
+    let blocks = env("MIMIR_TUI_BLOCKS", 128).clamp(1, 512);
+    let bytes = env("MIMIR_TUI_BLOCK_BYTES", 16_384).clamp(16_384, 65_536);
+    assert!(blocks * bytes <= 8 * 1024 * 1024);
+    let language = std::env::var("MIMIR_TUI_LANGUAGE").unwrap_or_else(|_| "rust".into());
+    assert!(matches!(language.as_str(), "rust" | "mimir-plain"));
+    let mode = std::env::var("MIMIR_TUI_MODE").unwrap_or_else(|_| "toggle".into());
+    let phases: &[&str] = match mode.as_str() {
+        "preview" => &["preview"],
+        "full" => &["full"],
+        "toggle" => &["preview", "full", "closed"],
+        _ => panic!("unknown profile mode"),
+    };
+    // Confirm that the identical-code negative control actually bypasses highlighting.
+    let control = crate::ui::highlight::highlight_code_to_styled_spans("let x = 1;", &language);
+    assert_eq!(control.is_some(), language == "rust");
+    drop(control);
+    tui_profile_sample(
+        "baseline",
+        serde_json::json!({"blocks":blocks,"block_bytes":bytes,"language":language,"mode":mode}),
+    );
+    let mut app = App::new();
+    for index in 0..blocks {
+        let mut code = format!("// unique block {index:04}\n");
+        let row = "pub fn transform(value: usize) -> Result<usize, String> { value.checked_mul(17).ok_or_else(|| format!(\"overflow: {value}\")) }\n";
+        while code.len() + row.len() <= bytes {
+            code.push_str(row);
+        }
+        code.extend(std::iter::repeat_n(' ', bytes - code.len()));
+        app.state.transcript.turns.push(Turn {
+            role: TurnRole::Assistant,
+            parts: vec![TurnPart::Text(
+                format!("```{language}\n{code}\n```\n\n").into(),
+            )],
+        });
+    }
+    tui_profile_sample("source", serde_json::json!({"code_bytes":blocks * bytes}));
+    let mut cache = TranscriptRenderCache::default();
+    for &phase in phases {
+        if phase == "full" {
+            app.state.transcript.open_latest_assistant();
+            assert!(app.state.transcript.show_full_session());
+        } else if phase == "closed" {
+            app.state.close_transcript_expansion();
+        }
+        // A single current-width production cache and a 24-row viewport, never a
+        // retained second rendered view. Scan rows only to count materialized spans.
+        let started = Instant::now();
+        let height = prepare_transcript_viewport(&app, 80, &mut cache, 0, 24).total_height;
+        tui_profile_sample(
+            &format!("{phase}_first_viewport"),
+            serde_json::json!({
+                "height":height,"segments":cache.segment_count(),"width":80,"viewport_rows":24,
+                "prepare_us":started.elapsed().as_micros()
+            }),
+        );
+        let (mut lines, mut spans, mut text_bytes, mut span_storage) = (0, 0, 0, 0);
+        let mut rendered_hash = std::collections::hash_map::DefaultHasher::new();
+        for offset in (0..height).step_by(24) {
+            let viewport = prepare_transcript_viewport(&app, 80, &mut cache, offset, 24);
+            for line in viewport.visible_lines.iter().take(24) {
+                line.spans.hash(&mut rendered_hash);
+                lines += 1;
+                spans += line.spans.len();
+                span_storage +=
+                    line.spans.len() * std::mem::size_of::<ratatui::text::Span<'static>>();
+                text_bytes += line
+                    .spans
+                    .iter()
+                    .map(|span| span.content.len())
+                    .sum::<usize>();
+            }
+        }
+        assert_eq!(lines, height);
+        tui_profile_sample(
+            phase,
+            serde_json::json!({"height":height,"lines":lines,"spans":spans,
+            "span_struct_bytes":span_storage,"rendered_text_bytes":text_bytes,
+            "segments":cache.segment_count(),"rendered_hash":rendered_hash.finish()}),
+        );
+    }
+    if mode == "toggle" {
+        tui_profile_interactions(&mut app, &mut cache);
+    }
+
+    drop(cache);
+    tui_profile_sample("cache_dropped", serde_json::json!({}));
+    drop(app);
+    tui_profile_sample("app_dropped", serde_json::json!({}));
 }
 
 #[tokio::test]

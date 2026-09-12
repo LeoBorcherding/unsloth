@@ -991,6 +991,50 @@ impl Provider for ReleasingCaptureProvider {
     }
 }
 
+fn production_ownership_fixture(
+    id: &str,
+    max_concurrent: usize,
+    provider: Arc<dyn Provider>,
+) -> (
+    tempfile::TempDir,
+    SessionConfig,
+    Connection,
+    SubagentRuns,
+    MimirAgentBuilder,
+) {
+    let temp = tempfile::tempdir().expect("temporary ownership-probe root");
+    let mut session = SessionConfig::with_id(temp.path(), id);
+    session.dir = temp.path().join("sessions");
+    session.subagents.max_concurrent = max_concurrent;
+    let connection = test_connection();
+    let runs = SubagentRuns::new(session.id.clone(), max_concurrent, |_| {});
+    let mcp = crate::mcp::McpRuntime::empty();
+    let session_tools =
+        crate::agent::tools::session_tool_catalog(&session, runs.clone(), mcp.clone());
+    let (builder, warning) = MimirAgentBuilder::for_session(
+        session.clone(),
+        mcp,
+        session_tools.catalog.clone(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+        &crate::config::ConfigStore::from_agent_dir(temp.path()),
+        &HashMap::new(),
+    );
+    assert!(warning.is_none(), "unexpected summary warning: {warning:?}");
+    let builder = builder.with_provider_override(connection.provider_id(), provider);
+    crate::subagents::runtime::configure(&runs, &connection, &builder, &HashMap::new(), false);
+    (temp, session, connection, runs, builder)
+}
+
+async fn wait_for_agent_owner_count(agent: &std::sync::Weak<Agent>, expected_maximum: usize) {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while agent.strong_count() > expected_maximum {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("completed child task should release its temporary Agent owner");
+}
+
 fn rendered_app_text(app: &crate::app::App, width: u16, height: u16) -> String {
     crate::ui::subagents::rendered_text_for_test(app, width, height)
 }
@@ -3511,6 +3555,82 @@ async fn steering_remains_available_at_the_soft_boundary() {
     assert!(requests[1].messages.iter().any(|message| {
         message.role() == Role::User && message.display_text().contains("focus on boundary safety")
     }));
+}
+
+#[tokio::test]
+async fn configuration_only_session_retirement_reclaims_production_graph() {
+    let provider = RepeatingTextProvider::new("unused", StopReason::EndTurn);
+    let (_temp, _session, _connection, runs, builder) =
+        production_ownership_fixture("memory-ownership-configuration", 1, Arc::new(provider));
+    let ownership = runs.memory_ownership_probe();
+
+    let final_projection = Arc::new(Mutex::new(runs.types()));
+    let projected_types = Arc::clone(&final_projection);
+    runs.set_type_projector(move || {
+        projected_types
+            .lock()
+            .expect("final type projection lock poisoned")
+            .clone()
+    });
+    final_projection
+        .lock()
+        .expect("final type projection lock poisoned")
+        .clear();
+
+    assert!(!runs.session_runtime_is_retired());
+    runs.retire_session_runtime().await;
+    assert!(runs.session_runtime_is_retired());
+
+    assert!(
+        runs.types().is_empty(),
+        "retirement must cache the final live projection before dropping its closure"
+    );
+    runs.retire_session_runtime().await;
+    drop(builder);
+    drop(runs);
+
+    assert!(
+        ownership.is_reclaimed(),
+        "session retirement must break the configuration-only builder catalog cycle"
+    );
+}
+
+#[tokio::test]
+async fn completed_warm_child_session_retirement_preserves_result_and_reclaims_graph() {
+    let provider = RepeatingTextProvider::new("ownership probe complete", StopReason::EndTurn);
+    let (_temp, _session, _connection, runs, builder) =
+        production_ownership_fixture("memory-ownership-completed-child", 1, Arc::new(provider));
+    let run_id = runs
+        .launch(launch("complete ownership probe", false, 10))
+        .expect("production-composed child should launch")
+        .id;
+    let outcome = wait_outcome(&runs, &run_id).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    let retained_agent = runs
+        .retained_agent_probe_for_memory_diagnostic(&run_id)
+        .expect("completed child should remain warm");
+    wait_for_agent_owner_count(&retained_agent, 1).await;
+    let ownership = runs.memory_ownership_probe();
+
+    runs.retire_session_runtime().await;
+    wait_for_agent_owner_count(&retained_agent, 0).await;
+    assert!(runs.session_runtime_is_retired());
+    assert_eq!(
+        runs.outcome(&run_id)
+            .expect("completed run should remain addressable")
+            .expect("completed run should retain its outcome")
+            .result
+            .as_deref(),
+        Some("ownership probe complete")
+    );
+    drop(builder);
+    drop(runs);
+
+    assert!(retained_agent.upgrade().is_none());
+    assert!(
+        ownership.is_reclaimed(),
+        "retiring builders and warm Agents must close both catalog backedges"
+    );
 }
 
 #[test]

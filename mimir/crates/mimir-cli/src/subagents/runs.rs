@@ -360,6 +360,18 @@ pub(crate) struct CleanupBarrier {
     pub(crate) release: CancellationToken,
 }
 
+#[cfg(test)]
+pub(crate) struct MemoryOwnershipProbe {
+    inner: std::sync::Weak<SubagentRunsInner>,
+}
+
+#[cfg(test)]
+impl MemoryOwnershipProbe {
+    pub(crate) fn is_reclaimed(&self) -> bool {
+        self.inner.upgrade().is_none()
+    }
+}
+
 struct SubagentRunsInner {
     state: Mutex<RunsState>,
     #[cfg(test)]
@@ -678,6 +690,112 @@ impl SubagentRuns {
             .builder
             .write()
             .expect("subagent builder lock poisoned") = Some(Arc::new(builder));
+    }
+
+    /// Retires session-only execution resources after every accepted run has settled.
+    ///
+    /// Durable run records and continuation metadata remain available until the
+    /// owning session is dropped, but builders and warm agents must not outlive
+    /// a completed host shutdown because their tool catalogs point back here.
+    pub(crate) async fn retire_session_runtime(&self) {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            let builder = inner
+                .builder
+                .write()
+                .expect("subagent builder lock poisoned")
+                .take();
+            let resolver = inner
+                .resolver
+                .write()
+                .expect("subagent resolver lock poisoned")
+                .take();
+            let type_projector = inner
+                .type_projector
+                .write()
+                .expect("subagent type projector lock poisoned")
+                .take();
+            let final_types = type_projector.as_ref().map(|projector| projector());
+            if let Some(final_types) = final_types {
+                *inner.types.write().expect("subagent types lock poisoned") = final_types;
+            }
+            let retained_agents = inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned")
+                .records
+                .values_mut()
+                .filter_map(|record| {
+                    record.cache_retired = true;
+                    record.retained.as_mut()?.agent.take()
+                })
+                .collect::<Vec<_>>();
+
+            // Native catalogs point back to `inner`; destroy their potentially
+            // large Agent histories off the async scheduler and outside locks.
+            drop((builder, resolver, type_projector, retained_agents));
+        })
+        .await
+        .expect("subagent retirement worker panicked");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory_ownership_probe(&self) -> MemoryOwnershipProbe {
+        MemoryOwnershipProbe {
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_runtime_is_retired(&self) -> bool {
+        self.inner
+            .builder
+            .read()
+            .expect("subagent builder lock poisoned")
+            .is_none()
+            && self
+                .inner
+                .resolver
+                .read()
+                .expect("subagent resolver lock poisoned")
+                .is_none()
+            && self
+                .inner
+                .type_projector
+                .read()
+                .expect("subagent type projector lock poisoned")
+                .is_none()
+            && self
+                .inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned")
+                .records
+                .values()
+                .all(|record| {
+                    record
+                        .retained
+                        .as_ref()
+                        .is_none_or(|retained| retained.agent.is_none())
+                })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_agent_probe_for_memory_diagnostic(
+        &self,
+        run_id: &str,
+    ) -> Option<std::sync::Weak<Agent>> {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .records
+            .get(run_id)?
+            .retained
+            .as_ref()?
+            .agent
+            .as_ref()
+            .map(Arc::downgrade)
     }
 
     pub(crate) fn set_resolver(
