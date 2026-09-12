@@ -209,7 +209,29 @@ struct CommandEntry {
     predecessor: Option<CommandGeneration>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TuiAvailability {
+    Menu,
+    ExplicitOnly,
+    Unavailable,
+}
+
 impl CommandEntry {
+    fn tui_availability(&self, busy: bool) -> TuiAvailability {
+        if !busy {
+            return TuiAvailability::Menu;
+        }
+        if self.owner.namespace.is_none() {
+            match self.descriptor.name.as_str() {
+                "stats" => return TuiAvailability::Menu,
+                // Quit remains an explicit lifecycle action, not a busy-menu suggestion.
+                "quit" => return TuiAvailability::ExplicitOnly,
+                _ => {}
+            }
+        }
+        TuiAvailability::Unavailable
+    }
+
     fn is_accepting(&self) -> bool {
         self.gate.is_accepting()
             && self
@@ -707,9 +729,13 @@ impl CommandSnapshot {
         self.entries.iter().map(|(_, descriptor)| descriptor)
     }
 
-    pub(crate) fn commands(&self) -> impl Iterator<Item = (CommandGeneration, &CommandDescriptor)> {
+    pub(crate) fn tui_menu_commands(
+        &self,
+        busy: bool,
+    ) -> impl Iterator<Item = (CommandGeneration, &CommandDescriptor)> {
         self.entries
             .iter()
+            .filter(move |(entry, _)| entry.tui_availability(busy) == TuiAvailability::Menu)
             .map(|(entry, descriptor)| (entry.generation, descriptor))
     }
 
@@ -788,6 +814,10 @@ pub(crate) struct AcceptedCommand {
 }
 
 impl AcceptedCommand {
+    pub(crate) fn is_available_in_tui(&self, busy: bool) -> bool {
+        self.entry.tui_availability(busy) != TuiAvailability::Unavailable
+    }
+
     pub(crate) fn invocation_id(&self) -> &str {
         &self.invocation_id
     }
@@ -997,13 +1027,13 @@ mod tests {
             CommandOutcome::Display("first".into())
         );
         let first_generation = first_snapshot
-            .commands()
+            .tui_menu_commands(false)
             .find(|(_, command)| command.name == "new")
             .unwrap()
             .0;
         let second_generation = second
             .snapshot()
-            .commands()
+            .tui_menu_commands(false)
             .find(|(_, command)| command.name == "new")
             .unwrap()
             .0;

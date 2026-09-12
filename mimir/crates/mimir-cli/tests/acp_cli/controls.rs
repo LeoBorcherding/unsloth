@@ -161,14 +161,12 @@ fn extended_goal_pause_resume_cancel_and_complete_have_public_states() {
     provider.request().respond(&tool_completion(
         "finish",
         "finish_goal",
-        json!({"outcome":"Fixture healthy","verification":"Checked fixture"}),
+        json!({"outcome":"Fixture healthy","verification":"Checked fixture",
+            "deliverable":{"kind":"final_answer","text":"Goal finished"}}),
     ));
     provider.request().respond(&text_completion(
         r#"{"verdict":"accept","reason":"verified"}"#,
     ));
-    provider
-        .request()
-        .respond(&text_completion("Goal finished"));
     let completed = acp.matching(|message| {
         message["method"] == "_mimir/session/state"
             && message["params"]["goal"]["phase"] == "complete"

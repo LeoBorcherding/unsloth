@@ -6,8 +6,7 @@ use std::{
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use mimir_agent::{
-    ExecutionBudgetSource, ExecutionWindow, RunInput, SessionMode,
-    events::{SessionEvent, StreamEvent},
+    ExecutionBudgetSource, ExecutionWindow, RunInput, SessionMode, events::SessionEvent,
 };
 use serde_json::{Value, json};
 
@@ -209,13 +208,15 @@ async fn run_prepared_headless(
                 state.request_cancel();
                 cancel.cancel();
             }
-            Some(update) = updates.recv() => output.observe_update(update, &mut state)?,
+            Some(update) = updates.recv() => output.observe_update(controller, update, &mut state).await?,
             result = &mut run => break result,
         }
     }
     .map_err(|error| eyre!(error.to_string()))?;
     while let Ok(update) = updates.try_recv() {
-        output.observe_update(update, &mut state)?;
+        output
+            .observe_update(controller, update, &mut state)
+            .await?;
     }
     let request_id = completed.id.clone();
     if let Ok(outcome) = &completed.outcome {
@@ -486,7 +487,7 @@ pub(super) struct RunOutput<'a> {
     session: &'a SessionConfig,
     connection: &'a Connection,
 
-    text_attempt: String,
+    printed_messages: std::collections::HashSet<String>,
     started: bool,
     displayed: bool,
 }
@@ -504,19 +505,37 @@ impl<'a> RunOutput<'a> {
             session,
             connection,
 
-            text_attempt: String::new(),
+            printed_messages: std::collections::HashSet::new(),
             started: false,
             displayed: false,
         }
     }
 
-    fn observe_update(&mut self, update: SessionUpdate, state: &mut RunState) -> Result<()> {
+    async fn observe_update(
+        &mut self,
+        controller: &SessionController,
+        update: SessionUpdate,
+        state: &mut RunState,
+    ) -> Result<()> {
         match update {
             SessionUpdate::Event {
                 event,
                 plan,
                 kind: _,
             } => {
+                if self.format == OutputFormat::Text
+                    && !state.primary_result_is_pinned()
+                    && let SessionEvent::Run(mimir_agent::RunEvent::MessageCommitted { entry_id }) =
+                        event.as_ref()
+                    && !self.printed_messages.contains(entry_id)
+                {
+                    let projection = controller
+                        .projection_at(mimir_memory::SessionLeafTarget::entry(entry_id))
+                        .await
+                        .map_err(|error| eyre!(error))?;
+                    self.write_committed_message(entry_id, &projection, &mut io::stdout().lock())?;
+                }
+
                 state.observe_event(&event, self.mode, plan);
                 self.write_event(&event, state)?;
                 if matches!(
@@ -576,8 +595,7 @@ impl<'a> RunOutput<'a> {
 
     fn write_event(&mut self, event: &SessionEvent, state: &RunState) -> Result<()> {
         match self.format {
-            OutputFormat::Text => self.write_text_event(event, state),
-            OutputFormat::Json => Ok(()),
+            OutputFormat::Text | OutputFormat::Json => Ok(()),
             OutputFormat::Jsonl => {
                 let record = event_record(event, state);
                 Self::write_json_line(&record)
@@ -587,55 +605,44 @@ impl<'a> RunOutput<'a> {
 
     fn write_finish(&mut self, summary: &Value, state: &RunState) -> Result<()> {
         match self.format {
-            OutputFormat::Text => self.write_text_finish(state),
+            OutputFormat::Text => self.write_text_finish(state, &mut io::stdout().lock()),
             OutputFormat::Json => Self::write_json_finish(summary),
             OutputFormat::Jsonl => Self::write_json_line(summary),
         }
     }
 
-    fn write_text_event(&mut self, event: &SessionEvent, state: &RunState) -> Result<()> {
-        match event {
-            SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. })
-            | SessionEvent::Run(
-                mimir_agent::RunEvent::ModelAttemptReset(_) | mimir_agent::RunEvent::Error(_),
-            ) => self.text_attempt.clear(),
-            SessionEvent::Stream(StreamEvent::TextDelta { text, .. })
-                if !state.primary_result_is_pinned() =>
-            {
-                self.text_attempt.push_str(text);
-            }
-            SessionEvent::Turn(mimir_agent::TurnEvent::Completed { .. })
-                if !self.text_attempt.is_empty() =>
-            {
-                let mut stdout = io::stdout().lock();
-                stdout.write_all(self.text_attempt.as_bytes())?;
-                stdout.flush()?;
-                self.text_attempt.clear();
-            }
-            _ => {}
+    fn write_committed_message(
+        &mut self,
+        entry_id: &str,
+        projection: &mimir_memory::SessionProjectionSnapshot,
+        stdout: &mut impl Write,
+    ) -> Result<()> {
+        if self.printed_messages.contains(entry_id) {
+            return Ok(());
         }
+        if let Some(mimir_memory::SessionDisplayEntry {
+            item:
+                mimir_memory::SessionDisplayItem::Message(message @ mimir_types::Message::Assistant(_)),
+            ..
+        }) = projection
+            .display_items
+            .iter()
+            .find(|entry| entry.entry_id == entry_id)
+        {
+            let text = message.display_text();
+            if !text.is_empty() {
+                stdout.write_all(text.as_bytes())?;
+                if !text.ends_with('\n') {
+                    writeln!(stdout)?;
+                }
+                stdout.flush()?;
+            }
+        }
+        self.printed_messages.insert(entry_id.to_string());
         Ok(())
     }
 
-    fn write_text_finish(&self, state: &RunState) -> Result<()> {
-        let mut stdout = io::stdout().lock();
-        let final_text = state.final_text();
-        let goal_summary_is_authoritative = state
-            .output()
-            .is_some_and(|output| output.goal_completion.is_some());
-        if state.streamed_text().is_empty() {
-            if !final_text.is_empty() {
-                writeln!(stdout, "{final_text}")?;
-            }
-        } else {
-            if !state.streamed_text().ends_with('\n') {
-                writeln!(stdout)?;
-            }
-            if goal_summary_is_authoritative && final_text != state.streamed_text() {
-                writeln!(stdout, "{final_text}")?;
-            }
-        }
-
+    fn write_text_finish(&self, state: &RunState, stdout: &mut impl Write) -> Result<()> {
         if let Some(path) = state.plan_path() {
             writeln!(stdout, "Plan: {}", path.display())?;
         }
@@ -672,6 +679,9 @@ pub(super) const fn mode_name(mode: SessionMode) -> &'static str {
 pub(super) fn path_string(path: impl AsRef<Path>) -> String {
     path.as_ref().display().to_string()
 }
+
+#[cfg(test)]
+mod goal_output_tests;
 
 #[cfg(test)]
 mod cancellation_tests {

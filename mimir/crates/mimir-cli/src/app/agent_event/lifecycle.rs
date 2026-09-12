@@ -63,11 +63,6 @@ impl App {
         if output.stop_reason == mimir_types::StopReason::EndTurn && !self.state.is_plan_mode() {
             self.complete_implementing_plan();
         }
-        if output.goal_completion.is_some() {
-            self.state
-                .transcript
-                .replace_progressing_text(output.text());
-        }
 
         self.finish_agent_turn();
         if cancelled && self.active_agent_turn_interruption == AgentTurnInterruption::LiveSteering {

@@ -33,12 +33,6 @@ impl GuidanceQueue {
         ));
     }
 
-    pub(super) fn push_goal_closing(&mut self, outcome: &str, verification: &str) {
-        self.push(RequestGuidance::Custom(
-            crate::goal::prompt::closing_guidance(outcome, verification),
-        ));
-    }
-
     pub(super) fn push_tool_outcome(&mut self, guidance: impl Into<String>) {
         let guidance = trim_tool_outcome_guidance(guidance.into());
         let already_pending = self.pending.iter().any(

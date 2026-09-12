@@ -823,7 +823,7 @@ async fn inline_model_command_opens_model_overlay() {
 }
 
 #[tokio::test]
-async fn full_command_palette_remains_actionable_while_streaming() {
+async fn full_command_palette_hides_model_while_streaming() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
@@ -842,7 +842,10 @@ async fn full_command_palette_remains_actionable_while_streaming() {
         .await
         .unwrap();
 
-    assert!(matches!(app.state.view.overlay, Overlay::Model(_)));
+    let Overlay::Commands(commands) = &app.state.view.overlay else {
+        panic!("unavailable model command must not open an overlay");
+    };
+    assert!(commands.filtered_commands().is_empty());
     assert!(app.controller().is_busy());
     app.controller().cancel();
 }

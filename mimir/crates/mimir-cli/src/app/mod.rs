@@ -230,6 +230,7 @@ pub(crate) struct App {
     active_agent_turn_interruption: AgentTurnInterruption,
 
     pending_turn_input_echo: Option<crate::state::TextPart>,
+    last_committed_message: Option<(String, String)>,
     applied_steering_before_receipt: std::collections::HashSet<String>,
     subagent_wait_eligible: bool,
     subagent_animation_active: bool,
@@ -479,6 +480,7 @@ impl App {
             active_agent_turn_interruption: AgentTurnInterruption::None,
 
             pending_turn_input_echo: None,
+            last_committed_message: None,
             applied_steering_before_receipt: std::collections::HashSet::new(),
             subagent_wait_eligible: false,
             subagent_animation_active: false,
@@ -887,6 +889,7 @@ impl App {
         self.refresh_git_branch_if_due();
         while !self.state.view.should_quit {
             rebind_tui_changes(self.tui_broker(), &mut tui_changes);
+            self.refresh_command_availability();
             let now = Instant::now();
             if schedule.take_due(now) {
                 self.refresh_scheduled_state();
@@ -1239,6 +1242,24 @@ impl App {
         self.next_background_request_id
     }
 
+    fn tui_commands_busy(&self) -> bool {
+        self.controller().is_busy() || self.state.view.is_streaming
+    }
+
+    fn refresh_command_availability(&mut self) {
+        let busy = self.tui_commands_busy();
+        let mut changed = false;
+        if let Overlay::Commands(menu) | Overlay::CommandMenu(menu) = &mut self.state.view.overlay {
+            changed |= menu.set_busy(busy);
+        }
+        if let Some(menu) = &mut self.state.view.command_palette_return {
+            changed |= menu.set_busy(busy);
+        }
+        if changed {
+            self.state.request_redraw();
+        }
+    }
+
     fn open_commands(&mut self) {
         self.state.view.command_palette_return = None;
         self.state.view.overlay =
@@ -1247,6 +1268,7 @@ impl App {
                     .command_snapshot()
                     .expect("attached TUI session is active"),
             )));
+        self.refresh_command_availability();
         self.state.set_status("Commands");
     }
 
@@ -1258,6 +1280,7 @@ impl App {
                     .command_snapshot()
                     .expect("attached TUI session is active"),
             )));
+        self.refresh_command_availability();
         self.state.set_status("Commands");
     }
 

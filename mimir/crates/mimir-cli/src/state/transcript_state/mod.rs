@@ -747,31 +747,6 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn replace_progressing_text(&mut self, text: &str) {
-        let mut remap = vec![None; self.progressing.parts.len()];
-        let mut retained = Vec::with_capacity(self.progressing.parts.len());
-        for (old_index, part) in self.progressing.parts.drain(..).enumerate() {
-            if matches!(part, TurnPart::Text(_)) {
-                continue;
-            }
-            remap[old_index] = Some(retained.len());
-            retained.push(part);
-        }
-        self.progressing.parts = retained;
-        self.progressing.stream_blocks.retain(|_, block| {
-            if matches!(block.kind, ProgressingBlockKind::Text) {
-                return false;
-            }
-            let Some(new_index) = remap[block.part_index] else {
-                return false;
-            };
-            block.part_index = new_index;
-            true
-        });
-        self.progressing.parts.push(TurnPart::Text(text.into()));
-        self.mark_progressing_changed();
-    }
-
     pub(crate) fn restore_user_request(&mut self, request: &mimir_tools::ask_user::UserRequest) {
         if let Some(current) = self.active_requests.current() {
             let tool_id = current.id().to_string();

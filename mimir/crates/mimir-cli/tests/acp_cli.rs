@@ -1275,7 +1275,16 @@ fn applied_manual_compression_refreshes_usage_before_response_and_preserves_publ
 }
 
 #[test]
-fn finished_goal_closing_failure_publishes_authoritative_result_and_returns_end_turn() {
+fn accepted_held_goal_answer_is_published_once_without_a_closing_request() {
+    accepted_goal_delivery(true);
+}
+
+#[test]
+fn accepted_existing_goal_answer_is_not_republished() {
+    accepted_goal_delivery(false);
+}
+
+fn accepted_goal_delivery(held: bool) {
     let provider = ProviderServer::start();
     let mut acp = AcpProcess::start_with_provider(provider.base_url());
     let cwd = acp.cwd("finished-goal");
@@ -1283,19 +1292,29 @@ fn finished_goal_closing_failure_publishes_authoritative_result_and_returns_end_
     let session_id = new_session(&mut acp, 2, &cwd);
 
     send_prompt(&mut acp, 3, &session_id, "/goal 30m inspect the fixture");
-    let request = provider.request();
+    let mut request = provider.request();
+    if !held {
+        request.respond(&text_completion("ABC"));
+        request = provider.request();
+    }
     let tools = request.body["tools"].as_array().expect("goal tools");
     assert!(
         tools
             .iter()
             .any(|tool| tool["function"]["name"] == mimir_tools::tool_names::FINISH_GOAL)
     );
+    let deliverable = if held {
+        json!({"kind": "final_answer", "text": "ABC"})
+    } else {
+        json!({"kind": "existing_assistant", "messages_back": 1})
+    };
     request.respond(&tool_completion(
         "goal-finish",
         mimir_tools::tool_names::FINISH_GOAL,
         json!({
             "outcome": "The fixture is healthy.",
-            "verification": "Fixture inspection passed."
+            "verification": "Fixture inspection passed.",
+            "deliverable": deliverable
         }),
     ));
 
@@ -1313,29 +1332,22 @@ fn finished_goal_closing_failure_publishes_authoritative_result_and_returns_end_
             .to_string()
             .contains("[GOAL_VERIFICATION_REQUEST]")
     );
+    assert!(verification.body["messages"].to_string().contains("ABC"));
     verification.respond(&text_completion(
         r#"{"verdict":"accept","reason":"fixture inspection passed"}"#,
     ));
 
-    provider.request().fail("closing failed");
-
-    provider.request().fail("closing retry failed");
-
     let (response, updates) = acp.collect_response(3, &session_id);
     assert_prompt_end_turn(&response, 3);
-    let closing = updates
-        .iter()
-        .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
-        .filter_map(|update| update["content"]["text"].as_str())
-        .filter(|text| text.contains("Outcome: The fixture is healthy."))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        closing.len(),
-        1,
-        "authoritative closing missing or duplicated: {updates:?}"
-    );
-    assert!(closing[0].contains("Verification: Fixture inspection passed."));
-    assert!(closing[0].contains("final closing response was interrupted"));
+    assert_answer_once(&updates, "ABC");
+    provider.assert_no_request();
+    acp.send(4, "session/close", json!({"sessionId": session_id}));
+    assert_empty_success(&acp.response(4), 4);
+    acp.send(5, "session/load", lifecycle_params(&session_id, &cwd));
+    let (response, replay) = acp.collect_response(5, &session_id);
+    assert!(response["result"].is_object(), "{response}");
+    assert_answer_once(&replay, "ABC");
+    assert_available_commands(&acp, &session_id);
     acp.finish();
 }
 

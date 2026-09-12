@@ -377,6 +377,14 @@ impl App {
         command: AcceptedCommand,
         prompt: Option<SubmittedPrompt>,
     ) {
+        if !command.is_available_in_tui(self.tui_commands_busy()) {
+            self.state.push_system(
+                "Only /stats is available while busy. Finish or cancel the active task first.",
+            );
+            self.state.set_status("Command rejected");
+            return;
+        }
+
         self.sync_tui_input();
         if !command.is_native() {
             let controller = self.controller().clone();
@@ -401,25 +409,7 @@ impl App {
 
         match command.dispatch().await {
             Ok(CommandOutcome::Native(command)) => {
-                let allowed_while_streaming = matches!(
-                    command,
-                    TuiCommand::Session(SessionCommand::Goal(_) | SessionCommand::Plan { .. })
-                            if self.has_active_goal()
-                );
-                // Only session commands can become queued agent input. Frontend actions
-                // retain their native behavior regardless of who started the active turn.
-                if matches!(command, TuiCommand::Session(_))
-                    && self.controller().is_busy()
-                    && !allowed_while_streaming
-                {
-                    if let Some(prompt) = prompt {
-                        self.enqueue_realtime_follow_up(prompt);
-                    } else {
-                        self.execute_tui_command(command, None).await;
-                    }
-                } else {
-                    self.execute_tui_command(command, prompt).await;
-                }
+                self.execute_tui_command(command, prompt).await;
             }
             Ok(CommandOutcome::Display(message)) => {
                 self.state.push_system(message);

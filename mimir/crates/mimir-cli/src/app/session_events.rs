@@ -81,6 +81,7 @@ impl App {
                 self.handle_follow_up_accepted(&input, steered);
             }
             SessionUpdate::Started(input) => {
+                self.last_committed_message = None;
                 let continuing = self.active_agent_turn_interruption
                     == super::AgentTurnInterruption::LiveSteering;
                 let started_at = self.state.view.stream_started_at;
@@ -118,6 +119,44 @@ impl App {
                 }
             }
             SessionUpdate::Event { event, kind, plan } => {
+                if let mimir_agent::events::SessionEvent::Run(
+                    mimir_agent::RunEvent::MessageCommitted { entry_id },
+                ) = event.as_ref()
+                {
+                    self.last_committed_message =
+                        Some((self.session.config.id.clone(), entry_id.clone()));
+                }
+                if matches!(event.as_ref(), mimir_agent::events::SessionEvent::Run(
+                    mimir_agent::RunEvent::Complete(output)) if output.goal_completion.is_some())
+                    && let Some((session_id, entry_id)) = self.last_committed_message.take()
+                    && session_id == self.session.config.id
+                {
+                    // Only a held answer has acceptance at its committed-message boundary.
+                    // Retained answers keep the live transcript: their last message precedes
+                    // tool admission/results, so projecting it would erase finished cards.
+                    match self
+                        .controller()
+                        .projection_at(mimir_memory::SessionLeafTarget::entry(entry_id))
+                        .await
+                    {
+                        Ok(projection) => {
+                            let held_answer_is_committed =
+                                projection.goal.as_ref().is_some_and(|goal| {
+                                    goal.phase == mimir_types::GoalPhase::Complete
+                                        && matches!(
+                                            goal.proposal
+                                                .as_ref()
+                                                .and_then(|proposal| proposal.deliverable.as_ref()),
+                                            Some(mimir_types::GoalDeliverable::FinalAnswer { .. })
+                                        )
+                                });
+                            if held_answer_is_committed {
+                                self.apply_session_projection(&projection);
+                            }
+                        }
+                        Err(error) => self.state.push_system(error),
+                    }
+                }
                 if self.pending_shell_command.is_some()
                     && let mimir_agent::events::SessionEvent::Tool(
                         mimir_agent::events::ToolEvent::OutputDelta(delta),

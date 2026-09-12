@@ -581,12 +581,11 @@ async fn boundary_source_continues_an_otherwise_finished_run() {
 }
 
 #[tokio::test]
-async fn boundary_source_does_not_preempt_goal_verification_or_claim_during_closing() {
+async fn boundary_source_does_not_preempt_goal_verification_or_claim_after_acceptance() {
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = GoalScriptProvider::new([
         finish_step(),
         GoalProviderStep::GatedText { release: release.clone(), text: r#"{"verdict":"accept","reason":"verified"}"# },
-        closing_step(),
     ]);
     let pending = Arc::new(Mutex::new(None::<RunInput>));
     let source_pending = pending.clone();
@@ -605,7 +604,7 @@ async fn boundary_source_does_not_preempt_goal_verification_or_claim_during_clos
     let output = wait_for_stream_completion(&mut stream, "verified completion").await;
     assert!(output.goal_completion.is_some());
     assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
-    assert_eq!(provider.requests().len(), 3);
+    assert_eq!(provider.requests().len(), 2);
     assert!(pending.lock().unwrap().is_some());
     assert!(!provider.requests().iter().any(|request| request.messages.iter().any(|message| message.model_text().contains("<subagent_completion>"))));
 }

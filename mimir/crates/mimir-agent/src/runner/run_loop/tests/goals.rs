@@ -16,7 +16,6 @@ enum GoalProviderStep {
         release: Arc<tokio::sync::Notify>,
         text: &'static str,
     },
-    Stop(StopReason),
 }
 
 impl GoalScriptProvider {
@@ -75,9 +74,6 @@ impl Provider for GoalScriptProvider {
                     StopReason::EndTurn,
                     Usage::default(),
                 ))
-            }
-            GoalProviderStep::Stop(stop_reason) => {
-                Ok(goal_text_response("closing", stop_reason, Usage::default()))
             }
         }
     }
@@ -148,7 +144,8 @@ fn finish_step() -> GoalProviderStep {
         mimir_tools::tool_names::FINISH_GOAL,
         serde_json::json!({
             "outcome": "Delivered the change",
-            "verification": "Focused tests passed"
+            "verification": "Focused tests passed",
+            "deliverable": {"kind": "final_answer", "text": "ABC"}
         }),
     )])
 }
@@ -167,13 +164,6 @@ fn verdict_step(verdict: &'static str, reason: &'static str) -> GoalProviderStep
             total_tokens: 34,
             ..Default::default()
         },
-    }
-}
-
-fn closing_step() -> GoalProviderStep {
-    GoalProviderStep::Text {
-        text: "Delivered and verified.",
-        usage: Usage::default(),
     }
 }
 
@@ -260,7 +250,6 @@ async fn goal_runtime_accepts_and_returns_completion() {
     let provider = GoalScriptProvider::new([
         finish_step(),
         verdict_step("accept", "evidence is sufficient"),
-        closing_step(),
     ]);
     let captured = provider.clone();
     let agent = goal_agent(provider);
@@ -278,12 +267,63 @@ async fn goal_runtime_accepts_and_returns_completion() {
         output.goal_completion.unwrap().outcome,
         "Delivered the change"
     );
+    assert_eq!(
+        captured.requests().len(),
+        2,
+        "acceptance must not request another answer"
+    );
     assert!(
         captured
             .requests()
             .iter()
             .all(|request| request.model == "claude-sonnet-4-6")
     );
+}
+
+#[tokio::test]
+async fn goal_runtime_existing_answer_abc_is_retained_once() {
+    let provider = GoalScriptProvider::new([
+        GoalProviderStep::Text {
+            text: "ABC",
+            usage: Usage::default(),
+        },
+        GoalProviderStep::Tools(vec![(
+            mimir_tools::tool_names::FINISH_GOAL,
+            serde_json::json!({
+                "outcome": "Answered the request",
+                "verification": "The answer is ABC",
+                "deliverable": {"kind": "existing_assistant", "messages_back": 1}
+            }),
+        )]),
+        verdict_step("accept", "the selected answer satisfies the request"),
+    ]);
+    let captured = provider.clone();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    // Persisted history must keep the original message rather than append an
+    // acceptance-generated copy behind the finish tool result.
+    let agent = Agent::builder()
+        .provider(provider)
+        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
+        .memory(memory.clone())
+        .session_id("existing-answer")
+        .build()
+        .unwrap();
+    let (input, _) = goal_input();
+    let output = run_agent(&agent, input).await.unwrap();
+    assert_eq!(output.text(), "ABC");
+    assert_eq!(captured.requests().len(), 3);
+    assert_eq!(output.execution.model_calls, 3);
+    let replay = memory.load("existing-answer").await.unwrap();
+    let answers = replay
+        .iter()
+        .filter(|message| message.role() == Role::Assistant && message.display_text() == "ABC")
+        .collect::<Vec<_>>();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0], &output.message);
+    assert!(replay.last().unwrap().as_tool_result().is_some());
+    assert!(captured.requests()[2].messages[0].display_text().contains(
+        "Selected user-facing deliverable (retained or published verbatim on acceptance):\nABC"
+    ));
 }
 
 #[tokio::test]
@@ -295,7 +335,6 @@ async fn goal_runtime_natural_end_turn_starts_another_tagged_work_round() {
         },
         finish_step(),
         verdict_step("accept", "the continued work is verified"),
-        closing_step(),
     ]);
     let captured = provider.clone();
     let agent = goal_agent(provider);
@@ -332,7 +371,6 @@ async fn goal_runtime_retry_continues_with_tagged_guidance_then_accepts() {
         },
         finish_step(),
         verdict_step("accept", "regression is now visible"),
-        closing_step(),
     ]);
     let captured = provider.clone();
     let agent = goal_agent(provider);
@@ -347,6 +385,20 @@ async fn goal_runtime_retry_continues_with_tagged_guidance_then_accepts() {
         mimir_types::GoalPhase::Complete
     );
     let requests = captured.requests();
+    assert_eq!(requests.len(), 5, "retry must not add a closing request");
+    assert_eq!(
+        agent
+            .conversation
+            .messages
+            .lock()
+            .iter()
+            .filter(|message| {
+                message.role() == Role::Assistant && message.display_text() == "ABC"
+            })
+            .count(),
+        1,
+        "rejected held answers must not be published"
+    );
     for index in [2, 3] {
         assert!(
             requests[index]
@@ -456,12 +508,12 @@ async fn goal_runtime_finish_isolates_companion_calls_in_same_batch() {
                 mimir_tools::tool_names::FINISH_GOAL,
                 serde_json::json!({
                     "outcome": "Delivered the change",
-                    "verification": "Focused tests passed"
+                    "verification": "Focused tests passed",
+                    "deliverable": {"kind": "final_answer", "text": "ABC"}
                 }),
             ),
         ]),
         verdict_step("accept", "verified"),
-        closing_step(),
     ]);
     let agent = Agent::builder()
         .provider(provider)
@@ -500,7 +552,6 @@ async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
         },
         finish_step(),
         verdict_step("accept", "updated guidance is satisfied"),
-        closing_step(),
     ]);
     let captured = provider.clone();
     let agent = Arc::new(goal_agent(provider));
@@ -558,31 +609,25 @@ async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
 }
 
 #[tokio::test]
-async fn goal_runtime_accepted_completion_survives_closing_failure() {
-    let provider = GoalScriptProvider::new([
-        finish_step(),
-        verdict_step("accept", "verified"),
-        GoalProviderStep::Error("closing unavailable"),
-    ]);
+async fn goal_runtime_held_answer_is_published_once_with_durable_identity() {
+    let provider = GoalScriptProvider::new([finish_step(), verdict_step("accept", "verified")]);
+    let captured = provider.clone();
     let directory = tempfile::tempdir().unwrap();
     let memory = mimir_memory::JsonlSessionStore::new(directory.path());
-    let agent = Agent::builder()
-        .provider(provider)
-        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
-        .memory(memory)
-        .session_id("closing-failure")
-        .build()
-        .unwrap();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
+            .memory(memory)
+            .session_id("held-answer")
+            .build()
+            .unwrap(),
+    );
     let (input, controller) = goal_input();
-    let agent = Arc::new(agent);
     let mut stream = agent.run_stream(input);
     let mut committed_ids = Vec::new();
     let output = loop {
-        match stream
-            .next()
-            .await
-            .expect("accepted completion should be published")
-        {
+        match stream.next().await.expect("completion should be published") {
             SessionEvent::Run(RunEvent::MessageCommitted { entry_id }) => {
                 committed_ids.push(entry_id)
             }
@@ -592,57 +637,125 @@ async fn goal_runtime_accepted_completion_survives_closing_failure() {
         }
     };
 
+    assert_eq!(captured.requests().len(), 2);
+    assert_eq!(output.execution.model_calls, 2);
     assert_eq!(output.stop_reason, StopReason::EndTurn);
+    assert_eq!(output.text(), "ABC");
     assert_eq!(
         controller.snapshot().unwrap().phase,
         mimir_types::GoalPhase::Complete
     );
-    assert_eq!(
-        output.goal_completion.as_ref().unwrap().verification,
-        "Focused tests passed"
-    );
-
-    assert!(output.text().contains("Outcome: Delivered the change"));
-    assert!(output.text().contains("Verification: Focused tests passed"));
-    assert!(
-        output
-            .text()
-            .contains("final closing response was interrupted")
-    );
-    // Cold-store replay must contain the same answer once, with the identity
-    // already announced before Complete, not a synthetic provider-error answer.
+    assert!(captured.requests()[1].messages[0].display_text().contains(
+        "Selected user-facing deliverable (retained or published verbatim on acceptance):\nABC"
+    ));
     let reopened = mimir_memory::JsonlSessionStore::new(directory.path());
-    let transcript = reopened.load_transcript("closing-failure").await.unwrap();
-    let closings = transcript
+    let transcript = reopened.load_transcript("held-answer").await.unwrap();
+    let answers = transcript
         .entries
         .iter()
         .filter(|entry| {
-            entry
-                .message()
-                .and_then(Message::get_text)
-                .is_some_and(|text| text.contains("Outcome: Delivered the change"))
+            entry.message().is_some_and(|message| {
+                message.role() == Role::Assistant && message.display_text() == "ABC"
+            })
         })
         .collect::<Vec<_>>();
-    assert_eq!(closings.len(), 1);
-    assert_eq!(closings[0].message(), Some(&output.message));
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].message(), Some(&output.message));
     assert_eq!(
         committed_ids
             .iter()
-            .filter(|id| id.as_str() == closings[0].id())
+            .filter(|id| id.as_str() == answers[0].id())
             .count(),
         1
     );
-    let replay = reopened.load("closing-failure").await.unwrap();
+    let replay = reopened.load("held-answer").await.unwrap();
     assert_eq!(replay.last(), Some(&output.message));
+    let projection = reopened
+        .project_session("held-answer", mimir_memory::SessionLeafTarget::Default)
+        .await
+        .unwrap();
     assert_eq!(
-        replay
-            .iter()
-            .filter(|message| message
-                .get_text()
-                .is_some_and(|text| text.starts_with("Provider stream error:")))
-            .count(),
-        0
+        projection.goal.as_ref().unwrap().phase,
+        mimir_types::GoalPhase::Complete
     );
+}
+
+#[tokio::test]
+async fn goal_runtime_invalid_answer_selection_returns_concrete_feedback() {
+    let provider = GoalScriptProvider::new([
+        GoalProviderStep::Tools(vec![(
+            mimir_tools::tool_names::FINISH_GOAL,
+            serde_json::json!({
+                "outcome": "done", "verification": "checked",
+                "deliverable": {"kind": "existing_assistant", "messages_back": 0}
+            }),
+        )]),
+        finish_step(),
+        verdict_step("accept", "answer now supplied"),
+    ]);
+    let captured = provider.clone();
+    let agent = goal_agent(provider);
+    let (input, _) = goal_input();
+    let output = run_agent(&agent, input).await.unwrap();
+    assert_eq!(output.text(), "ABC");
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[1]
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap()
+            .contains("no answer text")
+    );
+}
+
+#[tokio::test]
+async fn goal_runtime_held_answer_append_failure_does_not_publish_or_acknowledge() {
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let agent = Agent::builder()
+        .provider(GoalScriptProvider::new([]))
+        .memory(memory.clone())
+        .session_id("answer-append-failure")
+        .build()
+        .unwrap();
+    let record = goal_record();
+    let controller = mimir_types::GoalController::new(record.clone());
+    let goal = mimir_types::GoalContext::with_controller(record.id, None, controller.clone());
+    agent.runtime.tool_extensions.insert(goal.clone());
+    controller
+        .propose(
+            1,
+            mimir_types::GoalCompletionProposal {
+                outcome: "done".into(),
+                verification: "checked".into(),
+                deliverable: Some(mimir_types::GoalDeliverable::FinalAnswer { text: "ABC".into() }),
+            },
+        )
+        .unwrap();
+    agent.flush_goal_changes().await.unwrap();
+    let checking = controller.snapshot().unwrap();
+    let path = memory.session_path("answer-append-failure");
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let answer = Message::assistant("ABC");
+    let result =
+        history::commit_goal_completion(&agent, &agent.event_emitter(), &goal, checking.revision, Some(&answer)).await;
+    assert!(result.is_err());
+    assert!(agent.conversation.messages.lock().is_empty());
+    assert!(controller.pending_changes().is_empty());
+    assert_eq!(controller.snapshot().unwrap(), checking);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    assert!(history::commit_goal_completion(&agent, &agent.event_emitter(), &goal, checking.revision, Some(&answer))
+        .await
+        .unwrap());
+    assert_eq!(
+        memory.load("answer-append-failure").await.unwrap(),
+        vec![answer]
+    );
+    assert!(controller.pending_changes().is_empty());
 }
 
 #[tokio::test]
@@ -656,7 +769,6 @@ async fn goal_runtime_stale_accept_is_discarded_after_concurrent_edit() {
         },
         finish_step(),
         verdict_step("accept", "fresh proposal verified"),
-        closing_step(),
     ]);
     let agent = Arc::new(goal_agent(provider));
     let (input, controller) = goal_input();
@@ -691,7 +803,6 @@ async fn goal_runtime_stale_retry_is_discarded_after_concurrent_edit() {
         },
         finish_step(),
         verdict_step("accept", "fresh proposal verified"),
-        closing_step(),
     ]);
     let agent = Arc::new(goal_agent(provider));
     let (input, controller) = goal_input();
@@ -716,73 +827,10 @@ async fn goal_runtime_stale_retry_is_discarded_after_concurrent_edit() {
 }
 
 #[tokio::test]
-async fn goal_runtime_closing_makes_exactly_one_request_for_every_stop_reason() {
-    for stop_reason in [
-        StopReason::EndTurn,
-        StopReason::MaxTokens,
-        StopReason::ToolUse,
-        StopReason::StopSequence,
-        StopReason::ContentFilter,
-        StopReason::Error,
-        StopReason::Cancelled,
-        StopReason::Deadline,
-    ] {
-        let provider = GoalScriptProvider::new([
-            finish_step(),
-            verdict_step("accept", "verified"),
-            GoalProviderStep::Stop(stop_reason.clone()),
-        ]);
-        let captured = provider.clone();
-        let agent = goal_agent(provider);
-        let (input, controller) = goal_input();
-
-        let output = run_agent(&agent, input)
-            .await
-            .unwrap_or_else(|error| panic!("closing {stop_reason:?} should settle: {error}"));
-
-        assert_eq!(captured.requests().len(), 3, "closing {stop_reason:?}");
-        let requests = captured.requests();
-        assert_eq!(
-            requests[2].tools, requests[0].tools,
-            "closing {stop_reason:?}"
-        );
-        assert_eq!(
-            requests[2].instructions.stable,
-            requests[0].instructions.stable
-        );
-        assert_eq!(
-            requests[2].options.tool_choice,
-            mimir_provider::ToolChoice::None
-        );
-        assert_eq!(
-            controller.snapshot().unwrap().phase,
-            mimir_types::GoalPhase::Complete
-        );
-        assert!(output.goal_completion.is_some());
-        if stop_reason == StopReason::EndTurn {
-            assert_eq!(output.text(), "closing");
-        } else {
-            assert!(
-                output.text().contains("Outcome: Delivered the change"),
-                "closing {stop_reason:?}: {}",
-                output.text()
-            );
-            assert!(output.text().contains("Verification: Focused tests passed"));
-            assert!(
-                output
-                    .text()
-                    .contains("final closing response was interrupted")
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn hidden_goal_resume_persists_and_completes_with_retained_feedback() {
     let provider = GoalScriptProvider::new([
         finish_step(),
         verdict_step("accept", "entry point verified"),
-        closing_step(),
     ]);
     let captured = provider.clone();
     let memory = mimir_memory::JsonlSessionStore::temporary();
@@ -824,28 +872,4 @@ async fn hidden_goal_resume_persists_and_completes_with_retained_feedback() {
         projection.goal.as_ref().unwrap().phase,
         mimir_types::GoalPhase::Complete
     );
-}
-
-#[tokio::test]
-async fn goal_runtime_closing_does_not_execute_retained_tools() {
-    let mutations = Arc::new(AtomicUsize::new(0));
-    let provider = GoalScriptProvider::new([
-        finish_step(),
-        verdict_step("accept", "verified"),
-        GoalProviderStep::Tools(vec![("goal_mutation", serde_json::json!({}))]),
-    ]);
-    let captured = provider.clone();
-    let agent = Agent::builder()
-        .provider(provider)
-        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
-        .tool(GoalMutationTool(Arc::clone(&mutations)))
-        .build()
-        .unwrap();
-    let (input, _) = goal_input();
-    let output = run_agent(&agent, input).await.unwrap();
-
-    assert_eq!(captured.requests().len(), 3);
-    assert_eq!(mutations.load(Ordering::SeqCst), 0);
-    assert!(output.goal_completion.is_some());
-    assert!(output.text().contains("Outcome: Delivered the change"));
 }

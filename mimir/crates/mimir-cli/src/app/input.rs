@@ -30,6 +30,7 @@ impl App {
         key_event: KeyEvent,
         received_at: std::time::Instant,
     ) -> color_eyre::Result<()> {
+        self.refresh_command_availability();
         if key_event.code != KeyCode::Escape
             || self.rewind_escape_at.is_some_and(|first| {
                 received_at.saturating_duration_since(first) > std::time::Duration::from_millis(300)

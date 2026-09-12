@@ -348,10 +348,6 @@ async fn run_streaming_turns(
     clippy::too_many_arguments,
     reason = "turn progression needs the active control channels and execution boundary"
 )]
-#[expect(
-    clippy::too_many_lines,
-    reason = "turn transitions keep steering, goal checks, and shutdown ordering explicit"
-)]
 async fn run_turn_loop(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -377,19 +373,16 @@ async fn run_turn_loop(
         {
             break;
         }
-        // Accepted goals have a sealed, optional closing response, not another work turn.
-        if !state.goal_closing_pending {
-            apply_pending_steering(
-                agent,
-                event_tx,
-                steering_rx,
-                run_cancel,
-                graceful_cancel,
-                execution,
-            )
-            .await?;
-        }
-        let prepared_turn = prepare_next_turn(
+        apply_pending_steering(
+            agent,
+            event_tx,
+            steering_rx,
+            run_cancel,
+            graceful_cancel,
+            execution,
+        )
+        .await?;
+        let Some(turn) = prepare_next_turn(
             agent,
             event_tx,
             control_rx,
@@ -398,26 +391,12 @@ async fn run_turn_loop(
             &mut state,
             execution,
         )
-        .await;
-        let turn = match prepared_turn {
-            Ok(Some(turn)) => turn,
-            Ok(None) if state.goal_closing_pending => {
-                let reason = format!(
-                    "closing response was not started ({:?})",
-                    state.last_stop_reason
-                );
-                state.interrupt_goal_closing(reason);
-                break;
-            }
-            Ok(None) => break,
-            Err(error) if state.goal_closing_pending => {
-                state.interrupt_goal_closing(error.to_string());
-                break;
-            }
-            Err(error) => return Err(error),
+        .await?
+        else {
+            break;
         };
 
-        let response = match stream_model_turn(
+        let response = stream_model_turn(
             agent,
             event_tx,
             control_rx,
@@ -429,70 +408,19 @@ async fn run_turn_loop(
             execution,
             graceful_cancel,
         )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) if state.goal_closing_pending => {
-                state.goal_closing_pending = false;
-                emit_status(
-                    agent,
-                    event_tx,
-                    &format!("goal complete; optional closing response failed: {error}"),
-                )
-                .await;
-                state.goal_closing_interruption = Some(error.to_string());
-                state.last_stop_reason = StopReason::EndTurn;
-                break;
-            }
-            Err(error) => return Err(error),
-        };
+        .await?;
 
-        let record_result =
-            if response.stop_reason == StopReason::ToolUse && !state.goal_closing_pending {
-                record_pending_tool_model_turn(agent, event_tx, turn, &response).await
-            } else {
-                record_model_turn(
-                    agent,
-                    event_tx,
-                    turn,
-                    &response,
-                    state.selection.session_mode(),
-                )
-                .await
-            };
-        if let Err(error) = record_result {
-            if state.goal_closing_pending {
-                state.goal_closing_pending = false;
-                emit_status(
-                    agent,
-                    event_tx,
-                    &format!(
-                        "goal complete; optional closing response could not be saved: {error}"
-                    ),
-                )
-                .await;
-                state.goal_closing_interruption = Some(error.to_string());
-                state.last_stop_reason = StopReason::EndTurn;
-                break;
-            }
-            return Err(error);
-        }
-        if state.goal_closing_pending {
-            let closing_is_complete = response.stop_reason == StopReason::EndTurn
-                && response
-                    .message
-                    .get_text()
-                    .is_some_and(|text| !text.trim().is_empty());
-            if closing_is_complete {
-                state.goal_closing_pending = false;
-                state.last_stop_reason = StopReason::EndTurn;
-            } else {
-                state.interrupt_goal_closing(format!(
-                    "closing response stopped with {:?}",
-                    response.stop_reason
-                ));
-            }
-            break;
+        if response.stop_reason == StopReason::ToolUse {
+            record_pending_tool_model_turn(agent, event_tx, turn, &response).await?;
+        } else {
+            record_model_turn(
+                agent,
+                event_tx,
+                turn,
+                &response,
+                state.selection.session_mode(),
+            )
+            .await?;
         }
         if handle_stop_reason(agent, event_tx, &mut state, turn, &response, execution).await?
             == TurnAction::Break
@@ -519,14 +447,12 @@ async fn run_turn_loop(
     let terminal_cause = terminal_cause_for_stop_reason(&state.last_stop_reason);
     let output = finalize_output(
         agent,
-        event_tx,
         state.last_stop_reason,
         state.turn,
         state.tool_calls,
         execution.finish(terminal_cause),
-        state.goal_closing_interruption,
-    )
-    .await?;
+        state.goal_answer,
+    );
     history::emit_session_saved(agent, event_tx);
     Ok(output)
 }
@@ -569,12 +495,32 @@ async fn settle_pending_goal_check(
         return Ok(TurnAction::Break);
     }
 
+    let resolved = crate::goal::verifier::resolve_deliverable(
+        record.proposal.as_ref().expect("proposal checked above"),
+        &agent.conversation.messages.lock(),
+    );
+    let deliverable = match resolved {
+        Ok(deliverable) => deliverable,
+        Err(reason) => {
+            match goal.controller.retry(record.revision, reason) {
+                Ok(_) => {}
+                Err(_) if !goal_check_is_current(goal.as_ref(), &record) => {
+                    return Ok(TurnAction::ContinueImmediately);
+                }
+                Err(error) => return Err(MimirError::Config(error)),
+            }
+            agent.flush_goal_changes().await?;
+            return Ok(TurnAction::ContinueImmediately);
+        }
+    };
+
     emit_status(agent, event_tx, "checking goal completion").await;
     let verification = crate::goal::verifier::verify(
         agent,
         execution,
         event_tx,
         &record,
+        &deliverable,
         run_cancel,
         graceful_cancel,
     );
@@ -635,42 +581,44 @@ async fn settle_pending_goal_check(
                             message,
                         )
                         .await?;
-                        state.steering_gate.open();
                         if preempted {
+                            state.steering_gate.open();
                             return Ok(TurnAction::ContinueImmediately);
                         }
                     }
 
-                    let complete = match goal.controller.accept(record.revision) {
-                        Ok(complete) => complete,
-                        Err(_) if !goal_check_is_current(goal.as_ref(), &record) => {
+                    let held_answer = matches!(
+                        record
+                            .proposal
+                            .as_ref()
+                            .expect("checked proposal")
+                            .deliverable,
+                        Some(mimir_types::GoalDeliverable::FinalAnswer { .. })
+                    )
+                    .then_some(&deliverable);
+                    match history::commit_goal_completion(
+                        agent,
+                        event_tx,
+                        goal.as_ref(),
+                        record.revision,
+                        held_answer,
+                    )
+                    .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
                             state.steering_gate.open();
                             return Ok(TurnAction::ContinueImmediately);
                         }
                         Err(error) => {
                             state.steering_gate.open();
-                            return Err(MimirError::Config(error));
+                            return Err(error);
                         }
-                    };
-                    let completion = complete
-                        .completion
-                        .clone()
-                        .expect("accepted goals contain completion evidence");
-                    if let Err(error) = agent.flush_goal_changes().await {
-                        goal.controller
-                            .rollback_unpersisted(complete.revision, record.clone())
-                            .map_err(MimirError::Config)?;
-                        state.steering_gate.open();
-
-                        return Err(error);
                     }
-                    state
-                        .guidance
-                        .push_goal_closing(&completion.outcome, &completion.verification);
-
-                    state.goal_closing_pending = true;
+                    state.goal_answer = Some(deliverable.clone());
+                    state.last_stop_reason = StopReason::EndTurn;
                     emit_status(agent, event_tx, "goal complete").await;
-                    Ok(TurnAction::ContinueImmediately)
+                    Ok(TurnAction::Break)
                 }
                 Ok(crate::goal::verifier::GoalVerdict::Retry(reason)) => {
                     match goal.controller.retry(record.revision, reason.clone()) {
@@ -991,9 +939,7 @@ struct StreamingRunState {
     tool_calls: Vec<FinishedTool>,
     last_stop_reason: StopReason,
 
-    goal_closing_interruption: Option<String>,
-
-    goal_closing_pending: bool,
+    goal_answer: Option<mimir_types::Message>,
 
     steering_gate: crate::events::SteeringGate,
 
@@ -1038,9 +984,7 @@ impl StreamingRunState {
             tool_calls: Vec::new(),
             last_stop_reason: StopReason::EndTurn,
 
-            goal_closing_interruption: None,
-
-            goal_closing_pending: false,
+            goal_answer: None,
 
             steering_gate,
 
@@ -1048,12 +992,6 @@ impl StreamingRunState {
             turn: 0,
             selection,
         }
-    }
-
-    fn interrupt_goal_closing(&mut self, reason: String) {
-        self.goal_closing_pending = false;
-        self.goal_closing_interruption = Some(reason);
-        self.last_stop_reason = StopReason::EndTurn;
     }
 
     fn next_turn(&mut self) -> u32 {

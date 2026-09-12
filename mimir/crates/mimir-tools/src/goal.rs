@@ -124,6 +124,7 @@ impl Tool for UpdateGoalTool {
 struct FinishGoalInput {
     outcome: String,
     verification: String,
+    deliverable: mimir_types::GoalDeliverable,
 }
 
 type IncompleteChildren = std::sync::Arc<dyn Fn(&mimir_types::GoalId) -> Vec<String> + Send + Sync>;
@@ -167,16 +168,38 @@ impl Tool for FinishGoalTool {
             "additionalProperties": false,
             "properties": {
                 "outcome": {"type": "string", "minLength": 1},
-                "verification": {"type": "string", "minLength": 1}
+                "verification": {"type": "string", "minLength": 1},
+                "deliverable": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "kind": {"type": "string", "const": "existing_assistant"},
+                                "messages_back": {"type": "integer", "minimum": 0, "maximum": u32::MAX}
+                            },
+                            "required": ["kind", "messages_back"]
+                        },
+                        {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "kind": {"type": "string", "const": "final_answer"},
+                                "text": {"type": "string", "minLength": 1}
+                            },
+                            "required": ["kind", "text"]
+                        }
+                    ]
+                }
             },
-            "required": ["outcome", "verification"]
+            "required": ["outcome", "verification", "deliverable"]
         })
     }
 
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Propose completion only after the objective is implemented and checked. Call it alone; a separate model reviews supplied evidence before completing the goal. Include relevant commands, observed results, and artifact references; the root must verify actual behavior.",
+            "Propose completion after verifying actual behavior. Call alone with evidence (commands, observed results, artifacts) and the exact deliverable for review. existing_assistant selects an already published answer: messages_back counts assistant messages backwards, 0 being the message calling this tool and 1 the preceding assistant message; all assistant messages count, including tool-only messages. Otherwise final_answer holds text for verbatim publication on acceptance. Select an existing answer rather than repeating it. Acceptance ends the run without another model request; retry returns a concrete gap.",
         )
     }
 
@@ -189,6 +212,11 @@ impl Tool for FinishGoalTool {
         let verification = input.verification.trim().to_string();
         if outcome.is_empty() || verification.is_empty() {
             return rejected("outcome and verification must not be empty");
+        }
+        if let mimir_types::GoalDeliverable::FinalAnswer { text } = &input.deliverable
+            && text.trim().is_empty()
+        {
+            return rejected("final_answer text must not be empty");
         }
         let goal = match goal(ctx) {
             Ok(goal) => goal,
@@ -209,6 +237,7 @@ impl Tool for FinishGoalTool {
             GoalCompletionProposal {
                 outcome,
                 verification,
+                deliverable: Some(input.deliverable),
             },
         ) {
             Ok(record) => ToolResult::success("Completion proposal recorded for verification.")
@@ -274,7 +303,7 @@ mod tests {
         let (ctx, goal) = context();
         let result = FinishGoalTool::new(|_| Vec::new())
             .execute(
-                json!({"outcome": "Implemented it", "verification": "Focused tests passed"}),
+                json!({"outcome": "Implemented it", "verification": "Focused tests passed", "deliverable": {"kind": "final_answer", "text": "ABC"}}),
                 &ctx,
             )
             .await;
@@ -296,10 +325,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn finish_requires_exactly_one_nonempty_deliverable() {
+        for deliverable in [
+            Value::Null,
+            json!({"kind": "final_answer", "text": "  "}),
+            json!({"kind": "final_answer", "text": "ABC", "messages_back": 0}),
+            json!({"kind": "existing_assistant", "messages_back": -1}),
+            json!({"kind": "existing_assistant", "messages_back": 0, "text": "ABC"}),
+        ] {
+            let (ctx, goal) = context();
+            let result = FinishGoalTool::new(|_| Vec::new())
+                .execute(
+                    json!({
+                        "outcome": "done", "verification": "checked", "deliverable": deliverable
+                    }),
+                    &ctx,
+                )
+                .await;
+            assert!(result.is_error);
+            assert_eq!(goal.controller.snapshot().unwrap().phase, GoalPhase::Active);
+        }
+    }
+
+    #[tokio::test]
     async fn finish_rejects_active_goal_children() {
         let (ctx, goal) = context();
         let result = FinishGoalTool::new(|_| vec!["agent-1".to_string()])
-            .execute(json!({"outcome": "done", "verification": "checked"}), &ctx)
+            .execute(json!({"outcome": "done", "verification": "checked", "deliverable": {"kind": "existing_assistant", "messages_back": 1}}), &ctx)
             .await;
         assert!(result.is_error);
         assert_eq!(goal.controller.snapshot().unwrap().phase, GoalPhase::Active);

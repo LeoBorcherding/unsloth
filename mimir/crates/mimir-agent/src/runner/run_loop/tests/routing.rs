@@ -1313,7 +1313,7 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
 
 
 #[test]
-fn finish_goal_allows_the_root_closing_turn() {
+fn finish_goal_requires_verification_before_termination() {
     let agent = Agent::builder()
         .provider(StaticToolCallProvider::new(
             mimir_tools::tool_names::FINISH_GOAL,

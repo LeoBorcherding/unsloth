@@ -134,8 +134,6 @@ pub(super) fn build_completion_request_with_prompt_context(
         .get::<mimir_types::GoalContext>()
         .and_then(|goal| goal.controller.snapshot())
         .map(|record| record.phase);
-    let active_goal = goal_phase == Some(mimir_types::GoalPhase::Active);
-    // Closing a goal disables calls without discarding the cached tool contract.
     let tool_snapshot = agent.tools.snapshot_where(|tool| {
         model_visible_tool(selection, tool, has_existing_plan, goal_phase.is_some())
     });
@@ -195,11 +193,7 @@ pub(super) fn build_completion_request_with_prompt_context(
                 cache_affinity,
                 prompt_cache_breakpoint: cache_policy.prompt_cache_breakpoint,
                 local_cache_prompt: cache_policy.local_cache_prompt,
-                tool_choice: if goal_phase.is_some() && !active_goal {
-                    mimir_provider::ToolChoice::None
-                } else {
-                    mimir_provider::ToolChoice::Auto
-                },
+                tool_choice: mimir_provider::ToolChoice::Auto,
                 openai: agent.model.openai.clone(),
             },
         },
@@ -2101,60 +2095,6 @@ mod tests {
                 .request_local
                 .as_deref()
                 .is_some_and(|text| text.contains("Waiting for a user decision"))
-        );
-    }
-
-    #[test]
-    fn goal_closing_keeps_the_work_request_cache_identity() {
-        let agent = cache_agent("cache", "model", None, coding_tools());
-        let id = mimir_types::GoalId::new("goal-close");
-        let controller = mimir_types::GoalController::new(mimir_types::GoalRecord {
-            id: id.clone(),
-            revision: 1,
-            objective: "Deliver the change".to_string(),
-            phase: mimir_types::GoalPhase::Active,
-            cause: mimir_types::GoalCause::Started,
-            reason: None,
-            check_feedback: None,
-            work_rounds_started: 1,
-            proposal: None,
-            completion: None,
-            requested_duration: None,
-        });
-        agent
-            .runtime
-            .tool_extensions
-            .insert(mimir_types::GoalContext::with_controller(
-                id,
-                None,
-                controller.clone(),
-            ));
-        let request = || {
-            build_completion_request_with_guidance(
-                &agent,
-                vec![Message::user("finish")],
-                Vec::new(),
-                selection_for(TurnMode::Build(BuildSubmode::Code)),
-                &ExecutionController::new(None),
-            )
-            .request
-        };
-        let work = request();
-        let active = controller.snapshot().unwrap();
-        controller
-            .change(active.revision, |record| {
-                record.phase = mimir_types::GoalPhase::Complete;
-                Ok(())
-            })
-            .unwrap();
-        let closing = request();
-        assert!(work.options.cache_affinity.prompt_cache_key.is_some());
-        assert_eq!(closing.tools, work.tools);
-        assert_eq!(closing.instructions.stable, work.instructions.stable);
-        assert_eq!(closing.options.cache_affinity, work.options.cache_affinity);
-        assert_eq!(
-            closing.options.tool_choice,
-            mimir_provider::ToolChoice::None
         );
     }
 

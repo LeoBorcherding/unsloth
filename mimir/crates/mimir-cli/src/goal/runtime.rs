@@ -357,6 +357,9 @@ mod tests {
                 GoalCompletionProposal {
                     outcome: "done".to_string(),
                     verification: "tested".to_string(),
+                    deliverable: Some(mimir_types::GoalDeliverable::FinalAnswer {
+                        text: "done".to_string(),
+                    }),
                 },
             )
             .unwrap();

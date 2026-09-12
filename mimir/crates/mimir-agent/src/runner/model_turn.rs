@@ -252,9 +252,6 @@ async fn checkpoint_and_rebuild_after_overflow(
             | crate::HistoryCompressionOutcome::TimeUnavailable
     ) {
         let error = context_overflow_without_checkpoint(error);
-        if super::output::accepted_goal_completion(agent).is_some() {
-            return Err(error);
-        }
         let failed_response = request::provider_error_response(model, &error);
         record_completed_model_turn(
             agent,
@@ -291,9 +288,6 @@ async fn checkpoint_and_rebuild_after_overflow(
     }
     if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
         let error = context_overflow_without_checkpoint(error);
-        if super::output::accepted_goal_completion(agent).is_some() {
-            return Err(error);
-        }
         let failed_response = request::provider_error_response(&request_bundle.model, &error);
         record_completed_model_turn(
             agent,
@@ -1044,9 +1038,6 @@ async fn handle_retry_refusal(
     reason: String,
 ) -> Result<AttemptRecovery> {
     emit_status(agent, event_tx, &reason).await;
-    if super::output::accepted_goal_completion(agent).is_some() {
-        return Err(error);
-    }
     Ok(AttemptRecovery::Complete(Box::new(
         request::provider_error_response(&state.request_bundle.model, &error),
     )))

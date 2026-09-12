@@ -5,6 +5,193 @@ use crate::commands::{
 };
 
 #[tokio::test]
+async fn busy_command_menus_offer_only_native_stats() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.submit_prompt(prompt_submission("keep working")).await;
+    wait_for_active_session_entry(&mut app).await;
+
+    for inline in [true, false] {
+        if inline {
+            app.open_command_menu();
+        } else {
+            app.open_commands();
+        }
+        let (Overlay::CommandMenu(menu) | Overlay::Commands(menu)) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        let names: Vec<_> = menu
+            .filtered_commands()
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+        assert_eq!(names, ["stats"]);
+    }
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
+}
+
+#[tokio::test]
+async fn command_bound_shortcut_cannot_bypass_busy_policy() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    let _shortcut = app
+        .tui_broker()
+        .register_shortcut(
+            mimir_plugin::TuiOwner::native("test.shortcut"),
+            mimir_plugin::Shortcut {
+                key: mimir_plugin::InputKey::Character('g'),
+                modifiers: mimir_plugin::InputModifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                command: "model".into(),
+            },
+        )
+        .unwrap();
+    app.submit_prompt(prompt_submission("keep working")).await;
+    wait_for_active_session_entry(&mut app).await;
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert_eq!(app.state.view.status, "Command rejected");
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.controller().is_busy());
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::Model(_)));
+}
+
+#[tokio::test]
+async fn open_command_menus_follow_busy_and_idle_transitions() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    for inline in [true, false] {
+        if inline {
+            app.open_command_menu();
+        } else {
+            app.open_commands();
+        }
+        let (Overlay::CommandMenu(menu) | Overlay::Commands(menu)) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        let idle_names: Vec<_> = menu
+            .filtered_commands()
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+        assert!(idle_names.iter().any(|name| name == "quit"));
+        assert!(idle_names.iter().any(|name| name == "model"));
+        // Presentation can still be streaming after controller admission has ended.
+        app.state.view.is_streaming = true;
+        app.refresh_command_availability();
+        let (Overlay::CommandMenu(menu) | Overlay::Commands(menu)) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        assert_eq!(
+            menu.filtered_commands()
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["stats"]
+        );
+        app.state.view.is_streaming = false;
+        app.refresh_command_availability();
+        let (Overlay::CommandMenu(menu) | Overlay::Commands(menu)) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        assert_eq!(
+            menu.filtered_commands()
+                .into_iter()
+                .map(|item| item.name)
+                .collect::<Vec<_>>(),
+            idle_names
+        );
+    }
+}
+
+#[tokio::test]
+async fn busy_native_commands_cannot_be_typed_or_selected_from_idle_snapshot() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    let snapshot = app.controller().command_snapshot().unwrap();
+    app.submit_prompt(prompt_submission("keep working")).await;
+    wait_for_active_session_entry(&mut app).await;
+
+    for (generation, descriptor) in snapshot.tui_menu_commands(false) {
+        if matches!(descriptor.name.as_str(), "stats" | "quit") {
+            continue;
+        }
+        for name in std::iter::once(&descriptor.name).chain(&descriptor.aliases) {
+            app.submit_prompt(prompt_submission(&format!("/{name}")))
+                .await;
+            assert_eq!(app.state.view.status, "Command rejected", "typed /{name}");
+            assert!(matches!(app.state.view.overlay, Overlay::None));
+        }
+        app.execute_accepted_command(snapshot.accept_generation(generation, "").unwrap(), None)
+            .await;
+        assert_eq!(
+            app.state.view.status, "Command rejected",
+            "selected /{}",
+            descriptor.name
+        );
+        assert!(!app.controller().has_queued_inputs());
+        assert!(app.controller().is_busy());
+    }
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
+}
+
+#[tokio::test]
+async fn busy_guest_command_is_rejected_before_callback_even_when_named_stats() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    let registry = HumanCommandRegistry::new();
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _registration = registry
+        .add(
+            CommandOwner::guest("test.commands", "activation"),
+            CommandDescriptor::new("stats", "guest stats", CommandArgument::None, 0)
+                .aliases(["quit"]),
+            {
+                let called = called.clone();
+                move |_| {
+                    called.store(true, std::sync::atomic::Ordering::SeqCst);
+                    async { Ok(CommandOutcome::Handled) }
+                }
+            },
+        )
+        .unwrap();
+    let snapshot = registry.snapshot();
+    app.submit_prompt(prompt_submission("keep working")).await;
+    wait_for_active_session_entry(&mut app).await;
+    for text in [
+        "/stats",
+        "/quit",
+        "/test.commands:stats",
+        "/test.commands:quit",
+    ] {
+        app.execute_accepted_command(snapshot.accept(text).unwrap().unwrap(), None)
+            .await;
+        assert_eq!(app.state.view.status, "Command rejected");
+        assert!(app.pending_human_commands.is_empty());
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
+    app.execute_accepted_command(snapshot.accept("/stats").unwrap().unwrap(), None)
+        .await;
+    finish_one_command(&mut app).await;
+    assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
 async fn quit_during_plugin_submitted_stream_stays_frontend_native() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
@@ -46,10 +233,6 @@ async fn stalled_command_does_not_block_frontend_dispatch() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
-    app.submit_prompt(prompt_submission("parent remains active"))
-        .await;
-    wait_for_active_session_entry(&mut app).await;
-    assert!(app.controller().is_busy());
     let registry = HumanCommandRegistry::new();
     let release = Arc::new(tokio::sync::Notify::new());
     let _registration = registry
@@ -88,13 +271,6 @@ async fn stalled_command_does_not_block_frontend_dispatch() {
     .await
     .unwrap();
     assert!(app.state.view.dirty);
-    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
-        index: 0,
-        text: "parent stream remains responsive".into(),
-    })));
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
-        .await
-        .unwrap();
     let _second = registry
         .add(
             CommandOwner::guest("test.commands", "activation"),
@@ -115,6 +291,17 @@ async fn stalled_command_does_not_block_frontend_dispatch() {
             .iter()
             .any(|turn| turn.text_content().contains("second completed"))
     );
+    app.submit_prompt(prompt_submission("parent remains active"))
+        .await;
+    wait_for_active_session_entry(&mut app).await;
+    app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+        index: 0,
+        text: "parent stream remains responsive".into(),
+    })));
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
     assert_eq!(app.pending_human_commands.len(), 1);
     assert!(
         app.controller().is_busy(),

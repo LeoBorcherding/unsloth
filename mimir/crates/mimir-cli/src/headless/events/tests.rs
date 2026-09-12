@@ -470,12 +470,12 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
 }
 
 #[test]
-fn accepted_goal_closing_fallback_is_the_headless_output() {
+fn accepted_goal_deliverable_is_the_headless_output() {
     let temp = tempfile::tempdir().unwrap();
-    let session = SessionConfig::with_id(temp.path(), "goal-closing-fallback");
-    let fallback = "Goal complete.\n\nOutcome: shipped\nVerification: tests passed\n\nNote: The final closing response was interrupted; the accepted result above is authoritative.";
+    let session = SessionConfig::with_id(temp.path(), "goal-deliverable");
+    let answer = "The requested implementation is ready.";
     let mut state = RunState::new();
-    let mut output = agent_output(fallback, 1, 4);
+    let mut output = agent_output(answer, 1, 4);
     output.goal_completion = Some(mimir_types::GoalCompletion {
         outcome: "shipped".to_string(),
         verification: "tests passed".to_string(),
@@ -493,7 +493,7 @@ fn accepted_goal_closing_fallback_is_the_headless_output() {
         &state,
     );
 
-    assert_eq!(summary["output_text"], fallback);
+    assert_eq!(summary["output_text"], answer);
 }
 
 #[test]

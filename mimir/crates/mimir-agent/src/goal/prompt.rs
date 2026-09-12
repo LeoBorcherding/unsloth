@@ -9,17 +9,11 @@ Natural EndTurn while the goal is active starts another work round. Continue fro
 
 Before finish_goal, verify the full objective and relevant user guidance against current behavior. Match checks to the requested outcome: exercise the real entry point and interactions when needed, inspect visual results when relevant, and use concrete sources for research. Reuse valid evidence; repeat checks when changes or unresolved concerns justify it. Do not narrow the objective to an easier passing subset or expand it with unrelated improvements.
 
-Call finish_goal alone with a concise outcome and concrete verification, including the relevant commands, results, and artifact references. It records [GOAL_CHECKING]; a separate model reviews the supplied evidence, not the workspace itself. End that work turn immediately. If [GOAL_STATE].checkFeedback is present, address that outstanding gap and verify the correction before proposing completion again. Acceptance requires evidence for the requested outcome, not stylistic perfection.
+Call finish_goal alone with a concise outcome, concrete verification (commands, results, and artifact references), and an explicit deliverable. Select an existing assistant answer with existing_assistant and messages_back (0 is the message calling finish_goal, 1 the preceding assistant message), or supply final_answer text to hold until accepted. If you already answered, select that answer instead of repeating it. It records [GOAL_CHECKING]; a separate model reviews the selected answer and supplied evidence, not the workspace itself. End that work turn immediately. Acceptance retains the existing answer or publishes the held answer verbatim once, then ends the run without another model request or closing response. If [GOAL_STATE].checkFeedback is present, address that outstanding gap and verify the correction before proposing completion again. Acceptance requires evidence for the requested outcome, not stylistic perfection.
 
 Watch [EXECUTION_STATE]. Near the finalization reserve, prioritize integration, verification, a completion proposal, or an honest resumable handoff. Deadline expiry is never completion.";
 
 pub(crate) const CONTINUE_GUIDANCE: &str = "[GOAL_CONTINUATION] Continue the full objective from [GOAL_STATE], including outstanding checkFeedback. Use current evidence and retained progress to choose the next useful action; change approach when the previous round made no progress. Finish through finish_goal only after verification.";
-
-pub(crate) fn closing_guidance(outcome: &str, verification: &str) -> String {
-    format!(
-        "[GOAL_CLOSING] The completion evidence review accepted the proposal. Do not call tools or perform more work. Give the user one concise grounded closing response.\nOutcome: {outcome}\nVerification: {verification}"
-    )
-}
 
 #[cfg(test)]
 mod tests {
@@ -53,6 +47,6 @@ mod tests {
             );
         }
         assert!(CONTINUE_GUIDANCE.starts_with("[GOAL_CONTINUATION]"));
-        assert!(closing_guidance("done", "tested").starts_with("[GOAL_CLOSING]"));
+        assert!(GOAL_PROMPT.contains("without another model request"));
     }
 }

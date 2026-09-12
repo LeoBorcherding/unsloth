@@ -660,6 +660,7 @@ impl EventRunState {
         )
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn streamed_text(&self) -> &str {
         self.pinned_primary.as_ref().map_or_else(

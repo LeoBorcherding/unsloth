@@ -270,6 +270,7 @@ const DESCRIPTION_MATCH_RANK: u8 = 3;
 #[derive(Debug, Clone)]
 pub struct CommandPalette {
     snapshot: CommandSnapshot,
+    busy: bool,
     pub filter: TextEditor,
     pub selected: usize,
 }
@@ -280,6 +281,7 @@ impl CommandPalette {
         filter.insert_str("/");
         Self {
             snapshot,
+            busy: false,
             filter,
             selected: 0,
         }
@@ -288,9 +290,19 @@ impl CommandPalette {
     pub fn dialog(snapshot: CommandSnapshot) -> Self {
         Self {
             snapshot,
+            busy: false,
             filter: TextEditor::new(),
             selected: 0,
         }
+    }
+
+    pub fn set_busy(&mut self, busy: bool) -> bool {
+        if self.busy == busy {
+            return false;
+        }
+        self.busy = busy;
+        self.clamp_selection();
+        true
     }
 
     pub fn is_bare_slash(&self) -> bool {
@@ -326,7 +338,7 @@ impl CommandPalette {
     }
 
     pub fn filtered_commands(&self) -> Vec<CommandItem> {
-        filtered_commands(&self.snapshot, &self.filter.text())
+        filtered_commands(&self.snapshot, &self.filter.text(), self.busy)
     }
 
     pub fn selected_command(&self) -> Option<CommandItem> {
@@ -346,10 +358,10 @@ impl CommandPalette {
     }
 }
 
-fn filtered_commands(snapshot: &CommandSnapshot, filter: &str) -> Vec<CommandItem> {
+fn filtered_commands(snapshot: &CommandSnapshot, filter: &str, busy: bool) -> Vec<CommandItem> {
     let commands = || {
         snapshot
-            .commands()
+            .tui_menu_commands(busy)
             .map(|(generation, descriptor)| CommandItem::new(generation, descriptor))
     };
     let filter = filter.trim().trim_start_matches('/');
@@ -422,11 +434,51 @@ mod tests {
     }
 
     #[test]
+    fn busy_palette_uses_native_identity_and_keeps_quit_explicit() {
+        let registry = tui_registry();
+        registry
+            .add(
+                CommandOwner::guest("test.commands", "activation"),
+                CommandDescriptor::new("stats", "guest stats", CommandArgument::None, 0)
+                    .aliases(["quit"]),
+                |_| async { Ok(CommandOutcome::Handled) },
+            )
+            .unwrap();
+        let snapshot = registry.snapshot();
+        let mut palette = CommandPalette::dialog(snapshot.clone());
+        palette.selected = 10;
+        assert!(palette.set_busy(true));
+        assert_eq!(palette.selected, 0);
+        assert_eq!(
+            palette
+                .filtered_commands()
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["stats"]
+        );
+        for text in ["/stats", "/quit", "/exit"] {
+            assert!(
+                snapshot
+                    .accept(text)
+                    .unwrap()
+                    .unwrap()
+                    .is_available_in_tui(true)
+            );
+        }
+        for text in ["/test.commands:stats", "/test.commands:quit", "/ps"] {
+            let command = snapshot.accept(text).unwrap().unwrap();
+            assert!(!command.is_available_in_tui(true));
+            assert!(command.is_available_in_tui(false));
+        }
+    }
+
+    #[test]
     fn unfinished_help_is_not_registered_or_aliased() {
         let registry = tui_registry();
         let snapshot = registry.snapshot();
-        assert!(filtered_commands(&snapshot, "help").is_empty());
-        assert!(filtered_commands(&snapshot, "?").is_empty());
+        assert!(filtered_commands(&snapshot, "help", false).is_empty());
+        assert!(filtered_commands(&snapshot, "?", false).is_empty());
         assert!(tui_commands().iter().all(|(descriptor, _)| {
             descriptor.name != "help"
                 && !descriptor
@@ -439,7 +491,10 @@ mod tests {
     #[test]
     fn ps_is_a_native_no_argument_command() {
         let registry = tui_registry();
-        assert_eq!(filtered_commands(&registry.snapshot(), "/ps")[0].name, "ps");
+        assert_eq!(
+            filtered_commands(&registry.snapshot(), "/ps", false)[0].name,
+            "ps"
+        );
         let (descriptor, parse) = tui_commands()
             .into_iter()
             .find(|(descriptor, _)| descriptor.name == "ps")
@@ -459,11 +514,11 @@ mod tests {
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(names.len(), items.len());
         assert_eq!(
-            filtered_commands(&registry.snapshot(), "plan")[0].name,
+            filtered_commands(&registry.snapshot(), "plan", false)[0].name,
             "plan"
         );
         assert_eq!(
-            filtered_commands(&registry.snapshot(), "exit")[0].name,
+            filtered_commands(&registry.snapshot(), "exit", false)[0].name,
             "quit"
         );
     }
@@ -479,11 +534,14 @@ mod tests {
                 move |tail| async move { Ok(CommandOutcome::Display(format!("{plugin}:{tail}"))) },
             ).unwrap();
             let snapshot = registry.snapshot();
-            let items = filtered_commands(&snapshot, "/rem");
+            let items = filtered_commands(&snapshot, "/rem", false);
             if plugin == "com.example.alpha" {
                 assert_eq!(items.len(), 1);
                 assert_eq!(items[0].display_name(), "/remote");
-                assert_eq!(filtered_commands(&snapshot, "/connect")[0].name, "remote");
+                assert_eq!(
+                    filtered_commands(&snapshot, "/connect", false)[0].name,
+                    "remote"
+                );
             } else {
                 assert_eq!(
                     items
@@ -492,7 +550,7 @@ mod tests {
                         .collect::<Vec<_>>(),
                     ["com.example.alpha:remote", "com.example.beta:remote"]
                 );
-                assert_eq!(filtered_commands(&snapshot, "/remote 8080").len(), 2);
+                assert_eq!(filtered_commands(&snapshot, "/remote 8080", false).len(), 2);
                 let mut palette = CommandPalette::inline(snapshot);
                 palette.filter.insert_str("remote");
                 assert!(matches!(

@@ -616,7 +616,7 @@ async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
         app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .await
             .unwrap();
-        assert!(app.controller().host_for_test().session.has_active_goal());
+        assert!(app.has_active_goal());
         assert!(app.controller().is_busy());
         assert_eq!(app.state.view.status, "Command rejected");
     }
@@ -731,7 +731,8 @@ async fn goal_controls_leave_an_unrelated_root_running() {
     wait_for_active_session_entry(&mut app).await;
     let controller = app.controller().clone();
     let crate::goal::GoalAction::Start(goal) = controller
-        .host_for_test()
+        .host_for_test_async()
+        .await
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -745,13 +746,23 @@ async fn goal_controls_leave_an_unrelated_root_running() {
     else {
         panic!("goal should prepare");
     };
-    controller.host_for_test().session.commit_goal(goal);
+    controller
+        .host_for_test_async()
+        .await
+        .session
+        .commit_goal(goal);
     controller
         .execute_goal(crate::commands::GoalCommand::Pause, None)
         .await
         .unwrap();
     assert!(controller.is_busy());
-    assert!(!controller.host_for_test().session.is_cancelling_stream());
+    assert!(
+        !controller
+            .host_for_test_async()
+            .await
+            .session
+            .is_cancelling_stream()
+    );
     controller.cancel();
     drain_until_idle(&mut app).await;
 }

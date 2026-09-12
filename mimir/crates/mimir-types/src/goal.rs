@@ -94,11 +94,25 @@ pub enum GoalCause {
     Cleared,
 }
 
+/// The exact user-facing answer submitted for goal verification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GoalDeliverable {
+    /// Select an existing assistant message, counting backwards from the
+    /// assistant message that called `finish_goal` (zero selects that message).
+    ExistingAssistant { messages_back: u32 },
+    /// Hold this answer until acceptance; then publish it verbatim once.
+    FinalAnswer { text: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GoalCompletionProposal {
     pub outcome: String,
     pub verification: String,
+    /// Unselected answers remain readable but require a new completion proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverable: Option<GoalDeliverable>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -344,6 +358,9 @@ impl GoalController {
                 .proposal
                 .clone()
                 .ok_or_else(|| "Completion proposal is unavailable".to_string())?;
+            if proposal.deliverable.is_none() {
+                return Err("Completion deliverable is unavailable".to_string());
+            }
             record.phase = GoalPhase::Complete;
             record.cause = GoalCause::CheckAccepted;
             record.check_feedback = None;
@@ -410,7 +427,9 @@ impl GoalController {
     ///
     /// # Errors
     ///
-    /// Returns an error for unavailable state, a stale revision, or a rollback with a different goal identity or non-earlier revision.
+    /// Returns an error for unavailable state, an unrelated stale revision, or a
+    /// rollback with a different goal identity or non-earlier revision. A clear
+    /// following an unpersisted acceptance is preserved while acceptance is removed.
     ///
     /// # Panics
     ///
@@ -425,14 +444,32 @@ impl GoalController {
             .record
             .as_ref()
             .ok_or_else(|| "goal state is unavailable".to_string())?;
+        if current.id != restored.id || restored.revision >= expected_revision {
+            return Err("Goal rollback does not match the unpersisted transition".to_string());
+        }
+
+        // Clear is the only lifecycle successor to acceptance. A failed write
+        // must discard that acceptance without undoing the independent clear.
+        if current.revision > expected_revision
+            && current.phase == GoalPhase::Cleared
+            && restored.phase == GoalPhase::Checking
+            && state.pending.iter().any(|change| {
+                change.goal.revision == expected_revision
+                    && change.goal.phase == GoalPhase::Complete
+            })
+        {
+            let cleared = current.clone();
+            state
+                .pending
+                .retain(|change| change.goal.revision != expected_revision);
+            return Ok(cleared);
+        }
+
         if current.revision != expected_revision {
             return Err(format!(
                 "stale goal revision {expected_revision}; current revision is {}",
                 current.revision
             ));
-        }
-        if current.id != restored.id || restored.revision >= expected_revision {
-            return Err("Goal rollback does not match the unpersisted transition".to_string());
         }
         state
             .pending
@@ -524,6 +561,9 @@ mod tests {
                 GoalCompletionProposal {
                     outcome: "done".to_string(),
                     verification: "tests passed".to_string(),
+                    deliverable: Some(GoalDeliverable::FinalAnswer {
+                        text: "done".into(),
+                    }),
                 },
             )
             .unwrap();
@@ -544,6 +584,9 @@ mod tests {
                 GoalCompletionProposal {
                     outcome: "done".to_string(),
                     verification: "tests passed".to_string(),
+                    deliverable: Some(GoalDeliverable::FinalAnswer {
+                        text: "done".into(),
+                    }),
                 },
             )
             .unwrap();
@@ -578,6 +621,9 @@ mod tests {
                 GoalCompletionProposal {
                     outcome: "done".to_string(),
                     verification: "tests passed".to_string(),
+                    deliverable: Some(GoalDeliverable::FinalAnswer {
+                        text: "done".into(),
+                    }),
                 },
             )
             .unwrap();
@@ -593,11 +639,43 @@ mod tests {
         assert!(controller.pending_changes().is_empty());
     }
     #[test]
+    fn failed_acceptance_preserves_a_concurrent_clear_without_pending_completion() {
+        let controller = GoalController::new(record());
+        let checking = controller
+            .propose(
+                1,
+                GoalCompletionProposal {
+                    outcome: "done".into(),
+                    verification: "checked".into(),
+                    deliverable: Some(GoalDeliverable::FinalAnswer { text: "ABC".into() }),
+                },
+            )
+            .unwrap();
+        controller.acknowledge_through(checking.revision);
+        let complete = controller.accept(checking.revision).unwrap();
+        let cleared = controller.clear(complete.revision).unwrap();
+        assert_eq!(
+            controller
+                .rollback_unpersisted(complete.revision, checking)
+                .unwrap(),
+            cleared
+        );
+        assert_eq!(controller.snapshot().unwrap(), cleared);
+        assert_eq!(
+            controller.pending_changes(),
+            vec![GoalChange { goal: cleared }]
+        );
+    }
+
+    #[test]
     fn check_feedback_survives_rounds_and_restoration_until_completion() {
         let controller = GoalController::new(record());
         let proposal = GoalCompletionProposal {
             outcome: "implemented".into(),
             verification: "tested".into(),
+            deliverable: Some(GoalDeliverable::FinalAnswer {
+                text: "done".into(),
+            }),
         };
         let checking = controller.propose(1, proposal.clone()).unwrap();
         let retry = controller
