@@ -26,6 +26,8 @@ const MAX_COMPACT_PREVIEW: usize = 512;
 const MAX_DIAGNOSTIC: usize = 8 * 1024;
 const PREVIEW_NOTICE: &str = "\n…[preview truncated; inspect raw output or the retained artifact]";
 
+const SEMANTIC_CONTENT_META_KEY: &str = "mimir.dev/tool-content";
+
 const MAX_LOCATIONS: usize = 128;
 const MAX_LOCATION_BYTES: usize = MAX_TEXT / 4;
 
@@ -40,6 +42,7 @@ pub(crate) fn started_tool(
         .status(ToolCallStatus::InProgress)
         .locations(presentation_locations(cwd, &presentation.locations))
         .raw_input(external_raw_value(input))
+        .meta(semantic_content_meta(presentation))
 }
 
 pub(crate) fn terminal_attachment(id: &str, terminal_id: &str) -> ToolCallUpdate {
@@ -248,6 +251,20 @@ pub(crate) fn finished_tool(
             "details": details,
         })));
     ToolCallUpdate::new(tool.invocation_id.clone(), fields)
+        .meta(semantic_content_meta(&tool.presentation))
+}
+
+fn semantic_content_meta(
+    presentation: &ToolPresentation,
+) -> Option<agent_client_protocol::schema::v1::Meta> {
+    let kind = match presentation.semantic_content? {
+        mimir_types::ToolSemanticContent::AnswerMarkdown => "answer",
+        mimir_types::ToolSemanticContent::ReportMarkdown => "report",
+    };
+    Some(serde_json::Map::from_iter([(
+        SEMANTIC_CONTENT_META_KEY.to_string(),
+        serde_json::json!({"version": 1, "format": "markdown", "kind": kind}),
+    )]))
 }
 
 fn display_content(
@@ -857,6 +874,66 @@ mod tests {
         let update = finished_tool(Path::new("/repo"), &tool, None);
         assert_eq!(update.fields.kind, Some(ToolKind::Other));
         assert!(update.fields.locations.unwrap().is_empty());
+    }
+
+    #[test]
+    fn semantic_markdown_metadata_is_explicit_on_start_and_completion() {
+        for (semantic, expected) in [
+            (mimir_types::ToolSemanticContent::AnswerMarkdown, "answer"),
+            (mimir_types::ToolSemanticContent::ReportMarkdown, "report"),
+        ] {
+            let presentation = ToolPresentation::new(ToolDisplayKind::Generic, "Semantic result")
+                .with_semantic_content(semantic);
+            let started = started_tool(
+                Path::new("/repo"),
+                "semantic",
+                &serde_json::json!({"padding": "x".repeat(MAX_TEXT * 2)}),
+                &presentation,
+            );
+            assert_eq!(
+                serde_json::to_value(&started).unwrap()["_meta"]["mimir.dev/tool-content"],
+                serde_json::json!({"version": 1, "format": "markdown", "kind": expected})
+            );
+
+            let completed = finished_tool(Path::new("/repo"), &finished(presentation), None);
+            assert_eq!(
+                serde_json::to_value(&completed).unwrap()["_meta"]["mimir.dev/tool-content"],
+                serde_json::json!({"version": 1, "format": "markdown", "kind": expected})
+            );
+        }
+
+        let ordinary = started_tool(
+            Path::new("/repo"),
+            "ordinary",
+            &serde_json::json!({}),
+            &ToolPresentation::new(ToolDisplayKind::Answer, "Not semantic"),
+        );
+        assert!(ordinary.meta.is_none());
+    }
+
+    #[test]
+    fn failed_semantic_report_keeps_the_real_diagnostic() {
+        let mut tool = finished(
+            ToolPresentation::new(ToolDisplayKind::Agent, "Report findings")
+                .with_semantic_content(mimir_types::ToolSemanticContent::ReportMarkdown),
+        );
+        tool.is_error = true;
+        tool.result = "Invalid subagent report: missing field `summary`".into();
+        tool.input = serde_json::json!({
+            "role": "explore",
+            "summary": "Submitted content must not replace the error"
+        });
+
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        assert_eq!(
+            content_text(&update),
+            "Invalid subagent report: missing field `summary`"
+        );
+        assert_eq!(update.fields.status, Some(ToolCallStatus::Failed));
+        assert_eq!(
+            serde_json::to_value(&update).unwrap()["_meta"]["mimir.dev/tool-content"]["kind"],
+            "report"
+        );
     }
 
     #[test]

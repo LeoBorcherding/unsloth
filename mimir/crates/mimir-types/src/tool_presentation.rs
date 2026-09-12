@@ -48,6 +48,10 @@ pub struct ToolPresentation {
     pub result_state: ToolResultState,
     pub preview: ToolPreviewPolicy,
     pub subagent: Option<SubagentRunPresentation>,
+
+    /// Public content semantics for frontends that can render richer tool results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_content: Option<ToolSemanticContent>,
 }
 
 impl ToolPresentation {
@@ -62,6 +66,8 @@ impl ToolPresentation {
             result_state: ToolResultState::Normal,
             preview: ToolPreviewPolicy::Full,
             subagent: None,
+
+            semantic_content: None,
         }
     }
 
@@ -95,7 +101,12 @@ impl ToolPresentation {
         self
     }
 
+    /// Marks the tool's public result with frontend-independent semantic content.
     #[must_use]
+    pub const fn with_semantic_content(mut self, semantic: ToolSemanticContent) -> Self {
+        self.semantic_content = Some(semantic);
+        self
+    }
     pub const fn with_preview(mut self, preview: ToolPreviewPolicy) -> Self {
         self.preview = preview;
         self
@@ -173,6 +184,14 @@ impl From<ToolPresentation> for ToolPresentationOverride {
             subagent: value.subagent,
         }
     }
+}
+
+/// Semantic identity of public tool result content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSemanticContent {
+    AnswerMarkdown,
+    ReportMarkdown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,7 @@
 //! Typed contracts shared by Mimir's subagent runtime.
 
+use std::fmt::Write as _;
+
 use schemars::JsonSchema;
 
 use serde::{Deserialize, Serialize};
@@ -139,15 +141,117 @@ impl SubagentReport {
         })
     }
 
-    /// Renders the canonical human-facing report.
+    /// Renders the canonical human-facing report as field-oriented Markdown.
     #[must_use]
     pub fn render_markdown(&self) -> String {
-        let payload = serde_json::to_string_pretty(&self.payload).unwrap_or_default();
-        format!(
-            "# {} report\n\n{}\n\n```json\n{payload}\n```",
-            self.role.as_str(),
-            self.summary
-        )
+        let mut markdown = format!("### Summary\n\n{}\n", markdown_text(&self.summary));
+        match &self.payload {
+            SubagentReportPayload::Implementation(report) => {
+                if !report.changes.is_empty() {
+                    markdown.push_str("\n### Changes\n\n");
+                    for change in &report.changes {
+                        let _ = writeln!(
+                            markdown,
+                            "- {} — {}",
+                            code_span(&change.path),
+                            markdown_text(&change.summary)
+                        );
+                    }
+                }
+                if !report.verification.is_empty() {
+                    markdown.push_str("\n### Verification\n\n");
+                    for check in &report.verification {
+                        let _ = writeln!(
+                            markdown,
+                            "- **{}:** {}",
+                            code_span(&check.command_or_check),
+                            markdown_text(&check.outcome)
+                        );
+                    }
+                }
+                push_markdown_list(
+                    &mut markdown,
+                    "Remaining concerns",
+                    &report.remaining_concerns,
+                );
+            }
+            SubagentReportPayload::Investigation(report) => {
+                markdown.push_str("\n### Findings\n");
+                for finding in &report.findings {
+                    let confidence = match finding.confidence {
+                        FindingConfidence::High => "high",
+                        FindingConfidence::Medium => "medium",
+                        FindingConfidence::Low => "low",
+                    };
+                    let _ = writeln!(
+                        markdown,
+                        "\n#### {}\n\n- **Confidence:** {confidence}\n\n##### Evidence\n",
+                        markdown_heading(&finding.claim)
+                    );
+                    for evidence in &finding.evidence {
+                        let _ = writeln!(
+                            markdown,
+                            "- {} — {}: {}",
+                            code_span(&evidence.path),
+                            code_span(&evidence.symbol),
+                            markdown_text(&evidence.detail)
+                        );
+                    }
+                }
+                push_markdown_list(&mut markdown, "Uncertainties", &report.uncertainties);
+                push_markdown_list(
+                    &mut markdown,
+                    "Recommended next steps",
+                    &report.recommended_next_steps,
+                );
+            }
+            SubagentReportPayload::Planning(report) => {
+                markdown.push_str("\n### Goal\n\n");
+                markdown.push_str(&markdown_text(&report.goal));
+                markdown.push('\n');
+                push_markdown_list(&mut markdown, "Decisions", &report.decisions);
+                markdown.push_str("\n### Stages\n");
+                for stage in &report.stages {
+                    let _ = writeln!(markdown, "\n#### {}\n", markdown_heading(&stage.title));
+                    markdown.push_str("**Files**\n");
+                    for path in &stage.files {
+                        let _ = writeln!(markdown, "- {}", code_span(path));
+                    }
+                    markdown.push_str("\n**Changes**\n");
+                    push_markdown_items(&mut markdown, &stage.changes);
+                    markdown.push_str("\n**Verification**\n");
+                    push_markdown_items(&mut markdown, &stage.verification);
+                }
+                push_markdown_list(&mut markdown, "Risks", &report.risks);
+                push_markdown_list(&mut markdown, "Open questions", &report.open_questions);
+            }
+            SubagentReportPayload::Review(report) => {
+                let verdict = match report.verdict {
+                    ReviewVerdict::Clean => "clean",
+                    ReviewVerdict::ChangesRequested => "changes requested",
+                    ReviewVerdict::PassWithConcerns => "pass with concerns",
+                };
+                let _ = write!(markdown, "\n### Verdict\n\n{verdict}\n");
+                if !report.findings.is_empty() {
+                    markdown.push_str("\n### Findings\n");
+                    for finding in &report.findings {
+                        let _ = writeln!(
+                            markdown,
+                            "\n#### {}\n\n- **Severity:** {}\n- **Location:** {} — {}\n- **Impact:** {}\n- **Recommendation:** {}",
+                            markdown_heading(&finding.title),
+                            finding.severity.as_str(),
+                            code_span(&finding.path),
+                            code_span(&finding.line_or_symbol),
+                            markdown_text(&finding.impact),
+                            markdown_text(&finding.recommendation)
+                        );
+                    }
+                }
+                push_markdown_list(&mut markdown, "Spec gaps", &report.spec_gaps);
+                push_markdown_list(&mut markdown, "Test gaps", &report.test_gaps);
+            }
+        }
+        markdown.trim_end().to_owned()
     }
 
     /// Renders the canonical model-facing report while preserving every typed field.
@@ -180,6 +284,56 @@ impl SubagentReport {
             |severity| format!("{verdict}, highest {}", severity.as_str()),
         ))
     }
+}
+
+fn markdown_text(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\n' => escaped.push_str("\\\n"),
+            '\r' => {}
+            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '.'
+            | '!' | '|' | '<' | '>' | '~' => {
+                escaped.push('\\');
+                escaped.push(character);
+            }
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn markdown_heading(value: &str) -> String {
+    markdown_text(&value.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn code_span(value: &str) -> String {
+    let value = value.replace(['\r', '\n'], " ");
+    let longest = value
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    if value.starts_with(['`', ' ']) || value.ends_with(['`', ' ']) {
+        format!("{fence} {value} {fence}")
+    } else {
+        format!("{fence}{value}{fence}")
+    }
+}
+
+fn push_markdown_items(markdown: &mut String, items: &[String]) {
+    for item in items {
+        let _ = writeln!(markdown, "- {}", markdown_text(item));
+    }
+}
+
+fn push_markdown_list(markdown: &mut String, title: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    let _ = write!(markdown, "\n### {title}\n\n");
+    push_markdown_items(markdown, items);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -831,6 +985,205 @@ mod tests {
                 "unknown": true
             }))
             .is_err()
+        );
+    }
+    fn report(value: serde_json::Value) -> SubagentReport {
+        serde_json::from_value(value).expect("valid report fixture")
+    }
+
+    #[test]
+    fn reports_render_readable_field_markdown_for_every_role() {
+        let fixtures = [
+            (
+                report(serde_json::json!({
+                    "role": "general-purpose",
+                    "summary": "Implemented the parser",
+                    "payload": {"kind": "implementation", "data": {
+                        "changes": [{"path": "src/lib.rs", "summary": "Added parsing"}],
+                        "verification": [{"command_or_check": "cargo test", "outcome": "passed"}],
+                        "remaining_concerns": ["None"]
+                    }}
+                })),
+                [
+                    "### Summary",
+                    "### Changes",
+                    "`src/lib.rs`",
+                    "### Verification",
+                ]
+                .as_slice(),
+            ),
+            (
+                report(serde_json::json!({
+                    "role": "explore",
+                    "summary": "Found the owner",
+                    "payload": {"kind": "investigation", "data": {
+                        "findings": [{"claim": "ACP owns output", "evidence": [{"path": "src/acp.rs", "symbol": "finish", "detail": "Emits content"}], "confidence": "high"}],
+                        "uncertainties": ["Older clients"],
+                        "recommended_next_steps": ["Add coverage"]
+                    }}
+                })),
+                [
+                    "### Findings",
+                    "#### ACP owns output",
+                    "**Confidence:** high",
+                    "##### Evidence",
+                ]
+                .as_slice(),
+            ),
+            (
+                report(serde_json::json!({
+                    "role": "plan",
+                    "summary": "Planned the change",
+                    "payload": {"kind": "planning", "data": {
+                        "goal": "Ship semantic output",
+                        "decisions": ["Use ACP metadata"],
+                        "stages": [{"title": "Protocol", "files": ["src/acp.rs"], "changes": ["Add marker"], "verification": ["Run tests"]}],
+                        "risks": ["Client support"],
+                        "open_questions": ["None"]
+                    }}
+                })),
+                ["### Goal", "### Stages", "#### Protocol", "**Files**"].as_slice(),
+            ),
+            (
+                report(serde_json::json!({
+                    "role": "review",
+                    "summary": "Review found an issue",
+                    "payload": {"kind": "review", "data": {
+                        "verdict": "changes_requested",
+                        "findings": [{"severity": "high", "title": "Output replaced", "path": "src/acp.rs", "line_or_symbol": "finish", "impact": "Hides diagnostics", "recommendation": "Keep result"}],
+                        "spec_gaps": ["Failure behavior"],
+                        "test_gaps": ["Failed report"]
+                    }}
+                })),
+                [
+                    "### Verdict",
+                    "changes requested",
+                    "### Findings",
+                    "**Severity:** high",
+                ]
+                .as_slice(),
+            ),
+        ];
+
+        for (report, expected) in fixtures {
+            report.validate().expect("fixture validates");
+            let markdown = report.render_markdown();
+            for needle in expected {
+                assert!(
+                    markdown.contains(needle),
+                    "missing {needle:?} in {markdown}"
+                );
+            }
+            assert!(!markdown.contains("```json"), "{markdown}");
+            assert!(!markdown.contains("{\n"), "{markdown}");
+        }
+    }
+
+    #[test]
+    fn report_markdown_escapes_prose_and_uses_safe_dynamic_code_spans() {
+        let report = report(serde_json::json!({
+            "role": "review",
+            "summary": "Literal **bold** [link](https://example.com)\nsecond line",
+            "payload": {"kind": "review", "data": {
+                "verdict": "changes_requested",
+                "findings": [{
+                    "severity": "critical",
+                    "title": "Heading #1 *literal*",
+                    "path": "src/`odd`.rs",
+                    "line_or_symbol": "call``site",
+                    "impact": "Do not parse _markup_\nnext line",
+                    "recommendation": "Keep <tags> literal"
+                }],
+                "spec_gaps": [],
+                "test_gaps": []
+            }}
+        }));
+
+        let markdown = report.render_markdown();
+        assert!(
+            markdown.contains(
+                "Literal \\*\\*bold\\*\\* \\[link\\]\\(https://example\\.com\\)\\\nsecond line"
+            ),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("<br>"), "{markdown}");
+        assert!(
+            markdown.contains(r"#### Heading \#1 \*literal\*"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("``src/`odd`.rs``"), "{markdown}");
+        assert!(markdown.contains("```call``site```"), "{markdown}");
+        assert!(
+            markdown.contains("Do not parse \\_markup\\_\\\nnext line"),
+            "{markdown}"
+        );
+        assert!(markdown.contains(r"Keep \<tags\> literal"), "{markdown}");
+    }
+
+    #[test]
+    fn report_markdown_escapes_tilde_fence_lines() {
+        let report = report(serde_json::json!({
+            "role": "review",
+            "summary": "Before\n~~~rust\nfake heading\n~~~\nAfter",
+            "payload": {"kind": "review", "data": {
+                "verdict": "clean",
+                "findings": [],
+                "spec_gaps": [],
+                "test_gaps": []
+            }}
+        }));
+
+        let markdown = report.render_markdown();
+        assert!(markdown.contains(r"\~\~\~rust"), "{markdown}");
+        assert!(markdown.contains(r"\~\~\~"), "{markdown}");
+        assert!(
+            !markdown
+                .lines()
+                .any(|line| line.trim_start().starts_with("~~~")),
+            "{markdown}"
+        );
+        assert!(markdown.contains("\n### Verdict\n"), "{markdown}");
+    }
+
+    #[test]
+    fn investigation_evidence_is_subordinate_to_each_finding() {
+        let report = report(serde_json::json!({
+            "role": "explore",
+            "summary": "Two findings",
+            "payload": {"kind": "investigation", "data": {
+                "findings": [
+                    {
+                        "claim": "First finding",
+                        "evidence": [{"path": "src/first.rs", "symbol": "first", "detail": "First evidence"}],
+                        "confidence": "high"
+                    },
+                    {
+                        "claim": "Second finding",
+                        "evidence": [{"path": "src/second.rs", "symbol": "second", "detail": "Second evidence"}],
+                        "confidence": "medium"
+                    }
+                ],
+                "uncertainties": [],
+                "recommended_next_steps": []
+            }}
+        }));
+
+        let markdown = report.render_markdown();
+        let headings = markdown
+            .lines()
+            .filter(|line| line.starts_with('#'))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headings,
+            [
+                "### Summary",
+                "### Findings",
+                "#### First finding",
+                "##### Evidence",
+                "#### Second finding",
+                "##### Evidence",
+            ],
+            "{markdown}"
         );
     }
 }

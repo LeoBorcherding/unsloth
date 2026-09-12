@@ -65,6 +65,7 @@ impl Tool for ReportSubagentResultTool {
     fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(ToolDisplayKind::Agent, "Report findings")
             .with_running_title("Reporting findings")
+            .with_semantic_content(mimir_types::ToolSemanticContent::ReportMarkdown)
     }
 
     fn input_schema(&self) -> Value {
@@ -134,6 +135,16 @@ mod tests {
             assert!(schema["properties"]["payload"]["properties"]["kind"]["const"].is_string());
             assert_eq!(schema["additionalProperties"], false);
         }
+    }
+
+    #[test]
+    fn report_presentation_authors_public_markdown_semantics() {
+        assert_eq!(
+            ReportSubagentResultTool
+                .presentation(&Value::Null)
+                .semantic_content,
+            Some(mimir_types::ToolSemanticContent::ReportMarkdown)
+        );
     }
 
     #[test]

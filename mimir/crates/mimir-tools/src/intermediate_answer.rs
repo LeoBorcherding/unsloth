@@ -28,6 +28,7 @@ impl Tool for IntermediateAnswerTool {
     fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(crate::ToolDisplayKind::Answer, "Answer")
             .with_running_title("Answering")
+            .with_semantic_content(mimir_types::ToolSemanticContent::AnswerMarkdown)
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -97,6 +98,11 @@ mod tests {
         assert_eq!(
             tool.presentation(&Value::Null).display_kind,
             crate::ToolDisplayKind::Answer
+        );
+
+        assert_eq!(
+            tool.presentation(&Value::Null).semantic_content,
+            Some(mimir_types::ToolSemanticContent::AnswerMarkdown)
         );
     }
 

@@ -29,7 +29,7 @@ pub use display_content::{
 };
 pub use tool_presentation::{
     ToolDisplayKind, ToolInvocation, ToolInvocationStart, ToolLocation, ToolPresentation,
-    ToolPresentationOverride, ToolPreviewPolicy, ToolResultState,
+    ToolPresentationOverride, ToolPreviewPolicy, ToolResultState, ToolSemanticContent,
 };
 
 #[doc(inline)]

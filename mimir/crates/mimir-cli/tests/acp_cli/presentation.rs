@@ -58,6 +58,16 @@ fn side_answer_ends_turn_and_replays_without_replacing_pending_plan() {
     assert_prompt_end_turn(&response, 5);
     let ids = assert_cards(&updates, &["completed"]);
     assert_eq!(card_text(completed_card(&updates)), answer);
+
+    for update in updates
+        .iter()
+        .filter(|update| update["toolCallId"] == ids[0])
+    {
+        assert_eq!(
+            update["_meta"]["mimir.dev/tool-content"],
+            json!({"version": 1, "format": "markdown", "kind": "answer"})
+        );
+    }
     assert!(updates.iter().all(|update| !matches!(
         update["sessionUpdate"].as_str(),
         Some("agent_message_chunk" | "plan")
@@ -75,6 +85,11 @@ fn side_answer_ends_turn_and_replays_without_replacing_pending_plan() {
         .find(|update| update["toolCallId"] == ids[0] && update["status"] == "completed")
         .unwrap();
     assert_eq!(card_text(replayed_answer), answer);
+
+    assert_eq!(
+        replayed_answer["_meta"]["mimir.dev/tool-content"],
+        json!({"version": 1, "format": "markdown", "kind": "answer"})
+    );
     assert_eq!(completed_card(&replay)["content"], proposal);
     assert!(
         replay.iter().any(|update| update["sessionUpdate"] == "plan"

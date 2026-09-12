@@ -143,6 +143,8 @@ pub(super) fn presentation_from_wit(value: wit::ToolPresentation) -> host::ToolP
         result_state: state_from_wit(value.result_state),
         preview: preview_from_wit(value.preview),
         subagent: value.subagent.map(subagent_from_wit),
+
+        semantic_content: None,
     }
 }
 pub(super) fn overrides_to_wit(
