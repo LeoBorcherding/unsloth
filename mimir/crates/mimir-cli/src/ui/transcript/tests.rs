@@ -3500,21 +3500,31 @@ async fn link_targets_follow_streaming_viewports_and_resize() {
     app.state.begin_stream();
     stream_text(&mut app, 0, "[same](https://one.example)\n\n");
     let mut cache = TranscriptRenderCache::default();
-    let first = prepare_transcript_viewport(&app, 24, &mut cache, 0, 30);
-    assert!(
-        first
-            .annotations
-            .iter()
-            .flat_map(|row| &row.annotations)
-            .any(|link| link.destination == "https://one.example")
-    );
+    // The startup splash grows with every discovered instruction file (project
+    // or user `AGENTS.md`), so locate the streamed link's row instead of
+    // assuming a fixed-height window at scroll 0 happens to contain it.
+    let full = prepare_transcript_viewport(&app, 24, &mut cache, 0, u16::MAX);
+    let row = full
+        .annotations
+        .iter()
+        .find(|row| {
+            row.annotations
+                .iter()
+                .any(|link| link.destination == "https://one.example")
+        })
+        .expect("streamed link should be annotated")
+        .row;
+    let first = prepare_transcript_viewport(&app, 24, &mut cache, row, 1);
+    assert_eq!(first.annotations.len(), 1);
+    assert_eq!(first.annotations[0].row, 0);
+    assert_eq!(first.visible_lines[0], full.visible_lines[row]);
     stream_text(
         &mut app,
         0,
         "[same](https://two.example/a/long/path/to/retain)\n\nTail",
     );
     for width in [24, 80] {
-        let full = prepare_transcript_viewport(&app, width, &mut cache, 0, 100);
+        let full = prepare_transcript_viewport(&app, width, &mut cache, 0, u16::MAX);
         let row = full
             .annotations
             .iter()
