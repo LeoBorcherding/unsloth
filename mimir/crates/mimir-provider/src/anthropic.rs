@@ -218,6 +218,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     E: std::fmt::Display,
 {
     let mut events = SseByteStream::new(stream, idle_timeout, "AnthropicMessages");
+    let mut usage_state = AnthropicUsageState::default();
 
     loop {
         let event_str = match events.next_event(&tx).await {
@@ -225,17 +226,25 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
             SseRead::End | SseRead::Failed => return,
         };
 
-        if let Some(event) = parse_sse_event(&event_str) {
+        if let Some(event) = parse_sse_event(&event_str, &mut usage_state) {
             if tx.send(event).await.is_err() {
                 return;
             }
-            if let Some(usage_event) = parse_message_start_usage_event(&event_str)
+            if let Some(usage_event) = parse_message_start_usage_event(&event_str, &mut usage_state)
                 && tx.send(usage_event).await.is_err()
             {
                 return;
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct AnthropicUsageState {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
 }
 
 fn anthropic_instructions(
@@ -422,7 +431,7 @@ fn anthropic_image_source(source: &ImageSource) -> Option<serde_json::Value> {
 
 // ─── SSE parser ──────────────────────────────────────────────────────────────
 
-fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
+fn parse_sse_event(raw: &str, usage_state: &mut AnthropicUsageState) -> Option<StreamEvent> {
     let mut event_type = String::new();
     let mut data = String::new();
 
@@ -499,7 +508,9 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
                 "stop_sequence" => Some(StopReason::StopSequence),
                 _ => None,
             });
-            let usage = json["usage"].as_object().map(anthropic_usage);
+            let usage = json["usage"]
+                .as_object()
+                .map(|usage| anthropic_usage(usage, usage_state));
             Some(StreamEvent::MessageDelta { stop_reason, usage })
         }
         "message_stop" => Some(StreamEvent::MessageStop),
@@ -514,7 +525,10 @@ fn parse_sse_event(raw: &str) -> Option<StreamEvent> {
     }
 }
 
-fn parse_message_start_usage_event(raw: &str) -> Option<StreamEvent> {
+fn parse_message_start_usage_event(
+    raw: &str,
+    usage_state: &mut AnthropicUsageState,
+) -> Option<StreamEvent> {
     let mut event_type = String::new();
     let mut data = String::new();
 
@@ -531,7 +545,8 @@ fn parse_message_start_usage_event(raw: &str) -> Option<StreamEvent> {
 
     let json: serde_json::Value = serde_json::from_str(&data).ok()?;
     let usage = json["message"]["usage"].as_object()?;
-    let mut usage = anthropic_usage(usage);
+    let mut usage = anthropic_usage(usage, usage_state);
+    usage_state.output_tokens = 0;
     usage.output_tokens = 0;
     usage.total_tokens = usage.input_tokens;
     Some(StreamEvent::MessageDelta {
@@ -540,31 +555,45 @@ fn parse_message_start_usage_event(raw: &str) -> Option<StreamEvent> {
     })
 }
 
-fn anthropic_usage(usage: &serde_json::Map<String, serde_json::Value>) -> Usage {
-    let uncached = usage
-        .get("input_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cache_read_tokens = usage
-        .get("cache_read_input_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let cache_write_tokens = usage
-        .get("cache_creation_input_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let output_tokens = usage
-        .get("output_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let input_tokens = uncached
-        .saturating_add(cache_read_tokens)
-        .saturating_add(cache_write_tokens);
+fn anthropic_usage(
+    usage: &serde_json::Map<String, serde_json::Value>,
+    state: &mut AnthropicUsageState,
+) -> Usage {
+    let previous = *state;
+    let field = |name: &str, previous| {
+        usage
+            .get(name)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(previous)
+    };
+    state.input_tokens = field("input_tokens", state.input_tokens);
+    state.output_tokens = field("output_tokens", state.output_tokens);
+    state.cache_read_tokens = field("cache_read_input_tokens", state.cache_read_tokens);
+    state.cache_write_tokens = field("cache_creation_input_tokens", state.cache_write_tokens);
+
+    let input_tokens = state
+        .input_tokens
+        .saturating_sub(previous.input_tokens)
+        .saturating_add(
+            state
+                .cache_read_tokens
+                .saturating_sub(previous.cache_read_tokens),
+        )
+        .saturating_add(
+            state
+                .cache_write_tokens
+                .saturating_sub(previous.cache_write_tokens),
+        );
+    let output_tokens = state.output_tokens.saturating_sub(previous.output_tokens);
     Usage {
         input_tokens,
         output_tokens,
-        cache_read_tokens,
-        cache_write_tokens,
+        cache_read_tokens: state
+            .cache_read_tokens
+            .saturating_sub(previous.cache_read_tokens),
+        cache_write_tokens: state
+            .cache_write_tokens
+            .saturating_sub(previous.cache_write_tokens),
         total_tokens: input_tokens.saturating_add(output_tokens),
         provider_usage: anthropic_provider_usage(usage),
         ..Default::default()
@@ -783,9 +812,12 @@ mod tests {
 
     #[test]
     fn redacted_thinking_start_preserves_provider_data() {
+        let mut usage_state = AnthropicUsageState::default();
+
         let event = parse_sse_event(
             r#"event: content_block_start
 data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-payload"}}"#,
+            &mut usage_state,
         )
         .expect("event parses");
 
@@ -840,9 +872,11 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
     #[test]
     fn tool_use_start_decodes_provider_safe_name() {
         let provider_name = ProviderToolNameMapper::to_provider_name("Search-Files.v2");
+        let mut usage_state = AnthropicUsageState::default();
+
         let event = parse_sse_event(&format!(
             "event: content_block_start\ndata: {{\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"tool-1\",\"name\":\"{provider_name}\"}}}}"
-        ))
+        ), &mut usage_state)
         .expect("event parses");
 
         let StreamEvent::ContentBlockStart { name, .. } = event else {
@@ -853,9 +887,12 @@ data: {"index":0,"content_block":{"type":"redacted_thinking","data":"encrypted-p
 
     #[test]
     fn message_start_usage_extracts_anthropic_cache_tokens() {
+        let mut usage_state = AnthropicUsageState::default();
+
         let event = parse_message_start_usage_event(
             r#"event: message_start
 data: {"message":{"id":"msg-1","model":"claude","usage":{"input_tokens":10,"output_tokens":1,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}}}"#,
+            &mut usage_state,
         )
         .expect("usage event should parse");
 
@@ -873,5 +910,57 @@ data: {"message":{"id":"msg-1","model":"claude","usage":{"input_tokens":10,"outp
             usage.provider_usage["anthropic"]["cache_read_input_tokens"],
             7
         );
+    }
+
+    async fn accumulated_usage_from_sse(sse: &str) -> Usage {
+        let stream = futures::stream::iter([Ok::<_, String>(sse.as_bytes().to_vec())]);
+        let (tx, mut rx) = mpsc::channel(16);
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_secs(1)).await;
+
+        let mut accumulator = crate::StreamAccumulator::new();
+        while let Some(event) = rx.recv().await {
+            accumulator.process_event(event);
+        }
+        accumulator
+            .into_response()
+            .expect("SSE should accumulate into a response")
+            .usage
+    }
+
+    #[tokio::test]
+    async fn cumulative_usage_is_normalized_before_stream_accumulation() {
+        let start = "event: message_start\ndata: {\"message\":{\"id\":\"msg-1\",\"model\":\"claude\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3}}}\n\n";
+        let stop = "event: message_stop\ndata: {}\n\n";
+        let output_only = format!(
+            "{start}event: message_delta\ndata: {{\"delta\":{{}},\"usage\":{{\"output_tokens\":2}}}}\n\nevent: message_delta\ndata: {{\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":5}}}}\n\n{stop}"
+        );
+        let cumulative = format!(
+            "{start}event: message_delta\ndata: {{\"delta\":{{}},\"usage\":{{\"input_tokens\":10,\"output_tokens\":2,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3}}}}\n\nevent: message_delta\ndata: {{\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"input_tokens\":null,\"output_tokens\":5}}}}\n\n{stop}"
+        );
+
+        let output_only_usage = accumulated_usage_from_sse(&output_only).await;
+        let cumulative_usage = accumulated_usage_from_sse(&cumulative).await;
+
+        assert_eq!(
+            (
+                cumulative_usage.input_tokens,
+                cumulative_usage.output_tokens,
+                cumulative_usage.cache_read_tokens,
+                cumulative_usage.cache_write_tokens,
+                cumulative_usage.total_tokens,
+            ),
+            (
+                output_only_usage.input_tokens,
+                output_only_usage.output_tokens,
+                output_only_usage.cache_read_tokens,
+                output_only_usage.cache_write_tokens,
+                output_only_usage.total_tokens,
+            )
+        );
+        assert_eq!(cumulative_usage.input_tokens, 20);
+        assert_eq!(cumulative_usage.output_tokens, 5);
+        assert_eq!(cumulative_usage.cache_read_tokens, 7);
+        assert_eq!(cumulative_usage.cache_write_tokens, 3);
+        assert_eq!(cumulative_usage.total_tokens, 25);
     }
 }

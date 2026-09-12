@@ -53,6 +53,7 @@ fn contributed_model(
             thinking,
             ..Default::default()
         },
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
     }
 }
 

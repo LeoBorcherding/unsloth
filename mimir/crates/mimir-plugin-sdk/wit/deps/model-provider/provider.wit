@@ -39,6 +39,16 @@ interface provider-catalog {
         body-params: json-value,
     }
 
+    /// Automatic cache hints emitted by Mimir before native transport serialization.
+    record native-cache-hints {
+        enabled: bool,
+        prompt-cache-key: bool,
+        session-id: bool,
+        system-cache-control: bool,
+        local-cache-prompt: bool,
+        prompt-cache-breakpoint: bool,
+    }
+
     /// Declarative configuration for one existing Mimir HTTP transport.
     /// `api-key-env` names a host environment variable; it never carries the secret.
     record native-provider {
@@ -47,6 +57,9 @@ interface provider-catalog {
         base-url: string,
         api-key-env: option<string>,
         headers: list<native-header>,
+        /// Omit to use the selected native API format's defaults; `enabled: false`
+        /// explicitly disables automatic cache hints.
+        cache-hints: option<native-cache-hints>,
         models: list<native-model>,
     }
 

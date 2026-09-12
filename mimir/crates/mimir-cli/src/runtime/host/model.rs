@@ -344,7 +344,14 @@ impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
             .provider
             .models
             .iter()
-            .map(native_model_descriptor)
+            .map(|model| {
+                native_model_descriptor(
+                    model,
+                    self.provider.effective_cache_hints(
+                        model.api_format.unwrap_or(self.provider.api_format),
+                    ),
+                )
+            })
             .collect())
     }
 
@@ -361,7 +368,7 @@ impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
             &qualified_local_model,
             &mimir_provider::registry::AuthStore::environment(),
         )?;
-        let descriptor = native_model_descriptor(&resolved.model);
+        let descriptor = native_model_descriptor(&resolved.model, resolved.cache_hints);
         let provider = Arc::from(mimir_provider::registry::ProviderRegistry::build_provider(
             &resolved,
         ));
@@ -373,6 +380,7 @@ impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
 
 fn native_model_descriptor(
     model: &mimir_provider::registry::ModelSpec,
+    cache_hints: mimir_provider::ProviderCacheHintPolicy,
 ) -> mimir_provider::catalog::ModelDescriptor {
     mimir_provider::catalog::ModelDescriptor {
         id: model.id.clone(),
@@ -380,6 +388,7 @@ fn native_model_descriptor(
         context_window: model.context_window,
         max_output_tokens: model.max_output_tokens,
         capabilities: model.capabilities,
+        cache_hints,
     }
 }
 
@@ -561,8 +570,11 @@ fn native_provider_from_wit(
                 value: header.value,
             })
             .collect(),
-        cache_hints: api_format.default_cache_hint_policy(),
-        cache_hints_configured: false,
+        cache_hints: provider.cache_hints.map_or_else(
+            || api_format.default_cache_hint_policy(),
+            cache_hint_policy_from_wit,
+        ),
+        cache_hints_configured: provider.cache_hints.is_some(),
         default_model: provider
             .models
             .first()
@@ -573,6 +585,20 @@ fn native_provider_from_wit(
             .map(native_model_from_wit)
             .collect::<Result<_, _>>()?,
     })
+}
+
+fn cache_hint_policy_from_wit(
+    hints: mimir_plugin::provider_catalog::NativeCacheHints,
+) -> mimir_provider::ProviderCacheHintPolicy {
+    let enabled = hints.enabled;
+    mimir_provider::ProviderCacheHintPolicy {
+        enabled,
+        prompt_cache_key: enabled && hints.prompt_cache_key,
+        session_id: enabled && hints.session_id,
+        system_cache_control: enabled && hints.system_cache_control,
+        local_cache_prompt: enabled && hints.local_cache_prompt,
+        prompt_cache_breakpoint: enabled && hints.prompt_cache_breakpoint,
+    }
 }
 
 fn native_model_from_wit(
@@ -659,6 +685,7 @@ fn provider_model_from_wit(
             system_prompt: model.capabilities.system_prompt,
             caching: model.capabilities.caching,
         },
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
     }
 }
 
@@ -743,6 +770,81 @@ mod model_runtime_adapter_tests {
         assert_eq!(quota.message, "provider request failed");
     }
 
+    fn native_provider(
+        api_format: wit::NativeApiFormat,
+        cache_hints: Option<wit::NativeCacheHints>,
+    ) -> wit::NativeProvider {
+        wit::NativeProvider {
+            name: "Acme".into(),
+            api_format,
+            base_url: "https://example.invalid/v1".into(),
+            api_key_env: None,
+            headers: Vec::new(),
+            cache_hints,
+            models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn native_provider_cache_hints_support_defaults_override_and_disable() {
+        let defaults = native_provider_from_wit(
+            "acme".into(),
+            native_provider(wit::NativeApiFormat::OpenaiResponses, None),
+        )
+        .unwrap();
+        assert_eq!(
+            defaults.cache_hints,
+            mimir_provider::ProviderCacheHintPolicy::openai_responses()
+        );
+        assert!(!defaults.cache_hints_configured);
+
+        let override_hints = wit::NativeCacheHints {
+            enabled: true,
+            prompt_cache_key: false,
+            session_id: false,
+            system_cache_control: true,
+            local_cache_prompt: true,
+            prompt_cache_breakpoint: true,
+        };
+        let overridden = native_provider_from_wit(
+            "acme".into(),
+            native_provider(
+                wit::NativeApiFormat::OpenaiChatCompletions,
+                Some(override_hints),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            overridden.cache_hints,
+            mimir_provider::ProviderCacheHintPolicy {
+                enabled: true,
+                prompt_cache_key: false,
+                session_id: false,
+                system_cache_control: true,
+                local_cache_prompt: true,
+                prompt_cache_breakpoint: true,
+            }
+        );
+        assert!(overridden.cache_hints_configured);
+
+        let disabled = native_provider_from_wit(
+            "acme".into(),
+            native_provider(
+                wit::NativeApiFormat::OpenaiResponses,
+                Some(wit::NativeCacheHints {
+                    enabled: false,
+                    ..override_hints
+                }),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            disabled.cache_hints,
+            mimir_provider::ProviderCacheHintPolicy::disabled()
+        );
+        assert!(disabled.cache_hints_configured);
+    }
+
     #[test]
     fn native_provider_rejects_blank_urls_for_every_format() {
         let formats = [
@@ -760,6 +862,7 @@ mod model_runtime_adapter_tests {
                     base_url: "  ".into(),
                     api_key_env: None,
                     headers: Vec::new(),
+                    cache_hints: None,
                     models: Vec::new(),
                 },
             )

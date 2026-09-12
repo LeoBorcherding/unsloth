@@ -18,7 +18,9 @@ use mimir_types::{MimirError, ProviderFailure, Result, StopReason, StreamEvent};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use crate::{
+    CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
+};
 
 const EVENT_CAPACITY: usize = 64;
 
@@ -31,6 +33,8 @@ pub struct ModelDescriptor {
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u32>,
     pub capabilities: ProviderCapabilities,
+    /// Automatic request cache hints safe for this model's exact provider generation.
+    pub cache_hints: ProviderCacheHintPolicy,
 }
 
 /// A discoverable model with its stable qualified identity.
@@ -114,6 +118,7 @@ impl NativeProviderFactory {
                     id,
                     name: None,
                     max_output_tokens: None,
+                    cache_hints: provider.cache_hint_policy(),
                 };
                 (descriptor, Arc::clone(&provider))
             })
@@ -850,6 +855,7 @@ mod tests {
                 streaming: true,
                 ..ProviderCapabilities::default()
             },
+            cache_hints: ProviderCacheHintPolicy::disabled(),
         }
     }
 

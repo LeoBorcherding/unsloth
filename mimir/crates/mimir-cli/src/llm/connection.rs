@@ -216,6 +216,7 @@ impl Connection {
             context_window: resolved.context_window(),
             max_output_tokens: resolved.max_output_tokens(),
             capabilities: resolved.capabilities(),
+            cache_hints: resolved.cache_hints,
         };
         let provider = Arc::from(ProviderRegistry::build_provider(resolved));
         catalog
@@ -303,6 +304,7 @@ impl NativeCatalogProvider {
                     context_window: resolved.context_window(),
                     max_output_tokens: resolved.max_output_tokens(),
                     capabilities: resolved.capabilities(),
+                    cache_hints: resolved.cache_hints,
                 };
                 let provider = Arc::from(ProviderRegistry::build_provider(&resolved));
                 catalog
@@ -342,6 +344,10 @@ impl Provider for NativeCatalogProvider {
 
     fn capabilities(&self, _model: &str) -> mimir_provider::ProviderCapabilities {
         self.resolved.capabilities()
+    }
+
+    fn cache_hint_policy(&self) -> mimir_provider::ProviderCacheHintPolicy {
+        self.resolved.cache_hints
     }
 
     async fn complete(
@@ -405,6 +411,10 @@ impl Provider for CatalogProvider {
 
     fn capabilities(&self, _model: &str) -> mimir_provider::ProviderCapabilities {
         self.descriptor.model.capabilities
+    }
+
+    fn cache_hint_policy(&self) -> mimir_provider::ProviderCacheHintPolicy {
+        self.descriptor.model.cache_hints
     }
 
     async fn complete(
@@ -709,6 +719,7 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
             context_window: resolved.context_window(),
             max_output_tokens: resolved.max_output_tokens(),
             capabilities,
+            cache_hints: resolved.cache_hints,
         };
         providers.entry(row.provider_id).or_default().push((
             descriptor,
@@ -1344,6 +1355,8 @@ mod tests {
         let mut provider = openai_proxy_provider();
         provider.auth = AuthRequirement::Required;
         provider.env_keys = vec!["OPENAI_API_KEY".to_string()];
+        provider.cache_hints = mimir_provider::ProviderCacheHintPolicy::sticky_session();
+        provider.cache_hints_configured = true;
         config
             .custom_providers
             .insert("openai".to_string(), provider);
@@ -1357,6 +1370,10 @@ mod tests {
         assert_eq!(
             connection.resolved().expect("native model").api_format,
             ApiFormat::OpenAiChatCompletions
+        );
+        assert_eq!(
+            connection.provider().cache_hint_policy(),
+            mimir_provider::ProviderCacheHintPolicy::sticky_session()
         );
     }
 
@@ -1543,6 +1560,7 @@ mod tests {
             context_window: Some(4_096),
             max_output_tokens: Some(128),
             capabilities: mimir_provider::ProviderCapabilities::default(),
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         })));
         let catalog = ModelProviderCatalog::new();
         let registration = catalog
@@ -1564,6 +1582,7 @@ mod tests {
                 vision: true,
                 ..Default::default()
             },
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::openai_responses(),
         };
         registration.refresh().await.unwrap();
         let after = connection_for_saved_model("bridge", "model", &session, &credentials).unwrap();
@@ -1576,6 +1595,14 @@ mod tests {
         assert_eq!(after.max_output_tokens(), Some(1_024));
         assert!(after.model_supports_thinking());
         assert!(after.model_supports_image_input());
+        assert_eq!(
+            before.provider().cache_hint_policy(),
+            mimir_provider::ProviderCacheHintPolicy::disabled()
+        );
+        assert_eq!(
+            after.provider().cache_hint_policy(),
+            mimir_provider::ProviderCacheHintPolicy::openai_responses()
+        );
     }
 
     #[tokio::test]
@@ -1604,6 +1631,7 @@ mod tests {
                         tool_use: true,
                         ..Default::default()
                     },
+                    cache_hints: mimir_provider::ProviderCacheHintPolicy::sticky_session(),
                 }])
             }
 
@@ -1658,6 +1686,10 @@ mod tests {
         ));
         let provider =
             connection.provider_for_session(&session.cwd, Some(&session.id), Some(memory));
+        assert_eq!(
+            provider.cache_hint_policy(),
+            mimir_provider::ProviderCacheHintPolicy::sticky_session()
+        );
         for operation in ["request-1", "request-2"] {
             let mut request = mimir_provider::CompletionRequest::new("bridge-model");
             request.options.provider_turn_id = Some(operation.into());
