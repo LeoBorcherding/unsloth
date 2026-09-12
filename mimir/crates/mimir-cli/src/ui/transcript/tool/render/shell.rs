@@ -177,7 +177,7 @@ fn limit_shell_command_lines(
     lines.truncate(SHELL_COMMAND_MAX_LINES);
     lines.push(Line::from(vec![
         Span::styled(omission_prefix, theme::block_border_style()),
-        Span::styled(format!("… +{omitted} lines"), theme::muted_style()),
+        Span::styled(format!("… +{omitted} lines"), theme::shell_output_style()),
     ]));
     lines
 }

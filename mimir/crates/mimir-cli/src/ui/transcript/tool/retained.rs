@@ -135,26 +135,34 @@ pub(in crate::ui::transcript) fn preview(
         }
     }
     if omitted > 0 {
-        lines.extend(render::tool_lead_lines(
+        lines.extend(shell_lead_line(
             &format!("… {omitted} earlier output lines"),
             width,
         ));
     }
     for line in tail {
-        lines.extend(render::styled_tool_lead_line(
-            &ratatui::text::Line::from(ratatui::text::Span::styled(
-                line,
-                crate::ui::theme::shell_output_style(),
-            )),
-            width,
-            None,
-        ));
+        lines.extend(shell_lead_line(&line, width));
     }
+    lines.push(render::styled_tool_footer_line(
+        &outcome_text(cancelled, shell, status, last.live_shell_status),
+        crate::ui::theme::shell_output_style(),
+    ));
+    Some(lines.into())
+}
+
+/// Human outcome for the retained block, plus the exact exit code only when it
+/// belongs to the generation that produced the reported status.
+fn outcome_text(
+    cancelled: bool,
+    shell: &ShellExecutionMetadata,
+    status: RetainedTerminalStatus,
+    live_status: Option<RetainedTerminalStatus>,
+) -> String {
     let outcome = if cancelled {
         format!("inspection cancelled · {}", status.as_str())
     } else if shell.timed_out {
         "timed out".to_string()
-    } else if status == RetainedTerminalStatus::Running && last.live_shell_status.is_none() {
+    } else if status == RetainedTerminalStatus::Running && live_status.is_none() {
         "last observed running".to_string()
     } else {
         status.as_str().to_string()
@@ -167,11 +175,19 @@ pub(in crate::ui::transcript) fn preview(
     } else {
         String::new()
     };
-    lines.push(render::styled_tool_footer_line(
-        &format!("{outcome}{exit}"),
-        crate::ui::theme::shell_output_style(),
-    ));
-    Some(lines.into())
+    format!("{outcome}{exit}")
+}
+/// Renders one retained-shell line with the dimmed shell-output role shared by
+/// the block body, so omission markers and tail lines match the output above.
+fn shell_lead_line(text: &str, width: u16) -> Vec<ratatui::text::Line<'static>> {
+    render::styled_tool_lead_line(
+        &ratatui::text::Line::from(ratatui::text::Span::styled(
+            text.to_string(),
+            crate::ui::theme::shell_output_style(),
+        )),
+        width,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -338,7 +354,15 @@ mod tests {
             "Process completed\n{}",
             "x".repeat(1000) + &"\nline".repeat(1000)
         ));
-        let rendered = text(preview(&[&tool], 80).unwrap());
+        let segment = preview(&[&tool], 80).unwrap();
+        let marker = segment
+            .lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content.contains("earlier output lines"))
+            .expect("omission marker should be visible");
+        assert_eq!(marker.style, crate::ui::theme::shell_output_style());
+        let rendered = text(segment);
         assert!(rendered.len() < 1500);
         assert!(rendered.contains("earlier output lines"));
     }

@@ -343,6 +343,12 @@ fn non_exploring_shell_caps_multiline_command_only_in_preview() {
     assert_eq!(preview[3], "  … +2 lines");
     assert!(preview.iter().any(|line| line == "  └ done"));
     assert!(!preview.iter().any(|line| line.contains("printf four")));
+    let omission = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
+    assert_eq!(
+        span_fg(&omission[3], "… +2 lines"),
+        theme::shell_output_style().fg,
+        "command omission marker matches the dimmed command body"
+    );
 
     let full = tool_lines(&tool, 80, ToolOutputMode::Full)
         .lines
