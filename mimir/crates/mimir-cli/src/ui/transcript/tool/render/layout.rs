@@ -109,7 +109,7 @@ pub(in crate::ui::transcript::tool) fn tool_lead_lines(
     lines
 }
 
-pub(super) fn styled_tool_lead_line(
+pub(in crate::ui::transcript::tool) fn styled_tool_lead_line(
     line: &Line<'_>,
     width: u16,
     continuation_indent: Option<usize>,

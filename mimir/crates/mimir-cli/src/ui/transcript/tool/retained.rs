@@ -141,7 +141,14 @@ pub(in crate::ui::transcript) fn preview(
         ));
     }
     for line in tail {
-        lines.extend(render::tool_lead_lines(&line, width));
+        lines.extend(render::styled_tool_lead_line(
+            &ratatui::text::Line::from(ratatui::text::Span::styled(
+                line,
+                crate::ui::theme::shell_output_style(),
+            )),
+            width,
+            None,
+        ));
     }
     let outcome = if cancelled {
         format!("inspection cancelled · {}", status.as_str())
@@ -225,7 +232,17 @@ mod tests {
         let original = parts.clone();
         let (tools, end) = group_at(&parts, 0).unwrap();
         assert_eq!(end, parts.len());
-        let rendered = text(preview(&tools, 80).unwrap());
+        let segment = preview(&tools, 80).unwrap();
+        for output in ["first output", "final output"] {
+            let span = segment
+                .lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .find(|span| span.content == output)
+                .expect("retained output should be visible");
+            assert_eq!(span.style, crate::ui::theme::shell_output_style());
+        }
+        let rendered = text(segment);
         assert_eq!(rendered.matches("Run command").count(), 1);
         assert_eq!(rendered.matches("first output").count(), 1);
         assert_eq!(rendered.matches("final output").count(), 1);
