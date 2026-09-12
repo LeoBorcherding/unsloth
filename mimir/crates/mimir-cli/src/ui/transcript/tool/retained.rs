@@ -167,7 +167,10 @@ pub(in crate::ui::transcript) fn preview(
     } else {
         String::new()
     };
-    lines.push(render::tool_footer_line(&format!("{outcome}{exit}")));
+    lines.push(render::styled_tool_footer_line(
+        &format!("{outcome}{exit}"),
+        crate::ui::theme::shell_output_style(),
+    ));
     Some(lines.into())
 }
 
@@ -242,11 +245,17 @@ mod tests {
                 .expect("retained output should be visible");
             assert_eq!(span.style, crate::ui::theme::shell_output_style());
         }
+        let footer = segment
+            .lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content == "completed · exit 0")
+            .expect("retained outcome footer should be visible");
+        assert_eq!(footer.style, crate::ui::theme::shell_output_style());
         let rendered = text(segment);
         assert_eq!(rendered.matches("Run command").count(), 1);
         assert_eq!(rendered.matches("first output").count(), 1);
         assert_eq!(rendered.matches("final output").count(), 1);
-        assert!(rendered.contains("completed · exit 0"));
         assert!(!rendered.contains("No new"));
         assert_eq!(
             parts, original,
@@ -342,5 +351,36 @@ mod tests {
         let mut poll = call("inspect", launch, "running", "");
         poll.live_shell_status = Some(RetainedTerminalStatus::Completed);
         assert!(preview(&[&poll], 80).unwrap().lines.is_empty());
+    }
+
+    #[test]
+    fn rendered_frame_dims_output_and_outcome_footer_equally() {
+        let tool = call("run", uuid::Uuid::new_v4(), "completed", "final output");
+        let segment = preview(&[&tool], 80).unwrap();
+        let height = u16::try_from(segment.lines.len()).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 80, height);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(
+            &ratatui::widgets::Paragraph::new(segment.lines.to_vec()),
+            area,
+            &mut buffer,
+        );
+        let row_of = |text: &str| {
+            u16::try_from(
+                segment
+                    .lines
+                    .iter()
+                    .position(|line| line.to_string().contains(text))
+                    .expect("line should be present"),
+            )
+            .unwrap()
+        };
+        // Tool lead lines indent by "  "; the outcome footer by "  \u{2514} ".
+        let output_fg = buffer[(2, row_of("final output"))].fg;
+        let footer_fg = buffer[(4, row_of("completed \u{b7} exit 0"))].fg;
+        let shell_fg = crate::ui::theme::shell_output_style().fg.unwrap();
+        assert_eq!(output_fg, shell_fg, "retained output is dimmed");
+        assert_eq!(footer_fg, shell_fg, "outcome footer is dimmed too");
+        assert_ne!(footer_fg, crate::ui::theme::muted_style().fg.unwrap());
     }
 }

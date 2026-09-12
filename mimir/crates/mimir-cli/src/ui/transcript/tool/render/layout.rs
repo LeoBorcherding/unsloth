@@ -248,9 +248,16 @@ pub(in crate::ui::transcript::tool) fn tool_clipped_lines(
 }
 
 pub(in crate::ui::transcript::tool) fn tool_footer_line(text: &str) -> Line<'static> {
+    styled_tool_footer_line(text, theme::muted_style())
+}
+
+pub(in crate::ui::transcript::tool) fn styled_tool_footer_line(
+    text: &str,
+    style: Style,
+) -> Line<'static> {
     Line::from(vec![
         Span::styled(TOOL_FOOTER_PREFIX, theme::block_border_style()),
-        Span::styled(text.to_string(), theme::muted_style()),
+        Span::styled(text.to_string(), style),
     ])
 }
 
