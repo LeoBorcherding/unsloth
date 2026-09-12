@@ -83,7 +83,7 @@ impl std::fmt::Display for SessionCommandParseError {
 }
 
 pub(crate) fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseError> {
-    if tail.is_empty() {
+    if tail.is_empty() || tail == "show" {
         return Ok(GoalCommand::Show);
     }
 

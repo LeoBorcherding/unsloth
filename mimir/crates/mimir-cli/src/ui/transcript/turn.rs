@@ -19,6 +19,16 @@ use super::{
     },
 };
 
+#[cfg(test)]
+thread_local! {
+    static TEXT_RENDER_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn text_render_count() -> usize {
+    TEXT_RENDER_COUNT.get()
+}
+
 // Only these parts change presentation between preview and expanded transcript.
 pub(super) fn parts_output_mode(
     parts: &[TurnPart],
@@ -36,7 +46,7 @@ pub(super) fn parts_output_mode(
 }
 
 #[derive(Debug, Default, Clone)]
-pub(super) struct LivePartsRenderCache {
+pub(super) struct PartsRenderCache {
     assistant_markdown: StreamingAssistantMessageCache,
     configuration: Option<(u16, ToolOutputMode, u64)>,
     blocks: HashMap<usize, CachedBlock>,
@@ -48,8 +58,8 @@ struct CachedBlock {
     segments: Vec<RenderedSegment>,
 }
 
-impl LivePartsRenderCache {
-    fn prepare(&mut self, width: u16, mode: ToolOutputMode, count: usize) {
+impl PartsRenderCache {
+    pub(super) fn prepare(&mut self, width: u16, mode: ToolOutputMode, count: usize) {
         let configuration = (width, mode, theme::theme_revision());
         if let Some((old_width, old_mode, old_theme)) = self.configuration {
             if old_width != width || old_theme != configuration.2 {
@@ -96,19 +106,40 @@ pub(super) fn turn_lines_with_mode(
 }
 
 pub(super) fn render_turn(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> RenderedSegment {
+    combine_segments(render_turn_segments(turn, width, output_mode, None))
+}
+
+pub(super) fn render_turn_segments(
+    turn: &Turn,
+    width: u16,
+    output_mode: ToolOutputMode,
+    mut cache: Option<&mut PartsRenderCache>,
+) -> Vec<RenderedSegment> {
     match turn.role {
-        TurnRole::User => user_turn_lines(turn, width).into(),
-        TurnRole::Assistant => combine_segments(
+        TurnRole::User => {
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.prepare(width, output_mode, turn.parts.len());
+                if let Some(segments) = cache.get(0, &turn.parts) {
+                    return segments;
+                }
+            }
+            let segments = vec![user_turn_lines(turn, width).into()];
+            if let Some(cache) = cache {
+                cache.insert(0, &turn.parts, &segments);
+            }
+            segments
+        }
+        TurnRole::Assistant => {
             render_part_segments(
                 &turn.parts,
                 width,
                 output_mode,
                 ThinkingState::Complete,
-                None,
+                cache,
             )
-            .0,
-        ),
-        TurnRole::System => system_turn_lines(turn, width, output_mode),
+            .0
+        }
+        TurnRole::System => system_turn_segments(turn, width, output_mode, cache),
     }
 }
 
@@ -157,39 +188,56 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<LinkedLine> {
     lines
 }
 
-fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> RenderedSegment {
+fn system_turn_segments(
+    turn: &Turn,
+    width: u16,
+    output_mode: ToolOutputMode,
+    mut cache: Option<&mut PartsRenderCache>,
+) -> Vec<RenderedSegment> {
+    if let Some(cache) = cache.as_deref_mut() {
+        cache.prepare(width, output_mode, turn.parts.len());
+    }
     let mut segments = Vec::new();
     let mut rendered_part = false;
     let mut index = 0;
     while let Some(part) = turn.parts.get(index) {
-        if let Some((notices, next)) = completion_group_at(&turn.parts, index) {
-            push_rendered_part(
-                &mut segments,
-                &mut rendered_part,
-                super::subagent_notice::completion_lines(&notices, width, output_mode),
-            );
+        let group = completion_group_at(&turn.parts, index);
+        let next = group.as_ref().map_or(index + 1, |(_, next)| *next);
+        let source = &turn.parts[index..next];
+        if let Some(cached) = cache.as_deref().and_then(|cache| cache.get(index, source)) {
+            push_part_segments(&mut segments, &mut rendered_part, cached);
             index = next;
             continue;
         }
-        index += 1;
-        let segment = match part {
-            TurnPart::Text(content) => TranscriptCell::System {
-                content: content.content(),
-            }
-            .display_lines(width)
-            .into(),
-            TurnPart::Checkpoint(notice) => compaction_lines(notice, width, output_mode).into(),
-            TurnPart::SubagentNotice(notice) => {
-                super::subagent_notice::notice_lines(notice, width, output_mode)
-            }
-            TurnPart::BranchSummary(content) => TranscriptCell::BranchSummary { content }
+        let segment = if let Some((notices, _)) = group {
+            super::subagent_notice::completion_lines(&notices, width, output_mode)
+        } else {
+            match part {
+                TurnPart::Text(content) => TranscriptCell::System {
+                    content: content.content(),
+                }
                 .display_lines(width)
                 .into(),
-            _ => continue,
+                TurnPart::Checkpoint(notice) => compaction_lines(notice, width, output_mode).into(),
+                TurnPart::SubagentNotice(notice) => {
+                    super::subagent_notice::notice_lines(notice, width, output_mode)
+                }
+                TurnPart::BranchSummary(content) => TranscriptCell::BranchSummary { content }
+                    .display_lines(width)
+                    .into(),
+                _ => {
+                    index = next;
+                    continue;
+                }
+            }
         };
+        if let Some(cache) = cache.as_deref_mut() {
+            cache.insert(index, source, std::slice::from_ref(&segment));
+        }
         push_rendered_part(&mut segments, &mut rendered_part, segment);
+        index = next;
     }
-    combine_segments(segments)
+    segments
 }
 
 #[cfg(test)]
@@ -209,7 +257,7 @@ pub(super) fn render_live_parts_segments_with_cache(
     width: u16,
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
-    live_cache: &mut LivePartsRenderCache,
+    live_cache: &mut PartsRenderCache,
 ) -> (Vec<RenderedSegment>, Option<usize>) {
     render_part_segments(parts, width, output_mode, thinking_state, Some(live_cache))
 }
@@ -246,7 +294,7 @@ fn render_part_segments(
     width: u16,
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
-    mut live_cache: Option<&mut LivePartsRenderCache>,
+    mut live_cache: Option<&mut PartsRenderCache>,
 ) -> (Vec<RenderedSegment>, Option<usize>) {
     let mut segments = Vec::new();
     if let Some(cache) = live_cache.as_deref_mut() {
@@ -287,6 +335,10 @@ fn render_part_segments(
             }
             index += 1;
             continue;
+        }
+        #[cfg(test)]
+        if matches!(part, TurnPart::Text(_)) && !render_active_text {
+            TEXT_RENDER_COUNT.set(TEXT_RENDER_COUNT.get() + 1);
         }
         let part_segments = match part {
             TurnPart::Text(content) if render_active_text => {
@@ -447,7 +499,7 @@ fn render_group_at(
     index: usize,
     width: u16,
     output_mode: ToolOutputMode,
-    cache: Option<&mut LivePartsRenderCache>,
+    cache: Option<&mut PartsRenderCache>,
 ) -> Option<(RenderedSegment, usize)> {
     if output_mode == ToolOutputMode::Preview
         && let Some((tools, next)) = super::tool::retained::group_at(parts, index)
@@ -487,7 +539,7 @@ fn render_group_at(
 }
 
 fn cached_group(
-    cache: Option<&mut LivePartsRenderCache>,
+    cache: Option<&mut PartsRenderCache>,
     index: usize,
     source: &[TurnPart],
     render: impl FnOnce() -> RenderedSegment,

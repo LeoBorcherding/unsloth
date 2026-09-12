@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::ui::hyperlink::{self, LineLinks, LinkedLine};
 use ratatui::{
     buffer::{Buffer, CellWidth},
@@ -21,10 +23,18 @@ const FOOTER_HEIGHT: u16 = 1;
 
 const PLAN_VIEW_OVERSCAN_ROWS: usize = 2;
 
+/// The selected section only; `PlanState` releases it when its source or tab changes.
+#[derive(Debug, Clone)]
+pub(crate) struct PlanViewBody {
+    width: u16,
+    theme_revision: u64,
+    lines: Arc<[LinkedLine]>,
+}
+
 pub(super) struct PreparedPlanView {
     area: Rect,
     layout: PlanLayout,
-    body_lines: Vec<LinkedLine>,
+    body_lines: Arc<[LinkedLine]>,
     scroll_offset: usize,
 }
 
@@ -264,23 +274,48 @@ fn tab_spans(sections: &[PlanSection], width: u16, selected: usize) -> Vec<TabSp
         .collect()
 }
 
-fn body_lines(app: &App, width: u16) -> Vec<LinkedLine> {
-    let Some(document) = app.state.plan.document() else {
+fn body_lines(app: &App, width: u16) -> Arc<[LinkedLine]> {
+    let plan = &app.state.plan;
+    let Some(document) = plan.document() else {
         return vec![
             Line::from(Span::styled(
                 "No submitted plan yet",
                 Style::default().fg(subtle_color()).bg(app_bg()),
             ))
             .into(),
-        ];
+        ]
+        .into();
     };
-    let Some(section) = document.selected_section(app.state.plan.selected_tab()) else {
-        return Vec::new();
+    let Some(section) = document.selected_section(plan.selected_tab()) else {
+        return Arc::default();
     };
-    render_section(section, width)
+    let revision = super::theme::theme_revision();
+    let mut cached = plan.rendered_section.borrow_mut();
+    if let Some(body) = cached.as_ref()
+        && body.width == width
+        && body.theme_revision == revision
+    {
+        return Arc::clone(&body.lines);
+    }
+    // Release the old width/theme before allocating its replacement.
+    *cached = None;
+    let lines: Arc<[LinkedLine]> = render_section(section, width).into();
+    *cached = Some(PlanViewBody {
+        width,
+        theme_revision: revision,
+        lines: Arc::clone(&lines),
+    });
+    lines
+}
+
+#[cfg(test)]
+thread_local! {
+    static SECTION_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn render_section(section: &PlanSection, width: u16) -> Vec<LinkedLine> {
+    #[cfg(test)]
+    SECTION_RENDERS.set(SECTION_RENDERS.get() + 1);
     if section.body.is_empty() {
         Vec::new()
     } else {
@@ -308,6 +343,94 @@ mod tests {
     use crate::{app::App, plan::PlanDocument};
 
     use super::*;
+
+    #[tokio::test]
+    async fn selected_plan_body_reuses_rendering_on_prepare_and_scroll() {
+        let mut app = App::new();
+        app.state.plan.set_document(PlanDocument::new(
+            app.session_id().into(),
+            "plan".into(),
+            "plan.md".into(),
+            None,
+            "# One\n```rust\nfn example() {}\n```\n[link](https://example.com)\n# Two\nOther"
+                .into(),
+        ));
+        let area = Rect::new(0, 0, 80, 24);
+        let first = prepare_plan_view(&mut app, area);
+        let renders = SECTION_RENDERS.get();
+        app.state.plan.scroll_down(1);
+        let repeated = prepare_plan_view_readonly(&app, area);
+        assert_eq!(first.body_lines, repeated.body_lines);
+        assert_eq!(
+            SECTION_RENDERS.get(),
+            renders,
+            "unchanged selected section rendered again"
+        );
+        assert!(Arc::ptr_eq(&first.body_lines, &repeated.body_lines));
+        let old = Arc::downgrade(&first.body_lines);
+        drop(first);
+        drop(repeated);
+        for (width, theme_name) in [
+            (24, "github-light"),
+            (80, super::super::theme::DEFAULT_THEME_NAME),
+        ] {
+            super::super::theme::set_active_theme(theme_name).unwrap();
+            let prepared = prepare_plan_view_readonly(&app, Rect::new(0, 0, width, 24));
+            let section = app
+                .state
+                .plan
+                .document()
+                .unwrap()
+                .selected_section(0)
+                .unwrap();
+            assert_eq!(prepared.body_lines.as_ref(), render_section(section, width));
+        }
+        assert!(old.upgrade().is_none(), "old width/theme body retained");
+        let selected = prepare_plan_view_readonly(&app, area);
+        let old = Arc::downgrade(&selected.body_lines);
+        drop(selected);
+        app.state.plan.select_tab(1);
+        assert!(old.upgrade().is_none(), "old tab body retained");
+        let other = prepare_plan_view_readonly(&app, area);
+        assert_eq!(
+            other.body_lines.as_ref(),
+            render_section(
+                app.state
+                    .plan
+                    .document()
+                    .unwrap()
+                    .selected_section(1)
+                    .unwrap(),
+                80
+            )
+        );
+        drop(other);
+        app.state.plan.set_document(PlanDocument::new(
+            app.session_id().into(),
+            "changed".into(),
+            "plan.md".into(),
+            None,
+            "# Changed\nNew body".into(),
+        ));
+        assert!(app.state.plan.rendered_section.borrow().is_none());
+        let changed = prepare_plan_view_readonly(&app, area);
+        assert_eq!(
+            changed.body_lines.as_ref(),
+            render_section(
+                app.state
+                    .plan
+                    .document()
+                    .unwrap()
+                    .selected_section(0)
+                    .unwrap(),
+                80
+            )
+        );
+        let old = Arc::downgrade(&changed.body_lines);
+        drop(changed);
+        app.state.plan.start_session("different-session");
+        assert!(old.upgrade().is_none(), "old session body retained");
+    }
 
     fn row_text(buffer: &Buffer, area: Rect, row: u16) -> String {
         (area.x..area.right())

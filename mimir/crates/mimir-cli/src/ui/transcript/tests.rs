@@ -30,7 +30,7 @@ use super::{
     prepare_transcript_viewport, pulse_pending_headers,
     tool::{self, ToolOutputMode},
     turn::{
-        LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
+        PartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
         turn_lines_with_mode,
     },
 };
@@ -760,6 +760,79 @@ async fn inline_surface_is_a_chronological_transcript_cache_entry() {
     let inline = text.find("chronological plugin").unwrap();
     let after = text.find("streamed after inline").unwrap();
     assert!(before < inline && inline < after, "{text}");
+
+    assert_committed_inline_reuse(app);
+}
+
+fn assert_committed_inline_reuse(mut app: App) {
+    // Commit the anchored slices; both height and viewport preparations must reuse text.
+    assert!(app.state.transcript.commit_assistant());
+    app.state.transcript.turns[1].parts[0] = TurnPart::Text(
+        "streamed before inline\n```rust\nfn example() {}\n```\n[link](https://example.com)".into(),
+    );
+    let mut cache = TranscriptRenderCache::default();
+    let first = all_viewport_lines(&app, 80, &mut cache);
+    let renders = super::turn::text_render_count();
+    let repeated = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(first, repeated);
+    assert_eq!(
+        super::turn::text_render_count(),
+        renders,
+        "anchored committed text rendered again"
+    );
+    for (width, theme_name) in [(24, "github-light"), (80, theme::DEFAULT_THEME_NAME)] {
+        theme::set_active_theme(theme_name).unwrap();
+        let actual = cache.viewport(&app, width, 0, 100);
+        let expected = TranscriptRenderCache::default().viewport(&app, width, 0, 100);
+        assert_eq!(actual.visible_lines, expected.visible_lines);
+        assert_eq!(
+            actual
+                .annotations
+                .iter()
+                .map(|link| (link.row, &link.annotations))
+                .collect::<Vec<_>>(),
+            expected
+                .annotations
+                .iter()
+                .map(|link| (link.row, &link.annotations))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(actual.total_height, expected.total_height);
+        let renders = super::turn::text_render_count();
+        cache.total_height(&app, width);
+        cache.viewport(&app, width, 2, 20);
+        assert_eq!(super::turn::text_render_count(), renders);
+    }
+    app.state.transcript.turns[1].parts[0] =
+        TurnPart::Text("Changed [link](https://example.org)".into());
+    let actual = cache.viewport(&app, 80, 0, 100);
+    let expected = TranscriptRenderCache::default().viewport(&app, 80, 0, 100);
+    assert_eq!(actual.visible_lines, expected.visible_lines);
+    assert_eq!(
+        actual
+            .annotations
+            .iter()
+            .map(|link| (link.row, &link.annotations))
+            .collect::<Vec<_>>(),
+        expected
+            .annotations
+            .iter()
+            .map(|link| (link.row, &link.annotations))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(actual.total_height, expected.total_height);
+    drop(actual);
+    drop(expected);
+    app.tui_broker().retire_inline_surfaces();
+    assert!(app.tui_broker().prepared_inline_surfaces().is_empty());
+    let actual = all_viewport_lines(&app, 80, &mut cache);
+    let mut fresh = TranscriptRenderCache::default();
+    assert_eq!(actual, all_viewport_lines(&app, 80, &mut fresh));
+    assert_eq!(
+        cache.segment_count(),
+        fresh.segment_count(),
+        "disappeared anchor slices retained"
+    );
 }
 
 #[tokio::test]
@@ -866,7 +939,7 @@ async fn completion_notice_preserves_foreground_thinking_in_both_render_paths() 
         80,
         ToolOutputMode::Preview,
         ThinkingState::Streaming,
-        &mut LivePartsRenderCache::default(),
+        &mut PartsRenderCache::default(),
     );
     assert_eq!(active, Some(0));
     assert!(super::turn::render_active_thinking_segment(parts, 80).is_some());
@@ -927,7 +1000,7 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
 async fn completion_notice_keeps_foreground_text_in_streaming_cache() {
     let mut app = App::new();
     stream_text(&mut app, 0, "Stable paragraph.\n\nGrowing **answer");
-    let mut cache = LivePartsRenderCache::default();
+    let mut cache = PartsRenderCache::default();
     let (before, _) = render_live_parts_segments_with_cache(
         app.state.transcript.progressing_parts(),
         40,
@@ -975,7 +1048,7 @@ async fn expanded_subagent_activity_updates_in_place_and_preserves_spawn_model()
         SubagentRunStatus::Running,
     );
     run.model = Some("provider/spawn-model".into());
-    let mut cache = LivePartsRenderCache::default();
+    let mut cache = PartsRenderCache::default();
     let mut line_count = None;
     for activity in ["Reading auth.rs", "Testing auth.rs"] {
         let update = app.state.update_live_subagent(
@@ -1719,7 +1792,7 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         )),
         TurnPart::Text("After **streamed** text.".into()),
     ];
-    let mut cache = LivePartsRenderCache::default();
+    let mut cache = PartsRenderCache::default();
     let _ = render_live_parts_segments_with_cache(
         &initial_parts,
         40,
@@ -3195,6 +3268,11 @@ async fn shell_streaming_profile() {
         ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
     ));
     stream_thinking(&mut app, 33, "checking output", ThinkingKind::Summary);
+    // This profiles shell-output reuse, not the wall-clock thinking header.
+    // Complete thinking so an elapsed-second boundary cannot invalidate the key.
+    app.state
+        .apply_stream_event(&StreamEvent::ContentBlockStop { index: 33 });
+    assert!(app.state.active_thinking_elapsed_secs().is_none());
 
     let mut cache = TranscriptRenderCache::default();
     let chunk = "x".repeat(8 * 1024);
@@ -3281,6 +3359,45 @@ async fn expansion_keeps_only_current_view_and_preserves_rendering() {
     }
 }
 
+#[tokio::test]
+async fn mixed_committed_turn_reuses_text_across_output_modes() {
+    let mut app = App::new();
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Text("```rust\nfn main() {}\n```".into()),
+            TurnPart::Tool(finished_tool(
+                "mixed",
+                "shell",
+                &serde_json::json!({"command":"ls"}),
+                &"output\n".repeat(40),
+            )),
+        ],
+    });
+    let mut cache = TranscriptRenderCache::default();
+    let before = super::turn::text_render_count();
+    drop(prepare_transcript_viewport(&app, 80, &mut cache, 0, 24));
+    assert_eq!(super::turn::text_render_count(), before + 1);
+    for _ in 0..3 {
+        app.state.transcript.open_latest_assistant();
+        assert!(app.state.transcript.show_full_session());
+        drop(prepare_transcript_viewport(&app, 80, &mut cache, 0, 24));
+        app.state.close_transcript_expansion();
+        drop(prepare_transcript_viewport(&app, 80, &mut cache, 0, 24));
+        assert_eq!(
+            super::turn::text_render_count(),
+            before + 1,
+            "unchanged text was re-rendered"
+        );
+    }
+    drop(prepare_transcript_viewport(&app, 120, &mut cache, 0, 24));
+    assert_eq!(
+        super::turn::text_render_count(),
+        before + 2,
+        "resize must rewrap text"
+    );
+}
+
 // glibc statistics observe live malloc storage without replacing the allocator.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn tui_profile_sample(phase: &str, fields: serde_json::Value) {
@@ -3313,7 +3430,7 @@ fn tui_profile_sample(phase: &str, fields: serde_json::Value) {
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut record = serde_json::json!({"kind":"tui_memory", "phase":phase,
         "live_malloc_bytes":heap.uordblks + heap.hblkhd, "free_arena_bytes":heap.fordblks,
-        "memory":memory});
+        "memory":memory,"text_renders":super::turn::text_render_count()});
     record["fields"] = fields;
     println!("{record}");
 }
@@ -3368,6 +3485,14 @@ fn tui_profile_interactions(app: &mut App, cache: &mut TranscriptRenderCache) {
         "stream",
         serde_json::json!({"frames":32,"frame_us":stream_us}),
     );
+    for width in [120, 80] {
+        let started = Instant::now();
+        drop(prepare_transcript_viewport(app, width, cache, 0, 24));
+        tui_profile_sample(
+            &format!("resize_{width}"),
+            serde_json::json!({"prepare_us":started.elapsed().as_micros()}),
+        );
+    }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -3385,6 +3510,7 @@ async fn tui_memory_profile() {
     assert!(blocks * bytes <= 8 * 1024 * 1024);
     let language = std::env::var("MIMIR_TUI_LANGUAGE").unwrap_or_else(|_| "rust".into());
     assert!(matches!(language.as_str(), "rust" | "mimir-plain"));
+    let mixed = std::env::var("MIMIR_TUI_MIXED").is_ok_and(|value| value == "1");
     let mode = std::env::var("MIMIR_TUI_MODE").unwrap_or_else(|_| "toggle".into());
     let phases: &[&str] = match mode.as_str() {
         "preview" => &["preview"],
@@ -3408,11 +3534,20 @@ async fn tui_memory_profile() {
             code.push_str(row);
         }
         code.extend(std::iter::repeat_n(' ', bytes - code.len()));
+        let mut parts = vec![TurnPart::Text(
+            format!("```{language}\n{code}\n```\n\n").into(),
+        )];
+        if mixed {
+            parts.push(TurnPart::Tool(finished_tool(
+                &format!("tool-{index}"),
+                "shell",
+                &serde_json::json!({"command":"ls"}),
+                &"output\n".repeat(20),
+            )));
+        }
         app.state.transcript.turns.push(Turn {
             role: TurnRole::Assistant,
-            parts: vec![TurnPart::Text(
-                format!("```{language}\n{code}\n```\n\n").into(),
-            )],
+            parts,
         });
     }
     tui_profile_sample("source", serde_json::json!({"code_bytes":blocks * bytes}));
@@ -3544,7 +3679,7 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
         100,
         ToolOutputMode::Preview,
         ThinkingState::Complete,
-        &mut LivePartsRenderCache::default(),
+        &mut PartsRenderCache::default(),
     );
     assert_eq!(
         segments
@@ -3649,7 +3784,7 @@ fn live_block_cache_reuses_unchanged_content_and_refreshes_earlier_updates() {
             ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
         )),
     ];
-    let mut cache = LivePartsRenderCache::default();
+    let mut cache = PartsRenderCache::default();
     let mut initial = None;
     for step in 0..5 {
         if step == 1
@@ -3686,7 +3821,7 @@ fn live_block_cache_reuses_unchanged_content_and_refreshes_earlier_updates() {
             width,
             mode,
             ThinkingState::Streaming,
-            &mut LivePartsRenderCache::default(),
+            &mut PartsRenderCache::default(),
         )
         .0;
         assert_eq!(rendered.len(), expected.len());

@@ -507,7 +507,7 @@ fn project_update(
             send_owned(
                 connection,
                 id,
-                transcript.plan_lifecycle(&lifecycle),
+                transcript.plan_lifecycle(&lifecycle, None),
                 &mut interval.owned,
             )?;
             Ok(None)
@@ -557,6 +557,10 @@ pub(super) async fn attach(
             }
         }));
     let projection = client.controller.projection().await.map_err(internal)?;
+    client
+        .controller
+        .subagents()
+        .restore_parent_links(&projection);
     {
         let mut delivery = client.delivery.lock().await;
         let mut replay_updates = delivery.transcript.reconcile(&projection, true);

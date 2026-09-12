@@ -28,7 +28,11 @@ pub(super) struct RenderedSegment {
 }
 
 impl From<Vec<Line<'static>>> for RenderedSegment {
-    fn from(lines: Vec<Line<'static>>) -> Self {
+    fn from(mut lines: Vec<Line<'static>>) -> Self {
+        // Retained segments need no spare parser/wrapper growth capacity.
+        for line in &mut lines {
+            line.spans.shrink_to_fit();
+        }
         Self::from(Arc::from(lines.into_boxed_slice()))
     }
 }
@@ -47,7 +51,8 @@ impl From<Vec<LinkedLine>> for RenderedSegment {
     fn from(linked: Vec<LinkedLine>) -> Self {
         let mut lines = Vec::with_capacity(linked.len());
         let mut annotations = Vec::new();
-        for (row, linked) in linked.into_iter().enumerate() {
+        for (row, mut linked) in linked.into_iter().enumerate() {
+            linked.line.spans.shrink_to_fit();
             lines.push(linked.line);
             if !linked.annotations.is_empty() {
                 annotations.push(LineLinks {

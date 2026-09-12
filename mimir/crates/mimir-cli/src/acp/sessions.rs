@@ -579,7 +579,10 @@ impl SessionRegistry {
         }
     }
 
-    async fn actor(&self, id: &SessionId) -> agent_client_protocol::Result<Arc<SessionClient>> {
+    pub(super) async fn actor(
+        &self,
+        id: &SessionId,
+    ) -> agent_client_protocol::Result<Arc<SessionClient>> {
         self.inner
             .lock()
             .await

@@ -308,6 +308,7 @@ impl Transcript {
     pub(crate) fn plan_lifecycle(
         &mut self,
         lifecycle: &SessionPlanLifecycle,
+        message_id: Option<&str>,
     ) -> Vec<SessionUpdate> {
         if self.lifecycle.as_ref() == Some(lifecycle) {
             return Vec::new();
@@ -317,7 +318,16 @@ impl Transcript {
         if lifecycle.status != PlanLifecycleStatus::ReviewPending
             || lifecycle.source_tool_id.is_none()
         {
-            push_agent_text(&mut updates, plan_lifecycle_text(lifecycle));
+            if let Some(message_id) = message_id {
+                push_message_text(
+                    &mut updates,
+                    message_id,
+                    false,
+                    &plan_lifecycle_text(lifecycle),
+                );
+            } else {
+                push_agent_text(&mut updates, plan_lifecycle_text(lifecycle));
+            }
         }
         updates
     }
@@ -359,7 +369,7 @@ impl Transcript {
                 }
             }
             SessionDisplayItem::PlanLifecycle(lifecycle) => {
-                updates.extend(self.plan_lifecycle(lifecycle))
+                updates.extend(self.plan_lifecycle(lifecycle, Some(entry_id)));
             }
             SessionDisplayItem::Compaction(compaction) if replay => {
                 let text = if compaction.trigger == SessionCompactionTrigger::Manual {
@@ -367,10 +377,10 @@ impl Transcript {
                 } else {
                     "History checkpoint applied."
                 };
-                push_agent_text(updates, text);
+                push_message_text(updates, entry_id, false, text);
             }
             SessionDisplayItem::PluginSnapshot(snapshot) => {
-                push_agent_text(updates, &snapshot.fallback);
+                push_message_text(updates, entry_id, false, &snapshot.fallback);
             }
             SessionDisplayItem::Compaction(_) | SessionDisplayItem::BranchSummary(_) => {}
         }

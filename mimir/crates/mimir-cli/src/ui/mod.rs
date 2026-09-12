@@ -10,6 +10,7 @@ mod markdown;
 mod overlays;
 mod path;
 mod plan_view;
+pub(crate) use plan_view::PlanViewBody;
 mod prompt;
 pub(crate) mod scenes;
 mod splash;

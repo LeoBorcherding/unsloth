@@ -10,6 +10,7 @@ mod content;
 mod elicitation;
 mod error;
 mod events;
+mod extensions;
 mod mcp;
 mod plans;
 

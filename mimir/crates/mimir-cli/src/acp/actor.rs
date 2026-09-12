@@ -23,7 +23,7 @@ pub(super) struct SessionClient {
     attachment: Mutex<Option<Arc<crate::runtime::session_registry::SessionAttachment>>>,
     delivery: tokio::sync::Mutex<delivery::Delivery>,
     interests: delivery::Interests,
-    observer_stop: CancellationToken,
+    pub(super) observer_stop: CancellationToken,
     observer_done: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     terminal: Option<AcpTerminalRuntime>,
     form: Option<Arc<super::elicitation::FormResponder>>,

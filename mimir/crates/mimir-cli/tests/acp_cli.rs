@@ -10,6 +10,9 @@ mod session_presentation;
 #[path = "acp_cli/presentation.rs"]
 mod presentation;
 
+#[path = "acp_cli/controls.rs"]
+mod controls;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},

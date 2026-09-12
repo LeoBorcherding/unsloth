@@ -270,6 +270,21 @@ impl SessionController {
                     completion: receipt.completion,
                 })
             }
+            CommandOutcome::Native(crate::commands::TuiCommand::Session(
+                crate::commands::SessionCommand::Goal(command),
+            )) if !matches!(
+                command,
+                crate::commands::GoalCommand::Start { .. }
+                    | crate::commands::GoalCommand::Resume { .. }
+            ) =>
+            {
+                let record = self.execute_goal(command, None).await?;
+                Ok(CommandCompletion::Display(record.as_ref().map_or_else(
+                    || "No goal exists in this session.".to_string(),
+                    crate::goal::render,
+                )))
+            }
+
             CommandOutcome::Native(_) => Err("native action returned by a guest command".into()),
         }
     }
@@ -323,7 +338,7 @@ impl SessionController {
             .accept(input.visible_text())
             .transpose()
             .map_err(|error| error.to_string())?
-            .filter(|command| !command.is_native());
+            .filter(|command| !command.is_native() || command.is_goal_control());
         let lease = if command.is_none() {
             Some(self.acquire_prompt()?)
         } else {

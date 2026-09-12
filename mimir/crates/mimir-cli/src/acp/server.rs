@@ -29,6 +29,7 @@ pub(crate) struct ServerState {
 
     terminal_supported: AtomicBool,
     form_supported: AtomicBool,
+    session_extension: AtomicBool,
     sessions: SessionRegistry,
 }
 
@@ -39,6 +40,7 @@ impl ServerState {
 
             terminal_supported: AtomicBool::new(false),
             form_supported: AtomicBool::new(false),
+            session_extension: AtomicBool::new(false),
             sessions: SessionRegistry::new(runtime, args),
         }
     }
@@ -56,6 +58,18 @@ impl ServerState {
                 "initialize may only be called once per connection",
             ));
         }
+
+        self.session_extension.store(
+            request
+                .client_capabilities
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get(super::extensions::CAPABILITY))
+                .and_then(|value| value.get("version"))
+                .and_then(serde_json::Value::as_u64)
+                == Some(1),
+            Ordering::Release,
+        );
 
         self.terminal_supported
             .store(request.client_capabilities.terminal, Ordering::Release);
@@ -92,6 +106,10 @@ pub(crate) fn initialize_response(protocol_version: ProtocolVersion) -> Initiali
     InitializeResponse::new(protocol_version)
         .agent_capabilities(
             AgentCapabilities::new()
+                .meta(serde_json::Map::from_iter([(
+                    super::extensions::CAPABILITY.to_string(),
+                    super::extensions::capability(),
+                )]))
                 .load_session(true)
                 .prompt_capabilities(
                     PromptCapabilities::new()
@@ -116,6 +134,11 @@ async fn advertise_live_commands(
     connection: ConnectionTo<Client>,
     session_id: agent_client_protocol::schema::v1::SessionId,
 ) -> agent_client_protocol::Result<()> {
+    if state.session_extension.load(Ordering::Acquire) {
+        let client = state.sessions.actor(&session_id).await?;
+        super::extensions::observe(&client, &connection, session_id.clone())?;
+    }
+
     let mut updates = state.sessions.command_updates(&session_id).await?;
     let snapshot = state.sessions.command_snapshot(&session_id).await?;
     commands::advertise(&connection, session_id.clone(), &snapshot)?;
@@ -163,10 +186,24 @@ pub(crate) async fn run(
 
     let prompt_state = Arc::clone(&state);
     let cancel_state = Arc::clone(&state);
+    let extension_state = Arc::clone(&state);
 
     let server = Agent
         .builder()
         .name("mimir-acp-v1")
+        .on_receive_request(
+            async move |request: super::extensions::Request,
+                        responder: Responder<serde_json::Value>,
+                        _connection: ConnectionTo<Client>| {
+                extension_state.require_initialized()?;
+                if !extension_state.session_extension.load(Ordering::Acquire) {
+                    return Err(agent_client_protocol::Error::method_not_found());
+                }
+                let client = extension_state.sessions.actor(&request.session_id).await?;
+                responder.respond(super::extensions::handle(&client, request).await?)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .on_receive_request(
             async move |request: InitializeRequest,
                         responder: Responder<InitializeResponse>,

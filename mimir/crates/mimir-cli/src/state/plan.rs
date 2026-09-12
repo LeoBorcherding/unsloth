@@ -26,6 +26,7 @@ pub struct PlanState {
     control_focus: PlanControlFocus,
     selected_tab: usize,
     scroll: TranscriptScroll,
+    pub(crate) rendered_section: std::cell::RefCell<Option<crate::ui::PlanViewBody>>,
     lifecycle: Option<SessionPlanLifecycle>,
 
     workflow: PlanWorkflow,
@@ -39,6 +40,7 @@ impl PlanState {
             control_focus: PlanControlFocus::Actions,
             selected_tab: 0,
             scroll: TranscriptScroll::new(),
+            rendered_section: std::cell::RefCell::default(),
             lifecycle: None,
 
             workflow: PlanWorkflow::new(),
@@ -47,6 +49,7 @@ impl PlanState {
 
     pub fn start_session(&mut self, session_id: &str) {
         if self.session.start_session(session_id) {
+            self.rendered_section.get_mut().take();
             self.view_open = false;
             self.control_focus = PlanControlFocus::Actions;
             self.selected_tab = 0;
@@ -225,6 +228,7 @@ impl PlanState {
     }
 
     pub fn set_document(&mut self, document: PlanDocument) -> bool {
+        self.rendered_section.get_mut().take();
         if !self.session.set_document(document) {
             self.view_open = false;
             self.control_focus = PlanControlFocus::Actions;
@@ -241,6 +245,7 @@ impl PlanState {
     }
 
     pub fn clear_document(&mut self) {
+        self.rendered_section.get_mut().take();
         self.session.clear_document();
 
         self.lifecycle = None;
@@ -258,11 +263,13 @@ impl PlanState {
     }
 
     pub fn close_view(&mut self) {
+        self.rendered_section.get_mut().take();
         self.view_open = false;
         self.control_focus = PlanControlFocus::Actions;
     }
 
     pub fn toggle_view(&mut self) {
+        self.rendered_section.get_mut().take();
         self.view_open = !self.view_open;
         if self.view_open {
             self.control_focus = PlanControlFocus::Actions;
@@ -294,6 +301,9 @@ impl PlanState {
         let count = self.tab_count();
         if count == 0 {
             return;
+        }
+        if self.selected_tab != index.min(count - 1) {
+            self.rendered_section.get_mut().take();
         }
         self.selected_tab = index.min(count - 1);
         self.scroll.scroll_to_top();

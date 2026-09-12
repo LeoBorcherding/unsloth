@@ -656,6 +656,46 @@ impl SubagentRuns {
         }
     }
 
+    /// Recover presentation-only parent linkage from accepted durable launch results.
+    /// Retrieval/steering cards and previous attempts cannot become launch owners.
+    pub(crate) fn restore_parent_links(
+        &self,
+        projection: &mimir_memory::SessionProjectionSnapshot,
+    ) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        for entry in projection.display_items.iter().rev() {
+            let mimir_memory::SessionDisplayItem::Message(mimir_types::Message::ToolResult(result)) =
+                &entry.item
+            else {
+                continue;
+            };
+            if result.tool_name != "agent" {
+                continue;
+            }
+            let (Some(invocation), Some(run)) = (
+                result.invocation_id.as_ref(),
+                result
+                    .presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.subagent.as_ref()),
+            ) else {
+                continue;
+            };
+            let Some(record) = state.records.get_mut(&run.agent_id) else {
+                continue;
+            };
+            if record.snapshot.parent_invocation_id.is_none()
+                && run.attempt == Some(record.snapshot.attempt)
+            {
+                record.snapshot.parent_invocation_id = Some(invocation.clone());
+            }
+        }
+    }
+
     fn persist_attempt(&self, run_id: &str) {
         let record = self
             .inner

@@ -796,6 +796,19 @@ impl AcceptedCommand {
         self.entry.owner.namespace.is_none()
     }
 
+    /// Only non-submitting native goal actions bypass model admission.
+    pub(crate) fn is_goal_control(&self) -> bool {
+        self.is_native()
+            && self.name == "goal"
+            && matches!(
+                super::core::parse_goal_command(&self.tail),
+                Ok(super::GoalCommand::Show
+                    | super::GoalCommand::Pause
+                    | super::GoalCommand::Clear
+                    | super::GoalCommand::Edit { .. })
+            )
+    }
+
     pub(crate) async fn dispatch(self) -> Result<CommandOutcome, String> {
         self.dispatch_with_deadline(None).await
     }
