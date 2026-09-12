@@ -45,13 +45,11 @@ fn capture(app: &App, stage: &str, running: bool) {
             .iter()
             .position(|row| row.contains("draft stays here"))
             .expect("draft visible");
-        let footer = rows
-            .iter()
-            .position(|row| row.contains("2 terminals running · /ps"));
+        let footer = rows.iter().position(|row| row.contains("2 background"));
         if running {
             assert!(
-                footer.is_some_and(|row| row > input),
-                "summary must be below input at {width}: {rows:#?}"
+                footer.is_some_and(|row| row < input),
+                "summary must stay above input at {width}: {rows:#?}"
             );
         } else {
             assert!(
@@ -118,7 +116,10 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
     app.refresh_retained_terminals(true);
     assert_eq!(app.running_terminal_count(), 2);
     capture(&app, "running", true);
-    // The SDK still owns Footer replacement authority while processes run.
+    app.state.begin_stream();
+    capture(&app, "streaming", true);
+    app.state.view.is_streaming = false;
+    // Footer replacement does not hide the terminal summary above the composer.
     let owner = mimir_plugin::TuiOwner::guest("footer-probe", "test");
     app.tui_broker()
         .sync_owner(
@@ -156,7 +157,7 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
     (&app).render(area, &mut buffer);
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("Plugin footer"));
-    assert!(!text.contains("2 terminals running · /ps"));
+    assert!(text.contains("2 background terminals running · /ps to view"));
     app.tui_broker().sync_owner(owner, vec![]).unwrap();
     std::fs::write(dir.path().join("progress"), "").unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {

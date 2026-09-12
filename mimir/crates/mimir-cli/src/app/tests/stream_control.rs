@@ -441,7 +441,7 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
 }
 
 #[tokio::test]
-async fn escape_during_overlay_routes_to_stream_control() {
+async fn escape_closes_inline_command_menu_without_cancelling_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
@@ -455,8 +455,10 @@ async fn escape_during_overlay_routes_to_stream_control() {
         .await
         .unwrap();
 
-    assert!(app.state.view.overlay.is_open());
-    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.controller().is_busy());
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.view.is_cancelling_stream());
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
@@ -493,7 +495,7 @@ async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
 }
 
 #[tokio::test]
-async fn slash_while_streaming_inserts_literal_text() {
+async fn slash_while_streaming_opens_inline_command_menu() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
 
@@ -501,7 +503,8 @@ async fn slash_while_streaming_inserts_literal_text() {
         .await
         .unwrap();
 
-    assert_eq!(app.state.prompt.text(), "/");
+    assert!(app.state.prompt.text().is_empty());
+    assert!(matches!(app.state.view.overlay, Overlay::CommandMenu(_)));
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await

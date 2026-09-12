@@ -41,7 +41,18 @@ pub(super) fn render_composer_status(app: &App, area: Rect, buf: &mut Buffer) {
     }
     buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
 
-    let lifecycle = lifecycle_spans(app);
+    let mut lifecycle = lifecycle_spans(app);
+    let running = app.running_terminal_count();
+    if running > 0 {
+        if !lifecycle.is_empty() {
+            lifecycle.push(Span::styled(" · ", Style::default().fg(subtle_color())));
+        }
+        let plural = if running == 1 { "" } else { "s" };
+        lifecycle.push(Span::styled(
+            format!("{running} background terminal{plural} running · /ps to view"),
+            Style::default().fg(subtle_color()),
+        ));
+    }
     let right_spans = responsive_right_spans(app, usize::from(area.width), spans_width(&lifecycle));
     let right_width = spans_width(&right_spans);
     let gap = usize::from(right_width > 0);

@@ -2,6 +2,84 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
+async fn typed_stats_opens_and_loads_while_agent_is_streaming() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.submit_prompt(prompt_submission("keep working")).await;
+    wait_for_active_session_entry(&mut app).await;
+    assert!(app.controller().is_busy());
+    assert!(app.state.view.is_streaming);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::CommandMenu(_)));
+    let area = ratatui::layout::Rect::new(0, 0, 120, 40);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    ratatui::widgets::Widget::render(&app, area, &mut buffer);
+    let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("/stats"));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.controller().is_busy());
+    assert!(!app.state.view.is_cancelling_stream());
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::CommandMenu(_)));
+
+    for character in "stats".chars() {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::Stats(_)));
+
+    let Event::App(completion @ AppEvent::StatsLoaded { .. }) =
+        tokio::time::timeout(Duration::from_secs(2), app.events.next())
+            .await
+            .expect("stats should load without waiting for the active turn")
+            .unwrap()
+    else {
+        panic!("expected stats completion event");
+    };
+    app.handle_app_event(completion).await.unwrap();
+    let Overlay::Stats(stats) = &app.state.view.overlay else {
+        panic!("stats overlay should remain open");
+    };
+    assert!(stats.snapshot.is_some());
+    assert!(app.controller().is_busy());
+    assert!(app.state.view.is_streaming);
+
+    for text in ["Still working", " while statistics are open"] {
+        app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
+            index: 0,
+            text: text.to_string(),
+        })));
+        let area = ratatui::layout::Rect::new(0, 0, 120, 40);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(&app, area, &mut buffer);
+        let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("Usage statistics · all sessions"));
+        assert!(!rendered.contains("Loading usage…"));
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert!(app.controller().is_busy());
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.view.is_cancelling_stream());
+}
+
+#[tokio::test]
 async fn inline_stats_loads_the_configured_usage_journal() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let journal = mimir_memory::UsageJournal::new(app.config_store().usage_journal_path());

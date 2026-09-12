@@ -713,9 +713,6 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
 }
 
 fn command_menu_effect(state: DispatchState) -> Effect {
-    if !state.is_idle() {
-        return Effect::ApplyEdit(TextEdit::plain_char('/'));
-    }
     if state.prompt_is_empty() {
         Effect::OpenCommandMenu
     } else {
@@ -791,7 +788,7 @@ mod tests {
         );
         assert_eq!(
             prompt_effect(streaming_empty(), PromptInputAction::OpenCommandMenu),
-            Effect::ApplyEdit(TextEdit::plain_char('/'))
+            Effect::OpenCommandMenu
         );
     }
 

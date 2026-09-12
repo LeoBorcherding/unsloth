@@ -36,59 +36,12 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
     }
 
     buf.set_style(area, Style::default().bg(app_bg()));
-    Paragraph::new(footer_line(
+    Paragraph::new(help_line(
         app.state.view.is_streaming,
         app.is_compressing_context(),
         area.width,
-        app.running_terminal_count(),
     ))
     .render(area, buf);
-}
-
-fn footer_line(streaming: bool, compressing: bool, width: u16, running: usize) -> Line<'static> {
-    if running == 0 {
-        return help_line(streaming, compressing, width);
-    }
-    let noun = if running == 1 {
-        "terminal"
-    } else {
-        "terminals"
-    };
-    let summaries = [
-        format!("{running} {noun} running · "),
-        format!("{running} running · "),
-        format!("{running} · "),
-    ];
-    let Some(summary) = summaries
-        .into_iter()
-        .find(|text| text.cell_width() + 3 <= width)
-    else {
-        return Line::default();
-    };
-    let summary_width = summary.cell_width() + 3;
-    // This is the broker-owned Footer row below the composer. A plugin Footer
-    // replacement still owns that region; no extra row or above-composer slot.
-    let mut line = help_line(
-        streaming,
-        compressing,
-        width.saturating_sub(summary_width + 2),
-    );
-    if !line.spans.is_empty() {
-        let gap = usize::from(width - summary_width).saturating_sub(line.width());
-        line.spans.push(Span::raw(" ".repeat(gap)));
-    }
-    line.spans.push(Span::styled(
-        summary,
-        Style::default().fg(subtle_color()).bg(app_bg()),
-    ));
-    line.spans.push(Span::styled(
-        "/ps",
-        Style::default()
-            .fg(text_color())
-            .bg(app_bg())
-            .add_modifier(Modifier::BOLD),
-    ));
-    line
 }
 
 fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
@@ -132,38 +85,6 @@ fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn process_summary_prioritizes_complete_count_and_ps_at_narrow_widths() {
-        for width in [40, 80, 120] {
-            let text = footer_line(false, false, width, 2).to_string();
-            assert!(text.contains("2 terminals running · /ps"));
-            assert!(text.len() <= usize::from(width) + 2); // UTF-8 middle dot
-        }
-        assert_eq!(
-            footer_line(false, false, 40, 2).to_string(),
-            "Enter: send    2 terminals running · /ps"
-        );
-        assert!(
-            footer_line(false, false, 80, 1)
-                .to_string()
-                .contains("1 terminal running")
-        );
-        assert_eq!(
-            footer_line(false, false, 80, 0),
-            help_line(false, false, 80)
-        );
-        for width in 0..=120 {
-            for count in [1, 2, 32] {
-                let line = footer_line(true, false, width, count);
-                assert!(line.width() <= usize::from(width));
-                if width >= 10 {
-                    assert!(line.to_string().contains(&count.to_string()));
-                    assert!(line.to_string().ends_with("/ps"));
-                }
-            }
-        }
-    }
 
     fn row_text(buffer: &Buffer, area: Rect) -> String {
         (area.left()..area.right())

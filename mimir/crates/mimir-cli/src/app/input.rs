@@ -93,7 +93,12 @@ impl App {
             && match input_surface {
                 InputSurface::TranscriptExpansion => true,
                 InputSurface::Overlay => {
-                    matches!(self.state.view.overlay, crate::state::Overlay::Commands(_))
+                    matches!(
+                        self.state.view.overlay,
+                        crate::state::Overlay::Commands(_)
+                            | crate::state::Overlay::CommandMenu(_)
+                            | crate::state::Overlay::Stats(_)
+                    )
                 }
                 InputSurface::UserRequest => self
                     .state
