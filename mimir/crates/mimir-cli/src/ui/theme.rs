@@ -306,7 +306,7 @@ pub(crate) fn blend_color(base: Color, highlight: Color, intensity: u8) -> Color
 pub(super) fn thinking_body_style() -> Style {
     Style::default()
         .fg(muted_color())
-        .add_modifier(Modifier::ITALIC)
+        .add_modifier(Modifier::ITALIC | Modifier::DIM)
 }
 
 pub(super) fn block_border_style() -> Style {
@@ -580,8 +580,8 @@ mod tests {
             assert_eq!(actual, expected, "{case}");
         }
         assert!(
-            !thinking_body_style().add_modifier.contains(Modifier::DIM),
-            "thinking body is readable"
+            thinking_body_style().add_modifier.contains(Modifier::DIM),
+            "thinking body stays dimmed while expanded"
         );
         assert!(
             user_marker_style().add_modifier.contains(Modifier::BOLD),

@@ -1054,6 +1054,17 @@ mod tests {
             assert!(rendered.iter().any(|line| line.contains("then editing")));
             assert!(!rendered.iter().any(|line| line.contains('│')));
             assert!(!rendered.iter().any(|line| line.contains("**")));
+
+            assert!(
+                lines
+                    .iter()
+                    .flat_map(|line| &line.line.spans)
+                    .all(|span| span
+                        .style
+                        .add_modifier
+                        .contains(ratatui::style::Modifier::DIM)),
+                "expanded thinking spans stay dimmed"
+            );
         }
     }
 }
