@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::spec::{ApiFormat, ResolvedModel};
 use crate::{
     CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
@@ -5,11 +7,11 @@ use crate::{
     chatgpt_responses::ChatGptResponses, openai_responses::OpenAiResponses,
 };
 
-pub(super) fn build_provider(resolved: &ResolvedModel) -> Box<dyn Provider> {
-    Box::new(ResolvedProvider {
-        transport: build_transport(resolved),
+pub(super) fn build_provider(resolved: &ResolvedModel) -> ResolvedProvider {
+    ResolvedProvider {
+        transport: OnceLock::new(),
         resolved: resolved.clone(),
-    })
+    }
 }
 
 pub(super) fn build_transport(resolved: &ResolvedModel) -> Box<dyn Provider> {
@@ -25,8 +27,8 @@ pub(super) fn build_transport(resolved: &ResolvedModel) -> Box<dyn Provider> {
     provider
 }
 
-struct ResolvedProvider {
-    transport: Box<dyn Provider>,
+pub(super) struct ResolvedProvider {
+    transport: OnceLock<Box<dyn Provider>>,
     resolved: ResolvedModel,
 }
 
@@ -53,18 +55,76 @@ impl Provider for ResolvedProvider {
         mut request: CompletionRequest,
     ) -> mimir_types::Result<CompletionStream> {
         self.rewrite_model(&mut request.model);
-        self.transport.complete(request).await
+        self.transport().complete(request).await
     }
 
     async fn list_models(&self) -> mimir_types::Result<Vec<String>> {
-        self.transport.list_models().await
+        self.transport().list_models().await
     }
 }
 
 impl ResolvedProvider {
+    fn transport(&self) -> &dyn Provider {
+        self.transport
+            .get_or_init(|| build_transport(&self.resolved))
+            .as_ref()
+    }
+
     fn rewrite_model(&self, model: &mut String) {
         if model.trim().is_empty() || model == self.resolved.model_id() {
             *model = self.resolved.api_model_id().to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::{ModelSpec, ResolvedAuth};
+
+    fn resolved_model() -> ResolvedModel {
+        ResolvedModel {
+            provider_id: "lazy-test".to_string(),
+            model: ModelSpec {
+                context_window: Some(128_000),
+                ..ModelSpec::new("catalog-model")
+            },
+            api_format: ApiFormat::AnthropicMessages,
+            base_url: "https://example.test/v1".to_string(),
+            auth: ResolvedAuth::None,
+            headers: Vec::new(),
+            cache_hints: ProviderCacheHintPolicy::anthropic_messages(),
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_transport_is_lazy_and_reused_after_first_actual_use() {
+        let provider = build_provider(&resolved_model());
+
+        assert!(provider.transport.get().is_none());
+        assert_eq!(provider.name(), "lazy-test");
+        assert_eq!(provider.context_window("ignored"), 128_000);
+        assert_eq!(
+            provider.cache_hint_policy(),
+            ProviderCacheHintPolicy::anthropic_messages()
+        );
+        assert!(provider.transport.get().is_none());
+
+        let first_result = provider.list_models().await;
+        assert!(first_result.is_err());
+        let first_transport = provider
+            .transport
+            .get()
+            .expect("first transport operation should initialize the adapter")
+            .as_ref();
+
+        let second_result = provider.list_models().await;
+        assert!(second_result.is_err());
+        let second_transport = provider
+            .transport
+            .get()
+            .expect("initialized adapter should remain available")
+            .as_ref();
+        assert!(std::ptr::eq(first_transport, second_transport));
     }
 }

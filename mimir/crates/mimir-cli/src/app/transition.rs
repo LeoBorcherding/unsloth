@@ -23,6 +23,12 @@ pub(crate) enum TransitionResult {
         model: bool,
         feedback: bool,
     },
+    PlanDecision {
+        document: crate::plan::PlanDocument,
+        result: Result<mimir_memory::SessionPlanLifecycle, String>,
+        decision: mimir_plugin::session_control::PlanDecision,
+    },
+
     Session {
         attachment: Arc<SessionAttachment>,
         broker: mimir_plugin::TuiBrokerService,
@@ -39,9 +45,59 @@ impl std::fmt::Debug for TransitionResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Configured { message, .. } => f.debug_tuple("Configured").field(message).finish(),
+            Self::PlanDecision { document, .. } => {
+                f.debug_tuple("PlanDecision").field(&document.slug).finish()
+            }
             Self::Session { attachment, .. } => f.debug_tuple("Session").field(attachment).finish(),
         }
     }
+}
+
+pub(crate) async fn resolve_and_configure_connection(
+    controller: Arc<crate::runtime::controller::SessionController>,
+    store: crate::config::ConfigStore,
+    mut config: crate::session::SessionConfig,
+    connection: Option<Connection>,
+) -> Result<Option<Connection>, String> {
+    let (mut credentials, _) = store.load_auth();
+    let connection = if let Some(connection) = connection {
+        Some(connection)
+    } else {
+        let (saved, _) = connection::saved_default_connection_with_discovery(
+            &store,
+            &mut config,
+            &credentials,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        saved.or_else(|| connection::first_available_connection(&config, &credentials))
+    };
+    let Some(connection) = connection else {
+        return Ok(None);
+    };
+    super::model_flow::refresh_connection_credentials(
+        &store,
+        connection.provider_id(),
+        &mut credentials,
+    )
+    .await?;
+    let connection = connection::connection_for_saved_model(
+        connection.provider_id(),
+        connection.model(),
+        &config,
+        &credentials,
+    )
+    .map_err(|error| error.to_string())?;
+    controller
+        .configure(SessionConfigChange {
+            provider: Some(connection.provider_id().into()),
+            model: Some(connection.model().into()),
+            settings: Some(config),
+            ..Default::default()
+        })
+        .await?;
+    Ok(Some(connection))
 }
 
 impl App {
@@ -99,22 +155,11 @@ impl App {
         self.state.view.overlay = Overlay::None;
         let controller = self.controller().clone();
         let store = self.config_store.config_store().clone();
-        let mut config = self.session.config.clone();
+        let config = self.session.config.clone();
         self.start_transition("Connecting model…", async move {
-            let (mut credentials, _) = store.load_auth();
-            let connection = if let Some(connection) = connection {
-                Some(connection)
-            } else {
-                let (saved, _) = connection::saved_default_connection_with_discovery(
-                    &store,
-                    &mut config,
-                    &credentials,
-                    &tokio_util::sync::CancellationToken::new(),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                saved.or_else(|| connection::first_available_connection(&config, &credentials))
-            };
+            let connection =
+                resolve_and_configure_connection(controller, store.clone(), config, connection)
+                    .await?;
             let Some(connection) = connection else {
                 return Ok(TransitionResult::Configured {
                     message: "Select a model with /model".into(),
@@ -122,27 +167,6 @@ impl App {
                     feedback: false,
                 });
             };
-            super::model_flow::refresh_connection_credentials(
-                &store,
-                connection.provider_id(),
-                &mut credentials,
-            )
-            .await?;
-            let connection = connection::connection_for_saved_model(
-                connection.provider_id(),
-                connection.model(),
-                &config,
-                &credentials,
-            )
-            .map_err(|error| error.to_string())?;
-            controller
-                .configure(SessionConfigChange {
-                    provider: Some(connection.provider_id().into()),
-                    model: Some(connection.model().into()),
-                    settings: Some(config),
-                    ..Default::default()
-                })
-                .await?;
             let mut message = "Ready".to_string();
             if save
                 && let Err(error) =
@@ -283,6 +307,29 @@ impl App {
                     message
                 });
             }
+            Ok(TransitionResult::PlanDecision {
+                document,
+                result,
+                decision,
+            }) => match result {
+                Ok(lifecycle) => {
+                    self.apply_plan_decision_state(lifecycle);
+                    match decision {
+                        mimir_plugin::session_control::PlanDecision::SaveAndStop => self
+                            .state
+                            .set_status(format!("Plan saved · {}", document.path.display())),
+                        mimir_plugin::session_control::PlanDecision::Implement => {
+                            self.state.set_status("Implementing plan");
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.state
+                        .push_system(format!("Error saving plan decision: {error}"));
+                    self.state.set_status("Plan decision failed");
+                }
+            },
+
             Ok(TransitionResult::Session {
                 attachment,
                 broker,

@@ -11,6 +11,7 @@ mod retained_terminals;
 mod session_events;
 mod session_flow;
 mod transition;
+pub(crate) use transition::resolve_and_configure_connection;
 
 mod shell_flow;
 mod stats_flow;
@@ -852,10 +853,13 @@ impl App {
             biased;
             signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
             result = async {
-                self.connect_in_background(None, false);
+                // The initial controller is opened with its resolved model before terminal entry.
                 self.run_loop(terminal).await
             } => result,
         };
+        // Restore the user's terminal before cleanup, but still join accepted work so plan
+        // persistence and newly opened attachments settle under their existing owners.
+        let restore = terminal.restore().map_err(color_eyre::eyre::Error::from);
         if let Some(pending) = self.pending_transition.take() {
             let _ = pending.task.await;
         }
@@ -869,9 +873,10 @@ impl App {
             .release()
             .await
             .map_err(color_eyre::eyre::Error::msg);
-        match (result, shutdown) {
-            (Err(error), _) => Err(error),
-            (Ok(()), result) => result,
+        match (result, restore, shutdown) {
+            (Err(error), _, _) => Err(error),
+            (Ok(()), Err(error), _) => Err(error),
+            (Ok(()), Ok(()), result) => result,
         }
     }
 

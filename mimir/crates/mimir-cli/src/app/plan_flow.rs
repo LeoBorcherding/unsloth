@@ -5,19 +5,15 @@ use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 use super::{App, PLAN_FORMAT_STATUS};
 
 impl App {
-    pub(super) async fn handle_plan_action(&mut self, action: PlanAction) {
+    pub(super) fn handle_plan_action(&mut self, action: PlanAction) {
         match action {
-            PlanAction::Implement => self.implement_current_plan().await,
-            PlanAction::SaveAndStop => {
-                self.save_plan_and_stop().await;
-            }
-            PlanAction::ViewPlan => {
-                self.toggle_plan_view();
-            }
+            PlanAction::Implement => self.implement_current_plan(),
+            PlanAction::SaveAndStop => self.save_plan_and_stop(),
+            PlanAction::ViewPlan => self.toggle_plan_view(),
         }
     }
 
-    pub(super) async fn implement_current_plan(&mut self) {
+    pub(super) fn implement_current_plan(&mut self) {
         if self.session.runtime_state.is_none() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
@@ -34,28 +30,28 @@ impl App {
             return;
         };
 
-        self.apply_plan_decision(
+        self.start_plan_decision(
             current_document,
             mimir_plugin::session_control::PlanDecision::Implement,
-        )
-        .await;
+        );
     }
 
-    async fn apply_plan_decision(
+    fn start_plan_decision(
         &mut self,
         document: crate::plan::PlanDocument,
         decision: mimir_plugin::session_control::PlanDecision,
     ) {
+        if self.transition_pending() {
+            return;
+        }
         let Some(lifecycle) = self.state.plan.lifecycle().cloned() else {
             self.state.set_status("No current plan decision available");
             return;
         };
-        match self
-            .controller()
-            .decide_plan(&lifecycle.artifact.plan_id, decision)
-            .await
-        {
-            Ok(_) => {
+        let controller = self.controller().clone();
+        let plan_id = lifecycle.artifact.plan_id.clone();
+        self.start_transition("Saving plan decision…", async move {
+            let result = controller.decide_plan(&plan_id, decision).await.map(|_| {
                 let mut lifecycle = lifecycle;
                 lifecycle.status = match decision {
                     mimir_plugin::session_control::PlanDecision::Implement => {
@@ -66,18 +62,14 @@ impl App {
                     }
                 };
                 lifecycle.source_tool_id = None;
-                self.apply_plan_decision_state(lifecycle);
-                if decision == mimir_plugin::session_control::PlanDecision::SaveAndStop {
-                    self.state
-                        .set_status(format!("Plan saved · {}", document.path.display()));
-                }
-            }
-            Err(error) => {
-                self.state
-                    .push_system(format!("Error saving plan decision: {error}"));
-                self.state.set_status("Plan decision failed");
-            }
-        }
+                lifecycle
+            });
+            Ok(super::transition::TransitionResult::PlanDecision {
+                document,
+                result,
+                decision,
+            })
+        });
     }
 
     pub(super) fn apply_plan_decision_state(
@@ -283,7 +275,7 @@ impl App {
         self.sync_plan_artifact_watch();
     }
 
-    async fn save_plan_and_stop(&mut self) {
+    fn save_plan_and_stop(&mut self) {
         if !self.reload_current_plan() {
             return;
         }
@@ -291,11 +283,10 @@ impl App {
             self.state.set_status("No submitted plan yet");
             return;
         };
-        self.apply_plan_decision(
+        self.start_plan_decision(
             document,
             mimir_plugin::session_control::PlanDecision::SaveAndStop,
-        )
-        .await;
+        );
     }
 
     fn sync_plan_artifact_watch(&mut self) {

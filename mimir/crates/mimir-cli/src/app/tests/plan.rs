@@ -1359,9 +1359,27 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
     );
     assert_eq!(app.state.prompt.text(), "");
 
+    let controller = app.controller().clone();
+    let locked_host = controller.host_for_test();
+
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
+
+    tokio::task::yield_now().await;
+    assert!(
+        app.pending_transition
+            .as_ref()
+            .is_some_and(|pending| !pending.task.is_finished()),
+        "plan persistence should remain blocked by the held host lock"
+    );
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "x");
+    drop(locked_host);
+    finish_loading(&mut app).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.review_is_pending());
@@ -1679,6 +1697,10 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
         .await
         .unwrap();
 
+    assert!(app.pending_transition.is_some());
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
+    finish_loading(&mut app).await;
+
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
@@ -1819,6 +1841,9 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .expect("save-and-stop should apply");
+
+    assert!(app.pending_transition.is_some());
+    finish_loading(&mut app).await;
 
     app.start_agent_input(mimir_agent::RunInput::new("What status is the plan?"));
     drain_until_idle(&mut app).await;

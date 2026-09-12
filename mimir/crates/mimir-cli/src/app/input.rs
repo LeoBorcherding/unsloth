@@ -40,6 +40,23 @@ impl App {
         let Some(input) = broker::key_input(key_event) else {
             return Ok(());
         };
+
+        if key_event.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key_event.code, KeyCode::Char('c' | 'C'))
+        {
+            if self.copy_active_selection() {
+                return Ok(());
+            }
+            let target = self.tui_broker().host_focus();
+            let input_surface = self.state.view.native_input_surface(
+                target,
+                &self.state.plan,
+                self.state.input_is_empty(),
+            );
+            return self
+                .handle_ui_action(UiAction::from_key(input_surface, key_event))
+                .await;
+        }
         let shortcut = self.tui_broker().shortcut_command(&input);
         let Some(target) = self.route_tui_input(input).await else {
             self.rewind_escape_at = None;
@@ -62,13 +79,6 @@ impl App {
             }
             return Ok(());
         }
-        if key_event.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key_event.code, KeyCode::Char('c' | 'C'))
-            && self.copy_active_selection()
-        {
-            return Ok(());
-        }
-
         if target == mimir_plugin::HostFocus::Goal && self.handle_goal_view_key(key_event).await {
             self.rewind_escape_at = None;
             return Ok(());

@@ -93,6 +93,115 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
     app.attachment.clone().release().await.unwrap();
     runtime.shutdown().await.unwrap();
 }
+#[tokio::test]
+async fn opened_controller_config_retains_contributed_models_for_startup_resolution() {
+    use crate::runtime::{RuntimeHost, SessionFrontend, SessionHostOpen};
+    use mimir_provider::catalog::NativeProviderFactory;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        crate::config::ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Tui,
+    );
+    let _registration = runtime
+        .model_catalog()
+        .register(
+            "startup-fixture",
+            "contributed",
+            Arc::new(NativeProviderFactory::new(
+                Arc::new(NoopProvider),
+                vec!["only-model".to_string()],
+            )),
+        )
+        .await
+        .unwrap();
+    let mut initial = SessionConfig::with_id(temp.path(), "startup-contributed-model");
+    initial.default_provider = Some("contributed".to_string());
+    initial.default_model = Some("only-model".to_string());
+    assert!(initial.model_catalog.0.models().is_empty());
+
+    let (attachment, _, _) = runtime
+        .open_controller(
+            SessionHostOpen {
+                session_config: initial,
+                mode: mimir_agent::SessionMode::Build,
+                frontend: SessionFrontend::Tui,
+                interactive: true,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let startup_config = attachment.controller.presentation().config.clone();
+    assert!(
+        startup_config
+            .model_catalog
+            .0
+            .models()
+            .iter()
+            .any(|model| { model.provider_id == "contributed" && model.model.id == "only-model" })
+    );
+    let connected = crate::app::resolve_and_configure_connection(
+        attachment.controller.clone(),
+        runtime.config_store().clone(),
+        startup_config,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("post-open startup config should resolve the contributed model");
+    assert_eq!(connected.display_label(), "contributed/only-model");
+
+    let config = attachment.controller.presentation().config.clone();
+    let memory = mimir_memory::JsonlSessionStore::with_cwd(&config.dir, &config.cwd);
+    memory
+        .append_entries(
+            "resumed-contributed-model",
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::Message(Message::user(
+                "persisted request",
+            ))],
+        )
+        .await
+        .unwrap();
+    let broker = attachment.controller.attach_tui().await.unwrap();
+    let mut app = App::new_with_session(
+        EventHandler::new_for_test(),
+        attachment,
+        broker,
+        runtime,
+        Vec::new(),
+    );
+    app.resume_session(mimir_types::SessionInfo {
+        id: "resumed-contributed-model".to_string(),
+        path: Some(config.dir.join("resumed-contributed-model.jsonl")),
+        cwd: Some(config.cwd),
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        title: "persisted request".to_string(),
+        message_count: 1,
+        model: Some("contributed/only-model".to_string()),
+    });
+    finish_loading(&mut app).await;
+
+    assert_eq!(app.session.config.id, "resumed-contributed-model");
+    assert_eq!(
+        app.session
+            .connection
+            .as_ref()
+            .map(Connection::display_label),
+        Some("contributed/only-model".to_string())
+    );
+    assert_eq!(
+        app.state.transcript.turns[0].text_content(),
+        "persisted request"
+    );
+}
 
 #[tokio::test]
 async fn startup_context_label_is_short_for_single_project_agents_md() {

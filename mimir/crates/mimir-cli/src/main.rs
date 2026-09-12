@@ -106,9 +106,6 @@ async fn run_tui(
         result = runtime.start_plugins(&session_config.cwd) => result?,
     };
     warnings.extend(plugin_warnings);
-    let mut terminal = TerminalHost::start()?;
-
-    let events = EventHandler::new(terminal.event_reader());
     let (attachment, host_warnings, _) = {
         let opening = runtime.open_controller(
             crate::runtime::SessionHostOpen {
@@ -131,18 +128,73 @@ async fn run_tui(
                 signal?;
                 let (attachment, _, _) = opening.await.map_err(color_eyre::eyre::Error::msg)?;
                 let shutdown = attachment.release().await;
-                terminal.restore()?;
                 if shutdown.is_err() { return Err(color_eyre::eyre::eyre!("TUI setup cleanup did not settle")); }
                 return Ok(());
             }
             result = &mut opening => result.map_err(color_eyre::eyre::Error::msg)?,
         }
     };
-    let broker = attachment
-        .controller
-        .attach_tui()
-        .await
-        .map_err(color_eyre::eyre::Error::msg)?;
+    let startup_controller = attachment.controller.clone();
+    let attach_result = {
+        let attaching = startup_controller.attach_tui();
+        tokio::pin!(attaching);
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                signal?;
+                None
+            }
+            result = &mut attaching => Some(result),
+        }
+    };
+    let Some(attach_result) = attach_result else {
+        let _ = attachment.release().await;
+        return Ok(());
+    };
+    let broker = match attach_result {
+        Ok(broker) => broker,
+        Err(error) => {
+            let _ = attachment.release().await;
+            return Err(color_eyre::eyre::Error::msg(error));
+        }
+    };
+
+    let startup_config = attachment.controller.presentation().config.clone();
+
+    let connect_result = {
+        let connecting = crate::app::resolve_and_configure_connection(
+            attachment.controller.clone(),
+            config_store,
+            startup_config,
+            None,
+        );
+        tokio::pin!(connecting);
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                signal?;
+                None
+            }
+            result = &mut connecting => Some(result),
+        }
+    };
+    let Some(connect_result) = connect_result else {
+        attachment.controller.detach_tui().await;
+        let _ = attachment.release().await;
+        return Ok(());
+    };
+    if let Err(error) = connect_result {
+        warnings.push(format!("Could not connect configured model: {error}"));
+    }
+    let mut terminal = match TerminalHost::start() {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            attachment.controller.detach_tui().await;
+            let _ = attachment.release().await;
+            return Err(error.into());
+        }
+    };
+    let events = EventHandler::new(terminal.event_reader());
     let mut app = App::new_with_session(
         events,
         attachment,

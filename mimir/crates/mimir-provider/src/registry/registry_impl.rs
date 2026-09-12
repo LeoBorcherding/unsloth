@@ -134,7 +134,7 @@ impl ProviderRegistry {
 
     /// Builds a concrete provider from a resolved model.
     pub fn build_provider(resolved: &ResolvedModel) -> Box<dyn Provider> {
-        build_provider(resolved)
+        Box::new(build_provider(resolved))
     }
 
     /// Builds a provider without requiring model metadata.

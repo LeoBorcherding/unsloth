@@ -43,7 +43,7 @@ impl App {
                 let Some(selected) = self.state.plan.selected_review_action() else {
                     return;
                 };
-                self.handle_plan_action(selected).await;
+                self.handle_plan_action(selected);
             }
         }
     }
