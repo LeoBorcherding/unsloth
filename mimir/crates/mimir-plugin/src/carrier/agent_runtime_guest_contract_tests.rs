@@ -106,7 +106,7 @@ async fn executable_guest_round_trips_the_complete_run_resource_contract() {
             ))
         },
         SessionObservationService::new(|_, _, _| Err("unused observation".into())),
-        AgentInterceptionService::new(|_, _, _, _, _, _| Err("unused interceptor".into())),
+        AgentInterceptionService::new(|_, _, _, _, _, _, _| Err("unused interceptor".into())),
     );
     let (mut store, instance, context) =
         contract_tests::instantiate(include_bytes!("../agent_runtime_guest.wasm")).await;

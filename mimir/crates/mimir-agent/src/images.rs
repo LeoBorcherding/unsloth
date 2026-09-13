@@ -59,7 +59,7 @@ pub(crate) struct ImageCacheKey {
 /// Returns whether the active provider/model accepts image input.
 pub(crate) fn model_accepts_images(agent: &Agent) -> bool {
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    agent.provider.capabilities(model).vision
+    agent.model_capabilities(model).vision
 }
 
 /// Fails early when an image-bearing prompt reaches a text-only model.

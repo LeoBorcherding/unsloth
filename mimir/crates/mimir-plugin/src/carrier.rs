@@ -13,8 +13,8 @@ use std::{
 
 use async_trait::async_trait;
 use mimir_runtime::{
-    ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, ContextError, Effect,
-    MountHandle, ServiceKey,
+    ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, Effect, MountHandle,
+    ServiceKey,
 };
 use sha2::{Digest, Sha256};
 use wasmtime::{
@@ -330,47 +330,47 @@ type CommandCallback = Resource<bindings::mimir::commands::command_handlers::Hum
 type SkillCallback = Resource<bindings::mimir::prompt::skill_handlers::LazySkill>;
 type ProviderCallback = Resource<bindings::mimir::model_provider::provider_handlers::Provider>;
 optional_exports! {
-    service: services::service_handler = "mimir:services/service-handler@1.0.0" {
+    service: services::service_handler = "mimir:services/service-handler@2.0.0" {
         "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
     },
-    human_command: commands::human_command_handler = "mimir:commands/human-command-handler@1.0.0" {
+    human_command: commands::human_command_handler = "mimir:commands/human-command-handler@2.0.0" {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
-    provider: model_provider::provider_handler = "mimir:model-provider/provider-handler@1.0.0" {
+    provider: model_provider::provider_handler = "mimir:model-provider/provider-handler@2.0.0" {
         "get-provider": () => (ProviderCallback,),
         "infer": (ProviderCallback, CallContext, provider_handler::Invocation, agent_types::ModelRequest) => (Result<provider_handler::Response, String>,),
     },
-    lazy_skill: prompt::lazy_skill_handler = "mimir:prompt/lazy-skill-handler@1.0.0" {
+    lazy_skill: prompt::lazy_skill_handler = "mimir:prompt/lazy-skill-handler@2.0.0" {
         "get-handler": () => (SkillCallback,),
         "load-skill": (SkillCallback, CallContext, prompt_context_handler::Request) => (Result<String, String>,),
     },
-    turn_input(TurnInput): agent::turn_input_handler = "mimir:agent/turn-input-handler@1.0.0" {
+    turn_input(TurnInput): agent::turn_input_handler = "mimir:agent/turn-input-handler@2.0.0" {
         "intercept-turn-input": (AgentCallback, CallContext, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
     },
-    model_request(ModelRequest): agent::model_request_handler = "mimir:agent/model-request-handler@1.0.0" {
+    model_request(ModelRequest): agent::model_request_handler = "mimir:agent/model-request-handler@2.0.0" {
         "intercept-model-request": (AgentCallback, CallContext, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
     },
-    model_response_stream(ModelResponseStream): agent::model_response_stream_handler = "mimir:agent/model-response-stream-handler@1.0.0" {
+    model_response_stream(ModelResponseStream): agent::model_response_stream_handler = "mimir:agent/model-response-stream-handler@2.0.0" {
         "intercept-model-response-stream": (AgentCallback, CallContext) => (Result<agent_types::ModelResponseStream, String>,),
     },
-    tool_pre_execution(ToolPreExecution): agent::tool_pre_execution_handler = "mimir:agent/tool-pre-execution-handler@1.0.0" {
+    tool_pre_execution(ToolPreExecution): agent::tool_pre_execution_handler = "mimir:agent/tool-pre-execution-handler@2.0.0" {
         "intercept-tool-pre-execution": (AgentCallback, CallContext, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
     },
-    tool_execution(ToolExecution): agent::tool_execution_handler = "mimir:agent/tool-execution-handler@1.0.0" {
+    tool_execution(ToolExecution): agent::tool_execution_handler = "mimir:agent/tool-execution-handler@2.0.0" {
         "intercept-tool-execution": (AgentCallback, CallContext, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
     },
-    tool_post_execution(ToolPostExecution): agent::tool_post_execution_handler = "mimir:agent/tool-post-execution-handler@1.0.0" {
+    tool_post_execution(ToolPostExecution): agent::tool_post_execution_handler = "mimir:agent/tool-post-execution-handler@2.0.0" {
         "intercept-tool-post-execution": (AgentCallback, CallContext, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
     },
-    turn_stopping(TurnStopping): agent::turn_stopping_handler = "mimir:agent/turn-stopping-handler@1.0.0" {
+    turn_stopping(TurnStopping): agent::turn_stopping_handler = "mimir:agent/turn-stopping-handler@2.0.0" {
         "intercept-turn-stopping": (AgentCallback, CallContext, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
 }
-const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@1.0.0";
-const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@1.0.0";
-const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@1.0.0";
-const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@1.0.0";
+const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@2.0.0";
+const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@2.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@2.0.0";
+const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@2.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
     pre.component().get_export_index(None, name).is_some()
@@ -513,142 +513,6 @@ impl MountFailure {
             Some(message) => Err(format!("guest Activation carrier has failed: {message}")),
             None => Ok(()),
         }
-    }
-}
-
-type CurrentMount = Arc<Mutex<Arc<MountHandle>>>;
-
-#[derive(Default)]
-struct MountRevision {
-    mount: Mutex<Weak<Mutex<Arc<MountHandle>>>>,
-    requested: AtomicBool,
-    running: AtomicBool,
-    activating: AtomicBool,
-    error: Mutex<Option<String>>,
-    mount_failure: MountFailure,
-}
-struct MountRevisionActivation {
-    revision: Arc<MountRevision>,
-    succeeded: bool,
-}
-
-impl MountRevisionActivation {
-    fn succeed(mut self) {
-        self.succeeded = true;
-    }
-}
-
-impl Drop for MountRevisionActivation {
-    fn drop(&mut self) {
-        self.revision.finish_activation(self.succeeded);
-    }
-}
-
-impl MountRevision {
-    fn bind(self: &Arc<Self>, mount: &CurrentMount) {
-        *self.mount.lock().expect("mount revision link is available") = Arc::downgrade(mount);
-        self.schedule();
-    }
-
-    async fn bind_if_healthy(self: &Arc<Self>, mount: &CurrentMount) {
-        let current = mount
-            .lock()
-            .expect("current plugin mount is available")
-            .clone();
-        if current.failure().await.is_some() {
-            self.requested.store(false, Ordering::Release);
-        } else {
-            self.bind(mount);
-        }
-    }
-
-    fn begin_activation(self: &Arc<Self>) -> MountRevisionActivation {
-        self.activating.store(true, Ordering::Release);
-        self.requested.store(false, Ordering::Release);
-        MountRevisionActivation {
-            revision: Arc::clone(self),
-            succeeded: false,
-        }
-    }
-
-    fn finish_activation(self: &Arc<Self>, succeeded: bool) {
-        if !succeeded {
-            self.requested.store(false, Ordering::Release);
-        }
-        self.activating.store(false, Ordering::Release);
-        if succeeded && self.requested.load(Ordering::Acquire) {
-            self.schedule();
-        }
-    }
-
-    fn request(self: &Arc<Self>, reason: &str) -> Result<(), String> {
-        if reason.trim().is_empty() {
-            return Err("revision reason must not be empty".to_string());
-        }
-        if let Some(error) = self
-            .error
-            .lock()
-            .map_err(|_| "mount revision state is unavailable".to_string())?
-            .clone()
-        {
-            return Err(error);
-        }
-        self.requested.store(true, Ordering::Release);
-        if !self.activating.load(Ordering::Acquire) {
-            self.schedule();
-        }
-        Ok(())
-    }
-
-    fn schedule(self: &Arc<Self>) {
-        let mount = self.mount.lock().ok().and_then(|mount| mount.upgrade());
-        let Some(mount) = mount else {
-            return;
-        };
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-        let revision = Arc::clone(self);
-        tokio::spawn(async move {
-            while revision.requested.swap(false, Ordering::AcqRel) {
-                let current = mount
-                    .lock()
-                    .expect("current plugin mount is available")
-                    .clone();
-                match current.revise().await {
-                    Ok(next) => {
-                        let next = Arc::new(next);
-                        let activation_failed = next.failure().await.is_some();
-                        revision.mount_failure.bind(&next);
-                        *mount.lock().expect("current plugin mount is available") = next;
-                        if activation_failed {
-                            revision.requested.store(false, Ordering::Release);
-                            break;
-                        }
-                    }
-                    Err(ContextError::RetirementIncomplete { .. }) => {
-                        revision.requested.store(true, Ordering::Release);
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-
-                    Err(error) => {
-                        *revision
-                            .error
-                            .lock()
-                            .expect("mount revision state is available") = Some(error.to_string());
-                        break;
-                    }
-                }
-            }
-            revision.running.store(false, Ordering::Release);
-            if revision.requested.load(Ordering::Acquire) {
-                revision.schedule();
-            }
-        });
     }
 }
 
@@ -795,7 +659,6 @@ pub struct GuestComponent {
 
     instance: Arc<Mutex<Option<driver::Driver>>>,
     mount_failure: MountFailure,
-    revision: Arc<MountRevision>,
 
     #[cfg(test)]
     admitted_interceptions: Arc<AtomicUsize>,
@@ -947,15 +810,14 @@ impl GuestLease {
 /// Session-owned handle for one mounted guest.
 pub struct MountedPlugin {
     plugin_id: String,
-    mount: CurrentMount,
+    mount: Arc<MountHandle>,
 }
 
 impl MountedPlugin {
-    pub async fn new(plugin_id: String, mount: MountHandle, component: &GuestComponent) -> Self {
-        let current = Arc::new(mount);
-        component.mount_failure.bind(&current);
-        let mount = Arc::new(Mutex::new(current));
-        component.revision.bind_if_healthy(&mount).await;
+    #[must_use]
+    pub fn new(plugin_id: String, mount: MountHandle, component: &GuestComponent) -> Self {
+        let mount = Arc::new(mount);
+        component.mount_failure.bind(&mount);
         Self { plugin_id, mount }
     }
 
@@ -965,15 +827,8 @@ impl MountedPlugin {
     }
 
     #[must_use]
-    ///
-    /// # Panics
-    ///
-    /// Panics if the current mount mutex is poisoned.
     pub fn mount(&self) -> Arc<MountHandle> {
-        self.mount
-            .lock()
-            .expect("current plugin mount is available")
-            .clone()
+        Arc::clone(&self.mount)
     }
 
     pub async fn carrier_failed(&self, message: impl Into<String>) {
@@ -985,8 +840,6 @@ impl MountedPlugin {
 pub(crate) mod contract_tests;
 
 #[cfg(test)]
-mod mount_revision_tests;
-
 #[cfg(test)]
 mod agent_runtime_guest_contract_tests;
 

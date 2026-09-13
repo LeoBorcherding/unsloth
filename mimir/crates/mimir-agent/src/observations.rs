@@ -859,10 +859,27 @@ impl SessionEventEmitter {
                 },
             )));
         let events = self.clone();
+        let tool_call_id = context.tool_call_id.clone();
         context
             .extensions
-            .insert(mimir_tools::ShellOutputEmitter::new(move |delta| {
-                events.emit(SessionEvent::Tool(crate::ToolEvent::OutputDelta(delta)));
+            .insert(mimir_tools::ToolUpdateEmitter::new(move |update| {
+                let Some(id) = &tool_call_id else {
+                    return;
+                };
+                let event = match update {
+                    mimir_tools::ToolUpdate::Progress(text) => crate::ToolEvent::Progress {
+                        id: id.clone(),
+                        text,
+                    },
+                    mimir_tools::ToolUpdate::Output { stream, bytes } => {
+                        crate::ToolEvent::OutputDelta(mimir_tools::ShellOutputDelta {
+                            tool_call_id: id.clone(),
+                            stream,
+                            bytes,
+                        })
+                    }
+                };
+                events.emit(SessionEvent::Tool(event));
             }));
     }
 
@@ -909,6 +926,56 @@ mod tests {
             Some("command-second")
         );
         assert!(plain.new_activity().command_invocation().is_none());
+    }
+
+    #[tokio::test]
+    async fn attached_tool_updates_preserve_identity_order_and_close_before_late_output() {
+        let broker = SessionObservationBroker::new();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&observed);
+        let _registration = broker.observe(ObservationOwner::native("updates"), move |event| {
+            let captured = Arc::clone(&captured);
+            async move {
+                captured.lock().unwrap().push(event.event);
+                Ok(())
+            }
+        });
+        let emitter =
+            SessionEventEmitter::activity(broker.clone(), "session".into(), "agent".into());
+        let context = mimir_tools::ToolContext {
+            working_dir: std::path::PathBuf::from("."),
+            session_id: "session".into(),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            tool_call_id: Some("tool-7".into()),
+            invocation_id: Some("invocation-7".into()),
+            invocation_deadline: None,
+            session_mode: mimir_types::SessionMode::Build,
+            tool_runtime: mimir_tools::ToolRuntimeState::default(),
+            extensions: mimir_tools::Extensions::default(),
+        };
+        emitter.attach(&context);
+        context.report_progress("building");
+        context.report_output(mimir_tools::ShellOutputStream::Stdout, b"chunk".to_vec());
+        context
+            .extensions
+            .get::<mimir_tools::ToolUpdateEmitter>()
+            .unwrap()
+            .close();
+        context.report_progress("late");
+        broker.drain().await;
+
+        let observed = observed.lock().unwrap();
+        assert!(matches!(
+            &observed[0],
+            SessionEvent::Tool(ToolEvent::Progress { id, text })
+                if id == "tool-7" && text == "building"
+        ));
+        assert!(matches!(
+            &observed[1],
+            SessionEvent::Tool(ToolEvent::OutputDelta(delta))
+                if delta.tool_call_id == "tool-7" && delta.bytes == b"chunk"
+        ));
+        assert_eq!(observed.len(), 2);
     }
 
     fn source(run: &str) -> SessionObservationSource {

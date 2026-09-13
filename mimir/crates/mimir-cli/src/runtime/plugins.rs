@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 #[cfg(test)]
 use mimir_plugin::DiagnosticStage;
@@ -24,11 +28,13 @@ pub(crate) struct SelectedPlugin {
     pub(crate) usage: PluginUsageGrant,
 }
 
-/// Launch-fixed plugin selection computed from one fresh catalog scan.
+/// Effective desired state computed from one fresh catalog and settings scan.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PluginSelectionPlan {
     selected: Vec<SelectedPlugin>,
     diagnostics: Vec<String>,
+    blocked_ids: BTreeSet<String>,
+    block_all: bool,
 }
 
 impl PluginSelectionPlan {
@@ -38,6 +44,10 @@ impl PluginSelectionPlan {
 
     pub(crate) fn diagnostics(&self) -> &[String] {
         &self.diagnostics
+    }
+
+    pub(crate) fn blocks_removal(&self, id: &str) -> bool {
+        self.block_all || self.blocked_ids.contains(id)
     }
 }
 
@@ -145,6 +155,22 @@ pub(crate) fn select_plugins(
         packages,
         diagnostics: catalog_diagnostics,
     } = CatalogScan::scan(&catalog_root);
+    let mut blocked_ids = catalog_diagnostics
+        .iter()
+        .filter_map(|diagnostic| {
+            diagnostic.plugin_id.clone().or_else(|| {
+                diagnostic
+                    .package_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|id| mimir_plugin::valid_plugin_id(id))
+                    .map(str::to_owned)
+            })
+        })
+        .collect::<BTreeSet<_>>();
+    let mut block_all = catalog_diagnostics.iter().any(|diagnostic| {
+        diagnostic.plugin_id.is_none() && diagnostic.package_path == catalog_root
+    });
     let mut diagnostics = catalog_diagnostics
         .into_iter()
         .map(|diagnostic| diagnostic.attributed(frontend))
@@ -162,6 +188,22 @@ pub(crate) fn select_plugins(
     } else {
         PluginSettings::default()
     };
+
+    block_all |= global.invalid_all || project.invalid_all;
+    blocked_ids.extend(global.invalid_ids.iter().cloned());
+    blocked_ids.extend(project.invalid_ids.iter().cloned());
+    let explicitly_disabled =
+        global
+            .entries
+            .iter()
+            .filter_map(|(id, settings)| (settings.enabled == Some(false)).then_some(id.clone()))
+            .chain(project.entries.iter().filter_map(|(id, settings)| {
+                (settings.enabled == Some(false)).then_some(id.clone())
+            }))
+            .collect::<BTreeSet<_>>();
+    for id in &explicitly_disabled {
+        blocked_ids.remove(id);
+    }
     let installed = packages
         .iter()
         .map(|package| package.id.as_str())
@@ -249,6 +291,8 @@ pub(crate) fn select_plugins(
     PluginSelectionPlan {
         selected,
         diagnostics,
+        blocked_ids,
+        block_all,
     }
 }
 

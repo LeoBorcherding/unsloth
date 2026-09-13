@@ -1,5 +1,5 @@
 use mimir_plugin_sdk::{
-    Commands, Context, Plugin, Services,
+    CallContext, Commands, Plugin, Services,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
     raw::{host_paths, human_commands, plugin_services, process},
 };
@@ -16,7 +16,7 @@ struct Probe {
     status: futures::lock::Mutex<()>,
 }
 impl Plugin for Probe {
-    async fn activate(context: &Context) -> Result<Self, String> {
+    async fn activate(context: &CallContext) -> Result<Self, String> {
         let directory = std::env::current_dir().map_err(|error| error.to_string())?;
         std::fs::write("sdk-activation.txt", directory.to_string_lossy().as_bytes())
             .map_err(|error| error.to_string())?;
@@ -109,7 +109,7 @@ impl Plugin for Probe {
 impl Services for Probe {
     async fn run_service(
         &self,
-        context: &Context,
+        context: &CallContext,
         name: &str,
         _: mimir_plugin_sdk::raw::agent_types::JsonValue,
     ) -> Result<(), String> {
@@ -132,7 +132,7 @@ impl Services for Probe {
 impl Commands for Probe {
     async fn command(
         &self,
-        context: &Context,
+        context: &CallContext,
         request: CommandRequest,
     ) -> Result<CommandOutcome, String> {
         if request.name == "replace" {

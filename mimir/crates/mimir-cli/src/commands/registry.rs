@@ -839,6 +839,10 @@ impl AcceptedCommand {
             )
     }
 
+    pub(crate) fn is_host_control(&self) -> bool {
+        self.is_native() && self.name == "plugins"
+    }
+
     pub(crate) async fn dispatch(self) -> Result<CommandOutcome, String> {
         self.dispatch_with_deadline(None).await
     }

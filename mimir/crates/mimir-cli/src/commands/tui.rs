@@ -104,6 +104,17 @@ fn session_commands() -> Vec<NativeCommand> {
             [],
             |_| Ok(TuiCommand::Session(SessionCommand::Compress)),
         ),
+        native_command(
+            "plugins",
+            "Reload installed plugins",
+            CommandArgument::optional("reload"),
+            11,
+            [],
+            |tail| match tail.as_str() {
+                "reload" => Ok(TuiCommand::Session(SessionCommand::PluginsReload)),
+                _ => Err("Usage: /plugins reload".into()),
+            },
+        ),
     ]
 }
 
@@ -640,7 +651,7 @@ mod tests {
                     .descriptors()
                     .map(|descriptor| descriptor.name.as_str())
                     .collect::<Vec<_>>(),
-                ["plan", "goal", "compress", "init"]
+                ["plan", "goal", "compress", "init", "plugins"]
             );
         }
     }

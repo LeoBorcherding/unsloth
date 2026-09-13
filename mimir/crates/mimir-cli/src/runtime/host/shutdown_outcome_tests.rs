@@ -672,8 +672,8 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
             )
             .await
             .unwrap();
-        assert_eq!(host.plugin_mounts.len(), 1, "{warnings:?}");
-        assert_eq!(host.plugin_mounts[0].plugin_id(), "com.example.valid");
+        assert_eq!(host.plugin_mounts().len(), 1, "{warnings:?}");
+        assert_eq!(host.plugin_mounts()[0].plugin_id(), "com.example.valid");
         assert_eq!(host.plugin_names(), ["com.example.valid"]);
         assert!(host.mcp.configured_names().is_empty());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -741,7 +741,7 @@ async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachm
         )
         .await
         .unwrap();
-    assert_eq!(host.plugin_mounts.len(), 1, "{warnings:?}");
+    assert_eq!(host.plugin_mounts().len(), 1, "{warnings:?}");
     assert!(host.tui_broker().is_none());
     assert!(host.command_snapshot().accept("/quit").is_none());
     let broker = host.attach_tui().await.unwrap();
@@ -813,9 +813,9 @@ async fn focused_post_install_plugins_compose_through_every_frontend() {
             .unwrap();
         assert!(warnings.is_empty(), "{frontend:?}: {warnings:?}");
         assert_eq!(
-            host.plugin_mounts
+            host.plugin_mounts()
                 .iter()
-                .map(MountedPlugin::plugin_id)
+                .map(|plugin| plugin.plugin_id())
                 .collect::<Vec<_>>(),
             vec!["dev.mimir.policy-telemetry", "dev.mimir.workspace-scout"]
         );
@@ -983,7 +983,7 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
     );
     let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if let Some(failure) = host.plugin_mounts[0].mount().failure().await {
+            if let Some(failure) = host.plugin_mounts()[0].mount().failure().await {
                 break failure;
             }
             tokio::task::yield_now().await;
@@ -999,7 +999,7 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
         }),
         "{failure:?}"
     );
-    assert!(host.plugin_mounts[1].mount().failure().await.is_none());
+    assert!(host.plugin_mounts()[1].mount().failure().await.is_none());
 
     let third = agent
         .execute_tool_once("WorkspaceScout", input)
@@ -1432,8 +1432,8 @@ async fn two_guest_catalog_calls_pin_receiver_generation_and_cancel_without_losi
         .await
         .unwrap();
     let receiver_mount = host
-        .plugin_mounts
-        .iter()
+        .plugin_mounts()
+        .into_iter()
         .find(|mount| mount.plugin_id() == "com.example.receiver")
         .unwrap();
     tokio::time::timeout(
@@ -1529,7 +1529,8 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                 mode: SessionMode::Build,
                 frontend: SessionFrontend::Headless,
                 interactive: false,
-                connection: Some(connection.clone()),
+                // The test provider is registered explicitly below, not through native transport.
+                connection: None,
                 resolve_default: false,
                 mcp_servers: Vec::new(),
                 require_trace: false,
@@ -1555,7 +1556,11 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
     let builder = builder
         .with_observation_broker(host.observation_broker.clone())
         .with_agent_interception(host.agent_interception.clone())
-        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+        .with_test_provider(
+            connection.provider_id(),
+            connection.model(),
+            Arc::new(provider.clone()),
+        );
     let parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -1663,9 +1668,9 @@ async fn installed_packages_keep_ponytail_exactly_once_and_preserve_memory() {
     );
     let mut host = open_test_host(&runtime, temp.path(), &session, SessionFrontend::Tui).await;
     let mut ids: Vec<_> = host
-        .plugin_mounts
+        .plugin_mounts()
         .iter()
-        .map(MountedPlugin::plugin_id)
+        .map(|plugin| plugin.plugin_id())
         .collect();
     ids.sort_unstable();
     assert_eq!(
@@ -1797,7 +1802,7 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
 
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        host.plugin_mounts[0].carrier_failed("guest store became unusable"),
+        host.plugin_mounts()[0].carrier_failed("guest store became unusable"),
     )
     .await
     .expect("fatal recovery should drain the active guest call");
@@ -1814,7 +1819,7 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
             .is_none(),
         "fatal recovery must withdraw the guest contribution"
     );
-    let failure = host.plugin_mounts[0]
+    let failure = host.plugin_mounts()[0]
         .mount()
         .failure()
         .await
@@ -1854,7 +1859,7 @@ async fn every_frontend_delivers_parent_and_child_observations_to_installed_gues
             frontend,
         )
         .await;
-        assert_eq!(host.plugin_mounts.len(), 1);
+        assert_eq!(host.plugin_mounts().len(), 1);
 
         let delivered_before = runtime
             .plugin_runtime

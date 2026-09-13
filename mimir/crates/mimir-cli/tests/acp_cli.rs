@@ -557,7 +557,12 @@ fn initialize(acp: &mut AcpProcess, id: u64) -> Value {
 }
 
 fn new_session(acp: &mut AcpProcess, id: u64, cwd: &Path) -> String {
-    new_session_with_commands(acp, id, cwd, &["plan", "goal", "compress", "init"])
+    new_session_with_commands(
+        acp,
+        id,
+        cwd,
+        &["plan", "goal", "compress", "init", "plugins"],
+    )
 }
 
 fn new_session_with_commands(
@@ -604,7 +609,11 @@ fn new_session_with_commands(
 }
 
 fn assert_available_commands(acp: &AcpProcess, session_id: &str) {
-    assert_command_catalog(acp, session_id, &["plan", "goal", "compress", "init"]);
+    assert_command_catalog(
+        acp,
+        session_id,
+        &["plan", "goal", "compress", "init", "plugins"],
+    );
 }
 
 fn assert_command_catalog(acp: &AcpProcess, session_id: &str, expected: &[&str]) {
@@ -1630,6 +1639,7 @@ const HUMAN_COMMAND_FIXTURE_COMMANDS: &[&str] = &[
     "goal",
     "compress",
     "init",
+    "plugins",
     "echo",
     "ask",
     "context",

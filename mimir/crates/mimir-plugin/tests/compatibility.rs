@@ -1,18 +1,14 @@
-use mimir_plugin::{
-    CarrierStage, FoundationHost, Frontend, HumanCommandInvocation, HumanCommandRegistration,
-    HumanCommandsService, Package, PluginRuntime,
-};
-use mimir_runtime::{ActivationScope, Component, ComponentResult, ComponentSpec, Context};
-use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex};
+//! Frozen old-ABI evidence and current-major directional linking checks.
 
-const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/testdata/compatibility/artifacts"
-);
+use mimir_plugin::{CarrierStage, FoundationHost, Frontend, Package, PluginRuntime};
+use mimir_runtime::Context;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/compatibility");
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{FIXTURES}/{name}.wasm")).unwrap()
+    std::fs::read(format!("{FIXTURES}/artifacts/{name}.wasm")).unwrap()
 }
 
 fn package(root: &std::path::Path, id: &str, bytes: &[u8]) -> Package {
@@ -32,17 +28,41 @@ fn package(root: &std::path::Path, id: &str, bytes: &[u8]) -> Package {
     }
 }
 
-async fn foundation(context: &Context, root: &std::path::Path) {
+async fn activate(bytes: &[u8], expected_failure: Option<&str>) {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let guest = Arc::new(
+        runtime
+            .compile(&package(temp.path(), "example.compatibility", bytes))
+            .unwrap()
+            .instantiate()
+            .unwrap(),
+    );
+    let context = Context::new();
     context
         .mount(Arc::new(FoundationHost::new(
-            root.join("state"),
+            temp.path().join("state"),
             Frontend::Headless,
             "compatibility",
-            root,
+            temp.path(),
             mimir_tools::prompt_context::PromptContextRegistry::new(),
         )))
         .await
         .unwrap();
+    let mount = context.mount(guest).await.unwrap();
+    let failure = mount.failure().await;
+    if let Some(expected) = expected_failure {
+        let diagnostics = failure.expect("historical invalid guest must fail activation");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message().contains(expected)),
+            "{diagnostics:?}"
+        );
+    } else {
+        assert!(failure.is_none(), "{failure:?}");
+    }
+    context.shutdown().await;
 }
 
 #[test]
@@ -56,6 +76,26 @@ fn frozen_artifact_hashes_do_not_drift() {
             "commands-only",
             "9c5500a49844d18f318c23db1e177c3c11b3b0ad5447bd530f2fbcac689fc86f",
         ),
+        (
+            "changed-callback-signature",
+            "78823cc70d041228cc33993bc01adf77074e449aa413dfef3198b19236376162",
+        ),
+        (
+            "missing-lifecycle",
+            "f5bab4a8713695eabbcd2ce300ffec0cf7783ba40addfee27aab0e9107a09a26",
+        ),
+        (
+            "resource-identity",
+            "de35ae5349eba3973ea01b4d6799ae39249c84d32523aa15aceca266e218641a",
+        ),
+        (
+            "unsupported-callback",
+            "69a8a7ec3836250af4d66b4a7ea3c9f149e76e75f346f90857635d54e80818f3",
+        ),
+        (
+            "wrong-major",
+            "408c7b8c889b7566772a10e5c882b1c72c7fb8bfbdb394a1952f005c3be60cac",
+        ),
     ] {
         let actual = Sha256::digest(fixture(name)).iter().fold(
             String::with_capacity(64),
@@ -65,125 +105,95 @@ fn frozen_artifact_hashes_do_not_drift() {
                 hex
             },
         );
-        assert_eq!(actual, expected);
+        assert_eq!(actual, expected, "{name}");
     }
-}
-
-#[tokio::test]
-async fn frozen_activation_only_guest_activates_on_compatible_patch_line() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new(None).unwrap();
-    let guest = Arc::new(
-        runtime
-            .compile(&package(
-                temp.path(),
-                "example.frozen.activation",
-                &fixture("activation-only"),
-            ))
-            .unwrap()
-            .instantiate()
-            .unwrap(),
-    );
-    let context = Context::new();
-    foundation(&context, temp.path()).await;
-    let mount = context.mount(guest).await.unwrap();
-    assert!(
-        mount.failure().await.is_none(),
-        "{:?}",
-        mount.failure().await
-    );
-    context.shutdown().await;
-}
-
-struct Commands(HumanCommandsService);
-
-#[async_trait::async_trait]
-impl Component for Commands {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::HUMAN_COMMANDS_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::HUMAN_COMMANDS_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn frozen_commands_guest_activates_and_dispatches_across_minor_and_patch_lines() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new(None).unwrap();
-    let guest = Arc::new(
-        runtime
-            .compile(&package(
-                temp.path(),
-                "example.frozen.commands",
-                &fixture("commands-only"),
-            ))
-            .unwrap()
-            .instantiate()
-            .unwrap(),
-    );
-    let registered = Arc::new(Mutex::new(None));
-    let captured = Arc::clone(&registered);
-    let service =
-        HumanCommandsService::new(move |_, _, callback, descriptor, _, guest, gate, _| {
-            assert_eq!(descriptor.name, "frozen");
-            *captured.lock().unwrap() = Some((callback, guest, gate));
-            Ok(HumanCommandRegistration::new(1, || async { Ok(()) }))
-        });
-    let context = Context::new();
-    foundation(&context, temp.path()).await;
-    context.mount(Arc::new(Commands(service))).await.unwrap();
-    let mount = context.mount(guest).await.unwrap();
-    assert!(
-        mount.failure().await.is_none(),
-        "{:?}",
-        mount.failure().await
-    );
-    let (callback, guest, gate) = registered.lock().unwrap().clone().unwrap();
-    let _use = gate.acquire().unwrap();
-    let outcome = guest
-        .execute_accepted_command(
-            callback,
-            1,
-            "frozen".into(),
-            "compat".into(),
-            HumanCommandInvocation {
-                id: "compatibility-command".into(),
-                session_id: Some("compatibility-session".into()),
-                deadline: None,
-            },
-        )
-        .await
-        .unwrap();
-    assert!(
-        matches!(outcome, mimir_plugin::human_command_handler::Outcome::Display(value) if value == "frozen:compat")
-    );
-    context.shutdown().await;
 }
 
 #[test]
-fn incompatible_frozen_contracts_fail_during_preinitialization_linking() {
+fn frozen_old_major_guests_are_rejected_without_adapters() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    for name in [
+        "activation-only",
+        "commands-only",
+        "missing-lifecycle",
+        "changed-callback-signature",
+        "resource-identity",
+        "unsupported-callback",
+    ] {
+        let error = runtime
+            .compile(&package(temp.path(), name, &fixture(name)))
+            .unwrap_err();
+        assert_eq!(error.stage, CarrierStage::Linking, "{name}: {error}");
+        assert!(
+            error.message.contains("unsupported Component import"),
+            "{name}: {error}"
+        );
+        assert!(
+            error.message.contains("supported compatible line:"),
+            "{name}: {error}"
+        );
+        assert_eq!(runtime.live_instance_count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn historical_wrong_major_is_structurally_valid_on_current_major() {
+    // This immutable artifact was negative against 1.x. Its minimal 2.0 resource
+    // import and lifecycle now match; its historical filename is not a policy.
+    // It was authored only for linking rejection, so its no-op core function
+    // does not drop the borrowed context handle. Linking must succeed, but the
+    // runtime still rejects that invalid execution; do not repair frozen bytes.
+    activate(
+        &fixture("wrong-major"),
+        Some("borrow handles still remain at the end of the call"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn current_major_lifecycle_callbacks_link_and_activate_across_patch_and_minor() {
+    let source = include_str!("../src/carrier_tests/testdata/valid_component.wat");
+    for version in ["2.0.1", "2.1.0"] {
+        // Change only the guest export: the import remains the host's 2.0.0.
+        let source = source.replace("lifecycle@2.0.0", &format!("lifecycle@{version}"));
+        activate(&wat::parse_str(source).unwrap(), None).await;
+    }
+}
+
+#[test]
+fn current_major_structural_failures_reject_before_initialization() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();
     for (name, expected) in [
-        ("wrong-major", "supported compatible line"),
         ("missing-lifecycle", "missing export"),
         ("unsupported-callback", "unsupported Mimir callback"),
         ("changed-callback-signature", "invalid export `get-handler`"),
         ("resource-identity", "invalid export `get-handler`"),
     ] {
+        // Assemble test-only current identities from the historical minimal WAT;
+        // never rewrite frozen sources or bytes. Preserve the trap and nominal
+        // resource mismatch so a version rejection cannot mask type validation.
+        let source =
+            std::fs::read_to_string(format!("{FIXTURES}/source/negative/{name}.wat")).unwrap();
+        let source = if name == "unsupported-callback" {
+            source.replace("human-command-handler@2.0.0", "human-command-handler@3.0.0")
+        } else {
+            source
+        };
+        let source = source
+            .replace("@1.0.1", "@2.0.1")
+            .replace("@1.1.0", "@2.1.0")
+            .replace("@1.0.0", "@2.0.0");
         let error = runtime
             .compile(&package(
                 temp.path(),
-                &format!("example.frozen.{}", name.replace('-', ".")),
-                &fixture(name),
+                name,
+                &wat::parse_str(source).unwrap(),
             ))
             .unwrap_err();
         assert_eq!(error.stage, CarrierStage::Linking, "{name}: {error}");
         assert!(error.message.contains(expected), "{name}: {error}");
+        assert_eq!(runtime.live_instance_count(), 0);
     }
 }

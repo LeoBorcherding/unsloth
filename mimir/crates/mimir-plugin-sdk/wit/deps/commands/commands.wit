@@ -1,4 +1,4 @@
-package mimir:commands@1.0.0;
+package mimir:commands@2.0.0;
 
 /// Human Command identity is carried by the resource rather than a callback ID.
 interface command-handlers {
@@ -7,7 +7,7 @@ interface command-handlers {
 
 /// Owner-scoped access to the session's sole live Human Command Registry.
 interface human-commands {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     variant argument { none, optional(string) }
 
     /// Names are local to the contributing plugin; the host applies the
@@ -37,7 +37,7 @@ interface human-commands {
 
 /// Optional Human Command callback exported by one Activation.
 interface human-command-handler {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     use command-handlers.{human-command};
     use mimir:input/types@1.0.0.{input, delivery};
     record command-submission { input: input, delivery: delivery }

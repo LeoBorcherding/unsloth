@@ -4,6 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use mimir_agent::events::{RunEvent, SessionEvent};
 use mimir_agent::turn_mode::{BuildSubmode, ModeCandidates, TurnMode};
 use mimir_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
@@ -151,9 +152,7 @@ fn configured_custom_model_context_window_comes_from_connection() {
     let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
         .expect("configured model should resolve");
 
-    let provider = connection.provider();
-
-    assert_eq!(provider.context_window("qwen3.7-max"), 1_000_000);
+    assert_eq!(connection.context_window(), 1_000_000);
 }
 
 #[test]
@@ -223,6 +222,11 @@ async fn rebuilt_agent_trace_follows_queued_session_observations() {
         session.clone(),
         crate::mcp::McpRuntime::empty(),
         mimir_tools::prompt_context::PromptContextRegistry::new(),
+    )
+    .with_test_provider(
+        "custom-local",
+        "test-model",
+        Arc::new(SummaryCaptureProvider::default()),
     );
     let broker = builder.observation_broker.clone();
     let entered = Arc::new(Notify::new());
@@ -252,9 +256,9 @@ async fn rebuilt_agent_trace_follows_queued_session_observations() {
         .expect("previous agent should build");
     previous_agent
         .event_emitter()
-        .emit(mimir_agent::events::SessionEvent::Run(
-            mimir_agent::events::RunEvent::Status("queued-before-rebuild".to_string()),
-        ));
+        .emit(SessionEvent::Run(RunEvent::Status(
+            "queued-before-rebuild".to_string(),
+        )));
     entered.notified().await;
 
     let _replacement = builder
@@ -285,6 +289,10 @@ async fn rebuilt_agent_trace_follows_queued_session_observations() {
     broker.drain().await;
     trace_registration.retire().await;
 
+    assert_rebuilt_trace_follows_status(&session);
+}
+
+fn assert_rebuilt_trace_follows_status(session: &SessionConfig) {
     let records = std::fs::read_to_string(session.trace_path())
         .expect("trace file should be readable")
         .lines()
@@ -564,8 +572,16 @@ async fn absent_summary_model_uses_each_built_agents_active_connection() {
     let parent_provider = SummaryCaptureProvider::default();
     let child_provider = SummaryCaptureProvider::default();
     let builder = builder
-        .with_provider_override("parent-provider", Arc::new(parent_provider.clone()))
-        .with_provider_override("child-provider", Arc::new(child_provider.clone()));
+        .with_test_provider(
+            "parent-provider",
+            "parent-model",
+            Arc::new(parent_provider.clone()),
+        )
+        .with_test_provider(
+            "child-provider",
+            "child-model",
+            Arc::new(child_provider.clone()),
+        );
     let (parent, child) =
         build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
 
@@ -594,8 +610,16 @@ async fn invalid_summary_model_warns_once_and_uses_each_active_connection() {
     let parent_provider = SummaryCaptureProvider::default();
     let child_provider = SummaryCaptureProvider::default();
     let builder = builder
-        .with_provider_override("parent-provider", Arc::new(parent_provider.clone()))
-        .with_provider_override("child-provider", Arc::new(child_provider.clone()));
+        .with_test_provider(
+            "parent-provider",
+            "parent-model",
+            Arc::new(parent_provider.clone()),
+        )
+        .with_test_provider(
+            "child-provider",
+            "child-model",
+            Arc::new(child_provider.clone()),
+        );
     let (parent, child) =
         build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
 
@@ -620,9 +644,21 @@ async fn explicit_summary_model_does_not_replace_active_turn_providers() {
     let child_provider = SummaryCaptureProvider::default();
     let summary_provider = SummaryCaptureProvider::default().with_thinking();
     let builder = builder
-        .with_provider_override("parent-provider", Arc::new(parent_provider.clone()))
-        .with_provider_override("child-provider", Arc::new(child_provider.clone()))
-        .with_provider_override("summary-provider", Arc::new(summary_provider.clone()));
+        .with_test_provider(
+            "parent-provider",
+            "parent-model",
+            Arc::new(parent_provider.clone()),
+        )
+        .with_test_provider(
+            "child-provider",
+            "child-model",
+            Arc::new(child_provider.clone()),
+        )
+        .with_test_provider(
+            "summary-provider",
+            "summary-model",
+            Arc::new(summary_provider.clone()),
+        );
     let (parent, child) =
         build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
 

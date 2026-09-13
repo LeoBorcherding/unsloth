@@ -13,9 +13,13 @@ async fn provider_setup_stall_stops_at_hard_deadline() {
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
 
+    let selection = agent
+        .model_selection(&crate::runner::resolved_model(&agent))
+        .expect("test model must resolve");
+
     let result = request::open_stream(
         &agent,
-        empty_completion_request(),
+        (empty_completion_request(), &selection),
         &mut control_rx,
         &run_cancel,
         &graceful_cancel,
@@ -47,9 +51,13 @@ async fn unbounded_provider_setup_stall_is_terminal() {
     let graceful_cancel = CancellationToken::new();
     let started = tokio::time::Instant::now();
 
+    let selection = agent
+        .model_selection(&crate::runner::resolved_model(&agent))
+        .expect("test model must resolve");
+
     let result = request::open_stream(
         &agent,
-        empty_completion_request(),
+        (empty_completion_request(), &selection),
         &mut control_rx,
         &run_cancel,
         &graceful_cancel,
@@ -112,6 +120,7 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
 
             usage_source: mimir_memory::UsageSource::Main,
         },
@@ -187,6 +196,7 @@ async fn non_output_provider_frames_do_not_extend_model_progress_timeout() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
 
             usage_source: mimir_memory::UsageSource::Main,
         },
@@ -245,9 +255,9 @@ async fn streaming_backpressure_preserves_all_deltas_and_completion() {
     let mut text = String::new();
     let output = loop {
         match next_stream_event(&mut stream, "no-drop terminal event").await {
-            SessionEvent::Stream(crate::events::StreamEvent::TextDelta {
-                text: delta, ..
-            }) => text.push_str(&delta),
+            SessionEvent::Stream(crate::events::StreamEvent::TextDelta { text: delta, .. }) => {
+                text.push_str(&delta);
+            }
             SessionEvent::Run(RunEvent::Complete(output)) => break output,
             SessionEvent::Run(RunEvent::Error(error)) => {
                 panic!("observation backpressure must not fail the run: {error}")
@@ -339,7 +349,10 @@ async fn stream_processing_publishes_without_a_frontend_adapter() {
         },
         StreamEvent::MessageStop,
     ] {
-        stream_tx.send(event).await.expect("provider event should send");
+        stream_tx
+            .send(event)
+            .await
+            .expect("provider event should send");
     }
     drop(stream_tx);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
@@ -359,6 +372,7 @@ async fn stream_processing_publishes_without_a_frontend_adapter() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
             usage_source: mimir_memory::UsageSource::Main,
         },
     )
@@ -409,6 +423,7 @@ async fn stream_forwarding_stops_at_deadline() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
 
             usage_source: mimir_memory::UsageSource::Main,
         },
@@ -426,7 +441,10 @@ async fn stream_forwarding_stops_at_deadline() {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn stream_collection_forwards_block_events_in_order() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let agent = Agent::builder()
@@ -520,6 +538,7 @@ async fn stream_collection_forwards_block_events_in_order() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
 
             usage_source: mimir_memory::UsageSource::Main,
         },

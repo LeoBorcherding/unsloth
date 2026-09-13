@@ -4,9 +4,9 @@ use super::{AtomicUsize, Duration};
 use super::{
     Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Engine,
     GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
-    GuestStore, HashMap, InstanceFactory, MountFailure, MountRevision, Mutex, OptionalExports,
-    Ordering, Package, Path, PluginRuntime, RuntimeCounters, Sha256, Store, component, fmt, fs,
-    inspect_imports, tui, validate_exports,
+    GuestStore, HashMap, InstanceFactory, MountFailure, Mutex, OptionalExports, Ordering, Package,
+    Path, PluginRuntime, RuntimeCounters, Sha256, Store, component, fmt, fs, inspect_imports, tui,
+    validate_exports,
 };
 
 impl fmt::Debug for InstanceFactory {
@@ -72,11 +72,6 @@ impl InstanceFactory {
 
         let mount_failure = MountFailure::default();
 
-        let revision = Arc::new(MountRevision {
-            mount_failure: mount_failure.clone(),
-            ..MountRevision::default()
-        });
-
         #[cfg(test)]
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
@@ -96,7 +91,6 @@ impl InstanceFactory {
             activation_timeout: self.activation_timeout,
             instance,
             mount_failure,
-            revision,
 
             #[cfg(test)]
             admitted_interceptions,

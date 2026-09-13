@@ -81,7 +81,6 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
     assert_cancelled_assistant(stored[1], "");
 }
 
-
 #[tokio::test]
 async fn cancellation_during_slow_tool_drops_work_without_late_result_or_side_effect() {
     let cancel_token = tokio_util::sync::CancellationToken::new();
@@ -137,12 +136,21 @@ async fn cancellation_during_slow_tool_drops_work_without_late_result_or_side_ef
         .iter()
         .filter_map(Message::as_tool_result)
         .collect::<Vec<_>>();
-    assert_eq!(tool_results.len(), 1, "exactly one cancellation result is durable");
+    assert_eq!(
+        tool_results.len(),
+        1,
+        "exactly one cancellation result is durable"
+    );
     assert_eq!(tool_results[0].tool_name, "SlowTool");
     assert!(tool_results[0].is_error);
-    assert_eq!(tool_results[0].display_content_text(), "Tool execution cancelled");
+    assert_eq!(
+        tool_results[0].display_content_text(),
+        "Tool execution cancelled"
+    );
     assert!(
-        stored.iter().all(|message| message.display_text() != "late slow tool result"),
+        stored
+            .iter()
+            .all(|message| message.display_text() != "late slow tool result"),
         "a successful late result must never enter durable history"
     );
 }
@@ -422,7 +430,6 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
     assert_cancelled_assistant(&stored[1], "partial answer");
 }
 
-
 #[tokio::test]
 async fn hard_cancel_mid_thinking_persists_settled_cancelled_assistant() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
@@ -531,8 +538,11 @@ async fn boundary_source_does_not_claim_after_cancellation() {
         let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
         wait_for_stream_event(&mut stream, "tool start", |event| {
             matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
-        }).await;
-        *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completed_subagent()]));
+        })
+        .await;
+        *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([
+            completed_subagent(),
+        ]));
         if hard_cancel {
             agent.cancel();
         } else {
@@ -554,29 +564,49 @@ async fn boundary_source_does_not_claim_after_cancellation() {
                 _ => {}
             }
         }
-        assert!(pending.lock().unwrap().is_some(), "cancelled runs must not claim completion input");
+        assert!(
+            pending.lock().unwrap().is_some(),
+            "cancelled runs must not claim completion input"
+        );
         assert_eq!(provider.requests.lock().unwrap().len(), 1);
     }
 }
-
 
 #[tokio::test]
 async fn boundary_source_continues_an_otherwise_finished_run() {
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
     let requests = provider.requests.clone();
-    let pending = Arc::new(Mutex::new(Some(RunInput::subagent_completion_follow_up([completed_subagent()]))));
+    let pending = Arc::new(Mutex::new(Some(RunInput::subagent_completion_follow_up([
+        completed_subagent(),
+    ]))));
     let source_pending = pending.clone();
-    let agent = Arc::new(Agent::builder()
-        .provider(provider.clone())
-        .boundary_input_source(Arc::new(move || {
-            if requests.lock().unwrap().is_empty() { None } else { source_pending.lock().unwrap().take() }
-        }))
-        .build().unwrap());
-    let output = agent.run_stream(RunInput::new("finish normally")).collect().await.unwrap();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .boundary_input_source(Arc::new(move || {
+                if requests.lock().unwrap().is_empty() {
+                    None
+                } else {
+                    source_pending.lock().unwrap().take()
+                }
+            }))
+            .build()
+            .unwrap(),
+    );
+    let output = agent
+        .run_stream(RunInput::new("finish normally"))
+        .collect()
+        .await
+        .unwrap();
     assert_eq!(output.turns, 2);
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    assert!(requests[1].messages.iter().any(|message| message.model_text().contains("<subagent_completion>")));
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|message| message.model_text().contains("<subagent_completion>"))
+    );
     assert!(pending.lock().unwrap().is_none());
 }
 
@@ -585,30 +615,45 @@ async fn boundary_source_does_not_preempt_goal_verification_or_claim_after_accep
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = GoalScriptProvider::new([
         finish_step(),
-        GoalProviderStep::GatedText { release: release.clone(), text: r#"{"verdict":"accept","reason":"verified"}"# },
+        GoalProviderStep::GatedText {
+            release: release.clone(),
+            text: r#"{"verdict":"accept","reason":"verified"}"#,
+        },
     ]);
     let pending = Arc::new(Mutex::new(None::<RunInput>));
     let source_pending = pending.clone();
-    let agent = Arc::new(Agent::builder()
-        .provider(provider.clone())
-        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
-        .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take()))
-        .build().unwrap());
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
+            .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take()))
+            .build()
+            .unwrap(),
+    );
     let (input, controller) = goal_input();
     let mut stream = agent.run_stream(input);
     wait_for_stream_event(&mut stream, "goal verifier", |event| {
         matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
     }).await;
-    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completed_subagent()]));
+    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([
+        completed_subagent(),
+    ]));
     release.notify_one();
     let output = wait_for_stream_completion(&mut stream, "verified completion").await;
     assert!(output.goal_completion.is_some());
-    assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(
+        controller.snapshot().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
     assert_eq!(provider.requests().len(), 2);
     assert!(pending.lock().unwrap().is_some());
-    assert!(!provider.requests().iter().any(|request| request.messages.iter().any(|message| message.model_text().contains("<subagent_completion>"))));
+    assert!(!provider.requests().iter().any(|request| {
+        request
+            .messages
+            .iter()
+            .any(|message| message.model_text().contains("<subagent_completion>"))
+    }));
 }
-
 
 #[tokio::test]
 async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
@@ -630,7 +675,8 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
     let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
     wait_for_stream_event(&mut stream, "tool start", |event| {
         matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
-    }).await;
+    })
+    .await;
     let mut completion = completed_subagent();
     completion.usage.input_tokens = 17;
     *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completion]));
@@ -640,7 +686,9 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
     let mut guidance_seen = false;
     let output = loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await.unwrap().expect("run must finish");
+            .await
+            .unwrap()
+            .expect("run must finish");
         match event {
             SessionEvent::Turn(crate::TurnEvent::SteeringApplied { .. }) => guidance_seen = true,
             SessionEvent::Run(RunEvent::Complete(output)) => break output,
@@ -652,23 +700,42 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
     assert!(!guidance_seen, "automatic completion is not user guidance");
     let requests = provider.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
-    assert!(!requests[0].messages.iter().any(|m| m.model_text().contains("<subagent_completion>")));
+    assert!(
+        !requests[0]
+            .messages
+            .iter()
+            .any(|m| m.model_text().contains("<subagent_completion>"))
+    );
     let stored = memory.load("automatic-boundary").await.unwrap();
     for messages in [&requests[1].messages, &stored] {
-        let result = messages.iter().position(|m| m.as_tool_result().is_some()).unwrap();
-        let updates = messages.iter().enumerate().filter(|(_, m)| m.model_text().contains("<subagent_completion>")).collect::<Vec<_>>();
+        let result = messages
+            .iter()
+            .position(|m| m.as_tool_result().is_some())
+            .unwrap();
+        let updates = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.model_text().contains("<subagent_completion>"))
+            .collect::<Vec<_>>();
         assert_eq!(updates.len(), 1, "completion must be inserted exactly once");
-        assert!(result < updates[0].0, "completion must follow settled tool results");
+        assert!(
+            result < updates[0].0,
+            "completion must follow settled tool results"
+        );
         assert!(updates[0].1.display_text().is_empty());
         assert!(!updates[0].1.model_text().contains("<real_time_follow_up>"));
     }
     assert_eq!(agent.auxiliary_usage().input_tokens, 17);
-    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completed_subagent()]));
+    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([
+        completed_subagent(),
+    ]));
     assert!(stream.next().await.is_none());
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
-    assert!(pending.lock().unwrap().is_some(), "idle agents do not claim or restart");
+    assert!(
+        pending.lock().unwrap().is_some(),
+        "idle agents do not claim or restart"
+    );
 }
-
 
 #[tokio::test]
 async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
@@ -695,13 +762,28 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
     let image_dir = tempfile::tempdir().unwrap();
     let image_path = image_dir.path().join("guidance.png");
     image::RgbaImage::new(2, 2).save(&image_path).unwrap();
-    assert!(control.steer(crate::RunInput::new(guidance)
-        .with_prompt_command_id("steer-1")
-        .with_images([crate::RunImage::new("[Image #1]", mimir_types::ImageSource::local_path(image_path.to_string_lossy(), None))])));
+    assert!(
+        control.steer(
+            crate::RunInput::new(guidance)
+                .with_prompt_command_id("steer-1")
+                .with_images([crate::RunImage::new(
+                    "[Image #1]",
+                    mimir_types::ImageSource::local_path(image_path.to_string_lossy(), None)
+                )])
+        )
+    );
     tool.release.notify_one();
 
-    let applied = wait_for_stream_event(&mut stream, "guidance applied", |event| matches!(event, SessionEvent::Turn(crate::TurnEvent::SteeringApplied { .. }))).await;
-    assert!(matches!(applied, SessionEvent::Turn(crate::TurnEvent::SteeringApplied { command_id: Some(id), visible_text }) if id == "steer-1" && visible_text == guidance));
+    let applied = wait_for_stream_event(&mut stream, "guidance applied", |event| {
+        matches!(
+            event,
+            SessionEvent::Turn(crate::TurnEvent::SteeringApplied { .. })
+        )
+    })
+    .await;
+    assert!(
+        matches!(applied, SessionEvent::Turn(crate::TurnEvent::SteeringApplied { command_id: Some(id), visible_text }) if id == "steer-1" && visible_text == guidance)
+    );
     let output = wait_for_stream_completion(&mut stream, "steered completion").await;
     assert_eq!(output.text(), "followed guidance");
     assert_eq!(output.turns, 2);
@@ -725,7 +807,12 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
             })
             .expect("steering should reach the next request and persisted history");
         assert_eq!(steering.display_text(), guidance);
-        assert!(steering.content_blocks().iter().any(|block| matches!(block, mimir_types::ContentBlock::Image { .. })));
+        assert!(
+            steering
+                .content_blocks()
+                .iter()
+                .any(|block| matches!(block, mimir_types::ContentBlock::Image { .. }))
+        );
         assert_eq!(
             steering.model_text(),
             RunInput::new(guidance).realtime_follow_up().model_text()
@@ -746,7 +833,9 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
         )
     }));
 
-    assert!(!control.steer(crate::RunInput::new("late guidance must not enter another run")));
+    assert!(!control.steer(crate::RunInput::new(
+        "late guidance must not enter another run"
+    )));
     let next = agent.run_stream(RunInput::new("continue in a separate run"));
     control.cancel();
     let output = next
@@ -949,9 +1038,13 @@ async fn hard_cancel_takes_priority_over_graceful_during_provider_open() {
 
     let execution = ExecutionController::new(None);
 
+    let selection = agent
+        .model_selection(&crate::runner::resolved_model(&agent))
+        .expect("test model must resolve");
+
     let result = request::open_stream(
         &agent,
-        empty_completion_request(),
+        (empty_completion_request(), &selection),
         &mut control_rx,
         &run_cancel,
         &graceful_cancel,
@@ -984,11 +1077,15 @@ async fn closed_control_channel_cancels_provider_setup() {
 
     let execution = ExecutionController::new(None);
 
+    let selection = agent
+        .model_selection(&crate::runner::resolved_model(&agent))
+        .expect("test model must resolve");
+
     let result = tokio::time::timeout(
         Duration::from_millis(200),
         request::open_stream(
             &agent,
-            empty_completion_request(),
+            (empty_completion_request(), &selection),
             &mut control_rx,
             &run_cancel,
             &graceful_cancel,
@@ -1043,6 +1140,7 @@ async fn closed_control_channel_cancels_stream_collection() {
                 run_cancel: &run_cancel,
                 graceful_cancel: &graceful_cancel,
                 model: "test-model",
+                provider_id: "test-provider",
 
                 usage_source: mimir_memory::UsageSource::Main,
             },
@@ -1090,6 +1188,7 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
 
             usage_source: mimir_memory::UsageSource::Main,
         },
@@ -1139,6 +1238,7 @@ async fn hard_cancel_returns_settled_partial_thinking_response() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
 
             usage_source: mimir_memory::UsageSource::Main,
         },

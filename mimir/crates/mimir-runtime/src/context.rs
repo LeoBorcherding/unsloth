@@ -647,6 +647,18 @@ impl MountHandle {
             .and_then(|record| record.stuck_retiring.clone())
     }
 
+    /// Reports whether this mount is still present and retiring.
+    /// `None` means retirement already removed the mount from its Context.
+    pub async fn is_retiring(&self) -> Option<bool> {
+        self.context
+            .state
+            .lock()
+            .await
+            .mounts
+            .get(&self.id)
+            .map(|record| record.retiring)
+    }
+
     /// Handles fatal loss of the carrier backing this mount. Unlike retirement,
     /// the withdrawn mount remains failed until explicitly retired.
     pub async fn carrier_failed(&self, message: impl Into<String>) {

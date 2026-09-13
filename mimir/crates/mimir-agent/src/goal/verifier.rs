@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use mimir_provider::{
     CompletionInstructions, CompletionRequest, CompletionResponse, CompletionStream,
-    StreamAccumulator,
+    StreamAccumulator, catalog::CatalogModel,
 };
 use mimir_types::{
     GoalRecord, Message, MimirError, StreamEvent, text::truncate_middle_with_marker,
@@ -10,6 +10,9 @@ use mimir_types::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, ExecutionController};
+
+#[cfg(test)]
+mod catalog_tests;
 
 const VERIFIER_MAX_TOKENS: u32 = 512;
 const VERIFIER_MAX_EVIDENCE_CHARS: usize = 64_000;
@@ -65,13 +68,14 @@ pub(crate) async fn verify(
     let model = crate::runner::resolved_model(agent);
     let evidence = verifier_evidence(&agent.conversation.messages.lock());
     let stable = verifier_prompt();
-    let cache_policy = agent.provider.cache_hint_policy();
+    let model_selection = agent.model_selection(&model)?;
+    let cache_policy = model_selection.model.cache_hints;
     let cache_affinity = crate::cache_affinity::for_request(
         crate::cache_affinity::CacheIdentity {
             scope_id: agent.cache_scope_id(),
             session_id: agent.session_id(),
-            provider_id: &agent.execution_provider_id,
-            model: &model,
+            provider_id: &model_selection.provider_id,
+            model: &model_selection.model.id,
             lane: "goal-verifier",
             stable_prompt_hash: &crate::cache_affinity::shape_hash(stable),
             tool_schema_hash: &crate::cache_affinity::shape_hash("[]"),
@@ -120,7 +124,7 @@ pub(crate) async fn verify(
             () = wait_for_deadline(grant) => return Err(MimirError::Provider("Goal completion check reached the execution deadline".to_string())),
             result = async {
                 execution.record_model_call();
-                collect_verifier_attempt(agent, event_tx, request.clone()).await
+                collect_verifier_attempt(agent, event_tx, &model_selection, request.clone()).await
             } => result,
         };
         match result {
@@ -159,9 +163,25 @@ struct VerifierAttemptFailure {
 async fn collect_verifier_attempt(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
+    selection: &CatalogModel,
     request: CompletionRequest,
 ) -> Result<CompletionResponse, VerifierAttemptFailure> {
-    let attempt = match agent.provider.complete(request).await {
+    let context = agent
+        .provider_call_context(
+            request
+                .options
+                .provider_turn_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    let attempt = match agent
+        .model_runtime
+        .complete_exact(selection, request, context)
+        .await
+    {
         Ok(mut stream) => collect_verifier_stream(agent, event_tx, &mut stream).await,
         Err(error) => Err(crate::CompletionFailure { error, usage: None }),
     };
@@ -169,8 +189,8 @@ async fn collect_verifier_attempt(
         .usage_recorder()
         .finalize(
             mimir_memory::UsageSource::Verifier,
-            &agent.execution_provider_id,
-            &crate::runner::resolved_model(agent),
+            &selection.provider_id,
+            &selection.id,
             attempt,
             |response| &response.usage,
         )
@@ -506,7 +526,9 @@ mod tests {
             .usage_recorder()
             .finalize(
                 mimir_memory::UsageSource::Verifier,
-                &agent.execution_provider_id,
+                &agent
+                    .model_provider_id(&crate::runner::resolved_model(&agent))
+                    .expect("test model must resolve"),
                 &crate::runner::resolved_model(&agent),
                 attempt,
                 |response| &response.usage,

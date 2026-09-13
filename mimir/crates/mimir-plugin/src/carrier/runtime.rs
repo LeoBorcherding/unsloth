@@ -14,7 +14,7 @@ impl plugin_services::Host for GuestStore {
     ) -> Result<Resource<plugin_services::Service>, String> {
         if !self
             .callback_exports
-            .contains("mimir:services/service-handler@1.0.0")
+            .contains("mimir:services/service-handler@2.0.0")
         {
             return Err("start-service requires a service-handler export".into());
         }
@@ -79,10 +79,6 @@ impl plugin_services::Host for GuestStore {
 impl wit::Host for GuestStore {
     fn configuration(&mut self) -> String {
         self.configuration.clone()
-    }
-
-    fn request_revision(&mut self, reason: String) -> Result<(), String> {
-        self.activation().revision.request(&reason)
     }
 }
 

@@ -6,10 +6,10 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin/component@1.0.0;
-            export mimir:agent/tool-execution-handler@1.0.0;
-            export mimir:commands/human-command-handler@1.0.0;
-            export mimir:prompt/lazy-skill-handler@1.0.0;
+            include mimir:plugin/component@2.0.0;
+            export mimir:agent/tool-execution-handler@2.0.0;
+            export mimir:commands/human-command-handler@2.0.0;
+            export mimir:prompt/lazy-skill-handler@2.0.0;
         }
     "#,
     world: "fixture",
@@ -359,6 +359,10 @@ impl exports::mimir::agent::tool_execution_handler::Guest for WorkspaceScout {
             return Err(format!("unknown tool handler {handler_id}"));
         }
 
+        tool_invocation::report(
+            context,
+            &tool_invocation::Update::Progress("Reading workspace metadata".into()),
+        )?;
         if runtime::configuration().contains("\"trapToolOnce\":true")
             && !TOOL_TRAPPED.swap(true, Ordering::SeqCst)
         {
@@ -370,9 +374,19 @@ impl exports::mimir::agent::tool_execution_handler::Guest for WorkspaceScout {
         let read = catalog
             .invoke("read_file".into(), read_input(&path))
             .await?;
+
+        tool_invocation::report(
+            context,
+            &tool_invocation::Update::Stdout(b"read complete\n".to_vec()),
+        )?;
         let search = catalog
             .invoke("search_contents_by_grep".into(), search_input(&query))
             .await?;
+
+        tool_invocation::report(
+            context,
+            &tool_invocation::Update::Stderr(b"search complete\n".to_vec()),
+        )?;
         Ok(ai::ToolResult {
             content: format!(
                 "workspace-scout variant={VARIANT}\nREAD {path}:\n{}\nSEARCH {query:?}:\n{}",

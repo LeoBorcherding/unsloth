@@ -2,8 +2,8 @@ use super::{
     AgentInterceptionService, AgentRuntimeService, AtomicBool, AtomicU64, DiagnosticsService,
     GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestRecoveryLedger,
     GuestToolExecutionNext, HumanCommandsService, McpRuntimeService, ModelRuntimeService,
-    MountFailure, MountRevision, OwnedProcess, PluginStateService, ProviderCatalogService,
-    StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
+    MountFailure, OwnedProcess, PluginStateService, ProviderCatalogService, StateCursor,
+    StoreLimits, ToolCatalogService, TuiBrokerService,
 };
 use super::{
     AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestProviderCallback,
@@ -327,7 +327,6 @@ pub(super) struct GuestActivation {
     pub(super) published: Arc<tokio::sync::Notify>,
     pub(super) service_work: tokio::sync::watch::Sender<usize>,
     pub(super) mount_failure: MountFailure,
-    pub(super) revision: Arc<MountRevision>,
 
     pub(super) diagnostics: Option<DiagnosticsService>,
     pub(super) host_system: Option<HostSystemService>,

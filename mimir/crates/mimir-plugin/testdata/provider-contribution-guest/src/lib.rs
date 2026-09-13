@@ -1,5 +1,5 @@
 use mimir_plugin_sdk::{
-    Context, ModelProvider, Plugin, export,
+    CallContext, ModelProvider, Plugin, export,
     exports::provider_handler,
     raw::{agent_types as ai, model_runtime, provider_catalog},
     wit_future, wit_stream,
@@ -28,7 +28,7 @@ fn cancelled_outcome() -> model_runtime::Outcome {
 }
 
 impl Plugin for ProviderGuest {
-    async fn activate(_: &Context) -> Result<Self, String> {
+    async fn activate(_: &CallContext) -> Result<Self, String> {
         let registration = provider_catalog::add(
             "fixture".to_string(),
             vec![model_runtime::Model {
@@ -49,7 +49,7 @@ impl Plugin for ProviderGuest {
 impl ModelProvider for ProviderGuest {
     async fn infer(
         &self,
-        context: &Context,
+        context: &CallContext,
         invocation: provider_handler::Invocation,
         request: ai::ModelRequest,
     ) -> Result<provider_handler::Response, String> {

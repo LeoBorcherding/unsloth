@@ -112,8 +112,9 @@ impl RoutingContext {
 
 /// Classifier provider and model used for mode routing.
 pub struct ModeRouter {
-    provider: Arc<dyn Provider>,
-    model: String,
+    runtime: crate::model_runtime::ModelRuntime,
+    selection: mimir_provider::catalog::CatalogModel,
+    _registration: Option<mimir_provider::catalog::ProviderRegistration>,
     options: ProviderOptions,
     cache_scope_id: String,
     session_id: String,
@@ -126,19 +127,64 @@ pub(crate) struct ModeRoutingResult {
 
 impl ModeRouter {
     /// Creates a mode router.
+    ///
+    /// # Panics
+    /// Panics if the provider identity or model descriptor is invalid.
     #[must_use]
     pub fn new(
         provider: Arc<dyn Provider>,
         model: impl Into<String>,
         options: ProviderOptions,
     ) -> Self {
+        let model = model.into();
+        let provider_id = provider.name().to_string();
+        let descriptor = mimir_provider::catalog::ModelDescriptor {
+            id: model.clone(),
+            name: None,
+            context_window: Some(provider.context_window(&model)),
+            max_output_tokens: Some(ROUTER_MAX_TOKENS),
+            capabilities: provider.capabilities(&model),
+            cache_hints: provider.cache_hint_policy(),
+        };
+        let catalog = mimir_provider::catalog::ModelProviderCatalog::new();
+        let factory = Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
+            vec![(descriptor.clone(), provider)],
+        ));
+        let registration = catalog
+            .register_models("native-router", &provider_id, factory, vec![descriptor])
+            .expect("direct router model must be valid");
+        let selection = catalog
+            .model(&format!("{provider_id}/{model}"))
+            .expect("newly registered router model must resolve");
         Self {
-            provider,
-            model: model.into(),
+            runtime: crate::model_runtime::ModelRuntime::new(catalog),
+            selection,
+            _registration: Some(registration),
             options,
             cache_scope_id: String::new(),
             session_id: String::new(),
         }
+    }
+
+    /// Creates a mode router pinned to the selected catalog snapshot.
+    ///
+    /// # Errors
+    /// Returns an error if the qualified model is not visible in the catalog.
+    pub fn new_catalog(
+        catalog: mimir_provider::catalog::ModelProviderCatalog,
+        model: impl Into<String>,
+        options: ProviderOptions,
+    ) -> mimir_types::Result<Self> {
+        let runtime = crate::model_runtime::ModelRuntime::new(catalog);
+        let selection = runtime.resolve(&model.into())?;
+        Ok(Self {
+            runtime,
+            selection,
+            _registration: None,
+            options,
+            cache_scope_id: String::new(),
+            session_id: String::new(),
+        })
     }
 
     pub(crate) fn with_cache_identity(mut self, scope_id: String, session_id: String) -> Self {
@@ -150,13 +196,13 @@ impl ModeRouter {
     /// Returns the classifier provider name.
     #[must_use]
     pub fn provider_name(&self) -> &str {
-        self.provider.name()
+        &self.selection.provider_id
     }
 
     /// Returns the classifier model.
     #[must_use]
     pub fn model(&self) -> &str {
-        &self.model
+        &self.selection.model.id
     }
 
     /// Classifies one Build request into one active workflow.
@@ -174,14 +220,14 @@ impl ModeRouter {
         let stable_instructions = router_system_prompt(brainstorm_enabled);
         let stable_hash = crate::cache_affinity::shape_hash(&stable_instructions);
         let tool_hash = crate::cache_affinity::shape_hash("[]");
-        let policy = self.provider.cache_hint_policy();
+        let policy = self.selection.model.cache_hints;
         let mut options = self.options.clone();
         options.cache_affinity = crate::cache_affinity::for_request(
             crate::cache_affinity::CacheIdentity {
                 scope_id: &self.cache_scope_id,
                 session_id: &self.session_id,
-                provider_id: self.provider.name(),
-                model: &self.model,
+                provider_id: &self.selection.provider_id,
+                model: &self.selection.model.id,
                 lane: "classifier",
                 stable_prompt_hash: &stable_hash,
                 tool_schema_hash: &tool_hash,
@@ -190,24 +236,58 @@ impl ModeRouter {
         );
         options.prompt_cache_breakpoint = policy.prompt_cache_breakpoint;
         options.local_cache_prompt = policy.local_cache_prompt;
-        let response = crate::collect_completion_observing(
-            self.provider.as_ref(),
-            CompletionRequest {
-                model: self.model.clone(),
-                messages: vec![Message::user(router_user_message(input, messages, context))],
-                instructions: mimir_provider::CompletionInstructions {
-                    stable: Some(stable_instructions),
-                    request_local: None,
-                },
-                tools: Vec::new(),
-                max_tokens: ROUTER_MAX_TOKENS,
-                temperature: Some(0.0),
-                stop_sequences: Vec::new(),
-                options,
+        let request = CompletionRequest {
+            model: self.selection.id.clone(),
+            messages: vec![Message::user(router_user_message(input, messages, context))],
+            instructions: mimir_provider::CompletionInstructions {
+                stable: Some(stable_instructions),
+                request_local: None,
             },
-            observed_usage,
-        )
-        .await?;
+            tools: Vec::new(),
+            max_tokens: ROUTER_MAX_TOKENS,
+            temperature: Some(0.0),
+            stop_sequences: Vec::new(),
+            options,
+        };
+        let invocation = mimir_provider::catalog::InvocationContext {
+            workspace: std::path::PathBuf::from("."),
+            workspace_id: ".".to_string(),
+            session_id: Some(self.session_id.clone()),
+            conversation_revision: None,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            deadline: None,
+            cancellation: tokio_util::sync::CancellationToken::new(),
+        };
+        let mut stream = self
+            .runtime
+            .complete_exact(&self.selection, request, invocation)
+            .await
+            .map_err(|error| crate::CompletionFailure { error, usage: None })?;
+        let mut accumulator = mimir_provider::StreamAccumulator::new();
+        while let Some(event) = stream.recv().await {
+            if let mimir_types::StreamEvent::Error { failure } = &event {
+                return Err(crate::CompletionFailure {
+                    error: mimir_types::MimirError::ProviderStream {
+                        failure: failure.clone(),
+                    },
+                    usage: observed_usage.clone(),
+                });
+            }
+            let reports_usage = matches!(
+                event,
+                mimir_types::StreamEvent::MessageDelta { usage: Some(_), .. }
+            );
+            accumulator.process_event(event);
+            if reports_usage {
+                *observed_usage = Some(accumulator.usage().clone());
+            }
+        }
+        let response = accumulator
+            .into_response()
+            .map_err(|error| crate::CompletionFailure {
+                error,
+                usage: observed_usage.clone(),
+            })?;
         Ok(ModeRoutingResult {
             mode: parse_router_response(&response.message.display_text(), brainstorm_enabled),
             usage: response.usage,

@@ -105,22 +105,29 @@ async fn activate_request_frame(
             }
         } => return Err(MimirError::Cancelled),
     };
+    request_bundle.model_selection = agent.model_selection(&request_bundle.request.model)?;
     request_bundle
         .model
-        .clone_from(&request_bundle.request.model);
+        .clone_from(&request_bundle.model_selection.id);
     request_bundle.message_count = request_bundle.request.messages.len();
 
     request_bundle.tool_snapshot = request_bundle
         .tool_snapshot
         .reconcile_definitions(&advertised_tools, &request_bundle.request.tools)
         .map_err(MimirError::Provider)?;
+
+    request::finalize_effective_model_request(agent, request_bundle);
     context_outcome.ledger.replace_from_messages(
         &request_bundle.request.messages,
         &agent.runtime.tools.working_dir,
     );
     *analysis = super::context_events::request_context_analysis(&request_bundle.request);
 
-    let context_window = agent.provider.context_window(&request_bundle.model);
+    let context_window = request_bundle
+        .model_selection
+        .model
+        .context_window
+        .unwrap_or_default();
     if !fit_request_output_budget(request_bundle, analysis.total_tokens, context_window) {
         return Err(MimirError::Provider(
             "Intercepted request exceeds the model context window".to_string(),
@@ -273,7 +280,11 @@ async fn checkpoint_and_rebuild_after_overflow(
             Some(prompt_context),
             execution,
         )?;
-    let context_window = agent.provider.context_window(&request_bundle.model);
+    let context_window = request_bundle
+        .model_selection
+        .model
+        .context_window
+        .unwrap_or_default();
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
 
     if checkpoint_applied {
@@ -453,7 +464,11 @@ fn apply_assembled_checkpoint_outcome(
                 Some(&prompt_context),
                 execution,
             )?;
-            *context_window = agent.provider.context_window(&request_bundle.model);
+            *context_window = request_bundle
+                .model_selection
+                .model
+                .context_window
+                .unwrap_or_default();
             crate::history_compression::HistoryProcessor::emit_active_measurement(
                 agent,
                 event_tx,
@@ -473,7 +488,11 @@ fn apply_assembled_checkpoint_outcome(
                 Some(&prompt_context),
                 execution,
             )?;
-            *context_window = agent.provider.context_window(&request_bundle.model);
+            *context_window = request_bundle
+                .model_selection
+                .model
+                .context_window
+                .unwrap_or_default();
         }
         _ => {}
     }
@@ -511,7 +530,11 @@ async fn prepare_model_turn(
         return Ok(completion);
     }
 
-    let mut context_window = agent.provider.context_window(&request_bundle.model);
+    let mut context_window = request_bundle
+        .model_selection
+        .model
+        .context_window
+        .unwrap_or_default();
     let before_checkpoint_tokens = request_input_tokens(&request_bundle, &analysis);
     if request_needs_checkpoint(&request_bundle, &analysis, context_window) {
         let Some(outcome) = process_active_checkpoint(
@@ -652,7 +675,10 @@ pub(super) async fn stream_model_turn(
         )
         .await?
         {
-            set_effective_response_model(&mut response, &state.request_bundle.model);
+            set_effective_response_model(
+                &mut response,
+                &state.request_bundle.model_selection.model.id,
+            );
             return Ok(response);
         }
     }
@@ -778,7 +804,10 @@ async fn open_model_attempt(
 ) -> Result<OpenAttemptOutcome> {
     let result = request::open_stream(
         agent,
-        state.request_bundle.request.clone(),
+        (
+            state.request_bundle.request.clone(),
+            &state.request_bundle.model_selection,
+        ),
         control_rx,
         run_cancel,
         graceful_cancel,
@@ -862,6 +891,7 @@ async fn collect_model_attempt(
             run_cancel,
             graceful_cancel,
             model: &state.request_bundle.model,
+            provider_id: &state.request_bundle.model_selection.provider_id,
             usage_source: attempt_usage_source(state),
         },
     )
@@ -1113,7 +1143,11 @@ async fn rebuild_retry_request(
             Some(&state.request_bundle.prompt_context),
             execution,
         )?;
-    let context_window = agent.provider.context_window(&rebuilt.model);
+    let context_window = rebuilt
+        .model_selection
+        .model
+        .context_window
+        .unwrap_or_default();
     let input_tokens = request_input_tokens(&rebuilt, &rebuilt_analysis);
     if !fit_request_output_budget(&mut rebuilt, input_tokens, context_window) {
         return Err(MimirError::Provider(

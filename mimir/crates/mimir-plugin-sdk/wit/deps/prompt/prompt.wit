@@ -1,4 +1,4 @@
-package mimir:prompt@1.0.0;
+package mimir:prompt@2.0.0;
 
 interface skill-handlers {
     resource lazy-skill { constructor(); }
@@ -20,7 +20,7 @@ interface prompt-context {
 
 /// Optional lazy-skill callback exported by one Activation.
 interface lazy-skill-handler {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     use skill-handlers.{lazy-skill};
     record prompt-request { name: string, path: option<string> }
     get-handler: func() -> lazy-skill;

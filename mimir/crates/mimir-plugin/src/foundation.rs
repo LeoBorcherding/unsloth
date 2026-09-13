@@ -119,6 +119,7 @@ impl OperationContextService {
             session_id: self.session_id.clone(),
             command_invocation: None,
             workspace_id: self.workspace_id.clone(),
+            operation_kind: "activation".into(),
             operation_id: opaque_id(
                 "operation",
                 format!("{plugin_id}:{owner}:{generation}").as_bytes(),
@@ -141,6 +142,7 @@ pub(crate) struct OperationContext {
     session_id: Option<Arc<str>>,
     command_invocation: Option<Arc<str>>,
     workspace_id: Arc<str>,
+    operation_kind: Arc<str>,
     operation_id: Arc<str>,
     plugin_id: Arc<str>,
     owner: MountId,
@@ -164,6 +166,7 @@ impl OperationContext {
             session_id: None,
             command_invocation: None,
             workspace_id: "workspace-unavailable".into(),
+            operation_kind: "activation".into(),
             operation_id: opaque_id(
                 "operation",
                 format!("{plugin_id}:{owner}:{generation}").as_bytes(),
@@ -187,6 +190,7 @@ impl OperationContext {
         deadline: Option<tokio::time::Instant>,
     ) -> Self {
         let mut context = self.clone();
+        context.operation_kind = kind.into();
         let identity = identity.map_or_else(|| sequence.to_string(), str::to_owned);
         context.operation_id = opaque_id(
             "operation",
@@ -197,6 +201,13 @@ impl OperationContext {
         context.deadline = deadline;
         context
     }
+    pub(crate) fn allows_tool_updates(&self) -> bool {
+        matches!(
+            self.operation_kind.as_ref(),
+            "tool-execution" | "contributed-tool"
+        )
+    }
+
     pub(crate) fn with_command(
         mut self,
         session_id: Option<Arc<str>>,

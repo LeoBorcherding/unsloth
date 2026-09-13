@@ -44,6 +44,7 @@ pub struct CatalogModel {
     pub provider_id: String,
     pub owner: String,
     pub generation: u64,
+    pub revision: u64,
     pub model: ModelDescriptor,
 }
 
@@ -201,9 +202,12 @@ fn normalize_native_stream(
                 }
             };
             let Some(event) = next else {
-                let _ = finished.send(Err(MimirError::Provider(
-                    "provider stream ended without a terminal event".to_string(),
-                )));
+                let _ = finished.send(Err(MimirError::ProviderStream {
+                    failure: ProviderFailure::retryable(
+                        "provider stream ended without a terminal event",
+                        None,
+                    ),
+                }));
                 return;
             };
             let failure = match &event {
@@ -309,6 +313,7 @@ struct CatalogState {
 struct FactorySnapshot {
     factory: Arc<dyn ProviderFactory>,
     models: Vec<ModelDescriptor>,
+    revision: u64,
 }
 
 struct Generation {
@@ -408,6 +413,22 @@ impl ModelProviderCatalog {
         provider_id: impl Into<String>,
         factory: Arc<dyn ProviderFactory>,
     ) -> Result<ProviderRegistration> {
+        let models = factory.discover().await?;
+        self.register_models(owner, provider_id, factory, models)
+    }
+
+    /// Register a factory with an already discovered model snapshot.
+    ///
+    /// Native composition uses this synchronous boundary because its registry has
+    /// already resolved the complete metadata. Inference is still admitted and
+    /// executed exclusively through this catalog.
+    pub fn register_models(
+        &self,
+        owner: impl Into<String>,
+        provider_id: impl Into<String>,
+        factory: Arc<dyn ProviderFactory>,
+        models: Vec<ModelDescriptor>,
+    ) -> Result<ProviderRegistration> {
         let owner = owner.into();
         let provider_id = provider_id.into();
         validate_provider_id(&provider_id)?;
@@ -422,13 +443,17 @@ impl ModelProviderCatalog {
                 "provider identity `{provider_id}` is already registered"
             )));
         }
-        let models = validate_models(factory.discover().await?)?;
+        let models = validate_models(models)?;
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let entry = Arc::new(Generation {
             provider_id: provider_id.clone(),
             owner,
             generation,
-            snapshot: RwLock::new(FactorySnapshot { factory, models }),
+            snapshot: RwLock::new(FactorySnapshot {
+                factory,
+                models,
+                revision: generation,
+            }),
             accepting: AtomicBool::new(true),
             cancellation: CancellationToken::new(),
             active: AtomicUsize::new(0),
@@ -465,22 +490,32 @@ impl ModelProviderCatalog {
             .values()
             .cloned()
             .collect::<Vec<_>>();
-        models.extend(providers.into_iter().flat_map(|provider| {
-            let provider_models = provider
+        for provider in providers {
+            let snapshot = provider
                 .snapshot
                 .read()
-                .expect("provider snapshot lock poisoned")
-                .models
-                .clone();
-            provider_models.into_iter().map(move |model| CatalogModel {
+                .expect("provider snapshot lock poisoned");
+            let revision = snapshot.revision;
+            let provider_models = snapshot.models.clone();
+            drop(snapshot);
+            models.extend(provider_models.into_iter().map(|model| CatalogModel {
                 id: format!("{}/{}", provider.provider_id, model.id),
                 provider_id: provider.provider_id.clone(),
                 owner: provider.owner.clone(),
                 generation: provider.generation,
+                revision,
                 model,
-            })
-        }));
+            }));
+        }
         models
+    }
+
+    /// Resolve the current metadata and exact generation for one qualified model.
+    #[must_use]
+    pub fn model(&self, qualified_model: &str) -> Option<CatalogModel> {
+        self.models()
+            .into_iter()
+            .find(|model| model.id == qualified_model)
     }
 
     /// Resolve and admit the current provider generation, with no fallback.
@@ -499,17 +534,23 @@ impl ModelProviderCatalog {
         &self,
         qualified_model: &str,
         generation: u64,
+        revision: u64,
         request: CompletionRequest,
         context: InvocationContext,
     ) -> Result<CatalogInference> {
-        self.infer_generation(qualified_model, Some(generation), request, context)
-            .await
+        self.infer_generation(
+            qualified_model,
+            Some((generation, revision)),
+            request,
+            context,
+        )
+        .await
     }
 
     async fn infer_generation(
         &self,
         qualified_model: &str,
-        expected_generation: Option<u64>,
+        expected_snapshot: Option<(u64, u64)>,
         mut request: CompletionRequest,
         mut context: InvocationContext,
     ) -> Result<CatalogInference> {
@@ -524,7 +565,7 @@ impl ModelProviderCatalog {
             if let Some(parent) = &self.parent {
                 return Box::pin(parent.infer_generation(
                     qualified_model,
-                    expected_generation,
+                    expected_snapshot,
                     request,
                     context,
                 ))
@@ -536,10 +577,10 @@ impl ModelProviderCatalog {
             let entry = state.providers.get(provider_id).cloned().ok_or_else(|| {
                 MimirError::Provider(format!("provider `{provider_id}` is unavailable"))
             })?;
-            if expected_generation.is_some_and(|generation| generation != entry.generation) {
+            if expected_snapshot.is_some_and(|(generation, _)| generation != entry.generation) {
                 return Err(MimirError::Provider(format!(
                     "provider `{provider_id}` generation {} is stale",
-                    expected_generation.expect("checked")
+                    expected_snapshot.expect("checked").0
                 )));
             }
             let lease = entry.admit().ok_or_else(|| {
@@ -552,6 +593,12 @@ impl ModelProviderCatalog {
                 .snapshot
                 .read()
                 .expect("provider snapshot lock poisoned");
+            if expected_snapshot.is_some_and(|(_, revision)| revision != snapshot.revision) {
+                return Err(MimirError::Provider(format!(
+                    "provider `{provider_id}` snapshot revision {} is stale",
+                    expected_snapshot.expect("checked").1
+                )));
+            }
             if !snapshot.models.iter().any(|model| model.id == model_id) {
                 return Err(MimirError::Provider(format!(
                     "model `{qualified_model}` is unavailable"
@@ -605,20 +652,29 @@ impl ModelProviderCatalog {
 
     async fn refresh(&self, provider_id: &str, generation: u64) -> Result<Vec<CatalogModel>> {
         let entry = self.exact(provider_id, generation)?;
-        let factory = Arc::clone(
-            &entry
+        let (factory, revision) = {
+            let snapshot = entry
                 .snapshot
                 .read()
-                .expect("provider snapshot lock poisoned")
-                .factory,
-        );
+                .expect("provider snapshot lock poisoned");
+            (Arc::clone(&snapshot.factory), snapshot.revision)
+        };
         let models = validate_models(factory.discover().await?)?;
         let current = self.exact(provider_id, generation)?;
-        current
-            .snapshot
-            .write()
-            .expect("provider snapshot lock poisoned")
-            .models = models;
+        let next_revision = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut snapshot = current
+                .snapshot
+                .write()
+                .expect("provider snapshot lock poisoned");
+            if snapshot.revision != revision {
+                return Err(MimirError::Provider(format!(
+                    "provider `{provider_id}` snapshot revision {revision} is stale"
+                )));
+            }
+            snapshot.models = models;
+            snapshot.revision = next_revision;
+        }
         Ok(self
             .models()
             .into_iter()
@@ -632,15 +688,31 @@ impl ModelProviderCatalog {
         generation: u64,
         factory: Arc<dyn ProviderFactory>,
     ) -> Result<Vec<CatalogModel>> {
+        let current = self.exact(provider_id, generation)?;
+        let revision = current
+            .snapshot
+            .read()
+            .expect("provider snapshot lock poisoned")
+            .revision;
         let models = validate_models(factory.discover().await?)?;
         let current = self.exact(provider_id, generation)?;
-        *current
-            .snapshot
-            .write()
-            .expect("provider snapshot lock poisoned") = FactorySnapshot {
-            factory,
-            models: models.clone(),
-        };
+        let next_revision = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut snapshot = current
+                .snapshot
+                .write()
+                .expect("provider snapshot lock poisoned");
+            if snapshot.revision != revision {
+                return Err(MimirError::Provider(format!(
+                    "provider `{provider_id}` snapshot revision {revision} is stale"
+                )));
+            }
+            *snapshot = FactorySnapshot {
+                factory,
+                models: models.clone(),
+                revision: next_revision,
+            };
+        }
         Ok(models
             .into_iter()
             .map(|model| CatalogModel {
@@ -648,6 +720,7 @@ impl ModelProviderCatalog {
                 provider_id: provider_id.to_string(),
                 owner: current.owner.clone(),
                 generation,
+                revision: next_revision,
                 model,
             })
             .collect())
@@ -951,6 +1024,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_stream_eof_before_terminal_is_retryable_failure() {
+        let (sender, receiver) = mpsc::channel(1);
+        drop(sender);
+        let mut execution = normalize_native_stream(CompletionStream::new(receiver), context());
+
+        assert!(execution.events.recv().await.is_none());
+        let error = execution
+            .outcome
+            .await
+            .expect("normalizer must report an outcome")
+            .expect_err("EOF without MessageStop or Error must not succeed");
+        assert!(matches!(
+            error,
+            MimirError::ProviderStream { failure }
+                if failure.is_retryable()
+                    && failure.message.contains("without a terminal event")
+        ));
+    }
+
+    #[tokio::test]
     async fn scoped_catalog_tracks_runtime_models_and_rejects_stale_generations() {
         let runtime = ModelProviderCatalog::new();
         let scoped = ModelProviderCatalog::scoped(runtime.clone());
@@ -971,6 +1064,7 @@ mod tests {
             .infer_exact(
                 "bridge/m",
                 first_generation,
+                first_generation,
                 CompletionRequest::new("ignored"),
                 context(),
             )
@@ -985,6 +1079,7 @@ mod tests {
             .infer_exact(
                 "bridge/m",
                 replacement.generation(),
+                scoped.model("bridge/m").unwrap().revision,
                 CompletionRequest::new("ignored"),
                 context(),
             )
@@ -1210,6 +1305,39 @@ mod tests {
         );
         drop(inference);
         retirement.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolved_snapshot_is_rejected_after_factory_replacement() {
+        let catalog = ModelProviderCatalog::new();
+        let first = factory(vec![model("m")]);
+        let replacement = factory(vec![model("m")]);
+        let registration = catalog
+            .register("guest", "bridge", first.clone())
+            .await
+            .unwrap();
+        let selected = catalog.model("bridge/m").unwrap();
+
+        registration
+            .replace_factory(replacement.clone())
+            .await
+            .unwrap();
+        let Err(error) = catalog
+            .infer_exact(
+                &selected.id,
+                selected.generation,
+                selected.revision,
+                CompletionRequest::new("ignored"),
+                context(),
+            )
+            .await
+        else {
+            panic!("selection resolved before replacement must be stale");
+        };
+
+        assert!(error.to_string().contains("stale"));
+        assert_eq!(first.starts.load(Ordering::SeqCst), 0);
+        assert_eq!(replacement.starts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

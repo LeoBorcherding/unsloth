@@ -23,9 +23,9 @@ use crate::tool_primitives::shell::{
     parse_state_payload, wrap_state_command,
 };
 use crate::{
-    PermissionLevel, RetainedTerminalStatus, ShellOutputDelta, ShellOutputEmitter,
-    ShellOutputStream, ShellProcessAdapterHandle, ShellProcessLaunch, ShellState, ShellWaitOutcome,
-    Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation, ToolResult,
+    PermissionLevel, RetainedTerminalStatus, ShellOutputStream, ShellProcessAdapterHandle,
+    ShellProcessLaunch, ShellState, ShellWaitOutcome, Tool, ToolContext, ToolContract,
+    ToolDisplayKind, ToolPresentation, ToolResult, ToolUpdateEmitter,
 };
 
 /// Model-facing shell tool.
@@ -735,8 +735,7 @@ fn start_retained_command(
         limit: MAX_TERMINAL_LOG_BYTES,
         truncated: false,
     }));
-    let emitter = ctx.extensions.get::<ShellOutputEmitter>();
-    let tool_call_id = ctx.tool_call_id.clone();
+    let emitter = ctx.extensions.get::<ToolUpdateEmitter>();
     let mut reader_tasks = tokio::task::JoinSet::new();
     if let Some(stdout) = child.stdout.take() {
         reader_tasks.spawn(read_terminal_stream(
@@ -745,7 +744,6 @@ fn start_retained_command(
             runtime.clone(),
             session_id,
             emitter.clone(),
-            tool_call_id.clone(),
             ShellOutputStream::Stdout,
         ));
     }
@@ -756,7 +754,6 @@ fn start_retained_command(
             runtime.clone(),
             session_id,
             emitter,
-            tool_call_id,
             ShellOutputStream::Stderr,
         ));
     }
@@ -1208,8 +1205,7 @@ async fn read_terminal_stream<R>(
     log: std::sync::Arc<tokio::sync::Mutex<BoundedTerminalLog>>,
     runtime: crate::ToolRuntimeState,
     session_id: u32,
-    emitter: Option<std::sync::Arc<ShellOutputEmitter>>,
-    tool_call_id: Option<String>,
+    emitter: Option<std::sync::Arc<ToolUpdateEmitter>>,
     stream: ShellOutputStream,
 ) -> std::io::Result<()>
 where
@@ -1257,9 +1253,8 @@ where
         }
         drop(log);
         runtime.notify_terminal_output(session_id);
-        if let (Some(emitter), Some(tool_call_id)) = (&emitter, &tool_call_id) {
-            emitter.emit(ShellOutputDelta {
-                tool_call_id: tool_call_id.clone(),
+        if let Some(emitter) = &emitter {
+            emitter.emit(crate::ToolUpdate::Output {
                 stream,
                 bytes: chunk[..read].to_vec(),
             });
@@ -1429,8 +1424,11 @@ mod tests {
         }));
         let (mut writer, reader) = tokio::io::duplex(128 * 1024);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let emitter = ShellOutputEmitter::new(move |delta| {
-            tx.send(delta).unwrap();
+        let emitter = ToolUpdateEmitter::new(move |update| {
+            let crate::ToolUpdate::Output { stream, bytes } = update else {
+                panic!("shell emitted a non-output update");
+            };
+            tx.send((stream, bytes)).unwrap();
         });
         let task = tokio::spawn(read_terminal_stream(
             reader,
@@ -1438,7 +1436,6 @@ mod tests {
             crate::ToolRuntimeState::default(),
             1,
             Some(std::sync::Arc::new(emitter)),
-            Some("shell-1".into()),
             ShellOutputStream::Stderr,
         ));
 
@@ -1450,9 +1447,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(first.bytes, "€ hello".as_bytes());
-        assert_eq!(first.stream, ShellOutputStream::Stderr);
-        assert_eq!(std::fs::read(file.path()).unwrap(), first.bytes);
+        assert_eq!(first.1, "€ hello".as_bytes());
+        assert_eq!(first.0, ShellOutputStream::Stderr);
+        assert_eq!(std::fs::read(file.path()).unwrap(), first.1);
 
         // A full batch publishes immediately, and the final partial batch flushes at EOF.
         let burst = vec![b'x'; 64 * 1024];
@@ -1461,11 +1458,11 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(full.bytes, burst);
+        assert_eq!(full.1, burst);
         writer.write_all(b"last bytes").await.unwrap();
         drop(writer);
         task.await.unwrap().unwrap();
-        assert_eq!(rx.recv().await.unwrap().bytes, b"last bytes");
+        assert_eq!(rx.recv().await.unwrap().1, b"last bytes");
         assert!(rx.recv().await.is_none());
         let retained = std::fs::read(file.path()).unwrap();
         assert_eq!(retained.len(), 128);
@@ -1959,7 +1956,6 @@ mod tests {
             log,
             crate::ToolRuntimeState::new(),
             1234,
-            None,
             None,
             ShellOutputStream::Stdout,
         ));

@@ -13,6 +13,10 @@ mod presentation;
 pub(crate) mod updates;
 pub(crate) use presentation::SessionPresentation;
 
+#[cfg(test)]
+#[path = "controller/reload_tests.rs"]
+mod reload_tests;
+
 use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
@@ -187,6 +191,22 @@ pub(crate) struct SessionController {
     _api_observations: mimir_agent::ObservationRegistration,
 
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
+}
+
+fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
+    if outcome.changed == 0 && outcome.diagnostics.is_empty() {
+        "Plugins are already up to date.".into()
+    } else {
+        let summary = format!(
+            "Plugin reconciliation changed {} mount(s).",
+            outcome.changed
+        );
+        if outcome.diagnostics.is_empty() {
+            summary
+        } else {
+            format!("{summary}\n{}", outcome.diagnostics.join("\n"))
+        }
+    }
 }
 
 impl SessionController {
@@ -453,6 +473,26 @@ impl SessionController {
                 message.clone(),
             ));
         self.publish_update(SessionUpdate::Display(message));
+    }
+
+    pub(crate) async fn reload_plugins(&self) -> Result<String, String> {
+        // Runtime reconciliation is always the outer boundary. Process shutdown
+        // takes the same boundary before asking controllers to close.
+        let _plugin_operation = self.runtime.begin_plugin_operation().await;
+        let _host_operation = self.host_operation.lock().await;
+        let active = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .check_config()?;
+        if active {
+            return Err("plugins can only be reloaded while the session is idle".into());
+        }
+        let mut host = self.host.lock().await;
+        let host = host.as_mut().ok_or("session is closed")?;
+        let outcome = self.runtime.reconcile_plugins_locked(host).await;
+        self.publish_update(SessionUpdate::State);
+        Ok(reload_message(&outcome))
     }
 
     async fn persist_display(&self, text: &str) -> Result<(), String> {
@@ -802,6 +842,12 @@ impl SessionController {
                 crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
                     command,
                 )) => match command {
+                    crate::commands::SessionCommand::PluginsReload => {
+                        let message = self.reload_plugins().await?;
+                        self.display_response(&message).await?;
+                        return Ok(PromptOutcome::new(StopReason::EndTurn));
+                    }
+
                     crate::commands::SessionCommand::Compress => {
                         let result = self.compress_history(token).await;
                         return if token.is_cancelled() {

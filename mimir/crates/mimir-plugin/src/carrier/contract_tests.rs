@@ -44,11 +44,7 @@ pub(crate) async fn store() -> (GuestStore, mimir_runtime::Context) {
         publication: Arc::new(AtomicBool::new(true)),
         published: Arc::new(tokio::sync::Notify::new()),
         service_work: tokio::sync::watch::channel(0).0,
-        mount_failure: mount_failure.clone(),
-        revision: Arc::new(MountRevision {
-            mount_failure,
-            ..MountRevision::default()
-        }),
+        mount_failure,
         diagnostics: None,
         host_system: None,
         model_runtime: None,

@@ -1020,7 +1020,8 @@ fn production_ownership_fixture(
         &HashMap::new(),
     );
     assert!(warning.is_none(), "unexpected summary warning: {warning:?}");
-    let builder = builder.with_provider_override(connection.provider_id(), provider);
+    let builder =
+        builder.with_test_provider(connection.provider_id(), connection.model(), provider);
     crate::subagents::runtime::configure(&runs, &connection, &builder, &HashMap::new(), false);
     (temp, session, connection, runs, builder)
 }
@@ -1384,7 +1385,11 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
         crate::mcp::McpRuntime::empty(),
         mimir_tools::prompt_context::PromptContextRegistry::new(),
     )
-    .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    .with_test_provider(
+        connection.provider_id(),
+        connection.model(),
+        Arc::new(provider.clone()),
+    );
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -1479,7 +1484,11 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
         crate::mcp::McpRuntime::empty(),
         mimir_tools::prompt_context::PromptContextRegistry::new(),
     )
-    .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    .with_test_provider(
+        connection.provider_id(),
+        connection.model(),
+        Arc::new(provider.clone()),
+    );
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -1574,16 +1583,13 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
         session.id
     );
 
-    let failing_provider = provider.clone();
-
     let mut invalid_session = session;
     invalid_session.id = "../invalid-parent".to_string();
     let failing_builder = MimirAgentBuilder::new(
         invalid_session.clone(),
         crate::mcp::McpRuntime::empty(),
         mimir_tools::prompt_context::PromptContextRegistry::new(),
-    )
-    .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
+    );
     let failing_runs = SubagentRuns::new("failed-widget", 1, |_| {});
     crate::subagents::runtime::configure(
         &failing_runs,
@@ -1600,7 +1606,7 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
     assert_eq!(failed.snapshot.status, SubagentStatus::Failed);
     assert!(failed.error.is_some(), "builder failure should be readable");
     assert_eq!(
-        failing_provider.call_count(),
+        provider.call_count(),
         2,
         "invalid artifact identity must fail before provider execution"
     );

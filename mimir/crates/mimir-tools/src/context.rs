@@ -1,4 +1,7 @@
-use crate::runtime_state::ToolRuntimeState;
+use crate::{
+    runtime_state::ToolRuntimeState,
+    tool_updates::{ToolUpdate, ToolUpdateEmitter},
+};
 use mimir_types::SessionMode;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,19 +48,6 @@ pub struct ShellOutputDelta {
     pub tool_call_id: String,
     pub stream: ShellOutputStream,
     pub bytes: Vec<u8>,
-}
-
-#[derive(Clone)]
-pub struct ShellOutputEmitter(Arc<dyn Fn(ShellOutputDelta) + Send + Sync>);
-
-impl ShellOutputEmitter {
-    pub fn new(callback: impl Fn(ShellOutputDelta) + Send + Sync + 'static) -> Self {
-        Self(Arc::new(callback))
-    }
-
-    pub fn emit(&self, delta: ShellOutputDelta) {
-        (self.0)(delta);
-    }
 }
 
 /// One shell process launch delegated to a frontend-owned terminal.
@@ -119,6 +109,28 @@ pub struct ToolContext {
     pub session_mode: SessionMode,
     pub tool_runtime: ToolRuntimeState,
     pub extensions: Extensions,
+}
+
+impl ToolContext {
+    /// Emits a transient invocation update when this context has a live sink.
+    pub fn report(&self, update: ToolUpdate) {
+        if !self.cancel_token.is_cancelled()
+            && self
+                .invocation_deadline
+                .is_none_or(|deadline| !deadline.remaining().is_zero())
+            && let Some(emitter) = self.extensions.get::<ToolUpdateEmitter>()
+        {
+            emitter.emit(update);
+        }
+    }
+
+    pub fn report_progress(&self, text: impl Into<String>) {
+        self.report(ToolUpdate::Progress(text.into()));
+    }
+
+    pub fn report_output(&self, stream: ShellOutputStream, bytes: Vec<u8>) {
+        self.report(ToolUpdate::Output { stream, bytes });
+    }
 }
 
 impl std::fmt::Debug for ToolContext {

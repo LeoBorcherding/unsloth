@@ -490,6 +490,8 @@ impl App {
         prompt: Option<SubmittedPrompt>,
     ) {
         match command {
+            SessionCommand::PluginsReload => self.reload_plugins().await,
+
             SessionCommand::Compress => self.queue_context_compression(),
 
             SessionCommand::Goal(command) => {
@@ -582,6 +584,19 @@ impl App {
                         .expect("parsed plan task is the submitted prompt suffix");
                     self.start_agent_prompt(prompt);
                 }
+            }
+        }
+    }
+
+    async fn reload_plugins(&mut self) {
+        match self.controller().reload_plugins().await {
+            Ok(message) => {
+                self.state.push_system(message);
+                self.state.set_status("Plugins reconciled");
+            }
+            Err(error) => {
+                self.state.push_system(error);
+                self.state.set_status("Plugin reload failed");
             }
         }
     }

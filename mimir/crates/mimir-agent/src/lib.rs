@@ -4,6 +4,8 @@ mod branch_summary;
 mod builder;
 mod cache_affinity;
 
+mod model_runtime;
+
 pub mod context_analyzer;
 mod context_snapshot;
 pub use context_snapshot::{
@@ -27,9 +29,12 @@ mod output;
 mod plan_guidance;
 pub mod plan_worker;
 
+#[cfg(test)]
+mod catalog_test_support;
 pub mod profiles;
 mod run_input;
 mod runner;
+
 mod summary_runtime;
 pub mod turn_mode;
 
@@ -46,12 +51,12 @@ pub use mimir_types::{
 pub use output::{AgentOutput, FinishedTool};
 
 pub use interception::{
-    AgentInterception, InterceptionFailure, InterceptionOwner, InterceptionPlacement,
-    InterceptionRegistration, ModelRequestOutcome, ModelResponseStreamInvocation,
-    ModelResponseStreamNext, ModelStreamError, ToolExecution, ToolExecutionError,
-    ToolExecutionNext, ToolPostExecution, ToolPostExecutionFailure, ToolPreExecution,
-    ToolPreExecutionFailure, ToolPreExecutionOutcome, TurnInput, TurnInputOutcome, TurnStopping,
-    TurnStoppingDecision, TurnStoppingOutcome,
+    AgentInterception, GuestInterceptionIdentity, InterceptionFailure, InterceptionOwner,
+    InterceptionPlacement, InterceptionRegistration, ModelRequestOutcome,
+    ModelResponseStreamInvocation, ModelResponseStreamNext, ModelStreamError, ToolExecution,
+    ToolExecutionError, ToolExecutionNext, ToolPostExecution, ToolPostExecutionFailure,
+    ToolPreExecution, ToolPreExecutionFailure, ToolPreExecutionOutcome, TurnInput,
+    TurnInputOutcome, TurnStopping, TurnStoppingDecision, TurnStoppingOutcome,
 };
 
 pub use observations::{
@@ -77,7 +82,6 @@ use mimir_memory::{
     SessionLeafTarget, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
     UsageJournal, UsageRecord, UsageSource,
 };
-use mimir_provider::Provider;
 use mimir_tools::status_update::StatusItem;
 use mimir_types::{
     BuildSubmode, Message, MimirError, ModeSelectionOrigin, SelectedMode, TurnMode, Usage,
@@ -94,52 +98,6 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct CompletionFailure {
     pub(crate) error: MimirError,
     pub(crate) usage: Option<Usage>,
-}
-
-pub(crate) async fn collect_completion(
-    provider: &dyn Provider,
-    request: mimir_provider::CompletionRequest,
-) -> std::result::Result<mimir_provider::CompletionResponse, CompletionFailure> {
-    let mut observed_usage = None;
-    collect_completion_observing(provider, request, &mut observed_usage).await
-}
-
-pub(crate) async fn collect_completion_observing(
-    provider: &dyn Provider,
-    request: mimir_provider::CompletionRequest,
-    observed_usage: &mut Option<Usage>,
-) -> std::result::Result<mimir_provider::CompletionResponse, CompletionFailure> {
-    *observed_usage = None;
-    let mut stream = provider
-        .complete(request)
-        .await
-        .map_err(|error| CompletionFailure { error, usage: None })?;
-    let mut accumulator = mimir_provider::StreamAccumulator::new();
-    while let Some(event) = stream.recv().await {
-        let reports_usage = matches!(
-            &event,
-            mimir_types::StreamEvent::MessageDelta { usage: Some(_), .. }
-        );
-        if let mimir_types::StreamEvent::Error { failure } = &event {
-            return Err(CompletionFailure {
-                error: MimirError::ProviderStream {
-                    failure: failure.clone(),
-                },
-                usage: observed_usage.clone(),
-            });
-        }
-        accumulator.process_event(event);
-        if reports_usage {
-            *observed_usage = Some(accumulator.usage().clone());
-        }
-    }
-    let failure_usage = observed_usage.clone();
-    accumulator
-        .into_response()
-        .map_err(|error| CompletionFailure {
-            error,
-            usage: failure_usage,
-        })
 }
 
 #[expect(
@@ -298,8 +256,9 @@ impl HostShutdownOutcome {
 }
 
 pub struct Agent {
-    provider: Arc<dyn Provider>,
-    execution_provider_id: String,
+    model_runtime: model_runtime::ModelRuntime,
+
+    _model_registrations: Vec<mimir_provider::catalog::ProviderRegistration>,
     router: Option<turn_mode::router::ModeRouter>,
     tools: mimir_tools::ToolCatalogView,
 
@@ -543,6 +502,33 @@ impl Agent {
             .session_id
             .as_deref()
             .expect("agent session id is assigned during build")
+    }
+
+    fn model_selection(
+        &self,
+        model: &str,
+    ) -> mimir_types::Result<mimir_provider::catalog::CatalogModel> {
+        self.model_runtime.resolve(model)
+    }
+
+    fn model_context_window(&self, model: &str) -> u64 {
+        self.model_runtime.context_window(model)
+    }
+
+    fn model_capabilities(&self, model: &str) -> mimir_provider::ProviderCapabilities {
+        self.model_runtime.capabilities(model)
+    }
+
+    fn model_provider_id(&self, model: &str) -> mimir_types::Result<String> {
+        self.model_selection(model)
+            .or_else(|_| {
+                self.model
+                    .model
+                    .as_deref()
+                    .ok_or_else(|| MimirError::Provider("no model is configured".to_string()))
+                    .and_then(|primary| self.model_selection(primary))
+            })
+            .map(|selection| selection.provider_id)
     }
 
     async fn provider_call_context(

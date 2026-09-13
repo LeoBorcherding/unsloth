@@ -113,7 +113,7 @@ async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
             .unwrap();
         let guest = Arc::new(guest);
         let mount = context.mount(guest.clone()).await.unwrap();
-        let mounted = MountedPlugin::new(package.id.clone(), mount, guest.as_ref()).await;
+        let mounted = MountedPlugin::new(package.id.clone(), mount, guest.as_ref());
         broker.prepare(80, 24, 0, HostFrame::default());
         if character == 's' {
             assert!(

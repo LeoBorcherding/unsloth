@@ -57,7 +57,7 @@ pub(crate) struct MimirAgentBuilder {
     tool_extensions: mimir_tools::Extensions,
     tool_runtime: Option<Arc<mimir_agent::ToolExecutionRuntime>>,
     #[cfg(test)]
-    provider_overrides: std::collections::HashMap<String, Arc<dyn mimir_provider::Provider>>,
+    provider_registrations: Vec<Arc<mimir_provider::catalog::ProviderRegistration>>,
 }
 
 impl std::fmt::Debug for MimirAgentBuilder {
@@ -101,7 +101,7 @@ impl MimirAgentBuilder {
             tool_extensions: mimir_tools::Extensions::default(),
             tool_runtime: None,
             #[cfg(test)]
-            provider_overrides: std::collections::HashMap::new(),
+            provider_registrations: Vec::new(),
         }
     }
 
@@ -152,12 +152,38 @@ impl MimirAgentBuilder {
         (builder, warning)
     }
     #[cfg(test)]
-    pub(crate) fn with_provider_override(
+    pub(crate) fn with_test_provider(
         mut self,
         provider_id: impl Into<String>,
+        model_id: &str,
         provider: Arc<dyn mimir_provider::Provider>,
     ) -> Self {
-        self.provider_overrides.insert(provider_id.into(), provider);
+        let models = vec![(
+            mimir_provider::catalog::ModelDescriptor {
+                context_window: Some(provider.context_window(model_id)),
+                capabilities: provider.capabilities(model_id),
+                cache_hints: provider.cache_hint_policy(),
+                id: model_id.to_string(),
+                name: None,
+                max_output_tokens: None,
+            },
+            provider,
+        )];
+        let descriptors = models.iter().map(|(model, _)| model.clone()).collect();
+        let registration = self
+            .session
+            .model_catalog
+            .0
+            .register_models(
+                "cli-test-provider",
+                provider_id,
+                Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
+                    models,
+                )),
+                descriptors,
+            )
+            .expect("test provider identity must be unique");
+        self.provider_registrations.push(Arc::new(registration));
         self
     }
 
@@ -351,43 +377,13 @@ impl MimirAgentBuilder {
             cache_scope_id,
         } = request;
         let session = &self.session;
-        let session_provider = |connection: &Connection| {
-            connection.provider_for_session(
-                &session.cwd,
-                Some(&session_id),
-                Some(Arc::clone(&session_memory)),
-            )
-        };
-        #[cfg(test)]
-        let provider = self
-            .provider_overrides
-            .get(connection.provider_id())
-            .cloned()
-            .unwrap_or_else(|| session_provider(connection));
-        #[cfg(not(test))]
-        let provider: Arc<dyn mimir_provider::Provider> = session_provider(connection);
         let summary_connection = self
             .explicit_summary_connection
             .as_ref()
             .unwrap_or(connection);
-        let summary_provider = if self.explicit_summary_connection.is_some() {
-            #[cfg(test)]
-            if let Some(provider) = self
-                .provider_overrides
-                .get(summary_connection.provider_id())
-            {
-                Arc::clone(provider)
-            } else {
-                session_provider(summary_connection)
-            }
-            #[cfg(not(test))]
-            session_provider(summary_connection)
-        } else {
-            Arc::clone(&provider)
-        };
         let summary_options = reasoning_options_for_connection(
             summary_connection,
-            summary_provider.capabilities(summary_connection.model()),
+            summary_connection.capabilities(),
             self.explicit_summary_connection.as_ref().and_then(|_| {
                 session
                     .summary_model
@@ -397,26 +393,17 @@ impl MimirAgentBuilder {
         );
 
         let classifier_router = classifier_connection.map(|connection| {
-            #[cfg(test)]
-            let provider = self
-                .provider_overrides
-                .get(connection.provider_id())
-                .cloned()
-                .unwrap_or_else(|| session_provider(connection));
-            #[cfg(not(test))]
-            let provider = session_provider(connection);
             let options = reasoning_options_for_connection(
                 connection,
-                provider.capabilities(connection.model()),
+                connection.capabilities(),
                 session
                     .classifier
                     .as_ref()
                     .and_then(|settings| settings.thinking_effort),
             );
-            (connection, provider, options)
+            (connection, options)
         });
-        let model = connection.model();
-        let capabilities = provider.capabilities(model);
+        let capabilities = connection.capabilities();
         let has_subagents = subagents.is_some();
         let mcp_access = mcp_access.map(|access| access.with_vision_support(capabilities.vision));
         let mcp_enabled = mcp_access.is_some();
@@ -442,15 +429,13 @@ impl MimirAgentBuilder {
         let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
         let mut builder = mimir_agent::Agent::builder()
-            .shared_provider(provider)
-            .execution_provider_id(connection.provider_id())
-            .shared_summary_provider(
-                summary_provider,
-                summary_connection.model(),
+            .model_catalog(session.model_catalog.0.clone())
+            .shared_summary_model(
+                summary_connection.display_label(),
                 summary_connection.max_output_tokens(),
                 summary_options,
             )
-            .model(model)
+            .model(connection.display_label())
             .tool_catalog(tool_view)
             .prompt_context_registry(self.prompt_context.clone())
             .working_dir(session.cwd.clone())
@@ -504,12 +489,10 @@ impl MimirAgentBuilder {
             builder = builder.max_tokens(tokens);
         }
 
-        if let Some((classifier_connection, classifier_provider, classifier_options)) =
-            classifier_router
-        {
-            builder = builder.mode_router(
-                classifier_provider,
-                classifier_connection.model().to_string(),
+        if let Some((classifier_connection, classifier_options)) = classifier_router {
+            builder = builder.mode_router_catalog(
+                session.model_catalog.0.clone(),
+                classifier_connection.display_label(),
                 classifier_options,
             );
         }

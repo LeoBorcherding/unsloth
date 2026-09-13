@@ -6,9 +6,9 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            import mimir:host/process@1.0.0;
+            import mimir:host/process@2.0.0;
             export run: interface {
-                use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+                use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
                 run: async func(context: borrow<call-context>) -> result<string, string>;
             }
         }"#,

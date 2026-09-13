@@ -68,6 +68,8 @@ pub enum SessionCommand {
     Plan { task: Option<String> },
     Goal(GoalCommand),
     Compress,
+
+    PluginsReload,
     Init { focus: Option<String> },
 }
 

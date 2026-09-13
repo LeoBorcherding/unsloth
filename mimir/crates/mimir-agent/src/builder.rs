@@ -15,6 +15,8 @@ use crate::{
 pub struct AgentBuilder {
     provider: Option<Arc<dyn Provider>>,
 
+    model_catalog: Option<mimir_provider::catalog::ModelProviderCatalog>,
+
     summary_provider: Option<Arc<dyn Provider>>,
     summary_model: Option<String>,
     summary_max_output_tokens: Option<u32>,
@@ -69,6 +71,8 @@ impl Default for AgentBuilder {
     fn default() -> Self {
         Self {
             provider: None,
+
+            model_catalog: None,
 
             summary_provider: None,
             summary_model: None,
@@ -150,6 +154,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses the session-scoped Model Provider Catalog as the execution boundary.
+    #[must_use]
+    pub fn model_catalog(mut self, catalog: mimir_provider::catalog::ModelProviderCatalog) -> Self {
+        self.model_catalog = Some(catalog);
+        self
+    }
+
     /// Uses a resolved provider, model, and options for all generated summaries.
     #[must_use]
     pub fn shared_summary_provider(
@@ -160,6 +171,20 @@ impl AgentBuilder {
         options: mimir_provider::ProviderOptions,
     ) -> Self {
         self.summary_provider = Some(provider);
+        self.summary_model = Some(model.into());
+        self.summary_max_output_tokens = max_output_tokens;
+        self.summary_options = options;
+        self
+    }
+
+    /// Selects an auxiliary summary model from the same session catalog.
+    #[must_use]
+    pub fn shared_summary_model(
+        mut self,
+        model: impl Into<String>,
+        max_output_tokens: Option<u32>,
+        options: mimir_provider::ProviderOptions,
+    ) -> Self {
         self.summary_model = Some(model.into());
         self.summary_max_output_tokens = max_output_tokens;
         self.summary_options = options;
@@ -182,6 +207,24 @@ impl AgentBuilder {
         options: mimir_provider::ProviderOptions,
     ) -> Self {
         self.router = Some(ModeRouter::new(provider, model, options));
+        self
+    }
+
+    /// Selects the mode-router model from the same session catalog.
+    ///
+    /// # Panics
+    /// Panics if the configured classifier model is not visible in the catalog.
+    #[must_use]
+    pub fn mode_router_catalog(
+        mut self,
+        catalog: mimir_provider::catalog::ModelProviderCatalog,
+        model: impl Into<String>,
+        options: mimir_provider::ProviderOptions,
+    ) -> Self {
+        self.router = Some(
+            ModeRouter::new_catalog(catalog, model, options)
+                .expect("configured classifier model must be catalog-visible"),
+        );
         self
     }
 
@@ -434,21 +477,53 @@ impl AgentBuilder {
         clippy::too_many_lines,
         reason = "agent assembly validates and transfers each configured service in one construction boundary"
     )]
-    pub fn build(self) -> mimir_types::Result<Agent> {
-        let provider = self
-            .provider
-            .ok_or_else(|| MimirError::Config("Provider is required".into()))?;
-        let execution_provider_id = self
-            .execution_provider_id
-            .unwrap_or_else(|| provider.name().to_string());
+    pub fn build(mut self) -> mimir_types::Result<Agent> {
         let execution_model = self
             .model
             .model
             .clone()
-            .unwrap_or_else(|| "default".to_string());
-        let summary_provider = self
-            .summary_provider
-            .unwrap_or_else(|| Arc::clone(&provider));
+            .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
+        let mut model_registrations = Vec::new();
+        let (model_catalog, execution_model) = if let Some(catalog) = self.model_catalog {
+            let selection = catalog.model(&execution_model).ok_or_else(|| {
+                MimirError::Config(format!(
+                    "Selected model `{execution_model}` is not in the Model Provider Catalog"
+                ))
+            })?;
+            (catalog, selection.id)
+        } else {
+            let provider = self
+                .provider
+                .ok_or_else(|| MimirError::Config("Provider is required".into()))?;
+            let provider_id = self
+                .execution_provider_id
+                .unwrap_or_else(|| provider.name().to_string());
+            let execution_model = execution_model
+                .strip_prefix(&format!("{provider_id}/"))
+                .unwrap_or(&execution_model)
+                .to_string();
+            let descriptor = mimir_provider::catalog::ModelDescriptor {
+                id: execution_model.clone(),
+                name: None,
+                context_window: Some(provider.context_window(&execution_model)),
+                max_output_tokens: None,
+                capabilities: provider.capabilities(&execution_model),
+                cache_hints: provider.cache_hint_policy(),
+            };
+            let catalog = mimir_provider::catalog::ModelProviderCatalog::new();
+            let factory = Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
+                vec![(descriptor.clone(), Arc::clone(&provider))],
+            ));
+            model_registrations.push(catalog.register_models(
+                "native-agent",
+                &provider_id,
+                factory,
+                vec![descriptor],
+            )?);
+            (catalog, format!("{provider_id}/{execution_model}"))
+        };
+        self.model.model = Some(execution_model.clone());
+        let summary_provider = self.summary_provider;
         let summary_model = self
             .summary_model
             .unwrap_or_else(|| execution_model.clone());
@@ -476,14 +551,25 @@ impl AgentBuilder {
             session_id.clone(),
         );
         let summary = Arc::new(
-            crate::summary_runtime::SummaryRuntime::new(
-                summary_provider,
-                summary_model,
-                self.summary_max_output_tokens,
-                self.summary_options,
-                cache_scope_id.clone(),
-                session_id.clone(),
-            )
+            match summary_provider {
+                Some(provider) => crate::summary_runtime::SummaryRuntime::new(
+                    provider,
+                    &summary_model,
+                    self.summary_max_output_tokens,
+                    self.summary_options,
+                    cache_scope_id.clone(),
+                    session_id.clone(),
+                ),
+                None => crate::summary_runtime::SummaryRuntime::new_catalog(
+                    model_catalog.clone(),
+                    &summary_model,
+                    self.summary_max_output_tokens,
+                    self.summary_options,
+                    cache_scope_id.clone(),
+                    session_id.clone(),
+                    working_dir.clone(),
+                )?,
+            }
             .with_usage_recorder(usage_recorder),
         );
         let router = self
@@ -514,8 +600,8 @@ impl AgentBuilder {
         );
 
         Ok(Agent {
-            provider,
-            execution_provider_id,
+            model_runtime: crate::model_runtime::ModelRuntime::new(model_catalog),
+            _model_registrations: model_registrations,
             router,
             tools: self.tools,
             interception: self.interception,

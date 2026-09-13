@@ -125,7 +125,7 @@ impl Component for CombinedAgentRuntimeAttachment {
 }
 
 fn unused_interception_service() -> crate::AgentInterceptionService {
-    crate::AgentInterceptionService::new(|_, _, _, _, _, _| {
+    crate::AgentInterceptionService::new(|_, _, _, _, _, _, _| {
         Err("guest interception registration is not expected".to_string())
     })
 }
@@ -474,7 +474,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             "tui-input-handler" => "tui",
             _ => "agent",
         };
-        let interface = format!("mimir:{package}/{interface}@1.0.0");
+        let interface = format!("mimir:{package}/{interface}@2.0.0");
         cases.push((format!(r#"(instance (export "{interface}"))"#), function));
         cases.push((
             format!(
@@ -485,7 +485,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@1.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@2.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {
@@ -931,7 +931,7 @@ async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery(
             .unwrap(),
     );
     let mount = context.mount(guest.clone()).await.unwrap();
-    let mounted = MountedPlugin::new(package.id, mount, &guest).await;
+    let mounted = MountedPlugin::new(package.id, mount, &guest);
     let observer = captured.lock().unwrap().take().unwrap();
     let observation = crate::GuestObservation {
         sequence: 1,
@@ -1176,15 +1176,13 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         failed_package.id.clone(),
         failed_mount,
         failed_component.as_ref(),
-    )
-    .await;
+    );
     let sibling_mount = context.mount(sibling_component.clone()).await.unwrap();
     let sibling = MountedPlugin::new(
         sibling_package.id.clone(),
         sibling_mount,
         sibling_component.as_ref(),
-    )
-    .await;
+    );
     assert_eq!(runtime.live_instance_count(), 2);
 
     let failed_command = commands
@@ -1462,10 +1460,11 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let registered = Arc::clone(&captured);
     let service = crate::AgentInterceptionService::new(
-        move |plugin_id, activation, handler_id, point, placement, interceptor| {
+        move |plugin_id, activation, callback_id, handler_id, point, placement, interceptor| {
             registered.lock().unwrap().push((
                 plugin_id,
                 activation,
+                callback_id,
                 handler_id,
                 point,
                 placement,
@@ -1506,7 +1505,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     assert_eq!(
         registrations
             .iter()
-            .map(|(_, _, _, point, placement, _)| format!("{point:?}:{placement:?}"))
+            .map(|(_, _, _, _, point, placement, _)| format!("{point:?}:{placement:?}"))
             .collect::<Vec<_>>(),
         [
             "Point::TurnInput:Placement::Normal",
@@ -1522,13 +1521,31 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     );
 
     assert_eq!(
+        registrations
+            .iter()
+            .map(|(_, _, callback_id, _, _, _, _)| callback_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "turn-input",
+            "model-request",
+            "model-response-stream",
+            "model-response-stream-inner",
+            "tool-pre-execution",
+            "tool-execution",
+            "tool-execution-inner",
+            "tool-post-execution",
+            "turn-stopping",
+        ]
+    );
+
+    assert_eq!(
         runtime.live_instance_count(),
         1,
         "one activation owns exactly one Component instance regardless of handler count",
     );
 
-    let (tool_outer_id, tool_outer) = (registrations[5].2, registrations[5].5.clone());
-    let (tool_inner_id, tool_inner) = (registrations[6].2, registrations[6].5.clone());
+    let (tool_outer_id, tool_outer) = (registrations[5].3, registrations[5].6.clone());
+    let (tool_inner_id, tool_inner) = (registrations[6].3, registrations[6].6.clone());
     assert_ne!(tool_outer_id, tool_inner_id);
     let tool_outcome = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -1562,11 +1579,11 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     assert_eq!(tool_outcome.content, "guest-tool-execution");
     let (spinning_handler_id, spinning_interceptor) = registrations
         .iter()
-        .find(|(_, _, _, point, _, _)| *point == ai::Point::TurnInput)
-        .map(|(_, _, handler_id, _, _, interceptor)| (*handler_id, interceptor.clone()))
+        .find(|(_, _, _, _, point, _, _)| *point == ai::Point::TurnInput)
+        .map(|(_, _, _, handler_id, _, _, interceptor)| (*handler_id, interceptor.clone()))
         .expect("turn-input interceptor should be registered");
 
-    for (plugin_id, activation, handler_id, point, _, interceptor) in registrations {
+    for (plugin_id, activation, _callback_id, handler_id, point, _, interceptor) in registrations {
         assert_eq!(plugin_id, guest_package.id);
         assert!(activation.ends_with(":1"));
         match point {
@@ -1880,7 +1897,7 @@ async fn same_activation_model_continuations_compose_without_blocking() {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let registered = Arc::clone(&captured);
     let service =
-        crate::AgentInterceptionService::new(move |_, _, handler_id, point, _, interceptor| {
+        crate::AgentInterceptionService::new(move |_, _, _, handler_id, point, _, interceptor| {
             if point == ai::Point::ModelResponseStream {
                 registered.lock().unwrap().push((handler_id, interceptor));
             }
@@ -1966,7 +1983,7 @@ async fn reused_continuation_is_rejected_without_consuming_another_call() {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let registered = Arc::clone(&captured);
     let service =
-        crate::AgentInterceptionService::new(move |_, _, handler_id, point, _, interceptor| {
+        crate::AgentInterceptionService::new(move |_, _, _, handler_id, point, _, interceptor| {
             if point == ai::Point::ModelResponseStream {
                 registered.lock().unwrap().push((handler_id, interceptor));
             }
@@ -2466,7 +2483,7 @@ async fn activation_recovery_excludes_uncommitted_tool_mutations() {
     });
 
     let interception_order = Arc::clone(&retirement_order);
-    let interception_service = crate::AgentInterceptionService::new(move |_, _, _, _, _, _| {
+    let interception_service = crate::AgentInterceptionService::new(move |_, _, _, _, _, _, _| {
         let retirement_order = Arc::clone(&interception_order);
         Ok(crate::AgentInterceptionRegistration::new(
             move || async move {
@@ -2614,7 +2631,7 @@ async fn tool_publication_after_activation_is_live_and_recovered() {
     let interceptor = Arc::new(Mutex::new(None));
     let captured_interceptor = Arc::clone(&interceptor);
     let interception_service =
-        crate::AgentInterceptionService::new(move |_, _, callback, point, _, guest| {
+        crate::AgentInterceptionService::new(move |_, _, _, callback, point, _, guest| {
             *captured_interceptor.lock().unwrap() = Some((callback, guest));
             assert_eq!(point, ai::Point::TurnInput);
             Ok(crate::AgentInterceptionRegistration::new(|| async {

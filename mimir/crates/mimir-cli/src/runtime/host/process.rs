@@ -5,14 +5,15 @@ use super::{
 
 pub(super) struct RuntimePlugins {
     context: mimir_runtime::Context,
-    mounts: Vec<mimir_plugin::MountedPlugin>,
+    foundation: Arc<mimir_plugin::FoundationHost>,
+    loader: super::plugin_reconcile::PluginLoader,
 }
 
 impl std::fmt::Debug for RuntimePlugins {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RuntimePlugins")
-            .field("mounts", &self.mounts.len())
+            .field("plugins", &self.loader.names().len())
             .finish_non_exhaustive()
     }
 }
@@ -36,7 +37,9 @@ impl RuntimeHost {
             model_catalog: mimir_provider::catalog::ModelProviderCatalog::new(),
             commands: crate::commands::HumanCommandRegistry::new(),
             process_plugins: Arc::new(tokio::sync::Mutex::new(None)),
-            process_plugin_names: Arc::new(std::sync::OnceLock::new()),
+
+            plugin_operation: Arc::new(tokio::sync::Mutex::new(())),
+            process_plugin_names: Arc::new(std::sync::RwLock::new(Vec::new())),
 
             plugin_runtime,
         }
@@ -45,6 +48,7 @@ impl RuntimeHost {
     /// Mount process plugins once at frontend startup, independently of any
     /// session they create or which happens to invoke one of their commands.
     pub(crate) async fn start_plugins(&self, cwd: &std::path::Path) -> Result<Vec<String>> {
+        let _operation = self.plugin_operation.lock().await;
         let mut state = self.process_plugins.lock().await;
         if state.is_some() {
             return Err(eyre!("runtime plugins are already started"));
@@ -65,15 +69,16 @@ impl RuntimeHost {
         }
         // Publish ownership before mounting: cancelled startup still has a
         // process-owned Context to drain during shutdown.
-        let plugins = state.insert(RuntimePlugins {
-            context: mimir_runtime::Context::new(),
-            mounts: Vec::new(),
-        });
         let foundation = Arc::new(mimir_plugin::FoundationHost::for_runtime(
             self.config_store.agent_dir().join("plugin-state"),
             frontend,
             cwd,
         ));
+        let plugins = state.insert(RuntimePlugins {
+            context: mimir_runtime::Context::new(),
+            foundation: Arc::clone(&foundation),
+            loader: super::plugin_reconcile::PluginLoader::default(),
+        });
         plugins.context.mount(foundation.clone()).await?;
 
         plugins
@@ -94,27 +99,69 @@ impl RuntimeHost {
                 mimir_plugin::session_control::SessionControlService(Arc::new(self.clone())),
             )))
             .await?;
-        plugins.mounts = super::mount_selected_plugins(
-            self,
-            &plugins.context,
-            &foundation,
-            &selection,
-            frontend,
-            &mut warnings,
-        )
-        .await;
-        let _ = self.process_plugin_names.set(
+        warnings.extend(
             plugins
-                .mounts
-                .iter()
-                .map(|plugin| plugin.plugin_id().to_string())
-                .collect(),
+                .loader
+                .reconcile(self, &plugins.context, &foundation, &selection, frontend)
+                .await
+                .diagnostics,
         );
+        *self
+            .process_plugin_names
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = plugins.loader.names();
         Ok(warnings)
     }
 
-    pub(crate) fn process_plugin_names(&self) -> &[String] {
-        self.process_plugin_names.get().map_or(&[], Vec::as_slice)
+    pub(crate) async fn begin_plugin_operation(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.plugin_operation.lock().await
+    }
+
+    pub(crate) async fn reconcile_plugins_locked(
+        &self,
+        host: &mut SessionHost,
+    ) -> super::plugin_reconcile::ReconcileOutcome {
+        let mut outcome = super::plugin_reconcile::ReconcileOutcome::default();
+        let mut process = self.process_plugins.lock().await;
+        if let Some(process) = process.as_mut() {
+            let selection = super::select_plugins(
+                self.config_store(),
+                &host.session_config.cwd,
+                false,
+                self.frontend,
+                mimir_plugin::PluginLifetime::Runtime,
+            );
+            outcome.merge(
+                process
+                    .loader
+                    .reconcile(
+                        self,
+                        &process.context,
+                        process.foundation.as_ref(),
+                        &selection,
+                        self.frontend,
+                    )
+                    .await,
+            );
+            *self
+                .process_plugin_names
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = process.loader.names();
+        } else {
+            outcome
+                .diagnostics
+                .push("plugin=<runtime> stage=reconcile: runtime plugins are not started".into());
+        }
+        drop(process);
+        outcome.merge(host.reconcile_plugins(self).await);
+        outcome
+    }
+
+    pub(crate) fn process_plugin_names(&self) -> Vec<String> {
+        self.process_plugin_names
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn config_store(&self) -> &ConfigStore {
@@ -154,20 +201,18 @@ impl RuntimeHost {
 
     /// Drains sessions owned by plugins before the process runtime exits.
     pub(crate) async fn shutdown(&self) -> Result<()> {
+        let _operation = self.plugin_operation.lock().await;
+        self.shutdown_locked().await
+    }
+
+    async fn shutdown_locked(&self) -> Result<()> {
         // Stop runtime services first: their owned session handles settle before
         // closing session admission and draining any remaining native owners.
         let mut errors = Vec::new();
         let plugins = self.process_plugins.lock().await;
         if let Some(plugins) = plugins.as_ref() {
             plugins.context.shutdown().await;
-            for plugin in &plugins.mounts {
-                if let Some(error) = plugin.mount().stuck_retiring().await {
-                    errors.push(format!(
-                        "runtime plugin {} retirement did not settle: {error}",
-                        plugin.plugin_id()
-                    ));
-                }
-            }
+            errors.extend(plugins.loader.report_stuck_retirements("runtime").await);
         }
         if let Err(error) = self.sessions.shutdown().await {
             errors.push(error);
@@ -176,5 +221,15 @@ impl RuntimeHost {
             return Err(eyre!(errors.join("; ")));
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn shutdown_sessions_with_plugin_operation_for_test(
+        &self,
+        acquired: Arc<tokio::sync::Notify>,
+    ) -> Result<()> {
+        let _operation = self.plugin_operation.lock().await;
+        acquired.notify_one();
+        self.shutdown_locked().await
     }
 }

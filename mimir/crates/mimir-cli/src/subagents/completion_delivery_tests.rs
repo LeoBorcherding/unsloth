@@ -64,7 +64,11 @@ async fn parent_observes_completion_before_next_request_without_ending_run() {
         crate::mcp::McpRuntime::empty(),
         mimir_tools::prompt_context::PromptContextRegistry::new(),
     )
-    .with_provider_override(connection.provider_id(), Arc::new(provider));
+    .with_test_provider(
+        connection.provider_id(),
+        connection.model(),
+        Arc::new(provider),
+    );
     let agent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,

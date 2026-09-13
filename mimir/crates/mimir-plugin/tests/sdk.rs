@@ -81,7 +81,7 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         "{:?}",
         mount.failure().await
     );
-    let mounted = mimir_plugin::MountedPlugin::new("example.services".into(), mount, &guest).await;
+    let mounted = mimir_plugin::MountedPlugin::new("example.services".into(), mount, &guest);
     for evidence in ["sdk-native.txt", "sdk-process.txt"] {
         let native = std::fs::read_to_string(temp.path().join(evidence)).unwrap();
         assert_eq!(

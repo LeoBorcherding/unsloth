@@ -2,10 +2,13 @@ mod attachments;
 mod configuration;
 mod plan;
 mod process;
+
+mod plugin_reconcile;
 use attachments::{
     AgentRuntimeAttachment, HumanCommandsAttachment, McpRuntimeAttachment, ModelRuntimeAttachment,
     ToolCatalogAttachment, TuiAttachment, UsageQueryAttachment,
 };
+pub(crate) use plugin_reconcile::ReconcileOutcome;
 mod agent_adapter;
 use agent_adapter::guest_agent_run_service;
 mod mcp;
@@ -33,11 +36,10 @@ use color_eyre::eyre::{Result, eyre};
 use mimir_agent::events::SessionEvent;
 use mimir_agent::{ExecutionWindow, RunInput, SessionMode};
 
-use mimir_plugin::{FoundationHost, MountedPlugin, PluginRuntime};
+use mimir_plugin::{FoundationHost, PluginRuntime};
 use mimir_provider::registry::ProviderCredential;
 use mimir_runtime::{
-    ActivationScope, Component, ComponentResult, ComponentSpec, Context,
-    DiagnosticStage as ContextDiagnosticStage, MountHandle,
+    ActivationScope, Component, ComponentResult, ComponentSpec, Context, MountHandle,
 };
 
 #[cfg(test)]
@@ -71,108 +73,13 @@ pub(crate) struct RuntimeHost {
     plugin_runtime: Result<Arc<PluginRuntime>, Arc<str>>,
     commands: crate::commands::HumanCommandRegistry,
     process_plugins: Arc<tokio::sync::Mutex<Option<process::RuntimePlugins>>>,
-    // Published once startup has mounted the launch-fixed runtime plugins.
-    process_plugin_names: Arc<std::sync::OnceLock<Vec<String>>>,
+
+    plugin_operation: Arc<tokio::sync::Mutex<()>>,
+    // Synchronous projection of the keyed runtime loader for frontend chrome.
+    process_plugin_names: Arc<std::sync::RwLock<Vec<String>>>,
 }
 
 const GUEST_OBSERVATION_CAPACITY: usize = 64;
-
-async fn mount_selected_plugins(
-    runtime: &RuntimeHost,
-    context: &Context,
-
-    foundation: &FoundationHost,
-    selection: &PluginSelectionPlan,
-    frontend: SessionFrontend,
-    warnings: &mut Vec<String>,
-) -> Vec<MountedPlugin> {
-    let mut mounted = Vec::new();
-    for selected in selection.selected() {
-        let package = &selected.package;
-        let plugin_runtime = match &runtime.plugin_runtime {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                warnings.push(format!(
-                    "plugin={} path={} frontend={} stage=runtime: Wasmtime engine initialization failed: {error}",
-                    package.id,
-                    package.package_path.display(),
-                    frontend.as_str(),
-                ));
-                continue;
-            }
-        };
-        let engine = Arc::clone(plugin_runtime);
-        let compiling = package.clone();
-        let factory = match tokio::task::spawn_blocking(move || engine.compile(&compiling)).await {
-            Ok(Ok(factory)) => factory,
-            Ok(Err(diagnostic)) => {
-                warnings.push(diagnostic.attributed(frontend));
-                continue;
-            }
-            Err(error) => {
-                warnings.push(format!("plugin={} stage=compilation: {error}", package.id));
-                continue;
-            }
-        };
-        let component = match factory.instantiate_with_configuration(selected.config.to_string()) {
-            Ok(component) => component,
-            Err(diagnostic) => {
-                warnings.push(diagnostic.attributed(frontend));
-                continue;
-            }
-        };
-        let component = Arc::new(component);
-        let plugin_id = package.id.clone();
-        let mount = match context.mount(component.clone()).await {
-            Ok(mount) => mount,
-            Err(error) => {
-                warnings.push(format!(
-                    "plugin={} path={} frontend={} stage=mount: {error}",
-                    package.id,
-                    package.package_path.display(),
-                    frontend.as_str(),
-                ));
-                continue;
-            }
-        };
-        if let Some(failures) = mount.failure().await {
-            warnings.extend(failures.into_iter().map(|failure| {
-                let stage = match failure.stage() {
-                    ContextDiagnosticStage::Activation => "activation",
-                    ContextDiagnosticStage::Carrier => "carrier",
-                    ContextDiagnosticStage::Recovery => "recovery",
-                };
-                format!(
-                    "plugin={} path={} frontend={} stage={stage}: {}",
-                    package.id,
-                    package.package_path.display(),
-                    frontend.as_str(),
-                    failure.message(),
-                )
-            }));
-        }
-
-        let missing = mount.missing_requirements().await;
-        if !missing.is_empty() {
-            warnings.push(format!(
-                "plugin={} path={} frontend={} stage=inactive: missing Services: {}",
-                package.id,
-                package.package_path.display(),
-                frontend.as_str(),
-                missing.join(", ")
-            ));
-        }
-        warnings.extend(
-            foundation
-                .take_diagnostics(&plugin_id)
-                .into_iter()
-                .filter_map(|diagnostic| super::plugins::startup_diagnostic(diagnostic, frontend)),
-        );
-
-        mounted.push(MountedPlugin::new(plugin_id, mount, &component).await);
-    }
-    mounted
-}
 
 /// Inputs needed to compose one Mimir session.
 pub(crate) struct SessionHostOpen {
@@ -279,7 +186,8 @@ pub(crate) struct SessionHost {
 
     model_provider_registrations: Vec<mimir_provider::catalog::ProviderRegistration>,
 
-    plugin_mounts: Vec<MountedPlugin>,
+    foundation: Arc<FoundationHost>,
+    plugin_loader: plugin_reconcile::PluginLoader,
 
     pub(super) tool_extensions: mimir_tools::Extensions,
     pub(super) updates: super::controller::updates::SessionUpdates,
@@ -440,10 +348,34 @@ fn plugin_usage_totals(value: mimir_memory::UsageTotals) -> mimir_plugin::UsageT
 
 impl SessionHost {
     pub(crate) fn plugin_names(&self) -> Vec<String> {
-        self.plugin_mounts
-            .iter()
-            .map(|plugin| plugin.plugin_id().to_string())
-            .collect()
+        self.plugin_loader.names()
+    }
+
+    async fn reconcile_plugins(
+        &mut self,
+        runtime: &RuntimeHost,
+    ) -> plugin_reconcile::ReconcileOutcome {
+        let selection = select_plugins(
+            runtime.config_store(),
+            &self.session_config.cwd,
+            self.session_config.project_trusted,
+            runtime.frontend,
+            mimir_plugin::PluginLifetime::Session,
+        );
+        self.plugin_loader
+            .reconcile(
+                runtime,
+                &self.context,
+                self.foundation.as_ref(),
+                &selection,
+                runtime.frontend,
+            )
+            .await
+    }
+
+    #[cfg(test)]
+    fn plugin_mounts(&self) -> Vec<&mimir_plugin::MountedPlugin> {
+        self.plugin_loader.mounts()
     }
 
     pub(crate) fn prompt_context_snapshot(
@@ -528,7 +460,6 @@ impl SessionHost {
             runtime.frontend,
             mimir_plugin::PluginLifetime::Session,
         );
-        warnings.extend(plugin_selection.diagnostics().iter().cloned());
         let mut connection = if let Some((provider, model)) = requested_connection {
             Some(crate::llm::connection::connection_for_saved_model(
                 &provider,
@@ -858,15 +789,19 @@ impl SessionHost {
             None
         };
 
-        let plugin_mounts = mount_selected_plugins(
-            runtime,
-            &context,
-            foundation.as_ref(),
-            &plugin_selection,
-            runtime.frontend,
-            &mut warnings,
-        )
-        .await;
+        let mut plugin_loader = plugin_reconcile::PluginLoader::default();
+        warnings.extend(
+            plugin_loader
+                .reconcile(
+                    runtime,
+                    &context,
+                    foundation.as_ref(),
+                    &plugin_selection,
+                    runtime.frontend,
+                )
+                .await
+                .diagnostics,
+        );
         observation_registrations.push(register_persistence_observer(
             &observation_broker,
             Arc::clone(&event_persistence),
@@ -988,7 +923,8 @@ impl SessionHost {
                 #[cfg(test)]
                 model_runtime_service,
 
-                plugin_mounts,
+                foundation,
+                plugin_loader,
 
                 tool_extensions: request.tool_extensions,
                 completion_rx: Arc::new(tokio::sync::Mutex::new(completion_rx)),
@@ -1003,6 +939,22 @@ impl SessionHost {
             },
             warnings,
         ))
+    }
+
+    #[cfg(test)]
+    fn test_tool_runtime(
+        session: &SessionConfig,
+        memory: Arc<mimir_memory::JsonlSessionStore>,
+    ) -> Arc<mimir_agent::ToolExecutionRuntime> {
+        Arc::new(
+            mimir_agent::ToolExecutionRuntime::new(
+                session.cwd.clone(),
+                &session.id,
+                None,
+                Some(memory),
+            )
+            .expect("test tool runtime"),
+        )
     }
 
     #[cfg(test)]
@@ -1031,15 +983,7 @@ impl SessionHost {
             session_config.dir.clone(),
             &session_config.cwd,
         ));
-        let tool_runtime = Arc::new(
-            mimir_agent::ToolExecutionRuntime::new(
-                session_config.cwd.clone(),
-                &session_config.id,
-                None,
-                Some(memory.clone()),
-            )
-            .expect("test tool runtime"),
-        );
+        let tool_runtime = Self::test_tool_runtime(&session_config, memory.clone());
         let plan_store = PlanStore::for_cwd(&session_config.cwd);
         let persistence_context = Arc::new(RwLock::new(SessionPersistenceContext {
             mode: SessionMode::Build,
@@ -1071,6 +1015,13 @@ impl SessionHost {
             Arc::clone(&memory),
             None,
         );
+        let foundation = Arc::new(FoundationHost::new(
+            session_config.agent_dir.join("plugin-state"),
+            SessionFrontend::Tui,
+            &session_config.id,
+            &session_config.cwd,
+            prompt_context.clone(),
+        ));
 
         Self {
             mode: SessionMode::Build,
@@ -1114,7 +1065,8 @@ impl SessionHost {
 
             model_runtime_service,
 
-            plugin_mounts: Vec::new(),
+            foundation,
+            plugin_loader: plugin_reconcile::PluginLoader::default(),
 
             tool_extensions: mimir_tools::Extensions::default(),
             completion_rx: Arc::new(tokio::sync::Mutex::new(completion_rx)),
@@ -1540,7 +1492,6 @@ impl SessionHost {
                 registration.retire().await;
             }
             self.context.shutdown().await;
-            self.plugin_mounts.clear();
             self.mcp.shutdown().await
         } else {
             false

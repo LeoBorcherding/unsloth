@@ -3,9 +3,9 @@
 /// exact live incarnation. Releasing the last owner stops its work but never
 /// deletes saved conversation data.
 interface session-control {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
-    use mimir:agent/agent-types@1.0.0.{message};
-    use mimir:observations/session-observation@1.0.0.{observation, question-option, question, user-request};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:agent/agent-types@2.0.0.{message};
+    use mimir:observations/session-observation@2.0.0.{observation, question-option, question, user-request};
     use mimir:input/types@1.0.0.{input, delivery};
 
     enum mode { build, plan }

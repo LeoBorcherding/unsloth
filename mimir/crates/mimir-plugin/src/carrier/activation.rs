@@ -25,7 +25,6 @@ impl Component for GuestComponent {
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        let revision_activation = self.revision.begin_activation();
         let imported = |import| self.imports.contains(&import);
         let prompt_owner = mimir_tools::prompt_context::PromptOwner::guest(
             self.plugin_id.clone(),
@@ -185,7 +184,6 @@ impl Component for GuestComponent {
             published: published.clone(),
             service_work: self.factory.counters.services.clone(),
             mount_failure: self.mount_failure.clone(),
-            revision: Arc::clone(&self.revision),
 
             host_system,
             diagnostics,
@@ -341,8 +339,6 @@ impl Component for GuestComponent {
         }
         publication.store(true, Ordering::Release);
         published.notify_waiters();
-
-        revision_activation.succeed();
 
         Ok(())
     }

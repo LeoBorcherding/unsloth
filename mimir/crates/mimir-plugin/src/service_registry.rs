@@ -69,22 +69,22 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
 const IMPORT_REGISTRY: [ImportEntry; 27] = [
     entry(
-        "mimir:host/host-paths@1.0.0",
+        "mimir:host/host-paths@2.0.0",
         HostImport::HostPaths,
         "src/sdk_lifecycle_guest.wasm",
     ),
     entry(
-        "mimir:host/process@1.0.0",
+        "mimir:host/process@2.0.0",
         HostImport::Process,
         "src/host_system_process_guest.wasm",
     ),
     entry(
-        "mimir:plugin-core/plugin-runtime@1.0.0",
+        "mimir:plugin-core/plugin-runtime@2.0.0",
         HostImport::PluginRuntime,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:services/plugin-services@1.0.0",
+        "mimir:services/plugin-services@2.0.0",
         HostImport::PluginServices,
         "src/sdk_lifecycle_guest.wasm",
     ),
@@ -94,72 +94,72 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:prompt/prompt-context@1.0.0",
+        "mimir:prompt/prompt-context@2.0.0",
         HostImport::PromptContext,
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:commands/human-commands@1.0.0",
+        "mimir:commands/human-commands@2.0.0",
         HostImport::HumanCommands,
         "src/human_command_guest.wasm",
     ),
     entry(
-        "mimir:sessions/session-control@1.0.0",
+        "mimir:sessions/session-control@2.0.0",
         HostImport::SessionControl,
         "src/session_control_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@1.0.0",
+        interface: "mimir:observations/session-observation@2.0.0",
         service: None,
         fixture: "testdata/issue-31-policy/plugin.wasm",
     },
     entry(
-        "mimir:agents/agent-runtime@1.0.0",
+        "mimir:agents/agent-runtime@2.0.0",
         HostImport::AgentRuntime,
         "src/agent_runtime_guest.wasm",
     ),
     entry(
-        "mimir:agent/agent-interception@1.0.0",
+        "mimir:agent/agent-interception@2.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
     ),
     entry(
-        "mimir:tools/tool-invocation@1.0.0",
+        "mimir:tools/tool-invocation@2.0.0",
         HostImport::ToolInvocation,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:tool-catalog/tool-catalog@2.0.0",
+        "mimir:tool-catalog/tool-catalog@3.0.0",
         HostImport::ToolCatalog,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:model/model-runtime@1.0.0",
+        "mimir:model/model-runtime@2.0.0",
         HostImport::ModelRuntime,
         "src/model_runtime_guest.wasm",
     ),
     entry(
-        "mimir:model-provider/provider-handlers@1.0.0",
+        "mimir:model-provider/provider-handlers@2.0.0",
         HostImport::ProviderCatalog,
         "src/provider_contribution_guest.wasm",
     ),
     entry(
-        "mimir:model-provider/provider-catalog@1.0.0",
+        "mimir:model-provider/provider-catalog@2.0.0",
         HostImport::ProviderCatalog,
         "src/provider_contribution_guest.wasm",
     ),
     entry(
-        "mimir:mcp/mcp-runtime@1.0.0",
+        "mimir:mcp/mcp-runtime@2.0.0",
         HostImport::McpRuntime,
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
-        "mimir:tui/tui-broker@1.0.0",
+        "mimir:tui/tui-broker@2.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@1.0.0",
+        "mimir:tui/composer@2.0.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -169,22 +169,22 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "src/usage_query_guest.wasm",
     ),
     entry(
-        "mimir:commands/command-handlers@1.0.0",
+        "mimir:commands/command-handlers@2.0.0",
         HostImport::CommandHandlers,
         "src/human_command_guest.wasm",
     ),
     entry(
-        "mimir:prompt/skill-handlers@1.0.0",
+        "mimir:prompt/skill-handlers@2.0.0",
         HostImport::SkillHandlers,
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:agent/agent-handlers@1.0.0",
+        "mimir:agent/agent-handlers@2.0.0",
         HostImport::AgentHandlers,
         "src/agent_interceptor_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@1.0.0",
+        interface: "mimir:agent/agent-types@2.0.0",
         service: None,
         fixture: "src/agent_interceptor_guest.wasm",
     },
@@ -508,7 +508,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@1.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@2.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -531,7 +531,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["1.0.1", "1.1.0"] {
+        for version in ["2.0.1", "2.1.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -558,15 +558,15 @@ mod tests {
         let bytes = wat::parse_str(
             r#"(component
                 (type $service (instance))
-                (import "mimir:plugin-core/plugin-runtime@2.0.0"
+                (import "mimir:plugin-core/plugin-runtime@3.0.0"
                     (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
         let error = inspect_imports(&engine, &component).unwrap_err();
-        assert!(error.contains("mimir:plugin-core/plugin-runtime@2.0.0"));
+        assert!(error.contains("mimir:plugin-core/plugin-runtime@3.0.0"));
         assert!(
-            error.contains("supported compatible line: mimir:plugin-core/plugin-runtime@1.0.0")
+            error.contains("supported compatible line: mimir:plugin-core/plugin-runtime@2.0.0")
         );
     }
 

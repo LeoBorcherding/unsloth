@@ -117,7 +117,7 @@ interface tui-broker {
 
 /// Present only on Components which contribute interactive TUI scenes.
 interface tui-input-handler {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     use tui-broker.{input-handler, surface-handle, input-event, disposition};
     input: async func(handler: borrow<input-handler>, context: borrow<call-context>, surface: borrow<surface-handle>, event: input-event) -> result<disposition, string>;
 }
@@ -125,7 +125,7 @@ interface tui-input-handler {
 
 /// Native composer access scoped to the attached TUI session.
 interface composer {
-    use mimir:commands/human-commands@1.0.0.{registration};
+    use mimir:commands/human-commands@2.0.0.{registration};
     use tui-broker.{key, modifiers};
 
     record draft-token { session-id: string, revision: u64 }
@@ -146,7 +146,7 @@ interface composer {
 
 /// Optional bounded completion callback exported by composer-aware plugins.
 interface completion-handler {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     use composer.{completion-provider, draft, text-edit};
     record request { draft: draft, query: string }
     record candidate { label: string, description: option<string>, edit: text-edit }

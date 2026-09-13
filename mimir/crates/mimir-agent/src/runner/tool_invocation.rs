@@ -35,6 +35,16 @@ impl NestedArtifactPublications {
     }
 }
 
+struct ToolUpdateScope(Option<Arc<mimir_tools::ToolUpdateEmitter>>);
+
+impl Drop for ToolUpdateScope {
+    fn drop(&mut self) {
+        if let Some(emitter) = &self.0 {
+            emitter.close();
+        }
+    }
+}
+
 /// The session's catalog and execution path, scoped to its caller's accounting.
 #[derive(Clone)]
 pub struct ToolInvocationBroker {
@@ -139,6 +149,10 @@ pub(super) async fn run_tools_parallel_pinned(
 
             tool_ctx.invocation_deadline = metadata.invocation_deadline;
             tool_ctx.session_mode = metadata.mode_selection.session_mode();
+
+            if let Some(events) = tool_ctx.extensions.get::<crate::SessionEventEmitter>() {
+                events.attach(&tool_ctx);
+            }
 
             let tool = snapshot.get(tool_name).cloned();
             let request = ToolRunRequest {
@@ -247,6 +261,10 @@ impl ToolInvocationBroker {
         context.tool_call_id = Some(tool_id.clone());
         let invocation_id = uuid::Uuid::new_v4().to_string();
         context.invocation_id = Some(invocation_id.clone());
+
+        if let Some(events) = &events {
+            events.attach(&context);
+        }
         let request = ToolRunRequest {
             invocation_id,
             runtime: self.runtime.clone(),
@@ -450,6 +468,12 @@ async fn run_single_tool(
     interception: &crate::AgentInterception,
     mut request: ToolRunRequest,
 ) -> ToolExecutionResult {
+    let _update_scope = ToolUpdateScope(
+        request
+            .tool_ctx
+            .extensions
+            .get::<mimir_tools::ToolUpdateEmitter>(),
+    );
     let start = Instant::now();
     let mut executed_input = request.tool_input.clone();
 

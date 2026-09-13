@@ -1,0 +1,140 @@
+use super::*;
+
+fn controller_fixture(
+    id: &str,
+    frontend: crate::runtime::SessionFrontend,
+) -> (RuntimeHost, Arc<SessionController>, tempfile::TempDir) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = crate::session::SessionConfig::with_id(temp.path(), id);
+    config.dir = temp.path().join("sessions");
+    config.agent_dir = temp.path().join("agent");
+    let runtime = RuntimeHost::new(
+        crate::config::ConfigStore::from_agent_dir(&config.agent_dir),
+        frontend,
+    );
+    let controller = Arc::new(SessionController::new(
+        runtime.clone(),
+        SessionHost::for_test(config),
+        Arc::new(StdMutex::new(CancellationToken::new())),
+    ));
+    (runtime, controller, temp)
+}
+
+async fn let_reload_reach_its_first_lock() {
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn controller_close_does_not_deadlock_behind_a_waiting_reload() {
+    let (runtime, controller, _temp) =
+        controller_fixture("reload-close", crate::runtime::SessionFrontend::Headless);
+    let plugin_operation = runtime.begin_plugin_operation().await;
+    let reload_controller = controller.clone();
+    let reload = tokio::spawn(async move { reload_controller.reload_plugins().await });
+    let_reload_reach_its_first_lock().await;
+
+    let close_controller = controller.clone();
+    let mut close = tokio::spawn(async move { close_controller.shutdown().await });
+    let completed = tokio::time::timeout(Duration::from_millis(200), &mut close).await;
+    let completed_in_time = completed.is_ok();
+    drop(plugin_operation);
+    let _ = reload.await;
+    let close_result = match completed {
+        Ok(result) => result,
+        Err(_) => close.await,
+    }
+    .expect("close task");
+
+    assert!(completed_in_time, "controller close deadlocked with reload");
+    close_result.unwrap();
+}
+
+#[tokio::test]
+async fn process_shutdown_does_not_deadlock_behind_a_waiting_reload() {
+    let (runtime, controller, _temp) = controller_fixture(
+        "reload-process-shutdown",
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let opening = runtime.sessions.reserve("reload-process-shutdown").unwrap();
+    let _attachment = opening.attach(controller.clone());
+    let acquired = Arc::new(tokio::sync::Notify::new());
+    let shutdown_runtime = runtime.clone();
+    let shutdown_acquired = acquired.clone();
+    let mut shutdown = tokio::spawn(async move {
+        shutdown_runtime
+            .shutdown_sessions_with_plugin_operation_for_test(shutdown_acquired)
+            .await
+    });
+    acquired.notified().await;
+
+    let reload_controller = controller.clone();
+    let reload = tokio::spawn(async move { reload_controller.reload_plugins().await });
+    let completed = tokio::time::timeout(Duration::from_millis(200), &mut shutdown).await;
+    let completed_in_time = completed.is_ok();
+    let shutdown_result = if let Ok(result) = completed {
+        result
+    } else {
+        shutdown.abort();
+        shutdown.await
+    }
+    .expect("shutdown task");
+    let _ = reload.await;
+
+    assert!(completed_in_time, "process shutdown deadlocked with reload");
+    shutdown_result.unwrap();
+}
+
+#[test]
+fn successful_change_message_is_not_reported_as_up_to_date() {
+    let message = reload_message(&crate::runtime::host::ReconcileOutcome {
+        changed: 1,
+        diagnostics: Vec::new(),
+    });
+    assert_eq!(message, "Plugin reconciliation changed 1 mount(s).");
+}
+
+#[tokio::test]
+async fn accepted_reload_command_runs_without_owning_a_prompt_and_busy_work_is_rejected() {
+    for frontend in [
+        crate::runtime::SessionFrontend::Headless,
+        crate::runtime::SessionFrontend::Tui,
+    ] {
+        let (runtime, controller, temp) = controller_fixture("reload-command", frontend);
+        runtime.start_plugins(temp.path()).await.unwrap();
+        let (sender, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let completion = controller
+            .prepare_frontend_input(RunInput::new("/plugins reload"))
+            .unwrap()
+            .run(sender)
+            .await
+            .unwrap();
+        assert_eq!(
+            completion.outcome.unwrap().stop_reason,
+            mimir_types::StopReason::EndTurn
+        );
+        assert!(
+            matches!(output.recv().await, Some(SessionUpdate::Display(message)) if message == "Plugins are already up to date.")
+        );
+
+        let active = controller.acquire_prompt().unwrap();
+        let (sender, _) = tokio::sync::mpsc::unbounded_channel();
+        let result = controller
+            .prepare_frontend_input(RunInput::new("/plugins reload"))
+            .unwrap()
+            .run(sender)
+            .await;
+        let Err(error) = result else {
+            panic!("active work accepted plugin reload")
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("only be reloaded while the session is idle")
+        );
+        drop(active);
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+}

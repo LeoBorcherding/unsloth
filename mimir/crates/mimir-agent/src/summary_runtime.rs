@@ -1,6 +1,6 @@
 //! Shared runtime for all model-generated summaries.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 // Provider tokenizers are not exposed, so cap the conservative token-to-character estimate.
 const SUMMARY_INPUT_HARD_CAP_CHARS: usize = 24_000;
@@ -9,20 +9,24 @@ const CONSERVATIVE_CHARS_PER_TOKEN: u64 = 2;
 
 use mimir_provider::{
     CompletionRequest, CompletionResponse, Provider, ProviderOptions, StreamAccumulator,
+    catalog::{CatalogModel, ModelDescriptor, ModelProviderCatalog, NativeProviderFactory},
 };
 use mimir_types::{MimirError, Result, StreamEvent, Usage};
 
 /// Resolved provider, model, identity, and output bound for summary requests.
-#[derive(Clone)]
 pub(crate) struct SummaryRuntime {
-    provider: Arc<dyn Provider>,
-    model: String,
+    runtime: crate::model_runtime::ModelRuntime,
+    selection: CatalogModel,
+    _registration: Option<mimir_provider::catalog::ProviderRegistration>,
     max_output_tokens: Option<u32>,
     options: ProviderOptions,
     cache_scope_id: String,
     session_id: String,
+    workspace: PathBuf,
 
     usage_recorder: Option<crate::UsageRecorder>,
+    #[cfg(test)]
+    usage_observation_handshake: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 #[expect(
@@ -38,27 +42,77 @@ pub(crate) enum TimedSummaryCompletion {
 impl SummaryRuntime {
     pub(crate) fn new(
         provider: Arc<dyn Provider>,
-        model: String,
+        model: &str,
         max_output_tokens: Option<u32>,
         options: ProviderOptions,
         cache_scope_id: String,
         session_id: String,
     ) -> Self {
-        Self {
+        let provider_id = provider.name().to_string();
+        let descriptor = ModelDescriptor {
+            id: model.to_string(),
+            name: None,
+            context_window: Some(provider.context_window(model)),
+            max_output_tokens,
+            capabilities: provider.capabilities(model),
+            cache_hints: provider.cache_hint_policy(),
+        };
+        let catalog = ModelProviderCatalog::new();
+        let factory = Arc::new(NativeProviderFactory::from_models(vec![(
+            descriptor.clone(),
             provider,
-            model,
-            max_output_tokens: max_output_tokens.filter(|tokens| *tokens > 0),
+        )]));
+        let registration = catalog
+            .register_models("native-summary", &provider_id, factory, vec![descriptor])
+            .expect("direct summary provider identity and model must be valid");
+        let qualified = format!("{provider_id}/{model}");
+        let runtime = Self::new_catalog(
+            catalog,
+            &qualified,
+            max_output_tokens,
             options,
             cache_scope_id,
             session_id,
-
-            usage_recorder: None,
+            PathBuf::from("."),
+        )
+        .expect("newly registered summary model must resolve");
+        Self {
+            _registration: Some(registration),
+            ..runtime
         }
+    }
+
+    pub(crate) fn new_catalog(
+        catalog: ModelProviderCatalog,
+        qualified_model: &str,
+        max_output_tokens: Option<u32>,
+        options: ProviderOptions,
+        cache_scope_id: String,
+        session_id: String,
+        workspace: PathBuf,
+    ) -> Result<Self> {
+        let runtime = crate::model_runtime::ModelRuntime::new(catalog);
+        let selection = runtime.resolve(qualified_model)?;
+        Ok(Self {
+            max_output_tokens: max_output_tokens
+                .or(selection.model.max_output_tokens)
+                .filter(|tokens| *tokens > 0),
+            runtime,
+            selection,
+            _registration: None,
+            options,
+            cache_scope_id,
+            session_id,
+            workspace,
+            usage_recorder: None,
+            #[cfg(test)]
+            usage_observation_handshake: None,
+        })
     }
 
     /// Bounds summary input by known model limits and the summary size cap.
     pub(crate) fn input_char_budget(&self, target_output_tokens: u32) -> usize {
-        let context_window = self.provider.context_window(&self.model);
+        let context_window = self.selection.model.context_window.unwrap_or_default();
         if context_window == 0 {
             return SUMMARY_INPUT_HARD_CAP_CHARS;
         }
@@ -77,15 +131,25 @@ impl SummaryRuntime {
     }
 
     pub(crate) fn provider_name(&self) -> &str {
-        self.provider.name()
+        &self.selection.provider_id
     }
 
     pub(crate) fn model(&self) -> &str {
-        &self.model
+        &self.selection.model.id
     }
 
     pub(crate) fn with_usage_recorder(mut self, recorder: crate::UsageRecorder) -> Self {
         self.usage_recorder = Some(recorder);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_usage_observation_handshake(
+        mut self,
+        observed: Arc<tokio::sync::Notify>,
+        resume: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        self.usage_observation_handshake = Some((observed, resume));
         self
     }
 
@@ -126,7 +190,14 @@ impl SummaryRuntime {
         &self,
         request: CompletionRequest,
     ) -> std::result::Result<CompletionResponse, crate::CompletionFailure> {
-        crate::collect_completion(self.provider.as_ref(), self.prepare_request(request)).await
+        let request = self.prepare_request(request);
+        let context = self.invocation_context(None);
+        let stream = self
+            .runtime
+            .complete_exact(&self.selection, request, context)
+            .await
+            .map_err(|error| crate::CompletionFailure { error, usage: None })?;
+        collect_stream(stream).await
     }
 
     pub(crate) async fn complete_with_timeout(
@@ -136,17 +207,25 @@ impl SummaryRuntime {
     ) -> TimedSummaryCompletion {
         let deadline = tokio::time::Instant::now() + timeout;
         let request = self.prepare_request(request);
-        let mut stream =
-            match tokio::time::timeout_at(deadline, self.provider.complete(request)).await {
-                Err(_) => return TimedSummaryCompletion::TimedOut(None),
-                Ok(Err(error)) => {
-                    return TimedSummaryCompletion::Failed(crate::CompletionFailure {
-                        error,
-                        usage: None,
-                    });
-                }
-                Ok(Ok(stream)) => stream,
-            };
+        let mut stream = match tokio::time::timeout_at(
+            deadline,
+            self.runtime.complete_exact(
+                &self.selection,
+                request,
+                self.invocation_context(Some(deadline)),
+            ),
+        )
+        .await
+        {
+            Err(_) => return TimedSummaryCompletion::TimedOut(None),
+            Ok(Err(error)) => {
+                return TimedSummaryCompletion::Failed(crate::CompletionFailure {
+                    error,
+                    usage: None,
+                });
+            }
+            Ok(Ok(stream)) => stream,
+        };
         let mut accumulator = StreamAccumulator::new();
         let mut usage_observed = false;
         loop {
@@ -159,7 +238,8 @@ impl SummaryRuntime {
                 Ok(None) => break,
                 Ok(Some(event)) => event,
             };
-            if matches!(event, StreamEvent::MessageDelta { usage: Some(_), .. }) {
+            let reports_usage = matches!(event, StreamEvent::MessageDelta { usage: Some(_), .. });
+            if reports_usage {
                 usage_observed = true;
             }
             if let StreamEvent::Error { failure } = &event {
@@ -171,6 +251,11 @@ impl SummaryRuntime {
                 });
             }
             accumulator.process_event(event);
+            #[cfg(test)]
+            if reports_usage && let Some((observed, resume)) = &self.usage_observation_handshake {
+                observed.notify_one();
+                resume.notified().await;
+            }
         }
         let failure_usage = usage_observed.then(|| accumulator.usage().clone());
         match accumulator.into_response() {
@@ -183,7 +268,7 @@ impl SummaryRuntime {
     }
 
     fn prepare_request(&self, mut request: CompletionRequest) -> CompletionRequest {
-        request.model.clone_from(&self.model);
+        request.model.clone_from(&self.selection.id);
         request.max_tokens = self.bounded_max_tokens(request.max_tokens);
         if let Some(effort) = self.options.reasoning_effort {
             request.options.reasoning_effort = Some(effort);
@@ -195,13 +280,13 @@ impl SummaryRuntime {
         let tool_hash = crate::cache_affinity::shape_hash(
             &serde_json::to_string(&request.tools).unwrap_or_default(),
         );
-        let policy = self.provider.cache_hint_policy();
+        let policy = self.selection.model.cache_hints;
         request.options.cache_affinity = crate::cache_affinity::for_request(
             crate::cache_affinity::CacheIdentity {
                 scope_id: &self.cache_scope_id,
                 session_id: &self.session_id,
-                provider_id: self.provider.name(),
-                model: &self.model,
+                provider_id: &self.selection.provider_id,
+                model: &self.selection.model.id,
                 lane: "summary",
                 stable_prompt_hash: &stable_hash,
                 tool_schema_hash: &tool_hash,
@@ -212,6 +297,49 @@ impl SummaryRuntime {
         request.options.local_cache_prompt = policy.local_cache_prompt;
         request
     }
+
+    fn invocation_context(
+        &self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> mimir_provider::catalog::InvocationContext {
+        mimir_provider::catalog::InvocationContext {
+            workspace: self.workspace.clone(),
+            workspace_id: self.workspace.display().to_string(),
+            session_id: Some(self.session_id.clone()),
+            conversation_revision: None,
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            deadline,
+            cancellation: tokio_util::sync::CancellationToken::new(),
+        }
+    }
+}
+
+async fn collect_stream(
+    mut stream: mimir_provider::CompletionStream,
+) -> std::result::Result<CompletionResponse, crate::CompletionFailure> {
+    let mut observed_usage = None;
+    let mut accumulator = StreamAccumulator::new();
+    while let Some(event) = stream.recv().await {
+        let reports_usage = matches!(event, StreamEvent::MessageDelta { usage: Some(_), .. });
+        if let StreamEvent::Error { failure } = &event {
+            return Err(crate::CompletionFailure {
+                error: MimirError::ProviderStream {
+                    failure: failure.clone(),
+                },
+                usage: observed_usage,
+            });
+        }
+        accumulator.process_event(event);
+        if reports_usage {
+            observed_usage = Some(accumulator.usage().clone());
+        }
+    }
+    accumulator
+        .into_response()
+        .map_err(|error| crate::CompletionFailure {
+            error,
+            usage: observed_usage,
+        })
 }
 
 #[cfg(test)]
@@ -249,7 +377,11 @@ mod tests {
 
         async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
             *self.request.lock().expect("request lock should not poison") = Some(request);
-            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            tx.send(StreamEvent::MessageStop)
+                .await
+                .expect("summary stream receiver");
+            drop(tx);
             Ok(CompletionStream::new(rx))
         }
     }
@@ -257,7 +389,7 @@ mod tests {
     fn runtime(max_output_tokens: Option<u32>) -> SummaryRuntime {
         SummaryRuntime::new(
             Arc::new(TestProvider::default()),
-            "summary-model".to_string(),
+            "summary-model",
             max_output_tokens,
             ProviderOptions::default(),
             "cache-scope".to_string(),
@@ -277,11 +409,17 @@ mod tests {
             (0, None, SUMMARY_INPUT_HARD_CAP_CHARS),
             (256, None, 0),
         ] {
-            let mut runtime = runtime(cap);
-            runtime.provider = Arc::new(TestProvider {
-                context_window: Some(context),
-                ..TestProvider::default()
-            });
+            let runtime = SummaryRuntime::new(
+                Arc::new(TestProvider {
+                    context_window: Some(context),
+                    ..TestProvider::default()
+                }),
+                "summary-model",
+                cap,
+                ProviderOptions::default(),
+                "cache-scope".to_string(),
+                "session".to_string(),
+            );
             assert_eq!(
                 runtime.input_char_budget(512),
                 expected,
@@ -330,7 +468,7 @@ mod tests {
         };
         let runtime = SummaryRuntime::new(
             provider.clone(),
-            "summary-model".to_string(),
+            "summary-model",
             None,
             options,
             "cache-scope".to_string(),

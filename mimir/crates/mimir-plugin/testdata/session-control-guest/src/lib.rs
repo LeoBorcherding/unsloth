@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use mimir_plugin_sdk::{
-    Commands, Context, Plugin,
+    CallContext, Commands, Plugin,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
     raw::{human_commands, session_control as api, tool_invocation},
 };
@@ -73,7 +73,7 @@ enum Action {
 }
 
 impl Plugin for Probe {
-    async fn activate(_: &Context) -> Result<Self, String> {
+    async fn activate(_: &CallContext) -> Result<Self, String> {
         let command = human_commands::add(&human_commands::Descriptor {
             name: "session-probe".into(),
             description: "Exercise owned session controls".into(),
@@ -99,7 +99,7 @@ impl Probe {
 
     async fn attach(
         &self,
-        context: &Context,
+        context: &CallContext,
         name: String,
         session: api::Session,
     ) -> Result<Value, String> {
@@ -116,7 +116,7 @@ impl Commands for Probe {
     )]
     async fn command(
         &self,
-        context: &Context,
+        context: &CallContext,
         request: CommandRequest,
     ) -> Result<CommandOutcome, String> {
         let action = serde_json::from_str(&request.tail).map_err(|error| error.to_string())?;

@@ -46,10 +46,7 @@ async fn dangling_started_run_is_reconciled_as_interrupted_without_wall_clock_ma
 #[tokio::test]
 async fn restored_auxiliary_usage_is_not_persisted_again_alongside_the_next_main_turn() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    let mut prior = test_run_lifecycle(
-        "prior-run",
-        mimir_memory::RunLifecycleStatus::Completed,
-    );
+    let mut prior = test_run_lifecycle("prior-run", mimir_memory::RunLifecycleStatus::Completed);
     prior.auxiliary_usage = Usage {
         input_tokens: 30,
         output_tokens: 2,
@@ -75,10 +72,7 @@ async fn restored_auxiliary_usage_is_not_persisted_again_alongside_the_next_main
 
     let _events = collect_stream_events(agent, "continue").await;
     let projection = memory
-        .project_session(
-            "restored-usage",
-            mimir_memory::SessionLeafTarget::Default,
-        )
+        .project_session("restored-usage", mimir_memory::SessionLeafTarget::Default)
         .await
         .expect("usage should project");
 
@@ -138,7 +132,10 @@ async fn run_emits_factual_execution_lifecycle_in_order() {
                 Some("started")
             }
             SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
-                assert_eq!(summary.terminal_cause, crate::ExecutionTerminalCause::Completed);
+                assert_eq!(
+                    summary.terminal_cause,
+                    crate::ExecutionTerminalCause::Completed
+                );
                 Some("finished")
             }
             _ => None,
@@ -218,18 +215,18 @@ async fn usage_events_report_session_total() {
     );
 
     let events = collect_stream_events(agent, "hello").await;
-    let Some((request, total)) =
-        events.iter().find_map(|event| {
-            if let SessionEvent::Usage(UsageEvent::Cumulative {
-                request, cumulative, ..
-            }) = event
-            {
-                Some((request.clone(), cumulative.clone()))
-            } else {
-                None
-            }
-        })
-    else {
+    let Some((request, total)) = events.iter().find_map(|event| {
+        if let SessionEvent::Usage(UsageEvent::Cumulative {
+            request,
+            cumulative,
+            ..
+        }) = event
+        {
+            Some((request.clone(), cumulative.clone()))
+        } else {
+            None
+        }
+    }) else {
         panic!("cumulative usage event should be emitted");
     };
 
@@ -240,7 +237,10 @@ async fn usage_events_report_session_total() {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
     let records = Arc::new(Mutex::new(Vec::new()));
     let interception = crate::AgentInterception::default();
@@ -270,7 +270,7 @@ async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
                     matches!(message, Message::User(_))
                         && message.display_text().contains("rewritten input")
                 }));
-                request.model = "effective-model".to_string();
+                request.model = "capture/effective-model".to_string();
                 request.options.reasoning_effort =
                     Some(mimir_provider::registry::ReasoningEffort::High);
                 records.lock().unwrap().push("request");
@@ -323,9 +323,43 @@ async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
         stopping_registration,
     ];
 
+    let provider = Arc::new(CapturingProvider::new([StopReason::EndTurn]));
+    let capabilities = mimir_provider::ProviderCapabilities {
+        streaming: true,
+        tool_use: true,
+        thinking: true,
+        ..Default::default()
+    };
+    let models = ["configured-model", "effective-model"]
+        .into_iter()
+        .map(|id| mimir_provider::catalog::ModelDescriptor {
+            id: id.to_string(),
+            name: None,
+            context_window: Some(TEST_CONTEXT_WINDOW),
+            max_output_tokens: None,
+            capabilities,
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+        })
+        .collect::<Vec<_>>();
+    let catalog = mimir_provider::catalog::ModelProviderCatalog::new();
+    let factory = Arc::new(mimir_provider::catalog::NativeProviderFactory::from_models(
+        models
+            .iter()
+            .cloned()
+            .map(|model| {
+                (
+                    model,
+                    Arc::clone(&provider) as Arc<dyn mimir_provider::Provider>,
+                )
+            })
+            .collect(),
+    ));
+    let _registration = catalog
+        .register_models("test", "capture", factory, models)
+        .expect("fixture models should register");
     let agent = Agent::builder()
-        .provider(CapturingProvider::new([StopReason::EndTurn]))
-        .model("configured-model")
+        .model_catalog(catalog)
+        .model("capture/configured-model")
         .reasoning_effort(mimir_provider::registry::ReasoningEffort::Low)
         .agent_interception(interception)
         .build()
@@ -339,18 +373,21 @@ async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
             model,
             reasoning_effort: Some(mimir_provider::registry::ReasoningEffort::High),
             ..
-        }) if model == "effective-model"
+        }) if model == "capture/effective-model"
     )));
 
-    assert_eq!(*records.lock().unwrap(), ["input", "request", "stream", "stop"]);
+    assert_eq!(
+        *records.lock().unwrap(),
+        ["input", "request", "stream", "stop"]
+    );
 
     let messages = agent.messages();
-    let Message::Assistant(response) = messages.last().expect("assistant response should persist") else {
+    let Message::Assistant(response) = messages.last().expect("assistant response should persist")
+    else {
         panic!("last persisted message should be the assistant response");
     };
     assert_eq!(response.model.as_deref(), Some("effective-model"));
 }
-
 
 async fn assert_pending_lifecycle_interception_cancels(
     agent: Agent,
@@ -498,7 +535,6 @@ async fn pending_turn_input_interception_respects_the_execution_deadline() {
         .expect("deadline should release the pinned generation");
     assert_eq!(entered.load(Ordering::SeqCst), 1);
 }
-
 
 #[tokio::test]
 async fn turn_input_rejection_short_circuits_later_interceptors() {

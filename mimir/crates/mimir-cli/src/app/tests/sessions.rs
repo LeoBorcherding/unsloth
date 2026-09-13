@@ -203,7 +203,17 @@ async fn new_session_surfaces_plugin_diagnostics_in_the_transcript() {
             && text.contains("frontend=tui")
             && text.contains("stage=manifest")
     }));
-    assert_eq!(app.state.view.status, "1 startup diagnostic(s)");
+    assert_eq!(
+        app.state.view.status,
+        "1 startup diagnostic(s)",
+        "{:?}",
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .map(crate::state::Turn::text_content)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]

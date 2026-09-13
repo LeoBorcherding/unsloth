@@ -11,7 +11,17 @@ fn assert_plugin_commands(acp: &AcpProcess, session: &str) {
         .iter()
         .map(|command| command["name"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(names, ["session-probe", "plan", "goal", "compress", "init"]);
+    assert_eq!(
+        names,
+        [
+            "session-probe",
+            "plan",
+            "goal",
+            "compress",
+            "init",
+            "plugins"
+        ]
+    );
 }
 
 fn shared_session(provider: &ProviderServer) -> (AcpProcess, String, String, PathBuf) {

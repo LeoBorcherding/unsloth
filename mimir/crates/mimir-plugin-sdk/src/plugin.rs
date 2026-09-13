@@ -1,19 +1,19 @@
 //! State belongs to one WebAssembly activation. Handlers borrow that state,
 //! allowing independent async calls to progress together.
 #![allow(async_fn_in_trait)]
-use crate::{Context, exports, raw::agent_types};
+use crate::{CallContext, exports, raw::agent_types};
 
 /// Construct the Rust state shared by this activation's selected callbacks.
 /// Use interior mutability for state changes; release mutable borrows before awaiting.
 pub trait Plugin: Sized + 'static {
-    async fn activate(context: &Context) -> Result<Self, String>;
+    async fn activate(context: &CallContext) -> Result<Self, String>;
 }
 
 /// Async work with a lifetime explicitly owned by a retained service resource.
 pub trait Services: Plugin {
     async fn run_service(
         &self,
-        context: &Context,
+        context: &CallContext,
         name: &str,
         input: crate::raw::json::JsonValue,
     ) -> Result<(), String>;
@@ -23,7 +23,7 @@ pub trait Services: Plugin {
 pub trait ModelProvider: Plugin {
     async fn infer(
         &self,
-        context: &Context,
+        context: &CallContext,
         invocation: exports::provider_handler::Invocation,
         request: agent_types::ModelRequest,
     ) -> Result<exports::provider_handler::Response, String>;
@@ -32,7 +32,7 @@ pub trait ModelProvider: Plugin {
 pub trait Commands: Plugin {
     async fn command(
         &self,
-        context: &Context,
+        context: &CallContext,
         request: exports::human_command_handler::CommandRequest,
     ) -> Result<exports::human_command_handler::CommandOutcome, String>;
 }
@@ -40,7 +40,7 @@ pub trait Commands: Plugin {
 pub trait LazySkills: Plugin {
     async fn load_skill(
         &self,
-        context: &Context,
+        context: &CallContext,
         request: exports::lazy_skill_handler::PromptRequest,
     ) -> Result<String, String>;
 }
@@ -48,7 +48,7 @@ pub trait LazySkills: Plugin {
 pub trait Observations: Plugin {
     async fn observe(
         &self,
-        context: &Context,
+        context: &CallContext,
         observation: crate::raw::session_observation::Observation,
     );
 }
@@ -56,7 +56,7 @@ pub trait Observations: Plugin {
 pub trait Tui: Plugin {
     async fn input(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &crate::raw::tui_broker::InputHandler,
         surface: &crate::raw::tui_broker::SurfaceHandle,
         event: crate::raw::tui_broker::InputEvent,
@@ -66,7 +66,7 @@ pub trait Tui: Plugin {
 pub trait Completions: Plugin {
     async fn complete(
         &self,
-        context: &Context,
+        context: &CallContext,
         request: crate::exports::completion_handler::Request,
     ) -> Result<Vec<crate::exports::completion_handler::Candidate>, String>;
 }
@@ -74,7 +74,7 @@ pub trait Completions: Plugin {
 pub trait TurnInput: Plugin {
     async fn intercept_turn_input(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &str,
         input: agent_types::TurnInput,
     ) -> Result<agent_types::TurnInputOutcome, String>;
@@ -83,7 +83,7 @@ pub trait TurnInput: Plugin {
 pub trait ModelRequest: Plugin {
     async fn intercept_model_request(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &str,
         request: agent_types::ModelRequest,
     ) -> Result<agent_types::ModelRequestOutcome, String>;
@@ -92,7 +92,7 @@ pub trait ModelRequest: Plugin {
 pub trait ModelResponseStream: Plugin {
     async fn intercept_model_response_stream(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &str,
     ) -> Result<agent_types::ModelResponseStream, String>;
 }
@@ -100,7 +100,7 @@ pub trait ModelResponseStream: Plugin {
 pub trait ToolPreExecution: Plugin {
     async fn intercept_tool_pre_execution(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &str,
         input: agent_types::ToolPreExecution,
     ) -> Result<agent_types::ToolPreExecutionOutcome, String>;
@@ -109,7 +109,7 @@ pub trait ToolPreExecution: Plugin {
 pub trait Tools: Plugin {
     async fn intercept_tool_execution(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &str,
         input: agent_types::ToolExecution,
     ) -> Result<agent_types::ToolResult, String>;
@@ -118,7 +118,7 @@ pub trait Tools: Plugin {
 pub trait ToolPostExecution: Plugin {
     async fn intercept_tool_post_execution(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &str,
         input: agent_types::ToolPostExecution,
     ) -> Result<agent_types::ToolPostExecution, String>;
@@ -127,7 +127,7 @@ pub trait ToolPostExecution: Plugin {
 pub trait TurnStopping: Plugin {
     async fn intercept_turn_stopping(
         &self,
-        context: &Context,
+        context: &CallContext,
         handler: &str,
         input: agent_types::TurnStopping,
     ) -> Result<agent_types::TurnStoppingOutcome, String>;

@@ -3,6 +3,10 @@
 //! Each interception point owns its exact authority. Registrations are ordered,
 //! owner-attributed, generation-pinned, and quiescently retired.
 
+mod guest_registration;
+
+pub use guest_registration::GuestInterception;
+
 use std::{
     fmt,
     future::Future,
@@ -41,6 +45,27 @@ impl InterceptionOwner {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Session-stable ordering identity for one guest callback at a typed point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestInterceptionIdentity {
+    plugin_id: String,
+    callback_id: String,
+}
+
+impl GuestInterceptionIdentity {
+    #[must_use]
+    pub fn new(plugin_id: impl Into<String>, callback_id: impl Into<String>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            callback_id: callback_id.into(),
+        }
+    }
+
+    fn label(&self) -> String {
+        format!("{}:{}", self.plugin_id, self.callback_id)
     }
 }
 
@@ -791,30 +816,65 @@ impl<C> Drop for DispatchLease<C> {
 
 type DispatchSnapshot<C> = Arc<DispatchLease<C>>;
 
+struct Slot<C> {
+    stable_identity: Option<GuestInterceptionIdentity>,
+    placement: InterceptionPlacement,
+    entry: Option<Arc<Entry<C>>>,
+}
+
 struct Registry<C> {
-    entries: Vec<Arc<Entry<C>>>,
+    slots: Vec<Slot<C>>,
 }
 
 impl<C> Default for Registry<C> {
     fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
+        Self { slots: Vec::new() }
     }
 }
 
 impl<C> Registry<C> {
-    fn insert(&mut self, entry: Arc<Entry<C>>, placement: InterceptionPlacement) {
-        match placement {
-            InterceptionPlacement::Normal => self.entries.push(entry),
-            InterceptionPlacement::Prepend => self.entries.insert(0, entry),
+    fn insert(
+        &mut self,
+        entry: Arc<Entry<C>>,
+        placement: InterceptionPlacement,
+        stable_identity: Option<GuestInterceptionIdentity>,
+    ) -> Result<(), String> {
+        if let Some(identity) = stable_identity.as_ref()
+            && let Some(index) = self
+                .slots
+                .iter()
+                .position(|slot| slot.stable_identity.as_ref() == Some(identity))
+        {
+            if self.slots[index].entry.is_some() {
+                return Err(format!(
+                    "guest interceptor {} is already live at this point",
+                    identity.label()
+                ));
+            }
+            if self.slots[index].placement == placement {
+                self.slots[index].entry = Some(entry);
+                return Ok(());
+            }
+            self.slots.remove(index);
         }
+
+        let slot = Slot {
+            stable_identity,
+            placement,
+            entry: Some(entry),
+        };
+        match placement {
+            InterceptionPlacement::Normal => self.slots.push(slot),
+            InterceptionPlacement::Prepend => self.slots.insert(0, slot),
+        }
+        Ok(())
     }
 
     fn snapshot(&self) -> DispatchSnapshot<C> {
         let entries = self
-            .entries
+            .slots
             .iter()
+            .filter_map(|slot| slot.entry.as_ref())
             .filter(|entry| entry.accepting.load(Ordering::Acquire))
             .map(|entry| {
                 entry.calls.accepted();
@@ -825,8 +885,23 @@ impl<C> Registry<C> {
     }
 
     fn remove(&mut self, generation: u64) {
-        self.entries
-            .retain(|entry| entry.calls.generation != generation);
+        for slot in &mut self.slots {
+            if slot
+                .entry
+                .as_ref()
+                .is_some_and(|entry| entry.calls.generation == generation)
+                && slot.stable_identity.is_some()
+            {
+                slot.entry = None;
+            }
+        }
+        self.slots.retain(|slot| {
+            slot.stable_identity.is_some()
+                || slot
+                    .entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.calls.generation != generation)
+        });
     }
 }
 
@@ -929,13 +1004,14 @@ impl Drop for InterceptionRegistration {
 }
 
 impl AgentInterception {
-    fn register<C: Send + Sync + 'static>(
+    fn try_register<C: Send + Sync + 'static>(
         &self,
         owner: InterceptionOwner,
         placement: InterceptionPlacement,
+        stable_identity: Option<GuestInterceptionIdentity>,
         registry: &Mutex<Registry<C>>,
         callback: C,
-    ) -> InterceptionRegistration {
+    ) -> Result<InterceptionRegistration, String> {
         let generation = self.core.generation();
         let entry = Arc::new(Entry {
             accepting: AtomicBool::new(true),
@@ -950,7 +1026,7 @@ impl AgentInterception {
         registry
             .lock()
             .expect("interception registry lock")
-            .insert(Arc::clone(&entry), placement);
+            .insert(Arc::clone(&entry), placement, stable_identity)?;
         let core = Arc::clone(&self.core);
         let retire_entry = Arc::clone(&entry);
         let retire = move || -> Pin<Box<dyn Future<Output = ()> + Send>> {
@@ -960,8 +1036,27 @@ impl AgentInterception {
                 None => Box::pin(async {}),
             }
         };
-        InterceptionRegistration {
+        Ok(InterceptionRegistration {
             retire: Some(Box::new(retire)),
+        })
+    }
+
+    fn register<C: Send + Sync + 'static>(
+        &self,
+        owner: InterceptionOwner,
+        placement: InterceptionPlacement,
+        registry: &Mutex<Registry<C>>,
+        callback: C,
+    ) -> InterceptionRegistration {
+        self.try_register(owner, placement, None, registry, callback)
+            .expect("native interception registration cannot conflict")
+    }
+
+    #[must_use]
+    pub fn guest(&self, identity: GuestInterceptionIdentity) -> GuestInterception<'_> {
+        GuestInterception {
+            interception: self,
+            identity,
         }
     }
 
@@ -1400,12 +1495,14 @@ fn point_registry_remove<C: Send + Sync + 'static>(
     macro_rules! remove {
         ($field:ident) => {{
             let mut registry = core.$field.lock().expect("interception registry lock");
-            if registry.entries.iter().any(|entry| {
-                entry.calls.generation == generation
-                    && std::ptr::eq(
-                        Arc::as_ptr(entry).cast::<()>(),
-                        Arc::as_ptr(expected).cast::<()>(),
-                    )
+            if registry.slots.iter().any(|slot| {
+                slot.entry.as_ref().is_some_and(|entry| {
+                    entry.calls.generation == generation
+                        && std::ptr::eq(
+                            Arc::as_ptr(entry).cast::<()>(),
+                            Arc::as_ptr(expected).cast::<()>(),
+                        )
+                })
             }) {
                 registry.remove(generation);
                 return Some(Arc::clone(&expected.calls));

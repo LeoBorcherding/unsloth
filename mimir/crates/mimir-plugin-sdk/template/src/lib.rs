@@ -1,5 +1,5 @@
 use mimir_plugin_sdk::{
-    Commands, Context, Plugin,
+    CallContext, Commands, Plugin,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
     raw::human_commands,
 };
@@ -11,7 +11,7 @@ struct Counter {
 }
 
 impl Plugin for Counter {
-    async fn activate(_: &Context) -> Result<Self, String> {
+    async fn activate(_: &CallContext) -> Result<Self, String> {
         let command = human_commands::add(&human_commands::Descriptor {
             name: "counter".into(),
             description: "Count calls in this session".into(),
@@ -27,7 +27,7 @@ impl Plugin for Counter {
 }
 
 impl Commands for Counter {
-    async fn command(&self, _: &Context, _: CommandRequest) -> Result<CommandOutcome, String> {
+    async fn command(&self, _: &CallContext, _: CommandRequest) -> Result<CommandOutcome, String> {
         self.count.set(self.count.get() + 1);
         Ok(CommandOutcome::Display(format!(
             "Count: {}",

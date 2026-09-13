@@ -1,7 +1,7 @@
-package mimir:plugin-core@1.0.0;
+package mimir:plugin-core@2.0.0;
 
 /// Activation-scoped configuration, invocation identity, coherent cancellation,
-/// attributed diagnostics, and explicit lifecycle revision.
+/// and attributed diagnostics.
 interface plugin-runtime {
     enum frontend { tui, headless, acp }
     record operation {
@@ -24,7 +24,6 @@ interface plugin-runtime {
         cancelled: async func();
         emit-diagnostic: func(severity: severity, code: string, message: string) -> result<_, string>;
     }
-    request-revision: func(reason: string) -> result<_, string>;
 }
 
 /// Activation callbacks use explicit invocation authority.

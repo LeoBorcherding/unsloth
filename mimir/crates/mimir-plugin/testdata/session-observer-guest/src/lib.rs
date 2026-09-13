@@ -1,5 +1,5 @@
 use mimir_plugin_sdk::{
-    Context, Observations, Plugin,
+    CallContext, Observations, Plugin,
     raw::{
         plugin_runtime,
         session_observation::{Event, Observation},
@@ -11,7 +11,7 @@ struct Observer {
     sequence: Cell<u64>,
 }
 impl Plugin for Observer {
-    async fn activate(_: &Context) -> Result<Self, String> {
+    async fn activate(_: &CallContext) -> Result<Self, String> {
         Ok(Self {
             count: Cell::new(0),
             sequence: Cell::new(0),
@@ -19,7 +19,7 @@ impl Plugin for Observer {
     }
 }
 impl Observations for Observer {
-    async fn observe(&self, _: &Context, observation: Observation) {
+    async fn observe(&self, _: &CallContext, observation: Observation) {
         if plugin_runtime::configuration() == "spin" {
             loop {
                 core::hint::spin_loop();

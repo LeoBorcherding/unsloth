@@ -157,7 +157,7 @@ type InterceptionRegistrar = Arc<
     dyn Fn(
             String,
             String,
-
+            String,
             GuestAgentInterceptorCallback,
             agent_types::Point,
             agent_types::Placement,
@@ -188,7 +188,7 @@ impl AgentInterceptionService {
         F: Fn(
                 String,
                 String,
-
+                String,
                 GuestAgentInterceptorCallback,
                 agent_types::Point,
                 agent_types::Placement,
@@ -207,8 +207,7 @@ impl AgentInterceptionService {
         &self,
         plugin_id: String,
         activation: String,
-
-        callback: GuestAgentInterceptorCallback,
+        callback: (String, GuestAgentInterceptorCallback),
         point: agent_types::Point,
         placement: agent_types::Placement,
         interceptor: GuestInterceptor,
@@ -216,7 +215,8 @@ impl AgentInterceptionService {
         (self.register)(
             plugin_id,
             activation,
-            callback,
+            callback.0,
+            callback.1,
             point,
             placement,
             interceptor,
@@ -360,7 +360,7 @@ impl bindings::mimir::agent::agent_interception::Host for GuestStore {
         point: agent_types::Point,
         placement: agent_types::Placement,
     ) -> Result<(), String> {
-        self.agent_callback_id(&callback)?;
+        let callback_id = self.agent_callback_id(&callback)?.to_string();
         self.require_interceptor_export(point)?;
         let callback = GuestAgentInterceptorCallback(callback.rep());
 
@@ -385,7 +385,7 @@ impl bindings::mimir::agent::agent_interception::Host for GuestStore {
         let registration = service.register(
             self.plugin_id.clone(),
             activation.activation_id.clone(),
-            callback,
+            (callback_id, callback),
             point,
             placement,
             interceptor,

@@ -271,6 +271,10 @@ impl SessionController {
                 })
             }
             CommandOutcome::Native(crate::commands::TuiCommand::Session(
+                crate::commands::SessionCommand::PluginsReload,
+            )) => Ok(CommandCompletion::Display(self.reload_plugins().await?)),
+
+            CommandOutcome::Native(crate::commands::TuiCommand::Session(
                 crate::commands::SessionCommand::Goal(command),
             )) if !matches!(
                 command,
@@ -338,7 +342,9 @@ impl SessionController {
             .accept(input.visible_text())
             .transpose()
             .map_err(|error| error.to_string())?
-            .filter(|command| !command.is_native() || command.is_goal_control());
+            .filter(|command| {
+                !command.is_native() || command.is_goal_control() || command.is_host_control()
+            });
         let lease = if command.is_none() {
             Some(self.acquire_prompt()?)
         } else {

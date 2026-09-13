@@ -119,7 +119,7 @@ pub(super) async fn emit_context_snapshot(
         conversation_history_tokens: analysis.conversation_history_tokens,
         tool_results_tokens: analysis.tool_results_tokens,
         attachments_tokens: analysis.attachments_tokens,
-        context_window: agent.provider.context_window(model),
+        context_window: agent.model_context_window(model),
         tool_result_chars,
         tool_results_by_tool,
     }));

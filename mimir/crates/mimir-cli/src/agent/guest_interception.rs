@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use mimir_agent::{
-    AgentInterception, InterceptionFailure, InterceptionOwner, InterceptionPlacement,
-    ModelRequestOutcome, ModelStreamError, ToolExecutionError, ToolPreExecutionOutcome,
-    TurnInputOutcome, TurnStoppingOutcome,
+    AgentInterception, GuestInterceptionIdentity, InterceptionFailure, InterceptionOwner,
+    InterceptionPlacement, ModelRequestOutcome, ModelStreamError, ToolExecutionError,
+    ToolPreExecutionOutcome, TurnInputOutcome, TurnStoppingOutcome,
 };
 use mimir_plugin::{
     AgentInterceptionRegistration, AgentInterceptionService, GuestAgentInterceptorCallback,
@@ -18,13 +18,22 @@ use mimir_types::{ProviderFailure, StreamEvent};
 
 pub(crate) fn service(interception: AgentInterception) -> AgentInterceptionService {
     AgentInterceptionService::new(
-        move |plugin_id, activation, callback, point, placement, guest| {
+        move |plugin_id, activation, callback_id, callback, point, placement, guest| {
+            let identity = GuestInterceptionIdentity::new(plugin_id.clone(), callback_id);
             let owner = InterceptionOwner::guest(plugin_id, activation);
             let placement = match placement {
                 wit::Placement::Normal => InterceptionPlacement::Normal,
                 wit::Placement::Prepend => InterceptionPlacement::Prepend,
             };
-            let registration = register(&interception, owner, placement, callback, point, guest);
+            let registration = register(
+                &interception,
+                identity,
+                owner,
+                placement,
+                callback,
+                point,
+                guest,
+            )?;
             Ok(AgentInterceptionRegistration::new(move || async move {
                 registration.retire().await;
                 Ok(())
@@ -39,54 +48,63 @@ pub(crate) fn service(interception: AgentInterception) -> AgentInterceptionServi
 )]
 fn register(
     interception: &AgentInterception,
+
+    identity: GuestInterceptionIdentity,
     owner: InterceptionOwner,
     placement: InterceptionPlacement,
     callback: GuestAgentInterceptorCallback,
     point: wit::Point,
     guest: GuestInterceptor,
-) -> mimir_agent::InterceptionRegistration {
+) -> Result<mimir_agent::InterceptionRegistration, String> {
     match point {
         wit::Point::TurnInput => {
-            interception.intercept_turn_input(owner, placement, move |input| {
-                let guest = guest.clone();
-                let callback = callback;
-                async move {
-                    let visible_text = input.visible_text().to_string();
-                    match guest
-                        .intercept_turn_input(callback, wit::TurnInput { visible_text })
-                        .await?
-                    {
-                        wit::TurnInputOutcome::Continue(effective) => {
-                            Ok(TurnInputOutcome::Continue(
-                                input.with_visible_text(effective.visible_text),
-                            ))
-                        }
-                        wit::TurnInputOutcome::Reject(message) => {
-                            Ok(TurnInputOutcome::Reject(message))
+            interception
+                .guest(identity)
+                .intercept_turn_input(owner, placement, move |input| {
+                    let guest = guest.clone();
+                    let callback = callback;
+                    async move {
+                        let visible_text = input.visible_text().to_string();
+                        match guest
+                            .intercept_turn_input(callback, wit::TurnInput { visible_text })
+                            .await?
+                        {
+                            wit::TurnInputOutcome::Continue(effective) => {
+                                Ok(TurnInputOutcome::Continue(
+                                    input.with_visible_text(effective.visible_text),
+                                ))
+                            }
+                            wit::TurnInputOutcome::Reject(message) => {
+                                Ok(TurnInputOutcome::Reject(message))
+                            }
                         }
                     }
-                }
-            })
+                })
         }
         wit::Point::ModelRequest => {
-            interception.intercept_model_request(owner, placement, move |request| {
-                let guest = guest.clone();
-                let callback = callback;
-                async move {
-                    let projected = model_request_to_wit(&request)?;
-                    match guest.intercept_model_request(callback, projected).await? {
-                        wit::ModelRequestOutcome::Continue(effective) => Ok(
-                            ModelRequestOutcome::Continue(apply_model_request(request, effective)?),
-                        ),
-                        wit::ModelRequestOutcome::Reject(message) => {
-                            Ok(ModelRequestOutcome::Reject(message))
+            interception
+                .guest(identity)
+                .intercept_model_request(owner, placement, move |request| {
+                    let guest = guest.clone();
+                    let callback = callback;
+                    async move {
+                        let projected = model_request_to_wit(&request)?;
+                        match guest.intercept_model_request(callback, projected).await? {
+                            wit::ModelRequestOutcome::Continue(effective) => {
+                                Ok(ModelRequestOutcome::Continue(apply_model_request(
+                                    request, effective,
+                                )?))
+                            }
+                            wit::ModelRequestOutcome::Reject(message) => {
+                                Ok(ModelRequestOutcome::Reject(message))
+                            }
                         }
                     }
-                }
-            })
+                })
         }
-        wit::Point::ModelResponseStream => {
-            interception.intercept_model_response_stream(owner, placement, move |invocation| {
+        wit::Point::ModelResponseStream => interception
+            .guest(identity)
+            .intercept_model_response_stream(owner, placement, move |invocation| {
                 let guest = guest.clone();
                 let callback = callback;
                 async move {
@@ -144,10 +162,11 @@ fn register(
                     });
                     Ok::<CompletionStream, ModelStreamError>(CompletionStream::new(receiver))
                 }
-            })
-        }
-        wit::Point::ToolPreExecution => {
-            interception.intercept_tool_pre_execution(owner, placement, move |input| {
+            }),
+        wit::Point::ToolPreExecution => interception.guest(identity).intercept_tool_pre_execution(
+            owner,
+            placement,
+            move |input| {
                 let guest = guest.clone();
                 let callback = callback;
                 async move {
@@ -172,10 +191,12 @@ fn register(
                         }
                     }
                 }
-            })
-        }
-        wit::Point::ToolExecution => {
-            interception.intercept_tool_execution(owner, placement, move |input, next| {
+            },
+        ),
+        wit::Point::ToolExecution => interception.guest(identity).intercept_tool_execution(
+            owner,
+            placement,
+            move |input, next| {
                 let guest = guest.clone();
                 let callback = callback;
                 async move {
@@ -250,10 +271,11 @@ fn register(
                         });
                     apply_tool_result(base, effective).map_err(ToolExecutionError::Listener)
                 }
-            })
-        }
-        wit::Point::ToolPostExecution => {
-            interception.intercept_tool_post_execution(owner, placement, move |input| {
+            },
+        ),
+        wit::Point::ToolPostExecution => interception
+            .guest(identity)
+            .intercept_tool_post_execution(owner, placement, move |input| {
                 let guest = guest.clone();
                 let callback = callback;
                 async move {
@@ -266,23 +288,26 @@ fn register(
                         .await?;
                     tool_post_from_wit(effective, input)
                 }
-            })
-        }
+            }),
         wit::Point::TurnStopping => {
-            interception.intercept_turn_stopping(owner, placement, move |input| {
-                let guest = guest.clone();
-                let callback = callback;
-                async move {
-                    let outcome = guest
-                        .intercept_turn_stopping(callback, turn_stopping_to_wit(input)?)
-                        .await?;
-                    Ok(match outcome {
-                        wit::TurnStoppingOutcome::Continue => TurnStoppingOutcome::Continue,
-                        wit::TurnStoppingOutcome::Stop => TurnStoppingOutcome::Stop,
-                        wit::TurnStoppingOutcome::Steer(value) => TurnStoppingOutcome::Steer(value),
-                    })
-                }
-            })
+            interception
+                .guest(identity)
+                .intercept_turn_stopping(owner, placement, move |input| {
+                    let guest = guest.clone();
+                    let callback = callback;
+                    async move {
+                        let outcome = guest
+                            .intercept_turn_stopping(callback, turn_stopping_to_wit(input)?)
+                            .await?;
+                        Ok(match outcome {
+                            wit::TurnStoppingOutcome::Continue => TurnStoppingOutcome::Continue,
+                            wit::TurnStoppingOutcome::Stop => TurnStoppingOutcome::Stop,
+                            wit::TurnStoppingOutcome::Steer(value) => {
+                                TurnStoppingOutcome::Steer(value)
+                            }
+                        })
+                    }
+                })
         }
     }
 }

@@ -1,5 +1,5 @@
 use mimir_plugin_sdk::{
-    Commands, Context, Plugin,
+    CallContext, Commands, Plugin,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
     raw::{human_commands, session_control as api},
 };
@@ -16,7 +16,7 @@ struct Attach {
 }
 
 impl Plugin for Probe {
-    async fn activate(_: &Context) -> Result<Self, String> {
+    async fn activate(_: &CallContext) -> Result<Self, String> {
         let command = human_commands::add(&human_commands::Descriptor {
             name: "session-mcp".into(),
             description: "Exercise MCP admission ownership".into(),
@@ -31,7 +31,7 @@ impl Plugin for Probe {
 impl Commands for Probe {
     async fn command(
         &self,
-        context: &Context,
+        context: &CallContext,
         request: CommandRequest,
     ) -> Result<CommandOutcome, String> {
         let request: Attach = serde_json::from_str(&request.tail).map_err(|e| e.to_string())?;

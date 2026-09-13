@@ -126,8 +126,8 @@ fn startup_splash_info(
         session
             .plugin_names
             .iter()
-            .chain(runtime.process_plugin_names())
             .cloned()
+            .chain(runtime.process_plugin_names())
             .collect(),
     )
 }
@@ -626,8 +626,8 @@ impl App {
             .session
             .plugin_names
             .iter()
-            .chain(self.config_store.process_plugin_names())
             .cloned()
+            .chain(self.config_store.process_plugin_names())
             .collect();
         self.startup_splash.plugin_names.sort_unstable();
         self.startup_splash.plugin_names.dedup();

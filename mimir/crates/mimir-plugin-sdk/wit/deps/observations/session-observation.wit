@@ -1,6 +1,6 @@
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
-    use mimir:agent/agent-types@1.0.0.{message, usage, thinking-kind};
+    use mimir:agent/agent-types@2.0.0.{message, usage, thinking-kind};
     use mimir:presentation/types@1.0.0.{tool-presentation, display-content};
 
     record question-option {
@@ -311,7 +311,7 @@ interface session-observation {
 }
 
 interface session-observer {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     use session-observation.{observation};
     observe: async func(context: borrow<call-context>, observation: observation);
 }

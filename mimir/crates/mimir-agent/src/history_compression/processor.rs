@@ -459,9 +459,7 @@ impl HistoryProcessor {
         let snapshot = load_snapshot(memory, agent.session_id()).await?;
         if !crate::history_compression::checkpoint_input_pressure(
             projected_prompt_tokens(&snapshot),
-            agent
-                .provider
-                .context_window(agent.model.model.as_deref().unwrap_or_default()),
+            agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
         ) {
             return Ok(());
         }
@@ -506,9 +504,7 @@ impl HistoryProcessor {
         .total_tokens;
         if !crate::history_compression::checkpoint_input_pressure(
             projected_prompt_tokens(&snapshot).saturating_add(prospective_tokens),
-            agent
-                .provider
-                .context_window(agent.model.model.as_deref().unwrap_or_default()),
+            agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
         ) {
             return Ok(());
         }
@@ -926,9 +922,8 @@ fn finish_applied_checkpoint(
         true,
     );
     let usage = projected_prompt_usage(&projection);
-    let context_window = agent
-        .provider
-        .context_window(agent.model.model.as_deref().unwrap_or_default());
+    let context_window =
+        agent.model_context_window(agent.model.model.as_deref().unwrap_or_default());
     emit(
         agent,
         event_tx,
@@ -2211,7 +2206,6 @@ mod tests {
         fail: bool,
         stream_failure: bool,
         stall_after_usage: bool,
-        cancel_after_response: Arc<Mutex<Option<CancellationToken>>>,
     }
 
     #[async_trait]
@@ -2296,14 +2290,6 @@ mod tests {
                 drop(tx);
             }
 
-            if let Some(token) = self
-                .cancel_after_response
-                .lock()
-                .expect("cancel-after-response lock")
-                .take()
-            {
-                token.cancel();
-            }
             Ok(CompletionStream::new(rx))
         }
     }
@@ -2319,12 +2305,11 @@ mod tests {
             fail: false,
             stream_failure: false,
             stall_after_usage: false,
-            cancel_after_response: Arc::new(Mutex::new(None)),
         };
         (
             SummaryRuntime::new(
                 Arc::new(provider.clone()),
-                "summary-model".to_string(),
+                "summary-model",
                 Some(512),
                 ProviderOptions::default(),
                 "cache-scope".to_string(),
@@ -2868,7 +2853,7 @@ mod tests {
         };
         let runtime = SummaryRuntime::new(
             Arc::new(provider.clone()),
-            "summary-model".to_string(),
+            "summary-model",
             Some(512),
             ProviderOptions::default(),
             "cache-scope".to_string(),
@@ -2898,7 +2883,7 @@ mod tests {
         };
         let runtime = SummaryRuntime::new(
             Arc::new(provider),
-            "summary-model".to_string(),
+            "summary-model",
             Some(512),
             ProviderOptions::default(),
             "cache-scope".to_string(),
@@ -2942,7 +2927,7 @@ mod tests {
             };
             let runtime = SummaryRuntime::new(
                 Arc::new(provider),
-                "summary-model".to_string(),
+                "summary-model",
                 Some(512),
                 ProviderOptions::default(),
                 "cache-scope".to_string(),
@@ -3273,26 +3258,35 @@ mod tests {
             &after_response_token,
             &after_response_token,
         );
-        let (after_response, provider) = summary_capture(Duration::ZERO, "");
-        *provider
-            .cancel_after_response
-            .lock()
-            .expect("cancel-after-response lock") = Some(after_response_token);
-        let after_response = after_response.with_usage_recorder(crate::UsageRecorder::new(
-            Some(Arc::clone(&journal)),
-            "root-session".to_string(),
-            "compaction-session".to_string(),
-        ));
-        assert!(matches!(
-            summarize_tool_response(
-                Some(&after_response),
-                &response,
-                Duration::from_secs(1),
-                &after_response_cancel,
-            )
-            .await,
-            Err(MimirError::Cancelled)
-        ));
+        let usage_observed = Arc::new(tokio::sync::Notify::new());
+        let resume_completion = Arc::new(tokio::sync::Notify::new());
+        let (after_response, _) = summary_capture(Duration::ZERO, "");
+        let after_response = after_response
+            .with_usage_recorder(crate::UsageRecorder::new(
+                Some(Arc::clone(&journal)),
+                "root-session".to_string(),
+                "compaction-session".to_string(),
+            ))
+            .with_usage_observation_handshake(
+                Arc::clone(&usage_observed),
+                Arc::clone(&resume_completion),
+            );
+        let completion = summarize_tool_response(
+            Some(&after_response),
+            &response,
+            Duration::from_secs(1),
+            &after_response_cancel,
+        );
+        tokio::pin!(completion);
+        tokio::select! {
+            () = usage_observed.notified() => {}
+            result = &mut completion => {
+                panic!("summary completed before the usage observation handshake: {result:?}");
+            }
+        }
+        after_response_token.cancel();
+        resume_completion.notify_one();
+        assert!(matches!(completion.await, Err(MimirError::Cancelled)));
 
         let records = journal.load().await.expect("usage journal should load");
         assert_eq!(records.len(), 2);

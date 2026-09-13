@@ -56,8 +56,54 @@ impl ToolInvocation {
         }
     }
 }
+fn bounded_output(
+    bytes: Vec<u8>,
+    stream: mimir_tools::ShellOutputStream,
+) -> Result<mimir_tools::ToolUpdate, String> {
+    if bytes.len() > 64 * 1024 {
+        return Err("tool output exceeds the 64 KiB update limit".into());
+    }
+    Ok(mimir_tools::ToolUpdate::Output { stream, bytes })
+}
 
 impl wit::Host for GuestStore {
+    fn report(&mut self, context: CallContext, update: wit::Update) -> Result<(), String> {
+        let call = self.call_context(&context)?;
+        if !call.operation.allows_tool_updates() {
+            return Err("tool updates are only available during tool execution callbacks".into());
+        }
+        if call.operation.is_cancelled() {
+            return Err("tool update cancelled".into());
+        }
+        let tool_context = call
+            .tool_context
+            .as_ref()
+            .ok_or("tool updates require an admitted tool execution context")?;
+        if tool_context.cancel_token.is_cancelled()
+            || tool_context
+                .invocation_deadline
+                .is_some_and(|deadline| deadline.remaining().is_zero())
+        {
+            return Err("tool update cancelled".into());
+        }
+        let update = match update {
+            wit::Update::Progress(text) => {
+                if text.len() > 16 * 1024 {
+                    return Err("tool progress exceeds the 16 KiB update limit".into());
+                }
+                mimir_tools::ToolUpdate::Progress(text)
+            }
+            wit::Update::Stdout(bytes) => {
+                bounded_output(bytes, mimir_tools::ShellOutputStream::Stdout)?
+            }
+            wit::Update::Stderr(bytes) => {
+                bounded_output(bytes, mimir_tools::ShellOutputStream::Stderr)?
+            }
+        };
+        tool_context.report(update);
+        Ok(())
+    }
+
     fn pinned_predecessor(
         &mut self,
         context: CallContext,
@@ -247,3 +293,7 @@ async fn invoke(
         () = operation.cancelled() => { cancel.cancel(); invoke.await }
     }
 }
+
+#[cfg(test)]
+#[path = "tool_progress_tests.rs"]
+mod tests;

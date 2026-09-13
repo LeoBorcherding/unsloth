@@ -310,7 +310,7 @@ fn append_context_fact(text: &mut String, agent: &Agent, messages: &[Message]) {
     let used =
         crate::context_analyzer::reconcile_projected_prompt_tokens(messages).used_prompt_tokens;
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let context_window = agent.provider.context_window(model);
+    let context_window = agent.model_context_window(model);
     if used > 0 && context_window > 0 {
         let percent = used.saturating_mul(100) / context_window;
         let _ = writeln!(

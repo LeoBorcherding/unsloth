@@ -89,8 +89,7 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
         "{:?}",
         mount.failure().await
     );
-    let mounted =
-        mimir_plugin::MountedPlugin::new("example.session-mcp".into(), mount, &guest).await;
+    let mounted = mimir_plugin::MountedPlugin::new("example.session-mcp".into(), mount, &guest);
     let (callback, handler) = command.lock().unwrap().take().unwrap();
     assert_normal_admission(&handler, callback, id).await;
 

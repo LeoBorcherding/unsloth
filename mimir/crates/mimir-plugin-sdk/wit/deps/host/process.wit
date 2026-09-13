@@ -1,7 +1,7 @@
 /// Host-owned local process execution. Process resources are Activation-owned;
 /// dropping one kills and reaps its work.
 interface process {
-    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     record environment-variable {
         name: string,
         value: string,

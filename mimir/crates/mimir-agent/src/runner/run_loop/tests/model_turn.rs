@@ -348,6 +348,22 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
     let bundle = request::CompletionRequestBundle {
         message_count: request.messages.len(),
         model: "model".to_string(),
+
+        model_selection: mimir_provider::catalog::CatalogModel {
+            id: "provider/model".to_string(),
+            provider_id: "provider".to_string(),
+            owner: "test".to_string(),
+            generation: 1,
+            revision: 1,
+            model: mimir_provider::catalog::ModelDescriptor {
+                id: "model".to_string(),
+                name: None,
+                context_window: None,
+                max_output_tokens: None,
+                capabilities: mimir_provider::ProviderCapabilities::default(),
+                cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+            },
+        },
         request,
 
         tool_snapshot: mimir_tools::ToolCatalogSnapshot::default(),
@@ -804,6 +820,7 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+            provider_id: "test-provider",
 
             usage_source: mimir_memory::UsageSource::Main,
         },
@@ -1091,7 +1108,7 @@ async fn concrete_parent_and_child_inferences_share_root_lineage_without_duplica
 }
 
 #[tokio::test]
-async fn clean_eof_main_stream_records_one_zero_usage_fact() {
+async fn clean_eof_main_stream_is_retryable_failure_without_usage_fact() {
     let temp = tempfile::tempdir().expect("usage journal tempdir");
     let journal = Arc::new(mimir_memory::UsageJournal::new(
         temp.path().join("usage.jsonl"),
@@ -1106,15 +1123,18 @@ async fn clean_eof_main_stream_records_one_zero_usage_fact() {
         .build()
         .expect("agent should build");
 
-    agent
-        .run(RunInput::new("complete with a clean EOF"))
+    let error = agent
+        .run(RunInput::new("reject a truncated stream"))
         .await
-        .expect("clean EOF should complete");
+        .expect_err("EOF without a provider terminal event must fail");
 
-    let records = journal.load().await.expect("usage journal should load");
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].source, mimir_memory::UsageSource::Main);
-    assert_eq!(records[0].provider, "clean-eof");
-    assert_eq!(records[0].model, "eof-model");
-    assert_eq!(records[0].usage, Usage::default());
+    assert!(matches!(error, MimirError::ProviderStream { .. }));
+    assert!(error.is_retryable());
+    assert!(
+        journal
+            .load()
+            .await
+            .expect("usage journal should load")
+            .is_empty()
+    );
 }

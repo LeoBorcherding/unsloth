@@ -35,6 +35,8 @@ mod result;
 mod retained_terminal;
 mod runtime_state;
 
+mod tool_updates;
+
 mod runtime_observation;
 pub mod shell;
 pub mod skill_tool;
@@ -61,9 +63,9 @@ pub use catalog::{
 
 #[doc(inline)]
 pub use context::{
-    Extensions, InvocationDeadline, ShellOutputDelta, ShellOutputEmitter, ShellOutputStream,
-    ShellProcess, ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessHandle,
-    ShellProcessLaunch, ShellProcessOutput, ToolContext,
+    Extensions, InvocationDeadline, ShellOutputDelta, ShellOutputStream, ShellProcess,
+    ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessHandle, ShellProcessLaunch,
+    ShellProcessOutput, ToolContext,
 };
 #[doc(inline)]
 pub use contract::{
@@ -79,6 +81,9 @@ pub use output::{
     ShellWaitOutcome, ToolOutputProfile,
 };
 pub use result::{ToolResult, ToolRetryPolicy};
+
+#[doc(inline)]
+pub use tool_updates::{ToolUpdate, ToolUpdateEmitter};
 
 #[doc(inline)]
 pub use mimir_types::{ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState};

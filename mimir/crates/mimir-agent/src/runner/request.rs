@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod catalog_tests;
+
 use std::time::Duration;
 
 use mimir_provider::{
@@ -47,6 +50,7 @@ pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
     pub(super) model: String,
     pub(super) message_count: usize,
+    pub(super) model_selection: mimir_provider::catalog::CatalogModel,
 
     pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
 
@@ -64,6 +68,7 @@ pub(super) struct StreamRequestContext<'a> {
     pub(super) run_cancel: &'a CancellationToken,
     pub(super) graceful_cancel: &'a CancellationToken,
     pub(super) model: &'a str,
+    pub(super) provider_id: &'a str,
     pub(super) usage_source: mimir_memory::UsageSource,
 }
 
@@ -114,6 +119,7 @@ pub(super) fn build_completion_request_with_guidance(
         execution,
         agent.prompt_context.snapshot(),
     )
+    .expect("test model remains catalog-visible")
 }
 
 pub(super) fn build_completion_request_with_prompt_context(
@@ -123,7 +129,7 @@ pub(super) fn build_completion_request_with_prompt_context(
     selection: SelectedMode,
     execution: &ExecutionController,
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
-) -> CompletionRequestBundle {
+) -> Result<CompletionRequestBundle> {
     let model = super::resolved_model(agent);
 
     let has_existing_plan = agent.runtime.tools.tool_runtime.plan_file().is_some();
@@ -154,7 +160,8 @@ pub(super) fn build_completion_request_with_prompt_context(
         ),
         tool_contracts,
     );
-    let cache_policy = agent.provider.cache_hint_policy();
+    let model_selection = agent.model_selection(&model)?;
+    let cache_policy = model_selection.model.cache_hints;
     let lane = match selection.session_mode() {
         crate::SessionMode::Build => "build",
         crate::SessionMode::Plan => "plan",
@@ -163,8 +170,8 @@ pub(super) fn build_completion_request_with_prompt_context(
         crate::cache_affinity::CacheIdentity {
             scope_id: agent.cache_scope_id(),
             session_id: agent.session_id(),
-            provider_id: &agent.execution_provider_id,
-            model: &model,
+            provider_id: &model_selection.provider_id,
+            model: &model_selection.model.id,
             lane,
             stable_prompt_hash: &contract.request_shape.stable_prompt_hash,
             tool_schema_hash: &contract.request_shape.tool_schema_hash,
@@ -174,7 +181,7 @@ pub(super) fn build_completion_request_with_prompt_context(
     let reasoning = *agent.model.reasoning.lock();
     let message_count = messages.len();
 
-    CompletionRequestBundle {
+    Ok(CompletionRequestBundle {
         request: CompletionRequest {
             model: model.clone(),
             messages,
@@ -199,11 +206,57 @@ pub(super) fn build_completion_request_with_prompt_context(
         },
         model,
         message_count,
-
+        model_selection,
         tool_snapshot,
-
         prompt_context,
+    })
+}
+
+pub(super) fn finalize_effective_model_request(
+    agent: &Agent,
+    bundle: &mut CompletionRequestBundle,
+) {
+    let descriptor = &bundle.model_selection.model;
+    if let Some(max_output_tokens) = descriptor.max_output_tokens {
+        bundle.request.max_tokens = bundle.request.max_tokens.min(max_output_tokens);
     }
+    if !descriptor.capabilities.thinking {
+        bundle.request.options.thinking_budget = None;
+        bundle.request.options.reasoning_effort = None;
+    }
+    if agent.model.model.as_deref() != Some(bundle.model.as_str()) {
+        bundle.request.options.openai = mimir_provider::OpenAiProviderOptions::default();
+    }
+    let stable_hash = crate::cache_affinity::shape_hash(
+        bundle
+            .request
+            .instructions
+            .stable
+            .as_deref()
+            .unwrap_or_default(),
+    );
+    let tool_hash = crate::cache_affinity::shape_hash(
+        &serde_json::to_string(&bundle.request.tools).unwrap_or_default(),
+    );
+    let lane = match agent.mode() {
+        crate::SessionMode::Build => "build",
+        crate::SessionMode::Plan => "plan",
+    };
+    let policy = descriptor.cache_hints;
+    bundle.request.options.cache_affinity = crate::cache_affinity::for_request(
+        crate::cache_affinity::CacheIdentity {
+            scope_id: agent.cache_scope_id(),
+            session_id: agent.session_id(),
+            provider_id: &bundle.model_selection.provider_id,
+            model: &descriptor.id,
+            lane,
+            stable_prompt_hash: &stable_hash,
+            tool_schema_hash: &tool_hash,
+        },
+        policy,
+    );
+    bundle.request.options.prompt_cache_breakpoint = policy.prompt_cache_breakpoint;
+    bundle.request.options.local_cache_prompt = policy.local_cache_prompt;
 }
 
 fn model_visible_tool(
@@ -217,7 +270,7 @@ fn model_visible_tool(
 
 pub(super) async fn open_stream(
     agent: &Agent,
-    request: CompletionRequest,
+    (request, model_selection): (CompletionRequest, &mimir_provider::catalog::CatalogModel),
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -284,7 +337,7 @@ pub(super) async fn open_stream(
         result = admit_provider_call(
             execution,
             grant,
-            agent.provider.complete_with_context(request, provider_context),
+            agent.model_runtime.complete_exact(model_selection, request, provider_context),
         ) => {
             match result {
                 Ok(result) => result,
@@ -404,7 +457,12 @@ pub(super) fn deadline_response(response: CompletionResponse) -> CompletionRespo
     response_with_stop_reason(response, StopReason::Deadline)
 }
 
+fn display_model(model: &str) -> &str {
+    model.split_once('/').map_or(model, |(_, local)| local)
+}
+
 pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
+    let model = display_model(model);
     let usage = Usage::default();
     CompletionResponse {
         message: Message::assistant_with_metadata(
@@ -422,6 +480,7 @@ pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
 }
 
 pub(super) fn provider_error_response(model: &str, error: &MimirError) -> CompletionResponse {
+    let model = display_model(model);
     let usage = Usage::default();
     CompletionResponse {
         message: Message::assistant_with_metadata(
@@ -474,6 +533,7 @@ pub(super) async fn collect_stream_response(
     context: StreamRequestContext<'_>,
 ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
     let model = context.model;
+    let provider_id = context.provider_id;
     let source = context.usage_source;
     let event_tx = context.event_tx;
     let mut observed_usage = None;
@@ -491,7 +551,7 @@ pub(super) async fn collect_stream_response(
     }
     if let Some(usage) = fact_usage
         && let Err(journal) = agent
-            .record_usage_fact(source, &agent.execution_provider_id, model, usage)
+            .record_usage_fact(source, provider_id, display_model(model), usage)
             .await
     {
         return Err(match result {
@@ -539,6 +599,7 @@ async fn collect_stream_response_inner(
         run_cancel,
         graceful_cancel,
         model,
+        provider_id: _,
         usage_source: _,
     } = context;
     let mut response_started = false;
@@ -980,7 +1041,7 @@ fn contract_options_for_turn(
 ) -> AgentContractOptions {
     AgentContractOptions {
         mode_selection: selection,
-        provider: Some(agent.provider.name().to_string()),
+        provider: agent.model_provider_id(&super::resolved_model(agent)).ok(),
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.tools.working_dir.display().to_string()),
         role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),

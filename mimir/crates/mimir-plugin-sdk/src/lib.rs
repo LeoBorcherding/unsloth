@@ -36,12 +36,14 @@ pub mod exports {
 }
 
 pub use bindings::{wit_future, wit_stream};
-pub use raw::plugin_runtime::CallContext as Context;
+pub use raw::plugin_runtime::CallContext;
 mod plugin;
 pub use plugin::*;
 pub mod json;
 mod macros;
 pub mod model;
+
+pub mod tool_updates;
 
 /// Initialize Rust's per-instance working directory before plugin activation.
 /// wasi-libc defaults to `/` instead of reading the WASI initial directory.
@@ -58,7 +60,7 @@ pub fn __initialize_wasi() {
 /// Drives a callback until it completes or its invocation is cancelled.
 #[doc(hidden)]
 pub async fn __cancellable<T>(
-    context: &Context,
+    context: &CallContext,
     future: impl std::future::Future<Output = T>,
 ) -> Option<T> {
     use std::{

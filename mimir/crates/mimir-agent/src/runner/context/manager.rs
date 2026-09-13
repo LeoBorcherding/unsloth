@@ -54,7 +54,7 @@ impl<'a> ContextManager<'a> {
             prompt_context
                 .cloned()
                 .unwrap_or_else(|| self.agent.prompt_context.snapshot()),
-        );
+        )?;
         let analysis = request_context_analysis(&request_bundle.request);
 
         Ok(ContextRequestFrame {
