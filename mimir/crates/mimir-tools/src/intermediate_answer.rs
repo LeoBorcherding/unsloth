@@ -46,7 +46,7 @@ impl Tool for IntermediateAnswerTool {
             "properties": {
                 "full_answer": {
                     "type": "string",
-                    "description": "Complete answer to the `<issue_description>`. Must be formatted as valid Markdown. NO LEVEL 1 OR LEVEL 2 HEADERS ALLOWED (# or ##). Only use level 3 (###) headers and smaller. Don't enclose the answer in any type of quotes."
+                    "description": "Complete answer to the current side question, not a replacement plan. Use Markdown without enclosing quotes; any headings must be level 3 (###) or deeper."
                 }
             },
             "required": ["full_answer"]
@@ -94,6 +94,13 @@ mod tests {
         assert_eq!(tool.use_scope(), ToolUseScope::PlanOnly);
         assert_eq!(tool.permission_level(), PermissionLevel::None);
         assert_eq!(tool.contract().name, crate::tool_names::INTERMEDIATE_ANSWER);
+        let contract = tool.contract();
+        let answer_description = contract.schema["properties"]["full_answer"]["description"]
+            .as_str()
+            .expect("answer description");
+        assert!(answer_description.contains("current side question"));
+        assert!(answer_description.contains("not a replacement plan"));
+        assert!(!answer_description.contains("<issue_description>"));
 
         assert_eq!(
             tool.presentation(&Value::Null).display_kind,

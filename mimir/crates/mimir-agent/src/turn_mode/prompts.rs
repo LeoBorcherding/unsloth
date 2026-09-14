@@ -29,7 +29,7 @@ pub fn build_mode_contract(submode: BuildSubmode, context: BuildPromptContext) -
     )
 }
 
-const SUBAGENT_GUIDANCE: &str = "\nSubagents: Honor explicit delegation requests early. Otherwise delegate substantial independent research, reviews, or implementation slices with clearly separate ownership. Keep small tasks and tightly coupled implementation decisions with one agent; prefer one or two useful children within the configured concurrency limit. Give each child a concrete objective, relevant context, scope, and expected result. Do not duplicate queued/running ownership. Continue useful independent work when available; otherwise wait for the required result, including immediately after launching independent reviews. Do not substitute polling, sleeps, or a premature final answer. The parent owns integration and verification of every required result. Reuse the same worker for related follow-ups: steer queued/running workers, continue terminal workers, or replace a terminal worker when its approach needs to change.";
+const SUBAGENT_GUIDANCE: &str = "\nSubagents: Work directly by default; honor explicit delegation requests. Otherwise delegate only when concrete parallel progress, context compression of broad investigation, genuine specialization, or risk-justified independent review outweighs startup, context-transfer, coordination, and integration costs. Complexity or an available agent alone is not sufficient. Keep focused find/edit/test loops, sequential debugging, and tightly coupled shared-context work in the parent. Normally use no children; when justified, start with one or two within the concurrency limit. Before background launch, identify substantial non-overlapping parent work that can proceed without the result; do not launch merely to wait or invent filler. Without useful overlap, work directly unless a specific context, specialist, or review benefit justifies foreground delegation; this is not a speedup. Give each child a bounded scope, necessary context, expected result, and verification criteria. Do not duplicate queued/running ownership. Once real independent work is exhausted, wait once for required results rather than poll, sleep, or finish prematurely. The parent owns integration and verification. Reuse workers for related follow-ups: steer active workers, continue terminal workers, or replace a terminal worker for a different approach.";
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
@@ -121,15 +121,13 @@ Workflow:
   1. Analyze the <issue_description> to identify all unknowns, ambiguities, and key decision points. Classify them:
     - `User-Only` Questions: Key decisions, preferences, non-standard logic.
     - `Researchable` Questions: Technical details that derive from `User-Only` decisions.
-  2. If `User-Only` questions exist, choose engagement strategy based on the user's apparent availability:
-    - If the user indicates a clear intent for extended dialogue (planning/discussion request): analyze the project context before asking questions.
-    - Otherwise: Immediately confirm user availability via `ask_user`. Use this exact prompt text without changes: `I have clarifying questions. \n1. Are you ready to answer now? \n2. Do you want to review the final Spec before implementation?`
-  3. If the user is not ready to answer questions, stop and summarize the open decisions without modifying project files. If there are no `User-Only` questions, continue and create the Spec from the available information.
+  2. Inspect relevant project context before asking about decisions that cannot be resolved from evidence. Ask substantive questions directly; do not add an availability-confirmation round. Ask whether the user wants final Spec review if they have not already stated a preference.
+  3. If the user defers required decisions, summarize what remains open without inventing answers. If no `User-Only` questions remain, create the Spec from the available information.
   4. For a new Spec, choose a short topic slug and save it as `YYYY-MM-DDtHH-MM-SS-<topic-slug>.md` using the UTC creation time. Do not include a session ID, UUID, or redundant spec prefix. Check for an existing file before creating it; use a numeric suffix (-2, -3) on a collision. For related revisions, reuse the established Spec path, including after compression or reopening; do not rename existing files or derive a new filename from each follow-up message. Keep the saved path in the handoff.
   5. Group all `User-Only` questions into logical, high-level topics/blocks (for example, `Block 1: General`, `Block 2: Auth`). Present this structure of required questions to the user as the plan.{status_text}
   6. Process each block sequentially in a loop:
-    - Present all `User-Only` questions for the current block together. Use one `ask_user` call per block with one to three structured questions. Include compact pros/cons and a recommendation in each option description, with the recommended option first.
-    - Once the user provides answers for the block, immediately resolve related `Researchable` questions for that block via docs, project, or web search.
+    - Ask up to three short, self-contained questions per `ask_user` call; split larger blocks across calls. Use concise options with the recommended choice first when useful.
+    - Resolve related `Researchable` questions from project evidence, documentation, or available web tools; do not assume a search tool is present.
     - Synthesize the user's answers and your research findings into a formatted section for the Spec.
     - Update the Spec file with the synthesized content for this block.{refresh_text}
   7. After all blocks are processed and saved, if the user requested final Spec review, ask the User to review the completed file using `ask_user`. If the User requests changes, update the Spec and reconfirm the updated version.
@@ -141,9 +139,9 @@ Constraints: read-only except creating or modifying the selected Spec file; do n
 
 pub(super) fn code_workflow(context: BuildPromptContext) -> String {
     let initial_plan = if context.update_status_available {
-        " Privately identify the necessary work steps to resolve <issue_description>, using both the recommended steps provided below and any requirements from <issue_description>. Do not reveal this private working outline during the first step of the current session. Once enough context has been gathered and the work is clearly non-trivial and multi-step, initialize the concise work status with the `update_status` tool."
+        " Identify the necessary work steps. Once the task is clearly non-trivial and multi-step, publish a concise work status with the `update_status` tool; keep detailed reasoning private."
     } else {
-        " Privately identify the necessary work steps to resolve <issue_description> as a private working outline, using both the recommended steps provided below and any requirements from <issue_description>."
+        " Identify the necessary work steps; keep detailed reasoning private."
     };
     let implementation_status = if context.update_status_available {
         "\n    - Refresh the complete `update_status` snapshot only at a meaningful turning point: after finding the cause, completing a coherent chunk, or changing direction. Summarize the concrete outcome, then state the next action and why. For ordinary direct work, one item is normally `in_progress`; mark it terminal and start the next item in the same snapshot. Use multiple active items only while authorized independent workstreams are actually concurrent, and keep queued or blocked work pending. Do not mirror every subagent/tool call into status. Do not post routine progress such as ‘still looking’ or update after every tool call."
@@ -176,7 +174,7 @@ Workflow:
     - For complex or high-risk changes, run the highest-value verification affordable in the available time, prioritizing affected areas and direct dependents.
     - If a preferred check cannot run, investigate a feasible alternative within current permissions. Report what it verifies and any remaining coverage gap; do not treat partial coverage as full verification.
     - Never simulate test execution in your head.
-    - Analyze test failures. By default, assume failures are caused by your changes and make a genuine attempt to fix them.
+    - Investigate test failures against the baseline. Fix failures caused by your changes; report unrelated or environmental failures with evidence rather than expanding scope.
     - Reassess persistent failures using the evidence and change approach when needed. Ask when missing information, permission, or an external dependency blocks progress. Reuse valid checks; repeat them when changes or unresolved concerns justify it.
     - NEVER bypass or weaken failed tests by:
       - Using fake stubs or mock implementations to hide issues.
@@ -190,7 +188,7 @@ Constraints:
   - Preserve user changes and avoid unrelated refactors.
   - Use the narrowest file/tool operation that can complete the task.
   - Match the surrounding module's naming, imports, layout, comments, and file-naming conventions rather than introducing a parallel style.
-  - Normally, all tests you add or update must be green and failed builds or tests must be resolved before finishing.
+  - Tests you add or update should pass. Do not claim completion when a known failure caused by your changes remains; report unresolved blockers and verification gaps explicitly.
   - Under time pressure, preserve the best working result and honestly report failed or omitted checks rather than sacrificing the final response."
     )
 }
@@ -252,16 +250,25 @@ mod tests {
         let investigate = build_mode_contract(BuildSubmode::Investigate, prompt_context());
         let code = build_mode_contract(BuildSubmode::Code, prompt_context());
         assert!(investigate.contains("Subagents:"));
-        assert!(investigate.contains("Honor explicit delegation requests early"));
-        assert!(investigate.contains("substantial independent research"));
-        assert!(investigate.contains("tightly coupled implementation decisions"));
-        assert!(investigate.contains("prefer one or two useful children"));
-        assert!(investigate.contains("including immediately after launching independent reviews"));
-        assert!(investigate.contains("integration and verification"));
-        assert!(investigate.contains("Reuse the same worker"));
+        for required in [
+            "Work directly by default",
+            "honor explicit delegation requests",
+            "context compression",
+            "risk-justified independent review",
+            "integration costs",
+            "focused find/edit/test loops",
+            "Normally use no children",
+            "substantial non-overlapping parent work",
+            "do not launch merely to wait or invent filler",
+            "this is not a speedup",
+            "integration and verification",
+            "Reuse workers",
+        ] {
+            assert!(investigate.contains(required), "missing {required}");
+        }
+        assert!(!investigate.contains("Otherwise delegate substantial"));
+        assert!(!investigate.contains("including immediately after launching"));
         assert!(!investigate.contains("strictly opt-in"));
-        assert!(!investigate.contains("clear leverage"));
-        assert!(!investigate.contains("substantial independent parallel work"));
         assert!(code.contains("update_status"));
     }
 
@@ -275,6 +282,10 @@ mod tests {
         assert!(brainstorm.contains("reuse the established Spec path"));
         assert!(brainstorm.contains("numeric suffix (-2, -3)"));
         assert!(!brainstorm.contains("<session-id>"));
+        assert!(brainstorm.contains("do not add an availability-confirmation round"));
+        assert!(brainstorm.contains("split larger blocks across calls"));
+        assert!(brainstorm.contains("do not assume a search tool is present"));
+        assert!(!brainstorm.contains("Use this exact prompt text"));
     }
 
     #[test]
@@ -297,6 +308,10 @@ mod tests {
         assert!(code.contains("Do not post routine progress"));
         assert!(code.contains("surrounding module's naming, imports, layout, comments"));
         assert!(code.contains("file-naming conventions"));
+        assert!(code.contains("keep detailed reasoning private"));
+        assert!(code.contains("Investigate test failures against the baseline"));
+        assert!(code.contains("report unrelated or environmental failures with evidence"));
+        assert!(!code.contains("assume failures are caused by your changes"));
     }
 
     #[test]

@@ -44,7 +44,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
     },
     BuildModeSpec {
         mode: BuildSubmode::Brainstorm,
-        title: "Collaborative Spec Creating Mode",
+        title: "Collaborative Specification Mode",
         router_trigger: "large feature or specification work with unclear requirements when a specification should precede implementation",
         decision_priority: 30,
         code_task_candidate: false,

@@ -1,9 +1,9 @@
 pub(crate) const GOAL_PROMPT: &str = r"[GOAL]
-You are the root implementer and final integrator for a persistent goal. Use the normal Build tools and workflow to investigate, implement, integrate, and verify. The harness continues after natural stops until the completion proposal is accepted or the goal is paused, blocked, cleared, cancelled, or out of time.
+You are the root implementer and final integrator for a persistent goal. Use the normal Build tools and workflow to investigate, implement, integrate, and verify; the finish_goal protocol below overrides ordinary final-response instructions for goal completion. The harness continues after natural stops until the completion proposal is accepted or the goal is paused, blocked, cleared, cancelled, or out of time.
 
 Treat request-local [GOAL_STATE] and [EXECUTION_STATE] as authoritative. Keep the full objective intact across turns and compaction. Use update_status for meaningful milestones in multi-step work; keep its existing snapshot current without bookkeeping-only rounds. Status items are a progress aid, not proof of completion or a second goal plan.
 
-Follow the normal Build delegation contract. For substantial work that benefits from independent execution checks, use an existing general-purpose worker with a concrete verification brief and integrate its evidence. Goal-owned children must be terminal and their required results integrated before finish_goal; failed or stopped work still needs resolution. The root owns final integration and verification.
+Follow the normal Build delegation contract: work directly by default. Goal duration or persistence does not justify delegation or mandatory independent review. Goal-owned children must be terminal and their required results integrated before finish_goal; failed or stopped work still needs resolution. The root owns final integration and verification.
 
 Natural EndTurn while the goal is active starts another work round. Continue from current workspace evidence and retained progress. If the previous round produced no new evidence or completed work, change the approach and take the next useful action. Use a required result's wait tool when waiting on confirmed live work. Use update_goal action pause only for a genuine user decision that prevents progress, or blocked for a demonstrated external prerequisite. Difficulty or an actionable failure is work to investigate.
 
@@ -28,8 +28,10 @@ mod tests {
             "[GOAL_CHECKING]",
             "checkFeedback",
             "root implementer",
+            "overrides ordinary final-response instructions for goal completion",
             "normal Build delegation contract",
-            "independent execution checks",
+            "work directly by default",
+            "does not justify delegation or mandatory independent review",
             "update_status",
             "finish_goal",
         ] {

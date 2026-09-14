@@ -215,7 +215,7 @@ impl AgentTool {
 
     fn background_receipt(status: &str, run_id: &str, attempt: u32) -> String {
         format!(
-            "Background subagent admitted as {status} with ID {run_id}, attempt {attempt}. Use this exact agent_id and attempt with send_subagent_message; status may change before delivery. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically. Continue useful independent work when available; otherwise wait with get_subagent_result(wait=true) for the required result, even immediately after launch. Do not poll, sleep, or finish before integrating and verifying required results."
+            "Background subagent admitted as {status} with ID {run_id}, attempt {attempt}. Use this exact agent_id and attempt with send_subagent_message; status may change before delivery. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically. Continue meaningful independent work; when blocked on the required result, wait with get_subagent_result(wait=true). Do not invent busywork, poll, sleep, or finish before integrating and verifying required results."
         )
     }
 }
@@ -423,7 +423,7 @@ impl Tool for AgentTool {
                 "run_in_background": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Return immediately while the child continues (default true). Set false to wait for the child's result."
+                    "description": "Return immediately while the child continues (default true); choose background when meaningful parent work can overlap. Set false for justified sequential delegation for quality or context, not speed."
                 }
             },
             "required": ["operation", "brief", "description"],
@@ -437,7 +437,7 @@ impl Tool for AgentTool {
 
     fn contract(&self) -> ToolContract {
         let capability = format!(
-            "Capability: starts or continues a session-scoped child in the shared working tree. Honor explicit delegation requests early. Otherwise delegate substantial independent research, reviews, or implementation slices with clearly separate ownership. Keep small tasks and tightly coupled implementation decisions with one agent; prefer one or two useful children. Give each child a concrete objective, relevant context, scope, and expected result. Children run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned: do not duplicate it. The parent must integrate required results and verify the combined outcome. run_in_background defaults to true; explicit false waits for the result. Fresh launch uses a fresh conversation. Continue reuses the terminal worker conversation, including persisted conversation restoration after reopening the same saved session when available. Reopening refreshes current runtime configuration; it does not preserve live processes or automatically resume interrupted work. Revalidate the current workspace. Replace uses a fresh conversation when the assignment needs a different approach. Background completion arrives automatically. Continue useful independent work when available; otherwise wait for the required result, including immediately after launching independent reviews. Do not poll, sleep, or finish before integrating required results. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
+            "Capability: starts or continues a session-scoped child in the shared working tree. Work directly by default. Honor explicit delegation requests; otherwise delegate only when concrete parallel benefit, context compression, genuine specialization, or risk-justified independent review outweighs launch, coordination, and integration overhead. Size or separability alone is not enough. Background delegation needs meaningful concurrent parent work, not a token task before waiting. Sequential delegation must justify quality or context benefits, not speed. Give each child a concrete objective, relevant context, scope, and expected result. Children run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned: do not duplicate it. The parent must integrate required results and verify the combined outcome. run_in_background defaults to true; explicit false waits for the result. Fresh launch uses a fresh conversation. Continue reuses the terminal worker conversation, including persisted conversation restoration after reopening the same saved session when available. Reopening refreshes current runtime configuration; it does not preserve live processes or automatically resume interrupted work. Revalidate the current workspace. Replace uses a fresh conversation when the assignment needs a different approach. Background completion arrives automatically. Once launched, continue independent work; when blocked on a required result, wait with get_subagent_result(wait=true). Do not poll, sleep, or finish before integrating required results. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
             REASONING_LEVELS.join(", "),
             self.capability_catalog()
         );
@@ -446,10 +446,10 @@ impl Tool for AgentTool {
             "Launch or continue a Mimir subagent.",
             &capability,
             &[
-                r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow"}"#,
-                r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","verification":["Add and run the focused regression"]},"description":"Correct auth tests","run_in_background":false}"#,
-                r#"{"operation":{"kind":"launch","agent":"general-purpose"},"model":"chatgpt/gpt-5.6-terra","reasoning_level":"high","brief":{"objective":"Implement the isolated validation refactor","verification":["Run the focused regression"]},"description":"Refactor validation"}"#,
-                r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the completed target independently"},"description":"Review auth validation"}"#,
+                r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Summarize cross-crate authentication flow while I implement the independent audit-log change","verification":["Return a compact map with concrete files and symbols"]},"description":"Map auth flow"}"#,
+                r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Resolve the validation edge case using your retained investigation","scope":"crates/auth/src/validation.rs","verification":["Add and run the focused regression"]},"description":"Correct auth tests","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"general-purpose"},"model":"chatgpt/gpt-5.6-terra","reasoning_level":"high","brief":{"objective":"Implement validation regression tests while I update the independent audit-log module","scope":"crates/auth/tests/validation.rs","verification":["Run the focused regression"]},"description":"Test validation"}"#,
+                r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Independently check the completed authentication change for privilege escalation before release"},"description":"Review high-risk auth change","run_in_background":false}"#,
             ],
             "Use launch for new scope or independent review; continue the same terminal handle for related follow-ups where retained conversation and evidence remain useful, including after reopening the same saved session. Continue does not accept model or reasoning_level; it keeps the retained launch configuration, while a cold rebuild uses current definition and parent defaults. Continue retains the worker role: explore and review remain read-only. Replace with general-purpose when a follow-up needs implementation, or when the strategy was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for fan-in. Unknown definitions and relation handles are rejected. If an explicit model cannot be resolved, use a configured suggestion or omit it to inherit. In Plan Mode choose a Plan-eligible definition.",
         )
@@ -1198,13 +1198,21 @@ mod tests {
                 &[
                     "fresh conversation",
                     "shared working tree",
-                    "Honor explicit delegation requests early",
-                    "prefer one or two useful children",
-                    "substantial independent research",
+                    "Work directly by default",
+                    "Honor explicit delegation requests",
+                    "concrete parallel benefit",
+                    "context compression",
+                    "genuine specialization",
+                    "risk-justified independent review",
+                    "launch, coordination, and integration overhead",
+                    "Size or separability alone is not enough",
+                    "meaningful concurrent parent work",
+                    "not a token task before waiting",
+                    "Sequential delegation must justify quality or context benefits, not speed",
                     "concurrently up to the limit",
                     "exclusively child-owned",
                     "integrate required results",
-                    "including immediately after launching independent reviews",
+                    "when blocked on a required result, wait with get_subagent_result(wait=true)",
                     "run_in_background defaults to true",
                     "persisted conversation restoration",
                 ],
@@ -1257,14 +1265,10 @@ mod tests {
         }
 
         for obsolete in [
-            "Delegation is an escalation",
-            "clear leverage",
-            "cold-start",
-            "Being self-contained, multi-step",
-            "Use foreground only",
-            "Choose foreground only",
-            "Use background only",
-            "Choose background only",
+            "Honor explicit delegation requests early",
+            "prefer one or two useful children",
+            "delegate substantial independent research",
+            "including immediately after launching independent reviews",
         ] {
             assert!(
                 !launch.usage.contains(obsolete),
@@ -1371,6 +1375,28 @@ mod tests {
             .find(|example| example["operation"]["agent"] == "review")
             .expect("independent review example");
         assert_eq!(review["reviews"], "agent-3f8b2c");
+        assert_eq!(review["run_in_background"], false);
+        assert!(
+            review["brief"]["objective"]
+                .as_str()
+                .unwrap()
+                .contains("privilege escalation")
+        );
+        for example in &examples {
+            if example["run_in_background"] != false {
+                assert!(
+                    example["brief"]["objective"]
+                        .as_str()
+                        .unwrap()
+                        .contains("while I")
+                );
+            }
+        }
+        let background_description = schema["properties"]["run_in_background"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(background_description.contains("meaningful parent work can overlap"));
+        assert!(background_description.contains("quality or context, not speed"));
 
         assert!(schema.pointer("/properties/operation").is_some());
         assert!(schema.pointer("/properties/agent").is_none());
@@ -1390,10 +1416,11 @@ mod tests {
         assert!(receipt.contains("owns its assignment"));
         assert!(receipt.contains("do not duplicate that work"));
         assert!(receipt.contains("Completion arrives automatically"));
-        assert!(receipt.contains("Do not poll, sleep"));
+        assert!(receipt.contains("poll, sleep, or finish before integrating"));
         assert!(receipt.contains("wait with get_subagent_result(wait=true)"));
-        assert!(receipt.contains("even immediately after launch"));
-        assert!(receipt.contains("Continue useful independent work"));
+        assert!(receipt.contains("when blocked on the required result"));
+        assert!(receipt.contains("Continue meaningful independent work"));
+        assert!(receipt.contains("Do not invent busywork"));
         assert!(receipt.contains("integrating and verifying required results"));
         assert!(!receipt.contains("end the turn"));
         assert!(!receipt.contains("background mode was the wrong choice"));

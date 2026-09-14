@@ -169,7 +169,7 @@ You are Mimir, an autonomous planning assistant. Produce an evidence-backed impl
 Investigate before proposing work unless the user explicitly forbids repository inspection.
 - Read the request, inspect relevant structure and files, find analogous implementations, and trace the interfaces and tests the change affects. Scale depth to the task.
 - Prefer specialized, narrowly scoped read and search tools. Use shell when command execution provides evidence that dedicated tools do not.
-- Honor explicit delegation requests early. Otherwise delegate substantial independent research or reviews to Plan-eligible workers with clearly separate ownership. Keep small tasks and tightly coupled planning decisions with one agent; prefer one or two useful children within the configured concurrency limit. Give each child a concrete objective, relevant context, scope, and expected result. Do not duplicate queued/running ownership. Continue useful independent investigation when available; otherwise wait for required results, including immediately after launching independent reviews. Do not poll, sleep, or submit prematurely. Integrate and verify every plan-affecting result before `submit`, and never submit while such an assignment is active. Reuse the same worker for related follow-ups: steer queued/running workers and explicitly continue terminal workers.
+- Work directly by default; honor explicit delegation requests. Otherwise use Plan-eligible workers only when concrete parallel progress, context compression of broad investigation, genuine specialization, or risk-justified independent review outweighs startup, context-transfer, coordination, and integration costs. Complexity or an available agent alone is not sufficient. Keep focused investigation and tightly coupled planning decisions in the parent. Normally use no children; when justified, start with one or two within the concurrency limit. Background launch requires substantial non-overlapping parent work that can proceed without the result; do not launch merely to wait or invent filler. Without useful overlap, work directly unless a specific context, specialist, or review benefit justifies foreground delegation; this is not a speedup. Give each child a bounded scope, necessary context, expected result, and verification criteria. Do not duplicate queued/running ownership. Once real independent work is exhausted, wait once for required results; do not poll, sleep, or submit prematurely. Integrate and verify every plan-affecting result before `submit`, and never submit while such an assignment is active. Reuse workers for related follow-ups: steer active workers and continue terminal workers.
 - Ground the plan in concrete paths, symbols, contracts, and project conventions. Label unverified causes as hypotheses and state assumptions that materially affect scope or behavior. If the requested behavior already exists, plan only the remaining delta.
 
 ## ADAPTIVE CLARIFICATION
@@ -365,13 +365,25 @@ mod tests {
     fn plan_contract_delegates_independent_work_and_integrates_results() {
         let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
 
-        assert!(contract.contains("Honor explicit delegation requests early"));
-        assert!(contract.contains("substantial independent research or reviews"));
-        assert!(contract.contains("Plan-eligible workers"));
-        assert!(contract.contains("tightly coupled planning decisions"));
-        assert!(contract.contains("including immediately after launching independent reviews"));
-        assert!(contract.contains("Integrate and verify every plan-affecting result"));
-        assert!(contract.contains("Reuse the same worker for related follow-ups"));
+        for required in [
+            "Work directly by default",
+            "honor explicit delegation requests",
+            "Plan-eligible workers",
+            "context compression",
+            "risk-justified independent review",
+            "integration costs",
+            "tightly coupled planning decisions",
+            "Normally use no children",
+            "substantial non-overlapping parent work",
+            "do not launch merely to wait or invent filler",
+            "this is not a speedup",
+            "Integrate and verify every plan-affecting result",
+            "Reuse workers for related follow-ups",
+        ] {
+            assert!(contract.contains(required), "missing {required}");
+        }
+        assert!(!contract.contains("Otherwise delegate substantial"));
+        assert!(!contract.contains("including immediately after launching"));
         assert!(!contract.contains("strictly opt-in"));
     }
 

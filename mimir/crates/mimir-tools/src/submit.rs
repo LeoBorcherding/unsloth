@@ -138,7 +138,7 @@ pub fn structured_submit_schema() -> Value {
             },
             "delivery_plan": {
                 "type": "array",
-                "description": "Optional ordered list of concrete stages. If omitted or malformed, delivery steps may be derived from proposal content.",
+                "description": "Optional ordered list of concrete stages. If omitted or empty, delivery steps may be derived from proposal content.",
                 "items": {
                     "type": "object",
                     "description": "A single delivery plan stage",
@@ -176,7 +176,7 @@ pub fn existing_plan_contract(mut contract: ToolContract) -> ToolContract {
     contract.schema = existing_plan_submit_schema();
     contract.examples.clear();
     contract.recovery =
-        "If the plan needs changes, read the active plan artifact with include_anchors=true, edit that artifact first, then call submit without adding any fields."
+        "If the referenced plan needs changes, read it with include_anchors=true and edit it first, then submit without plan content ({} or empty fields as described above)."
             .to_string();
     contract
 }
@@ -685,6 +685,8 @@ mod tests {
         assert!(contract.usage.contains("without plan content"));
         assert!(contract.usage.contains("creates a new artifact"));
         assert!(contract.recovery.contains("include_anchors=true"));
+        assert!(contract.recovery.contains("empty fields"));
+        assert!(!contract.recovery.contains("without adding any fields"));
 
         let description = contract.to_definition().description;
         assert!(description.starts_with("Description:\n"));
@@ -721,6 +723,21 @@ mod tests {
                 .get("additionalProperties")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn delivery_stage_repair_does_not_accept_malformed_field_types() {
+        let schema = structured_submit_schema();
+        let description = schema["properties"]["delivery_plan"]["description"]
+            .as_str()
+            .expect("delivery plan description");
+        assert!(description.contains("omitted or empty"));
+        assert!(!description.contains("malformed"));
+
+        let mut input = valid_plan_json("invalid-stages");
+        input["delivery_plan"] = serde_json::json!([{"name": 42}]);
+        assert!(!jsonschema::validator_for(&schema).unwrap().is_valid(&input));
+        assert!(plan_from_submit_input(input, &test_ctx()).is_err());
     }
 
     #[tokio::test]

@@ -441,8 +441,7 @@ fn effective_request_block(goal: bool) -> &'static str {
 
 fn build_environment_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
-        "You are Mimir, an autonomous programmer running in the user's workspace. You are working with a special interface.\n\
-         This message starts the session, and only the messages that follow are part of the current session.",
+        "You are Mimir, an autonomous programmer running in the user's workspace. Use the supplied conversation history and current runtime context to continue the effective request.",
     );
     if let Some(provider) = &opts.provider {
         let _ = write!(text, "\n- Provider: {provider}");
@@ -541,7 +540,7 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     if has_plan_submit {
         text.push_str(
             "\n- [PLAN] is planning-only: investigate before submitting, and do not modify project files. If edit_file is exposed for an active saved plan, it may target only that exact plan path with current visible anchors.\n\
-             - End each completed [PLAN] turn with exactly one terminal tool: structured submit for a new plan, empty submit for an active saved plan, or intermediate_answer for a side question that leaves the plan unchanged.",
+             - End each completed [PLAN] turn with exactly one terminal tool: structured submit for a new task, empty submit for refinement of the active saved plan, or intermediate_answer for a side question that leaves the plan unchanged.",
         );
         if !has_side_answer {
             text.push_str(" The side-answer branch is unavailable in this request.");
@@ -783,6 +782,13 @@ mod tests {
             examples: Vec::new(),
             recovery: String::new(),
         }
+    }
+
+    #[test]
+    fn build_environment_preserves_conversation_continuity() {
+        let environment = build_environment_block(&AgentContractOptions::default());
+        assert!(environment.contains("supplied conversation history"));
+        assert!(!environment.contains("This message starts the session"));
     }
 
     #[test]
@@ -1211,7 +1217,8 @@ mod tests {
         assert!(prompt.contains("## TERMINAL BEHAVIOR"));
         assert!(prompt.contains("New plan: `submit` the structured"));
         assert!(prompt.contains("## Tool Use"));
-        assert!(prompt.contains("structured submit for a new plan"));
+        assert!(prompt.contains("structured submit for a new task"));
+        assert!(prompt.contains("empty submit for refinement of the active saved plan"));
         assert!(prompt.contains("## Response Format"));
         assert!(prompt.contains("submit a structured plan for a new plan"));
 
