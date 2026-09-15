@@ -18,6 +18,7 @@ pub mod catalog;
 mod context;
 mod contract;
 pub mod file_context;
+mod input_normalization;
 
 pub mod file_read;
 pub mod file_write;

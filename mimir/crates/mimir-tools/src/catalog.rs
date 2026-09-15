@@ -110,6 +110,12 @@ impl ToolDescriptor {
         &self.contract
     }
 
+    /// Decodes stringified containers only when the complete repaired input validates.
+    #[must_use]
+    pub fn normalize_input(&self, input: serde_json::Value) -> serde_json::Value {
+        crate::input_normalization::normalize(&self.validator, input)
+    }
+
     /// Validates one invocation input against this generation's exact schema.
     pub fn validate_input(&self, input: &serde_json::Value) -> Result<(), String> {
         self.validator

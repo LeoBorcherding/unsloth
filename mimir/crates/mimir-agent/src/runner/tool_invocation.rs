@@ -517,7 +517,7 @@ async fn run_single_tool(
         .insert(ToolInvocationLineage(lineage));
     let tool = pinned.tool();
 
-    request.tool_input = tool.normalize_input(request.tool_input);
+    request.tool_input = pinned.descriptor().normalize_input(request.tool_input);
     executed_input = request.tool_input.clone();
     request.presentation = tool.presentation(&executed_input);
 

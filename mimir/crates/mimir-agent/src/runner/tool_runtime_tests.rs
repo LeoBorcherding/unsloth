@@ -331,15 +331,6 @@ mod tests {
             })
         }
 
-        fn normalize_input(&self, mut input: serde_json::Value) -> serde_json::Value {
-            if let Some(serde_json::Value::String(encoded)) = input.get_mut("operation")
-                && let Ok(operation @ serde_json::Value::Object(_)) = serde_json::from_str(encoded)
-            {
-                input["operation"] = operation;
-            }
-            input
-        }
-
         async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
             *self.0.lock() = Some(input);
             ToolResult::success("executed")

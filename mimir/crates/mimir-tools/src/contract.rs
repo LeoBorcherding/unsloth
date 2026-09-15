@@ -173,14 +173,6 @@ pub trait Tool: Send + Sync {
     /// JSON Schema for the tool's input parameters.
     fn input_schema(&self) -> Value;
 
-    /// Repairs lossless provider-specific argument encodings before policy checks and validation.
-    ///
-    /// The returned value must still satisfy [`Self::input_schema`]; implementations should only
-    /// decode an unambiguous transport representation, never infer omitted model intent.
-    fn normalize_input(&self, input: Value) -> Value {
-        input
-    }
-
     /// Permission level required for this tool.
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None
