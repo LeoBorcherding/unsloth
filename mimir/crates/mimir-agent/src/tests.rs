@@ -20,7 +20,10 @@ async fn frontend_stream_observers_receive_only_their_activity() {
         crate::events::RunEvent::Status("first".to_string()),
     ));
     second.emit(crate::events::SessionEvent::Run(
-        crate::events::RunEvent::Error("second".to_string()),
+        crate::events::RunEvent::Error {
+            message: "second".to_string(),
+            diagnostic: mimir_types::FailureDiagnostic::Internal,
+        },
     ));
     agent.observation_broker().drain().await;
 
@@ -32,7 +35,7 @@ async fn frontend_stream_observers_receive_only_their_activity() {
     assert!(first_rx.try_recv().is_err());
     assert!(matches!(
         second_rx.try_recv(),
-        Ok(crate::events::SessionEvent::Run(crate::events::RunEvent::Error(error)))
+        Ok(crate::events::SessionEvent::Run(crate::events::RunEvent::Error { message: error, .. }))
             if error == "second"
     ));
     assert!(second_rx.try_recv().is_err());
@@ -49,13 +52,16 @@ async fn terminal_observation_closes_frontend_stream_with_registration_retained(
     let _registration = agent.observe_stream(&activity.activity_id(), stream_tx);
 
     activity.emit(crate::events::SessionEvent::Run(
-        crate::events::RunEvent::Error("terminal".to_string()),
+        crate::events::RunEvent::Error {
+            message: "terminal".to_string(),
+            diagnostic: mimir_types::FailureDiagnostic::Internal,
+        },
     ));
     agent.observation_broker().drain().await;
 
     assert!(matches!(
         stream_rx.recv().await,
-        Some(crate::events::SessionEvent::Run(crate::events::RunEvent::Error(error)))
+        Some(crate::events::SessionEvent::Run(crate::events::RunEvent::Error { message: error, .. }))
             if error == "terminal"
     ));
     assert!(

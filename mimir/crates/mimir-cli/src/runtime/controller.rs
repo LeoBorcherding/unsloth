@@ -65,7 +65,20 @@ pub(crate) enum PromptError {
     InvalidState(String),
     NoModel,
     Configuration(super::config::ConfigurationError),
+    RunFailed {
+        message: String,
+        diagnostic: mimir_types::FailureDiagnostic,
+    },
     Failed(String),
+}
+
+impl PromptError {
+    pub(crate) fn failure_diagnostic(&self) -> mimir_types::FailureDiagnostic {
+        match self {
+            Self::RunFailed { diagnostic, .. } => *diagnostic,
+            _ => mimir_types::FailureDiagnostic::Internal,
+        }
+    }
 }
 
 impl From<String> for PromptError {
@@ -85,9 +98,10 @@ impl std::fmt::Display for PromptError {
         match self {
             Self::NoModel => formatter.write_str("No model selected for this session"),
             Self::Configuration(error) => error.fmt(formatter),
-            Self::InvalidInput(message) | Self::InvalidState(message) | Self::Failed(message) => {
-                formatter.write_str(message)
-            }
+            Self::InvalidInput(message)
+            | Self::InvalidState(message)
+            | Self::RunFailed { message, .. }
+            | Self::Failed(message) => formatter.write_str(message),
         }
     }
 }
@@ -1025,13 +1039,13 @@ impl SessionController {
         self.publish_update(SessionUpdate::Started(Arc::new(accepted_input)));
         drop(locked);
         let mut hard_cancelled = false;
-        let result: Result<PromptOutcome, String> = async {
+        let result: Result<PromptOutcome, PromptError> = async {
             let mut cancel_deadline = None;
             loop {
                 let event = if let Some(deadline) = cancel_deadline {
                     if let Ok(event) = tokio::time::timeout_at(deadline, stream.next()).await { event } else {
                         hard_cancelled = true;
-                        self.host.lock().await.as_mut().ok_or("session is closed")?.session_mut().hard_cancel();
+                        self.host.lock().await.as_mut().ok_or_else(|| String::from("session is closed"))?.session_mut().hard_cancel();
                         return Ok(PromptOutcome::new(StopReason::Cancelled));
                     }
                 } else {
@@ -1051,14 +1065,14 @@ impl SessionController {
                     }
                 };
                 let mut locked = self.host.lock().await;
-                let host = locked.as_mut().ok_or("session is closed")?;
+                let host = locked.as_mut().ok_or_else(|| String::from("session is closed"))?;
                 host.session_mut().clear_if_stream_finished(event.as_ref());
                 if host.session().active_stream_kind().is_none() { self.publish_presentation(host); }
                 let Some(event) = event else {
                     return if cancel_deadline.is_some() {
                         Ok(PromptOutcome::new(StopReason::Cancelled))
                     } else {
-                        Err(String::from("Mimir event stream ended without completion"))
+                        Err(PromptError::Failed("Mimir event stream ended without completion".into()))
                     };
                 };
                 let plan = if let SessionEvent::Plan(
@@ -1134,7 +1148,7 @@ impl SessionController {
 
                         drop(completions);
                         let mut locked = self.host.lock().await;
-                        let host = locked.as_mut().ok_or("session is closed")?;
+                        let host = locked.as_mut().ok_or_else(|| String::from("session is closed"))?;
                         self.publish_update(SessionUpdate::WorkersChanged);
                         match follow_up {
                             SessionHostFollowUp::Ready(completions) => {
@@ -1157,11 +1171,11 @@ impl SessionController {
                             }
                         }
                     }
-                    SessionEvent::Run(RunEvent::Error(error)) => {
+                    SessionEvent::Run(RunEvent::Error { message, diagnostic }) => {
                         return if cancel_deadline.is_some() {
                             Ok(PromptOutcome::new(StopReason::Cancelled))
                         } else {
-                            Err(format!("Mimir prompt failed: {error}"))
+                            Err(PromptError::RunFailed { message, diagnostic })
                         };
                     }
                     _ => {}
@@ -1177,7 +1191,7 @@ impl SessionController {
         if hard_cancelled {
             self.recover_after_hard_cancel().await?;
         }
-        result.map_err(PromptError::Failed)
+        result
     }
 
     pub(crate) async fn persist_goal_changes(&self) -> Result<(), String> {

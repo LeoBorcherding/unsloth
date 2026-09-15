@@ -399,7 +399,7 @@ pub(super) fn guest_observation_event(
             RunEvent::ExecutionFinished(execution) => {
                 guest::Event::ExecutionFinished(guest_execution_summary(execution))
             }
-            RunEvent::Error(message) => guest::Event::RunError(guest::RunError {
+            RunEvent::Error { message, .. } => guest::Event::RunError(guest::RunError {
                 message: message.clone(),
             }),
             RunEvent::Complete(output) => guest::Event::RunComplete(guest::RunComplete {

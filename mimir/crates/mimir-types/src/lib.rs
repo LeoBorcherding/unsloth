@@ -42,7 +42,7 @@ pub use delegation::{
 };
 #[doc(inline)]
 pub use error::{
-    MimirError, ProviderFailure, RETRYABLE_PROVIDER_STATUSES, Result,
+    FailureDiagnostic, MimirError, ProviderFailure, RETRYABLE_PROVIDER_STATUSES, Result,
     classify_provider_http_failure, classify_provider_stream_failure, is_retryable_provider_status,
     retry_after_from_headers,
 };

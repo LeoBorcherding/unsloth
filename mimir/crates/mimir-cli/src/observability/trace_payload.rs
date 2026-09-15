@@ -466,7 +466,16 @@ fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
 
         RunEvent::ExecutionStarted(snapshot) => ("execution_started", json!(snapshot)),
         RunEvent::ExecutionFinished(summary) => ("execution_finished", json!(summary)),
-        RunEvent::Error(message) => ("error", text_capture(message)),
+        RunEvent::Error {
+            message,
+            diagnostic,
+        } => {
+            let mut payload = text_capture(message);
+            if let Value::Object(fields) = &mut payload {
+                fields.insert("diagnostic".to_string(), json!(diagnostic));
+            }
+            ("error", payload)
+        }
         RunEvent::Complete(output) => ("complete", agent_output(output)),
     }
 }
@@ -764,6 +773,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn run_error_payload_preserves_capture_and_diagnostic() {
+        let diagnostic = mimir_types::FailureDiagnostic::Internal;
+        let event = SessionEvent::Run(RunEvent::Error {
+            message: "provider failed".to_string(),
+            diagnostic,
+        });
+
+        let (name, payload) = event_payload(&event);
+
+        assert_eq!(name, "error");
+        assert_eq!(payload["bytes"], 15);
+        assert_eq!(payload["preview"], "provider failed");
+        assert_eq!(payload["diagnostic"], json!(diagnostic));
+    }
 
     #[test]
     fn text_preview_keeps_utf8_boundary() {

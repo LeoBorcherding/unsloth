@@ -145,7 +145,7 @@ async fn wait_for_stream_event(
         }
         if matches!(
             event,
-            SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error(_))
+            SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error { .. })
         ) {
             panic!("stream completed before {context}: {event:?}");
         }
@@ -156,7 +156,7 @@ async fn wait_for_stream_completion(stream: &mut crate::AgentStream, context: &s
     loop {
         match next_stream_event(stream, context).await {
             SessionEvent::Run(RunEvent::Complete(output)) => return *output,
-            SessionEvent::Run(RunEvent::Error(message)) => {
+            SessionEvent::Run(RunEvent::Error { message, .. }) => {
                 panic!("stream errored before {context}: {message}");
             }
             _ => {}
@@ -1696,7 +1696,7 @@ async fn collect_stream_events_input(agent: Arc<Agent>, input: RunInput) -> Vec<
     while let Some(event) = stream.next().await {
         let done = matches!(
             event,
-            SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error(_))
+            SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error { .. })
         );
         events.push(event);
         if done {

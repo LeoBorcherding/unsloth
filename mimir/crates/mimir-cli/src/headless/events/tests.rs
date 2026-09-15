@@ -582,7 +582,10 @@ fn cancelled_run_summary_preserves_actual_terminal_and_never_reports_completed()
         "do not fabricate a drained terminal event"
     );
     incomplete.observe_event(
-        &SessionEvent::Run(RunEvent::Error("provider failed".into())),
+        &SessionEvent::Run(RunEvent::Error {
+            message: "provider failed".into(),
+            diagnostic: mimir_types::FailureDiagnostic::Internal,
+        }),
         SessionMode::Build,
         None,
     );
@@ -786,9 +789,10 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             mimir_agent::ExecutionController::new(None)
                 .finish(mimir_agent::ExecutionTerminalCause::ProviderFailure),
         )),
-        SessionEvent::Run(RunEvent::Error(
-            "provider failed before completion".to_string(),
-        )),
+        SessionEvent::Run(RunEvent::Error {
+            message: "provider failed before completion".to_string(),
+            diagnostic: mimir_types::FailureDiagnostic::Internal,
+        }),
     ] {
         apply_event(
             &mut state,
@@ -926,7 +930,10 @@ async fn pinned_primary_success_survives_late_error() {
     state.pin_primary_result();
     apply_event(
         &mut state,
-        &SessionEvent::Run(RunEvent::Error("late failure".to_string())),
+        &SessionEvent::Run(RunEvent::Error {
+            message: "late failure".to_string(),
+            diagnostic: mimir_types::FailureDiagnostic::Internal,
+        }),
         &session,
         &plan_store,
         &memory,

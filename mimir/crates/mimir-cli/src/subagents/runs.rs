@@ -2368,7 +2368,7 @@ impl SubagentRuns {
                                 stop_reason_label(&output.stop_reason)
                             ));
                         }
-                        SessionEvent::Run(RunEvent::Error(error)) => {
+                        SessionEvent::Run(RunEvent::Error { message: error, .. }) => {
                             return DriveResult::Failed(error);
                         }
                         _ => {}

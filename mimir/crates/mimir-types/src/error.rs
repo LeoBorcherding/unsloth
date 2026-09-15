@@ -59,6 +59,55 @@ pub enum MimirError {
     Other(#[from] anyhow::Error),
 }
 
+/// Public-safe failure metadata. Never carries provider bodies, URLs, or credentials.
+/// Capture this before reducing a runtime error to its private diagnostic text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureDiagnostic {
+    Authentication,
+    RateLimit,
+    ContextOverflow,
+    ProviderHttp { status: u16 },
+    ProviderStream,
+    Provider,
+    Timeout,
+    Configuration,
+    Io,
+    Internal,
+}
+
+impl From<&MimirError> for FailureDiagnostic {
+    fn from(error: &MimirError) -> Self {
+        match error {
+            MimirError::Auth(_) => Self::Authentication,
+            MimirError::RateLimit { .. } => Self::RateLimit,
+            MimirError::ContextOverflow { .. } => Self::ContextOverflow,
+            MimirError::ProviderStatus { status, .. } => Self::ProviderHttp { status: *status },
+            MimirError::ProviderStream { failure } => failure.diagnostic,
+            MimirError::Provider(_) => Self::Provider,
+            MimirError::Http(error) => {
+                if error.is_timeout() {
+                    Self::Timeout
+                } else if let Some(status) = error.status() {
+                    Self::ProviderHttp {
+                        status: status.as_u16(),
+                    }
+                } else {
+                    Self::Provider
+                }
+            }
+            MimirError::Config(_) => Self::Configuration,
+            MimirError::Io(_) => Self::Io,
+            MimirError::Tool(_)
+            | MimirError::Permission(_)
+            | MimirError::Cancelled
+            | MimirError::AlreadyRunning
+            | MimirError::Json(_)
+            | MimirError::Other(_) => Self::Internal,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ProviderFailureDisposition {
     Retryable,
@@ -70,6 +119,7 @@ enum ProviderFailureDisposition {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderFailure {
     disposition: ProviderFailureDisposition,
+    pub diagnostic: FailureDiagnostic,
     pub message: String,
     pub retry_after: Option<Duration>,
 }
@@ -82,6 +132,11 @@ impl ProviderFailure {
     ) -> Self {
         Self {
             disposition,
+            diagnostic: if disposition == ProviderFailureDisposition::ContextOverflow {
+                FailureDiagnostic::ContextOverflow
+            } else {
+                FailureDiagnostic::ProviderStream
+            },
             message: message.into(),
             retry_after,
         }
@@ -107,6 +162,15 @@ impl ProviderFailure {
     #[must_use]
     pub fn fatal(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
         Self::new(ProviderFailureDisposition::Fatal, message, retry_after)
+    }
+
+    /// Wraps a provider runtime error as fatal without losing its safe diagnosis.
+    #[must_use]
+    pub fn from_error(error: &MimirError) -> Self {
+        Self {
+            diagnostic: FailureDiagnostic::from(error),
+            ..Self::fatal(error.to_string(), None)
+        }
     }
 
     /// Returns whether this failure should be retried.
@@ -170,14 +234,13 @@ pub fn classify_provider_http_failure(
     body: &str,
     retry_after: Option<Duration>,
 ) -> ProviderFailure {
-    let message = format!("HTTP {status}: {body}");
-    match classify_http_failure_disposition(status, body) {
-        ProviderFailureDisposition::Retryable => ProviderFailure::retryable(message, retry_after),
-        ProviderFailureDisposition::ContextOverflow => {
-            ProviderFailure::context_overflow(message, retry_after)
-        }
-        ProviderFailureDisposition::Fatal => ProviderFailure::fatal(message, retry_after),
+    let disposition = classify_http_failure_disposition(status, body);
+    let mut failure =
+        ProviderFailure::new(disposition, format!("HTTP {status}: {body}"), retry_after);
+    if !failure.is_context_overflow() {
+        failure.diagnostic = FailureDiagnostic::ProviderHttp { status };
     }
+    failure
 }
 
 /// Classifies a provider stream failure.
@@ -488,3 +551,111 @@ impl MimirError {
 }
 
 pub type Result<T> = std::result::Result<T, MimirError>;
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn typed_diagnostics_survive_provider_stream_adaptation() {
+        let private =
+            "Authorization: Bearer sk-private; https://user:password@example.test?token=secret";
+        for (error, expected) in [
+            (
+                MimirError::Auth(private.into()),
+                FailureDiagnostic::Authentication,
+            ),
+            (
+                MimirError::RateLimit { retry_after: None },
+                FailureDiagnostic::RateLimit,
+            ),
+            (
+                MimirError::ProviderStatus {
+                    status: 400,
+                    message: private.into(),
+                },
+                FailureDiagnostic::ProviderHttp { status: 400 },
+            ),
+            (
+                MimirError::ProviderStatus {
+                    status: 401,
+                    message: private.into(),
+                },
+                FailureDiagnostic::ProviderHttp { status: 401 },
+            ),
+            (
+                MimirError::ProviderStatus {
+                    status: 429,
+                    message: private.into(),
+                },
+                FailureDiagnostic::ProviderHttp { status: 429 },
+            ),
+            (
+                MimirError::Provider(private.into()),
+                FailureDiagnostic::Provider,
+            ),
+            (
+                MimirError::Config(private.into()),
+                FailureDiagnostic::Configuration,
+            ),
+            (
+                MimirError::Io(std::io::Error::other(private)),
+                FailureDiagnostic::Io,
+            ),
+        ] {
+            let failure = ProviderFailure::from_error(&error);
+            assert!(!failure.is_retryable());
+            assert_eq!(failure.message, error.to_string());
+            let stream_error = MimirError::ProviderStream { failure };
+            let diagnostic = FailureDiagnostic::from(&stream_error);
+            assert_eq!(diagnostic, expected);
+            let public = serde_json::to_string(&diagnostic).unwrap();
+            for secret in ["sk-private", "password", "secret", "example.test"] {
+                assert!(!public.contains(secret));
+            }
+        }
+    }
+
+    #[test]
+    fn classified_http_and_stream_failures_retain_safe_metadata() {
+        for (status, body, expected) in [
+            (
+                400,
+                "invalid image secret",
+                FailureDiagnostic::ProviderHttp { status: 400 },
+            ),
+            (
+                429,
+                "slow down secret",
+                FailureDiagnostic::ProviderHttp { status: 429 },
+            ),
+            (
+                503,
+                "unavailable secret",
+                FailureDiagnostic::ProviderHttp { status: 503 },
+            ),
+            (
+                400,
+                "context_length_exceeded secret",
+                FailureDiagnostic::ContextOverflow,
+            ),
+        ] {
+            let http = classify_provider_http_failure(status, body, None);
+            let stream =
+                classify_provider_stream_failure(format!("HTTP {status}: {body}"), false, None);
+            assert_eq!(http.diagnostic, expected);
+            assert_eq!(stream.diagnostic, expected);
+            assert_eq!(http.is_retryable(), stream.is_retryable());
+            assert_eq!(http.is_context_overflow(), stream.is_context_overflow());
+            let encoded = serde_json::to_value(&http).unwrap();
+            assert_eq!(
+                serde_json::from_value::<ProviderFailure>(encoded).unwrap(),
+                http
+            );
+        }
+        assert_eq!(
+            ProviderFailure::fatal("private", None).diagnostic,
+            FailureDiagnostic::ProviderStream
+        );
+    }
+}

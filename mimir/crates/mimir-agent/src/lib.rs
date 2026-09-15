@@ -726,7 +726,10 @@ impl Agent {
             .await;
             let event = match result {
                 Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
-                Err(error) => SessionEvent::Run(events::RunEvent::Error(error.to_string())),
+                Err(error) => SessionEvent::Run(events::RunEvent::Error {
+                    message: error.to_string(),
+                    diagnostic: mimir_types::FailureDiagnostic::from(&error),
+                }),
             };
             event_emitter.emit(event);
 
@@ -1180,7 +1183,7 @@ impl Agent {
                     let terminal = matches!(
                         observation.event,
                         SessionEvent::Run(
-                            events::RunEvent::Complete(_) | events::RunEvent::Error(_)
+                            events::RunEvent::Complete(_) | events::RunEvent::Error { .. }
                         ) | SessionEvent::Tree(events::TreeEvent::NavigationFinished(_))
                     );
                     let result = sender

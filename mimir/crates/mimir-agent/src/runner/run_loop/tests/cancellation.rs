@@ -556,7 +556,7 @@ async fn boundary_source_does_not_claim_after_cancellation() {
                     break;
                 }
                 // Hard cancellation can interrupt tool admission before a settled output exists.
-                SessionEvent::Run(RunEvent::Error(error)) => {
+                SessionEvent::Run(RunEvent::Error { message: error, .. }) => {
                     assert!(hard_cancel);
                     assert_eq!(error, MimirError::Cancelled.to_string());
                     break;
@@ -692,7 +692,7 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
         match event {
             SessionEvent::Turn(crate::TurnEvent::SteeringApplied { .. }) => guidance_seen = true,
             SessionEvent::Run(RunEvent::Complete(output)) => break output,
-            SessionEvent::Run(RunEvent::Error(error)) => panic!("{error:?}"),
+            SessionEvent::Run(RunEvent::Error { message: error, .. }) => panic!("{error:?}"),
             _ => {}
         }
     };

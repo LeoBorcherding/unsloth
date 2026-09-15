@@ -158,26 +158,50 @@ fn missing_credentials_are_actionable_for_configuration_and_session_open() {
 }
 
 #[test]
-fn provider_failure_does_not_publish_private_diagnostics() {
+fn provider_http_400_reports_actionable_status_without_private_diagnostics() {
     let provider = ProviderServer::start();
     let mut acp = AcpProcess::start_with_provider(provider.base_url());
     let cwd = acp.cwd("provider-setup-error");
     initialize(&mut acp, 1);
     let session_id = new_session(&mut acp, 2, &cwd);
-    send_prompt(&mut acp, 3, &session_id, "hello");
-    provider.request().response.send(ProviderResponse {
+    send_prompt(&mut acp, 3, &session_id, "inspect the fixture image");
+    let mut request = provider.request();
+    // Resolve a classifier request first if routing uses the selected provider.
+    if request.body["tools"].as_array().is_none_or(Vec::is_empty) {
+        request.respond(&text_completion("ABC"));
+        request = provider.request();
+    }
+    assert_eq!(request.path, "/v1/chat/completions");
+    assert!(
+        request.body["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "the failure must target the tool-capable agent, not its classifier"
+    );
+    assert!(
+        request.body["messages"]
+            .to_string()
+            .contains("inspect the fixture image")
+    );
+    request.response.send(ProviderResponse {
         status: "400 Bad Request", content_type: "application/json",
-        body: json!({"error": {"message": "PRIVATE_PROVIDER_DIAGNOSTIC Authorization: Bearer sk-private", "type": "invalid_request_error"}}).to_string(),
+        body: json!({"error": {"message": "PRIVATE_PROVIDER_DIAGNOSTIC Authorization: Bearer sk-private https://private-provider.invalid/v1?api_key=private-key", "type": "invalid_request_error"}}).to_string(),
     }).unwrap();
     let (response, updates) = acp.collect_response(3, &session_id);
-    assert_error(
-        &response,
-        -32603,
-        &["provider", "host running Mimir", "retry"],
-    );
+    assert_error(&response, -32603, &["HTTP 400", "image", "tool"]);
     let wire = format!("{response}{updates:?}");
-    assert!(!wire.contains("PRIVATE_PROVIDER_DIAGNOSTIC"), "{wire}");
-    assert!(!wire.contains("sk-private"), "{wire}");
+    for private in [
+        "PRIVATE_PROVIDER_DIAGNOSTIC",
+        "Authorization",
+        "Bearer",
+        "sk-private",
+        "private-provider.invalid",
+        "api_key",
+        "private-key",
+        provider.base_url(),
+    ] {
+        assert!(!wire.contains(private), "private diagnostic leaked: {wire}");
+    }
     close(&mut acp, &session_id);
     acp = acp.restart();
     initialize(&mut acp, 1);
@@ -185,11 +209,21 @@ fn provider_failure_does_not_publish_private_diagnostics() {
     let (loaded, replay) = acp.collect_response(2, &session_id);
     assert!(loaded["result"].is_object(), "{loaded}");
     let replay_wire = serde_json::to_string(&replay).unwrap();
-    assert!(
-        !replay_wire.contains("PRIVATE_PROVIDER_DIAGNOSTIC"),
-        "{replay_wire}"
-    );
-    assert!(!replay_wire.contains("sk-private"), "{replay_wire}");
+    for private in [
+        "PRIVATE_PROVIDER_DIAGNOSTIC",
+        "Authorization",
+        "Bearer",
+        "sk-private",
+        "private-provider.invalid",
+        "api_key",
+        "private-key",
+        provider.base_url(),
+    ] {
+        assert!(
+            !replay_wire.contains(private),
+            "private diagnostic replayed: {replay_wire}"
+        );
+    }
     assert!(
         replay_wire.contains("provider request failed"),
         "{replay_wire}"

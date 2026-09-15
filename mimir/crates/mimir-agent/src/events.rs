@@ -412,7 +412,10 @@ pub enum RunEvent {
     ModelRetryScheduled(ModelRetryScheduled),
     ExecutionStarted(ExecutionSnapshot),
     ExecutionFinished(ExecutionSummary),
-    Error(String),
+    Error {
+        message: String,
+        diagnostic: mimir_types::FailureDiagnostic,
+    },
     Complete(Box<AgentOutput>),
 }
 
@@ -426,7 +429,7 @@ impl RunEvent {
             Self::ModelRetryScheduled(_) => "model_retry_scheduled",
             Self::ExecutionStarted(_) => "execution_started",
             Self::ExecutionFinished(_) => "execution_finished",
-            Self::Error(_) => "error",
+            Self::Error { .. } => "error",
             Self::Complete(_) => "complete",
         }
     }
@@ -688,7 +691,7 @@ impl AgentStream {
         while let Some(event) = self.rx.recv().await {
             match event {
                 SessionEvent::Run(RunEvent::Complete(output)) => return Ok(*output),
-                SessionEvent::Run(RunEvent::Error(e)) => {
+                SessionEvent::Run(RunEvent::Error { message: e, .. }) => {
                     return Err(MimirError::Other(anyhow::anyhow!(e)));
                 }
                 _ => {}

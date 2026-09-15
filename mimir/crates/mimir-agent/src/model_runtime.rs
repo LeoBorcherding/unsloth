@@ -87,14 +87,15 @@ fn completion_stream(mut inference: mimir_provider::catalog::CatalogInference) -
                 "provider request was cancelled",
                 None,
             )),
-            Ok(Ok(ProviderTerminal::Deadline)) => Some(ProviderFailure::fatal(
-                "provider request deadline expired",
-                None,
-            )),
+            Ok(Ok(ProviderTerminal::Deadline)) => {
+                let mut failure = ProviderFailure::fatal("provider request deadline expired", None);
+                failure.diagnostic = mimir_types::FailureDiagnostic::Timeout;
+                Some(failure)
+            }
             Ok(
                 Ok(ProviderTerminal::Failed(failure)) | Err(MimirError::ProviderStream { failure }),
             ) => Some(failure),
-            Ok(Err(error)) => Some(ProviderFailure::fatal(error.to_string(), None)),
+            Ok(Err(error)) => Some(ProviderFailure::from_error(&error)),
             Err(_) => Some(ProviderFailure::fatal(
                 "provider ended without a terminal outcome",
                 None,

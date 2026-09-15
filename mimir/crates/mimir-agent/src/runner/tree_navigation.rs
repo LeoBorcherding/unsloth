@@ -535,7 +535,7 @@ mod tests {
             let done = matches!(
                 event,
                 SessionEvent::Tree(crate::TreeEvent::NavigationFinished(_))
-                    | SessionEvent::Run(RunEvent::Error(_))
+                    | SessionEvent::Run(RunEvent::Error { .. })
             );
             events.push(event);
             if done {

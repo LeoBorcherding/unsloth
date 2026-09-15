@@ -259,7 +259,7 @@ async fn streaming_backpressure_preserves_all_deltas_and_completion() {
                 text.push_str(&delta);
             }
             SessionEvent::Run(RunEvent::Complete(output)) => break output,
-            SessionEvent::Run(RunEvent::Error(error)) => {
+            SessionEvent::Run(RunEvent::Error { message: error, .. }) => {
                 panic!("observation backpressure must not fail the run: {error}")
             }
             _ => {}

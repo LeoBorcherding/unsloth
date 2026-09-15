@@ -632,7 +632,9 @@ async fn goal_runtime_held_answer_is_published_once_with_durable_identity() {
                 committed_ids.push(entry_id)
             }
             SessionEvent::Run(RunEvent::Complete(output)) => break output,
-            SessionEvent::Run(RunEvent::Error(error)) => panic!("unexpected run failure: {error}"),
+            SessionEvent::Run(RunEvent::Error { message: error, .. }) => {
+                panic!("unexpected run failure: {error}");
+            }
             _ => {}
         }
     };

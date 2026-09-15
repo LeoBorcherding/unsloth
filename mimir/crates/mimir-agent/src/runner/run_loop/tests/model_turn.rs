@@ -517,7 +517,7 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     assert!(
         !events
             .iter()
-            .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error(_))) })
+            .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error { .. })) })
     );
 }
 
@@ -639,7 +639,7 @@ async fn retryable_stream_error_after_model_progress_resets_and_replays() {
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, SessionEvent::Run(RunEvent::Error(_))))
+            .any(|event| matches!(event, SessionEvent::Run(RunEvent::Error { .. })))
     );
 
     let records = journal.load().await.expect("usage journal should load");

@@ -169,8 +169,14 @@ impl super::SessionController {
                         TreeNavigationOutcome::Failed(error) => Err(PromptError::Failed(error)),
                     };
                 }
-                SessionEvent::Run(mimir_agent::events::RunEvent::Error(error)) => {
-                    return Err(PromptError::Failed(error));
+                SessionEvent::Run(mimir_agent::events::RunEvent::Error {
+                    message,
+                    diagnostic,
+                }) => {
+                    return Err(PromptError::RunFailed {
+                        message,
+                        diagnostic,
+                    });
                 }
                 _ => {}
             }

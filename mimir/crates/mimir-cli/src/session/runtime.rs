@@ -266,7 +266,7 @@ impl MimirSession {
         if matches!(
             event,
             None | Some(SessionEvent::Run(
-                RunEvent::Error(_) | RunEvent::Complete(_)
+                RunEvent::Error { .. } | RunEvent::Complete(_)
             ))
         ) {
             self.finished_goal = self.goal.finish();
@@ -279,7 +279,7 @@ impl MimirSession {
             ) | (
                 _,
                 None | Some(SessionEvent::Run(
-                    RunEvent::Complete(_) | RunEvent::Error(_)
+                    RunEvent::Complete(_) | RunEvent::Error { .. }
                 )),
             )
         );
@@ -371,9 +371,10 @@ mod tests {
     fn terminal_error_and_eof_preserve_nonterminal_goal_for_resume() {
         let mut session = MimirSession::new();
         for event in [
-            Some(SessionEvent::Run(RunEvent::Error(
-                "provider failed".to_string(),
-            ))),
+            Some(SessionEvent::Run(RunEvent::Error {
+                message: "provider failed".to_string(),
+                diagnostic: mimir_types::FailureDiagnostic::Internal,
+            })),
             None,
         ] {
             let prepared = session

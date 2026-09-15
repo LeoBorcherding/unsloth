@@ -556,16 +556,17 @@ mod tests {
                 .unwrap(),
             1
         );
-        emitter.emit(SessionEvent::Run(crate::RunEvent::Error(
-            "later failure".into(),
-        )));
+        emitter.emit(SessionEvent::Run(crate::RunEvent::Error {
+            message: "later failure".into(),
+            diagnostic: mimir_types::FailureDiagnostic::Internal,
+        }));
         agent.observation_broker().drain().await;
         assert!(
             matches!(rx.try_recv().unwrap(), SessionEvent::Run(crate::RunEvent::MessageCommitted { entry_id }) if entry_id == outcome.entry_ids[0])
         );
         assert!(matches!(
             rx.try_recv().unwrap(),
-            SessionEvent::Run(crate::RunEvent::Error(_))
+            SessionEvent::Run(crate::RunEvent::Error { .. })
         ));
         assert!(rx.try_recv().is_err());
     }

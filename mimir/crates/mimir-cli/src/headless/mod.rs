@@ -238,9 +238,10 @@ mod tests {
         let memory = mimir_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
         let plan_store = PlanStore::for_cwd(temp.path());
         let mut state = RunState::new();
-        let event = SessionEvent::Run(mimir_agent::events::RunEvent::Error(
-            "provider failed before completion".to_string(),
-        ));
+        let event = SessionEvent::Run(mimir_agent::events::RunEvent::Error {
+            message: "provider failed before completion".to_string(),
+            diagnostic: mimir_types::FailureDiagnostic::Internal,
+        });
         let plan_document = SessionEventPersistence::apply(
             &event,
             SessionMode::Build,

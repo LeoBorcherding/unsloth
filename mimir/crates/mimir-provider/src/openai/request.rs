@@ -42,7 +42,12 @@ pub(crate) fn build_body_with_params(
         }));
     }
 
+    let mut tool_image_messages = Vec::new();
     for msg in &request.messages {
+        // Chat Completions requires every parallel tool result before a user message.
+        if !matches!(msg, Message::ToolResult(_)) {
+            api_messages.append(&mut tool_image_messages);
+        }
         match msg {
             Message::User(_) => {
                 api_messages.push(serde_json::json!({
@@ -90,9 +95,24 @@ pub(crate) fn build_body_with_params(
                     "tool_call_id": message.tool_call_id,
                     "content": message.model_content_text(),
                 }));
+                if let mimir_types::ToolResultContent::Blocks(blocks) = &message.content {
+                    let images: Vec<_> = blocks.iter().filter_map(image_content).collect();
+                    if !images.is_empty() {
+                        let mut content = vec![serde_json::json!({
+                            "type": "text",
+                            "text": format!("Images from tool result {} ({}):", message.tool_call_id, message.tool_name),
+                        })];
+                        content.extend(images);
+                        tool_image_messages.push(serde_json::json!({
+                            "role": "user",
+                            "content": content,
+                        }));
+                    }
+                }
             }
         }
     }
+    api_messages.append(&mut tool_image_messages);
     if let Some(context) = request.request_local_instructions() {
         api_messages.push(serde_json::json!({
             "role": "user",
@@ -223,17 +243,10 @@ fn user_content(message: &Message) -> serde_json::Value {
     let Some(MessageContent::Blocks(blocks)) = message.content() else {
         return serde_json::json!(message.model_text());
     };
-    let image_sources = blocks
+    if !blocks
         .iter()
-        .filter_map(|block| {
-            if let ContentBlock::Image { source } = block {
-                Some(source)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    if image_sources.is_empty() {
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+    {
         return serde_json::json!(message.model_text());
     }
 
@@ -242,19 +255,24 @@ fn user_content(message: &Message) -> serde_json::Value {
     if !text.is_empty() {
         content.push(serde_json::json!({ "type": "text", "text": text }));
     }
-    content.extend(image_sources.into_iter().filter_map(|source| {
-        let mut image_url = serde_json::json!({
-            "url": crate::multimodal::image_source_data_url(source)?,
-        });
-        if let Some(detail) = source.detail {
-            image_url["detail"] = serde_json::json!(detail.as_str());
-        }
-        Some(serde_json::json!({
-            "type": "image_url",
-            "image_url": image_url,
-        }))
-    }));
+    content.extend(blocks.iter().filter_map(image_content));
     serde_json::Value::Array(content)
+}
+
+fn image_content(block: &ContentBlock) -> Option<serde_json::Value> {
+    let ContentBlock::Image { source } = block else {
+        return None;
+    };
+    let mut image_url = serde_json::json!({
+        "url": crate::multimodal::image_source_data_url(source)?,
+    });
+    if let Some(detail) = source.detail {
+        image_url["detail"] = serde_json::json!(detail.as_str());
+    }
+    Some(serde_json::json!({
+        "type": "image_url",
+        "image_url": image_url,
+    }))
 }
 
 fn reasoning_effort(
@@ -385,6 +403,91 @@ mod tests {
 
         assert_eq!(body["messages"][0]["content"], "Hello");
         assert!(body["messages"][0]["reasoning_content"].is_null());
+    }
+
+    #[test]
+    fn tool_result_images_follow_all_parallel_results() {
+        for following_message in [
+            None,
+            Some(Message::assistant("seen")),
+            Some(Message::user("next")),
+        ] {
+            let mut request = CompletionRequest::new("local");
+            request.messages.push(Message::assistant_blocks(
+                ["image-1", "text-2", "image-3"]
+                    .into_iter()
+                    .map(|id| ContentBlock::ToolCall {
+                        id: id.to_string(),
+                        name: "view_image".to_string(),
+                        arguments: serde_json::json!({}),
+                        invocation: None,
+                        provider_data: serde_json::Value::Null,
+                        provider_metadata: ProviderMetadata::default(),
+                    })
+                    .collect(),
+            ));
+            for id in ["image-1", "text-2", "image-3"] {
+                let content = if id == "text-2" {
+                    mimir_types::ToolResultContent::Text("plain result".to_string())
+                } else {
+                    mimir_types::ToolResultContent::Blocks(vec![
+                        ContentBlock::Text {
+                            text: "image result".to_string(),
+                            provider_metadata: ProviderMetadata::default(),
+                        },
+                        ContentBlock::Image {
+                            source: ImageSource {
+                                source_type: "base64".to_string(),
+                                media_type: Some("image/png".to_string()),
+                                data: Some(id.to_string()),
+                                url: None,
+                                detail: Some(mimir_types::ImageDetail::High),
+                            },
+                        },
+                    ])
+                };
+                request.messages.push(Message::tool_result_with_details(
+                    id, "view_image", content, false,
+                    serde_json::json!({mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY: "inspect carefully"}),
+                ));
+            }
+            if let Some(message) = following_message.clone() {
+                request.messages.push(message);
+            }
+            let body = build_body(&request, "local", false, None, false);
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 6 + usize::from(following_message.is_some()));
+            for (index, id) in ["image-1", "text-2", "image-3"].into_iter().enumerate() {
+                assert_eq!(messages[index + 1]["role"], "tool");
+                assert_eq!(messages[index + 1]["tool_call_id"], id);
+                assert_eq!(
+                    messages[index + 1]["content"],
+                    if id == "text-2" {
+                        "plain result\n\ninspect carefully"
+                    } else {
+                        "image result\n\ninspect carefully"
+                    }
+                );
+            }
+            for (index, id) in ["image-1", "image-3"].into_iter().enumerate() {
+                let image_message = &messages[index + 4];
+                assert_eq!(image_message["role"], "user");
+                assert_eq!(
+                    image_message["content"][0]["text"],
+                    format!("Images from tool result {id} (view_image):")
+                );
+                assert_eq!(
+                    image_message["content"][1],
+                    serde_json::json!({
+                        "type": "image_url",
+                        "image_url": {"url": format!("data:image/png;base64,{id}"), "detail": "high"},
+                    })
+                );
+            }
+            if let Some(message) = following_message {
+                assert_eq!(messages[6]["content"], message.model_text());
+            }
+        }
     }
 
     #[test]

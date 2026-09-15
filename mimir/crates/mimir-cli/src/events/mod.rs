@@ -384,7 +384,7 @@ impl<'a> EventOutcome<'a> {
 
             RunEvent::ExecutionStarted(snapshot) => Self::ExecutionStarted(snapshot),
             RunEvent::ExecutionFinished(summary) => Self::ExecutionFinished(summary),
-            RunEvent::Error(message) => Self::RunError(message),
+            RunEvent::Error { message, .. } => Self::RunError(message),
             RunEvent::Complete(output) => Self::RunComplete(output),
         }
     }

@@ -24,29 +24,73 @@ pub(super) fn configuration(error: crate::runtime::config::ConfigurationError) -
 fn setup(error: &color_eyre::eyre::Report) -> Error {
     use mimir_types::MimirError;
     match error.downcast_ref::<MimirError>() {
-        Some(
-            MimirError::Auth(_)
-            | MimirError::ProviderStatus {
-                status: 401 | 403, ..
-            },
-        ) => Error::new(
+        Some(error) => failure(mimir_types::FailureDiagnostic::from(error)),
+        _ => internal(
+            "Mimir could not initialize the session; check configuration and logs on the host running Mimir.",
+        ),
+    }
+}
+
+// Only typed metadata crosses the ACP boundary, never the private error text.
+fn failure(diagnostic: mimir_types::FailureDiagnostic) -> Error {
+    use mimir_types::FailureDiagnostic;
+    match diagnostic {
+        FailureDiagnostic::Authentication => Error::new(
             ErrorCode::AuthRequired.into(),
             "Provider credentials are missing or rejected; configure authentication on the host running Mimir, and restart any service to inherit environment changes.",
         ),
-        Some(MimirError::Config(_)) => invalid_request(
-            "Provider configuration is unavailable; check provider and model settings on the host running Mimir.",
+        FailureDiagnostic::ProviderHttp { status } => {
+            let (code, action) = match status {
+                401 | 403 => (
+                    ErrorCode::AuthRequired,
+                    "Provider credentials or access were rejected; check authentication and model access on the host running Mimir.",
+                ),
+                429 => (
+                    ErrorCode::InternalError,
+                    "Provider rate limit or quota reached; wait before retrying and check provider usage limits.",
+                ),
+                413 => (
+                    ErrorCode::InternalError,
+                    "Provider request is too large; reduce image attachments or start a fresh session with less context.",
+                ),
+                400 | 422 => (
+                    ErrorCode::InternalError,
+                    "Provider rejected the model request; check the selected model's image/tool support and request settings on the host running Mimir.",
+                ),
+                500..=599 => (
+                    ErrorCode::InternalError,
+                    "Provider service failed; retry later or select another provider.",
+                ),
+                _ => (
+                    ErrorCode::InternalError,
+                    "Provider request failed; check the endpoint and model settings on the host running Mimir.",
+                ),
+            };
+            Error::new(code.into(), format!("{action} (HTTP {status})"))
+        }
+        FailureDiagnostic::RateLimit => internal(
+            "Provider rate limit reached; wait before retrying and check provider usage limits.",
         ),
-        Some(
-            MimirError::Provider(_)
-            | MimirError::ProviderStatus { .. }
-            | MimirError::ProviderStream { .. }
-            | MimirError::Http(_)
-            | MimirError::RateLimit { .. },
-        ) => internal(
-            "The provider request failed; check provider availability and logs on the host running Mimir, then retry.",
+        FailureDiagnostic::ContextOverflow => internal(
+            "The model's context limit was exceeded; compress the conversation or start a fresh session with fewer attachments.",
         ),
-        _ => internal(
-            "Mimir could not initialize the session; check configuration and logs on the host running Mimir.",
+        FailureDiagnostic::ProviderStream => internal(
+            "The provider response stream failed; retry or select another provider. For local diagnostics, enable MIMIR_AGENT_TRACE=1 on the host running Mimir before reproducing.",
+        ),
+        FailureDiagnostic::Provider => internal(
+            "The provider request failed; check provider availability on the host running Mimir. For local diagnostics, enable MIMIR_AGENT_TRACE=1 before reproducing.",
+        ),
+        FailureDiagnostic::Timeout => internal(
+            "The provider request timed out; check connectivity on the host running Mimir, then retry or select another provider.",
+        ),
+        FailureDiagnostic::Configuration => invalid_request(
+            "Model or input configuration is invalid; check provider/model settings and image inputs on the host running Mimir.",
+        ),
+        FailureDiagnostic::Io => internal(
+            "Mimir could not read or write a required local resource; check file availability and permissions on the host running Mimir.",
+        ),
+        FailureDiagnostic::Internal => internal(
+            "Mimir could not complete the request; enable MIMIR_AGENT_TRACE=1 on the host running Mimir and reproduce to capture local diagnostics.",
         ),
     }
 }
@@ -60,9 +104,9 @@ pub(super) fn prompt(error: crate::runtime::controller::PromptError) -> Error {
             "No model is selected; choose a provider and model, and configure any required credentials on the host running Mimir.",
         ),
         PromptError::Configuration(error) => configuration(error),
-        PromptError::Failed(_) => internal(
-            "Mimir could not complete the request; check the provider and logs on the host running Mimir, then retry.",
-        ),
+        PromptError::RunFailed { .. } | PromptError::Failed(_) => {
+            failure(error.failure_diagnostic())
+        }
     }
 }
 
@@ -133,6 +177,121 @@ mod tests {
         ));
         assert_eq!(selection.code, ErrorCode::InvalidParams);
         assert_eq!(selection.message, "selected model is unavailable");
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the privacy matrix keeps every public diagnostic and its wire assertions together"
+    )]
+    fn prompt_diagnostics_are_actionable_without_echoing_provider_text() {
+        use crate::runtime::controller::PromptError;
+        use mimir_types::FailureDiagnostic;
+
+        let private = "HTTP 401: Authorization: Bearer sk-private; https://user:password@example.test?token=secret";
+        for (diagnostic, code, expected) in [
+            (
+                FailureDiagnostic::Authentication,
+                ErrorCode::AuthRequired,
+                "credentials",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 400 },
+                ErrorCode::InternalError,
+                "HTTP 400",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 401 },
+                ErrorCode::AuthRequired,
+                "HTTP 401",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 403 },
+                ErrorCode::AuthRequired,
+                "HTTP 403",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 404 },
+                ErrorCode::InternalError,
+                "HTTP 404",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 413 },
+                ErrorCode::InternalError,
+                "too large",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 422 },
+                ErrorCode::InternalError,
+                "image/tool support",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 429 },
+                ErrorCode::InternalError,
+                "rate limit",
+            ),
+            (
+                FailureDiagnostic::ProviderHttp { status: 503 },
+                ErrorCode::InternalError,
+                "HTTP 503",
+            ),
+            (
+                FailureDiagnostic::RateLimit,
+                ErrorCode::InternalError,
+                "wait before retrying",
+            ),
+            (
+                FailureDiagnostic::ContextOverflow,
+                ErrorCode::InternalError,
+                "context limit",
+            ),
+            (
+                FailureDiagnostic::ProviderStream,
+                ErrorCode::InternalError,
+                "stream failed",
+            ),
+            (
+                FailureDiagnostic::Provider,
+                ErrorCode::InternalError,
+                "provider request failed",
+            ),
+            (
+                FailureDiagnostic::Timeout,
+                ErrorCode::InternalError,
+                "timed out",
+            ),
+            (
+                FailureDiagnostic::Configuration,
+                ErrorCode::InvalidRequest,
+                "configuration",
+            ),
+            (
+                FailureDiagnostic::Io,
+                ErrorCode::InternalError,
+                "permissions",
+            ),
+            (
+                FailureDiagnostic::Internal,
+                ErrorCode::InternalError,
+                "MIMIR_AGENT_TRACE=1",
+            ),
+        ] {
+            let error = prompt(PromptError::RunFailed {
+                message: private.into(),
+                diagnostic,
+            });
+            assert_eq!(error.code, code);
+            assert!(error.message.contains(expected), "{}", error.message);
+            let wire = serde_json::to_string(&error).unwrap();
+            for secret in ["sk-private", "password", "secret", "example.test"] {
+                assert!(!wire.contains(secret));
+            }
+            assert!(error.data.is_none());
+        }
+        // Unclassified infrastructure failures must not be guessed from private text.
+        let unknown = prompt(PromptError::Failed(private.into()));
+        assert_eq!(unknown.code, ErrorCode::InternalError);
+        assert!(!unknown.message.contains("HTTP 401"));
     }
 
     #[test]

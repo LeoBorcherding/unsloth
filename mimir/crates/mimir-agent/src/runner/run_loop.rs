@@ -63,7 +63,10 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
             Ok(output)
         }
         Err(error) => {
-            event_tx.emit(SessionEvent::Run(RunEvent::Error(error.to_string())));
+            event_tx.emit(SessionEvent::Run(RunEvent::Error {
+                message: error.to_string(),
+                diagnostic: mimir_types::FailureDiagnostic::from(&error),
+            }));
             Err(error)
         }
     }

@@ -218,26 +218,28 @@ async fn run_prepared_headless(
             .observe_update(controller, update, &mut state)
             .await?;
     }
-    let request_id = completed.id.clone();
     if let Ok(outcome) = &completed.outcome {
         state.complete(outcome.stop_reason.clone());
     }
-    if let Err(error) = &completed.outcome {
-        if state.error().is_none() {
+    match &completed.outcome {
+        Err(error) if state.error().is_none() => {
             state.observe_event(
-                &SessionEvent::Run(mimir_agent::RunEvent::Error(error.to_string())),
+                &SessionEvent::Run(mimir_agent::RunEvent::Error {
+                    message: error.to_string(),
+                    diagnostic: error.failure_diagnostic(),
+                }),
                 args.mode,
                 None,
             );
         }
-    } else if (output.displayed || completed.id.is_empty())
-        && !output.started
-        && completed
-            .outcome
-            .as_ref()
-            .is_ok_and(|outcome| outcome.stop_reason == mimir_types::StopReason::EndTurn)
-    {
-        return Ok(());
+        Ok(outcome)
+            if (output.displayed || completed.id.is_empty())
+                && !output.started
+                && outcome.stop_reason == mimir_types::StopReason::EndTurn =>
+        {
+            return Ok(());
+        }
+        _ => {}
     }
     if args.output != OutputFormat::Text {
         // The outer request includes every integration attempt, including an
@@ -246,7 +248,7 @@ async fn run_prepared_headless(
     }
     let mut summary = summary_record(&session, output.mode, &connection, &state);
     summary["sessionId"] = Value::String(session.id.clone());
-    summary["request_id"] = Value::String(request_id);
+    summary["request_id"] = Value::String(completed.id.clone());
     let interaction = completed
         .outcome
         .as_ref()
