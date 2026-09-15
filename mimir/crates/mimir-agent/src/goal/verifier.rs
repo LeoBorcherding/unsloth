@@ -446,27 +446,6 @@ mod tests {
 
     use mimir_types::Usage;
 
-    struct NoopProvider;
-
-    #[async_trait::async_trait]
-    impl mimir_provider::Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            4096
-        }
-
-        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
-            mimir_provider::ProviderCapabilities::default()
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-            Err(MimirError::Provider("noop provider should not run".into()))
-        }
-    }
-
     #[test]
     fn verifier_protocol_accepts_only_two_structured_outcomes() {
         assert_eq!(
@@ -488,7 +467,7 @@ mod tests {
             temp.path().join("usage.jsonl"),
         ));
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .shared_usage_journal(std::sync::Arc::clone(&journal))
             .session_id("verifier-session")
             .root_session_id("root-session")

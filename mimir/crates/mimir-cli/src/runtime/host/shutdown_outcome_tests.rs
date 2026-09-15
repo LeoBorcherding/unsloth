@@ -2,8 +2,6 @@ use super::*;
 
 const SIBLING_SERVICE: ServiceKey<u8> = ServiceKey::new("test.sibling");
 
-struct NoopProvider;
-
 struct HostTarget;
 
 struct HostBlock {
@@ -122,54 +120,6 @@ impl mimir_tools::Tool for HostBlock {
     }
 }
 
-#[async_trait]
-impl mimir_provider::Provider for NoopProvider {
-    fn name(&self) -> &'static str {
-        "noop"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        4096
-    }
-
-    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
-        mimir_provider::ProviderCapabilities::default()
-    }
-
-    async fn complete(
-        &self,
-        _: mimir_provider::CompletionRequest,
-    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
-        Err(mimir_types::MimirError::Provider(
-            "noop provider should not run".to_string(),
-        ))
-    }
-}
-
-struct PendingProvider;
-
-#[async_trait]
-impl mimir_provider::Provider for PendingProvider {
-    fn name(&self) -> &'static str {
-        "pending"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        4096
-    }
-
-    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
-        mimir_provider::ProviderCapabilities::default()
-    }
-
-    async fn complete(
-        &self,
-        _: mimir_provider::CompletionRequest,
-    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
-        std::future::pending().await
-    }
-}
-
 #[derive(Clone, Default)]
 struct GuestToolProvider {
     calls: Arc<std::sync::atomic::AtomicUsize>,
@@ -279,13 +229,13 @@ async fn session_trace_observes_parent_and_child_with_broker_lineage() {
     let broker = mimir_agent::SessionObservationBroker::new();
     let registration = register_trace_observer(&broker, trace.clone());
     let parent = mimir_agent::Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .session_id("session-a")
         .observation_broker(broker.clone(), "parent", None::<String>)
         .build()
         .unwrap();
     let child = mimir_agent::Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .session_id("session-a")
         .observation_broker(broker.clone(), "child", Some("parent".to_string()))
         .build()
@@ -342,7 +292,11 @@ async fn session_shutdown_drains_producers_before_the_final_trace_barrier() {
         .push(register_trace_observer(&host.observation_broker, trace));
 
     let agent = mimir_agent::Agent::builder()
-        .provider(PendingProvider)
+        .provider(
+            mimir_test_support::PendingProvider::new()
+                .with_context_window(4096)
+                .with_capabilities(mimir_provider::ProviderCapabilities::default()),
+        )
         .session_id("session-a")
         .observation_broker(host.observation_broker.clone(), "parent", None::<String>)
         .build()
@@ -1649,102 +1603,6 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
     assert!(runtime.close_session(&mut host).await.completed());
 }
 
-#[tokio::test]
-#[ignore = "requires all five independently built packages and existing memory in MIMIR_LIVE_PLUGIN_AGENT_DIR"]
-async fn installed_packages_keep_ponytail_exactly_once_and_preserve_memory() {
-    use mimir_tools::prompt_context::PromptStability::Stable;
-    let agent_dir = std::env::var_os("MIMIR_LIVE_PLUGIN_AGENT_DIR")
-        .map(std::path::PathBuf::from)
-        .expect("set MIMIR_LIVE_PLUGIN_AGENT_DIR to the isolated installed-package agent home");
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = RuntimeHost::new(
-        ConfigStore::from_agent_dir(&agent_dir),
-        SessionFrontend::Tui,
-    );
-    let plugin_runtime = runtime.plugin_runtime.as_ref().unwrap();
-    let session = format!(
-        "installed-contract-{}",
-        temp.path().file_name().unwrap().to_string_lossy()
-    );
-    let mut host = open_test_host(&runtime, temp.path(), &session, SessionFrontend::Tui).await;
-    let mut ids: Vec<_> = host
-        .plugin_mounts()
-        .iter()
-        .map(|plugin| plugin.plugin_id())
-        .collect();
-    ids.sort_unstable();
-    assert_eq!(
-        ids,
-        [
-            "dev.mimir.diagnostics",
-            "dev.mimir.memory",
-            "dev.mimir.ponytail",
-            "dev.mimir.question",
-            "dev.mimir.web"
-        ]
-    );
-    assert_eq!(plugin_runtime.live_instance_count(), 5);
-    let memory = |host: &SessionHost| {
-        let snapshot = host.prompt_context_snapshot();
-        let section = snapshot
-            .sections(Stable)
-            .find(|section| section.name() == "dev.mimir.memory:memory")
-            .expect("seed real memory before running the installed-package contract");
-        (
-            section.owner().id().to_string(),
-            section.generation(),
-            section.content().to_string(),
-        )
-    };
-    let before = memory(&host);
-    assert!(!before.2.is_empty());
-    for (command, expected) in [
-        ("full", 1),
-        ("full", 1),
-        ("status", 1),
-        ("off", 0),
-        ("off", 0),
-        ("status", 0),
-        ("full", 1),
-    ] {
-        let outcome = host
-            .command_snapshot()
-            .accept(&format!("/{command}"))
-            .unwrap()
-            .unwrap()
-            .dispatch()
-            .await
-            .unwrap();
-        let crate::commands::CommandOutcome::Display(status) = outcome else {
-            panic!("Ponytail command should return status");
-        };
-        assert_eq!(
-            status,
-            format!(
-                "Ponytail: {} (this session).",
-                if expected == 1 { "full" } else { "off" }
-            )
-        );
-        assert_eq!(
-            host.prompt_context_snapshot()
-                .sections(Stable)
-                .filter(|section| section.name() == "dev.mimir.ponytail:guidance")
-                .count(),
-            expected
-        );
-        assert_eq!(
-            memory(&host),
-            before,
-            "Ponytail {command} changed foreign memory"
-        );
-        eprintln!(
-            "installed Ponytail {command}: guidance={expected}, memory owner/generation/content unchanged"
-        );
-    }
-    assert!(runtime.close_session(&mut host).await.completed());
-    assert_eq!(plugin_runtime.live_instance_count(), 0);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
     let tempdir = tempfile::tempdir().unwrap();
@@ -1868,13 +1726,13 @@ async fn every_frontend_delivers_parent_and_child_observations_to_installed_gues
             .delivered_observation_count();
         let broker = host.observation_broker();
         let parent = mimir_agent::Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .session_id(format!("observer-{index}"))
             .observation_broker(broker.clone(), "parent", None::<String>)
             .build()
             .unwrap();
         let child = mimir_agent::Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .session_id(format!("observer-{index}"))
             .observation_broker(broker.clone(), "child", Some("parent".to_string()))
             .build()
@@ -1960,7 +1818,7 @@ async fn guest_failure_is_attributed_diagnostic_and_native_survivor_advances() {
         },
     );
     let agent = mimir_agent::Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .session_id("observer-failure")
         .observation_broker(broker.clone(), "parent", None::<String>)
         .build()
@@ -2278,7 +2136,7 @@ async fn runtime_retains_host_until_its_retired_agent_generation_settles() {
     .await;
     let old_agent = Arc::new(
         mimir_agent::Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .session_id("retiring-agent")
             .build()
             .expect("agent should build"),
@@ -2915,7 +2773,7 @@ async fn replacement_agent_restores_persisted_projection_before_cutover() {
         .await
         .expect("projection should persist");
     let agent = mimir_agent::Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .session_id("replacement-projection")
         .build()
         .expect("agent should build");
@@ -3005,7 +2863,7 @@ async fn unsettled_agent_generation_remains_owned_until_retry_settles() {
     .await;
     let old_agent = Arc::new(
         mimir_agent::Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .session_id("retired-agent")
             .build()
             .expect("agent should build"),

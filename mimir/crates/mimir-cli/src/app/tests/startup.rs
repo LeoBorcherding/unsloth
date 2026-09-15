@@ -109,7 +109,7 @@ async fn opened_controller_config_retains_contributed_models_for_startup_resolut
             "startup-fixture",
             "contributed",
             Arc::new(NativeProviderFactory::new(
-                Arc::new(NoopProvider),
+                Arc::new(mimir_test_support::NoopProvider::new()),
                 vec!["only-model".to_string()],
             )),
         )

@@ -15,7 +15,6 @@ mod tests {
     use super::*;
 
     use async_trait::async_trait;
-    use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use mimir_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
     use serde_json::json;
     use std::sync::{
@@ -23,7 +22,6 @@ mod tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     use tokio_util::sync::CancellationToken;
-    struct NoopProvider;
 
     struct TestWriteTool;
 
@@ -116,27 +114,6 @@ mod tests {
             origin,
             mode_selection,
             invocation_deadline: None,
-        }
-    }
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            4096
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-            Err(mimir_types::MimirError::Provider(
-                "noop provider should not run".to_string(),
-            ))
         }
     }
 
@@ -441,7 +418,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn generic_parallel_tools_share_and_obey_one_deadline() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(PendingDeadlineTool)
             .build()
             .expect("agent should build");
@@ -476,7 +453,7 @@ mod tests {
     async fn generic_tool_observes_child_cancellation_when_grant_expires() {
         let observed = Arc::new(AtomicBool::new(false));
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(CancellationObservingTool {
                 observed: Arc::clone(&observed),
             })
@@ -505,7 +482,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn runner_preserves_shell_deadline_metadata() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::shell::ShellTool)
             .build()
             .expect("agent should build");
@@ -563,7 +540,7 @@ mod tests {
     async fn parallel_completion_status_is_immediate_but_results_stay_input_ordered() {
         let release_first = Arc::new(tokio::sync::Notify::new());
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(ReverseCompletionTool {
                 release_first: Arc::clone(&release_first),
             })
@@ -656,7 +633,7 @@ mod tests {
             )
             .expect("original generation should install");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool_catalog(catalog.view())
             .build()
             .expect("agent should build");
@@ -720,7 +697,7 @@ mod tests {
     #[tokio::test]
     async fn parallel_tools_receive_their_own_call_id() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(ToolCallIdTool)
             .build()
             .expect("agent should build");
@@ -746,7 +723,7 @@ mod tests {
     #[tokio::test]
     async fn model_crafted_build_tool_call_is_allowed_in_investigate() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestWriteTool)
             .build()
             .expect("agent should build");
@@ -769,7 +746,7 @@ mod tests {
     async fn brainstorm_has_no_runtime_write_guard() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::file_write::WriteFileTool)
             .working_dir(temp.path())
             .session_id("brainstorm-session")
@@ -803,7 +780,7 @@ mod tests {
     #[tokio::test]
     async fn explicit_tool_reserves_cancellation_before_first_poll() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .build()
             .expect("agent should build");
@@ -859,7 +836,7 @@ mod tests {
         let executions = Arc::new(AtomicUsize::new(0));
         let agent = Arc::new(
             Agent::builder()
-                .provider(NoopProvider)
+                .provider(mimir_test_support::NoopProvider::new())
                 .tool(AvailabilityTool {
                     available: Arc::new(AtomicBool::new(true)),
                     executions: Arc::clone(&executions),
@@ -904,7 +881,7 @@ mod tests {
     #[tokio::test]
     async fn explicit_tools_publish_one_lifecycle_on_fresh_activity_lineage() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .build()
             .expect("agent should build");
@@ -997,7 +974,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .build()
@@ -1065,7 +1042,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .build()
@@ -1103,7 +1080,7 @@ mod tests {
         );
         let executions = Arc::new(AtomicUsize::new(0));
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(StrictSchemaTool(Arc::clone(&executions)))
             .agent_interception(interception)
             .build()
@@ -1167,7 +1144,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .agent_interception(interception)
@@ -1215,7 +1192,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .tool_output_artifact_dir(temp.path())
             .build()
@@ -1245,7 +1222,7 @@ mod tests {
     #[tokio::test]
     async fn explicit_tool_records_workspace_mutation_and_validation_facts() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestWorkspaceFactTool)
             .build()
             .expect("agent should build");
@@ -1274,7 +1251,7 @@ mod tests {
     #[test]
     fn tool_error_counts_are_scoped_to_input_path() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -1338,7 +1315,7 @@ mod tests {
     #[test]
     fn non_edit_contract_and_policy_errors_do_not_get_retry_counters() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -1425,7 +1402,7 @@ mod tests {
     #[test]
     fn repeated_edit_file_contract_errors_get_targeted_recovery_guidance() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -1464,7 +1441,7 @@ mod tests {
     #[test]
     fn repeated_edit_file_multiline_anchor_errors_recommend_rewrite_or_smaller_edits() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
@@ -1517,7 +1494,7 @@ mod tests {
             .expect("fixture should be written");
 
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .session_id("range-reread")
@@ -1592,7 +1569,7 @@ mod tests {
         std::fs::write(&file, "one\ntwo\n").expect("fixture should be written");
 
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .build()
@@ -1643,7 +1620,7 @@ mod tests {
         std::fs::write(&file, "old\n").expect("fixture should be written");
 
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::file_read::ReadFileTool)
             .tool(mimir_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
@@ -1708,7 +1685,7 @@ mod tests {
         std::fs::create_dir(&src).expect("src dir should be created");
         std::fs::write(src.join("lib.rs"), "first\nsecond\n").expect("fixture should be written");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::file_read::ReadFileTool)
             .working_dir(temp.path())
             .build()
@@ -1766,7 +1743,7 @@ mod tests {
         std::fs::write(&file, "old\n").expect("fixture should be written");
 
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::anchor_edit::EditFileTool)
             .working_dir(temp.path())
             .build()
@@ -1839,7 +1816,7 @@ mod tests {
         let file = src.join("lib.rs");
         std::fs::write(&file, "fn needle() {}\n").expect("fixture should be written");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .working_dir(temp.path())
             .build()
             .expect("agent should build");
@@ -1883,7 +1860,7 @@ mod tests {
         std::fs::write(&file, "fn main() {}\n").expect("fixture should be written");
 
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .working_dir(temp.path())
             .build()
             .expect("agent should build");
@@ -1944,7 +1921,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestWriteTool)
             .agent_interception(interception)
             .session_id("plan-session")
@@ -1976,7 +1953,7 @@ mod tests {
     #[tokio::test]
     async fn captured_plan_mode_survives_agent_mode_change_for_tools_events_and_stop() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestWriteTool)
             .session_id("captured-plan-session")
             .build()
@@ -2052,7 +2029,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::file_write::WriteFileTool)
             .working_dir(temp.path())
             .agent_interception(interception)
@@ -2105,7 +2082,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .session_id("plan-session")
@@ -2151,7 +2128,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .build()
@@ -2203,7 +2180,7 @@ mod tests {
             |_| async { Err("pre callback failed".to_string()) },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .build()
@@ -2250,7 +2227,7 @@ mod tests {
             |_| async { Err("post callback failed".to_string()) },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .build()
@@ -2314,7 +2291,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .build()
@@ -2390,7 +2367,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .build()
@@ -2463,7 +2440,7 @@ mod tests {
                 },
             );
             let agent = Agent::builder()
-                .provider(NoopProvider)
+                .provider(mimir_test_support::NoopProvider::new())
                 .tool(StrictSchemaTool(Arc::clone(&executions)))
                 .agent_interception(interception)
                 .build()
@@ -2600,7 +2577,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .session_id("allow-interception-session")
@@ -2656,7 +2633,7 @@ mod tests {
         );
         let agent = Arc::new(
             Agent::builder()
-                .provider(NoopProvider)
+                .provider(mimir_test_support::NoopProvider::new())
                 .tool(AvailabilityTool {
                     available: Arc::clone(&available),
                     executions: Arc::clone(&executions),
@@ -2722,7 +2699,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .agent_interception(interception)
             .session_id("post-tool-session")
@@ -2776,7 +2753,7 @@ mod tests {
             },
         );
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestReadTool)
             .tool(NestedTool {
                 name: "Nested",
@@ -2906,7 +2883,7 @@ mod tests {
         );
         // Replacing a model generation must leave the owning session usable.
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool_runtime(runtime.clone())
             .session_id("standalone-tools")
             .build()
@@ -2940,7 +2917,7 @@ mod tests {
         let root = parent.join("artifacts-session");
         let memory = mimir_memory::JsonlSessionStore::new(parent.join("sessions"));
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(StructuredLargeTool)
             .tool(NestedTool {
                 name: "NestedStructuredLarge",
@@ -3028,7 +3005,7 @@ mod tests {
         let root = parent.join("artifacts-session");
         let captured = Arc::new(parking_lot::Mutex::new(None));
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(StructuredLargeTool)
             .tool(ConsumingNestedTool {
                 captured: Arc::clone(&captured),
@@ -3069,7 +3046,7 @@ mod tests {
     #[tokio::test]
     async fn nested_invocation_rejects_goal_and_terminal_tools() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(NestedTool {
                 name: "NestedFinishGoal",
                 target: mimir_tools::tool_names::FINISH_GOAL,
@@ -3097,7 +3074,7 @@ mod tests {
     #[tokio::test]
     async fn plugin_nested_invocation_cannot_bypass_plan_mode_policy() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(TestWorkspaceFactTool)
             .tool(NestedTool {
                 name: "NestedWrite",
@@ -3140,7 +3117,7 @@ mod tests {
     async fn schema_validation_rejects_input_before_tool_execution() {
         let executions = Arc::new(AtomicUsize::new(0));
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(StrictSchemaTool(Arc::clone(&executions)))
             .build()
             .expect("agent should build");
@@ -3165,7 +3142,7 @@ mod tests {
     #[tokio::test]
     async fn bounded_host_shutdown_terminates_retained_processes() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::shell::ShellTool)
             .build()
             .expect("agent should build");
@@ -3206,7 +3183,7 @@ mod tests {
     async fn bounded_host_shutdown_cancels_active_tool_work() {
         let agent = Arc::new(
             Agent::builder()
-                .provider(NoopProvider)
+                .provider(mimir_test_support::NoopProvider::new())
                 .tool(PendingDeadlineTool)
                 .build()
                 .expect("agent should build"),

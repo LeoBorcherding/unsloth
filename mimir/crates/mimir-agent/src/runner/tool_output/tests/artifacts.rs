@@ -327,7 +327,7 @@ async fn configured_root_and_ancestor_symlinks_never_touch_external_targets() {
     symlink(external.path(), &root_link).unwrap();
     assert!(
         Agent::builder()
-            .provider(NoopProvider)
+            .provider(noop_provider())
             .tool_output_artifact_dir(&root_link)
             .session_id("artifact-session")
             .memory(JsonlSessionStore::temporary())
@@ -342,7 +342,7 @@ async fn configured_root_and_ancestor_symlinks_never_touch_external_targets() {
     let nested_root = intermediate.join("session");
     assert!(
         Agent::builder()
-            .provider(NoopProvider)
+            .provider(noop_provider())
             .tool_output_artifact_dir(&nested_root)
             .session_id("artifact-session")
             .memory(JsonlSessionStore::temporary())

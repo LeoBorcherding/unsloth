@@ -340,36 +340,12 @@ mod tests {
         );
         assert_eq!(metadata["kept"], true);
     }
-    use async_trait::async_trait;
     use mimir_memory::JsonlSessionStore;
-    use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use mimir_tools::{
         FileChangeFile, FileChangeProfile, FileChangeStatus, RuntimeObservationKind,
         ToolDisplayKind, ToolOutputProfile,
     };
     use tokio_util::sync::CancellationToken;
-
-    #[derive(Clone)]
-    struct NoopProvider;
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            1_024
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> Result<CompletionStream> {
-            unreachable!("the persistence regression does not call the provider")
-        }
-    }
 
     #[tokio::test]
     async fn native_image_display_persists_pixels_after_source_replacement() {
@@ -384,7 +360,12 @@ mod tests {
             .expect("write png");
         let memory = JsonlSessionStore::temporary();
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "the persistence regression does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
             .memory(memory.clone())
             .session_id("native-image-display")
             .build()
@@ -477,7 +458,12 @@ mod tests {
     async fn completed_tool_result_is_persisted_and_observed() {
         let memory = JsonlSessionStore::temporary();
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "the persistence regression does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
             .memory(memory.clone())
             .session_id("tool-result-observation")
             .build()
@@ -542,7 +528,12 @@ mod tests {
     #[tokio::test]
     async fn model_content_failure_still_emits_finished_tool_event() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "the persistence regression does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
             .build()
             .expect("agent should build");
         let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -613,7 +604,12 @@ mod tests {
             "status": "completed"
         }));
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "the persistence regression does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
             .build()
             .expect("agent should build");
         record_runtime_observation(
@@ -705,7 +701,12 @@ mod tests {
     #[test]
     fn direct_changes_and_validation_outcomes_share_workspace_revision() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "the persistence regression does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
             .build()
             .expect("agent should build");
         let change = ToolResult::success("updated").with_output_profile(
@@ -769,7 +770,12 @@ mod tests {
     #[test]
     fn shell_commands_without_declared_change_profiles_do_not_guess_mutations() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "the persistence regression does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
             .build()
             .expect("agent should build");
         let shell = ToolResult::success("generated").with_shell_metadata(serde_json::json!({

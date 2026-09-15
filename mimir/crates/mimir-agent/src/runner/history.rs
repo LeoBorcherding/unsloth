@@ -433,20 +433,18 @@ fn runtime_file_context_source(source: SessionFileContextSource) -> FileContextS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_trait::async_trait;
     use mimir_memory::{
         JsonlSessionStore, SessionCompaction, SessionCompactionTrigger, SessionEntry,
         SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript,
     };
-    use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-    use mimir_types::{Message, MimirError};
+    use mimir_types::Message;
 
     #[tokio::test]
     async fn model_commit_boundary_precedes_usage_and_future_events() {
         for pending_tools in [false, true] {
             let memory = JsonlSessionStore::temporary();
             let agent = Agent::builder()
-                .provider(NoopProvider)
+                .provider(mimir_test_support::NoopProvider::new())
                 .memory(memory)
                 .session_id("commit-order")
                 .build()
@@ -529,7 +527,10 @@ mod tests {
 
     #[tokio::test]
     async fn commit_boundary_uses_only_acknowledged_prefix_ids() {
-        let agent = Agent::builder().provider(NoopProvider).build().unwrap();
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .build()
+            .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let _observer = agent.observation_broker().observe(
             crate::ObservationOwner::native("prefix-test"),
@@ -569,27 +570,6 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    struct NoopProvider;
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            4096
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-            Err(MimirError::Provider("noop provider should not run".into()))
-        }
-    }
-
     fn file_context(path: &str, source: SessionFileContextSource) -> SessionFileContextRecord {
         SessionFileContextRecord {
             path: path.to_string(),
@@ -608,7 +588,7 @@ mod tests {
             .await
             .expect("history should persist");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .memory(memory)
             .session_id("session-a")
             .build()
@@ -760,7 +740,7 @@ mod tests {
 
         assert_eq!(projection.workspace_runtime_state, expected);
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .build()
             .expect("agent should build");
         agent.restore_session_projection(&projection);
@@ -803,7 +783,7 @@ mod tests {
             .await
             .expect("workspace state should persist in session details");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .memory(memory)
             .session_id("session-runtime")
             .build()

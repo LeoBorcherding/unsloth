@@ -1581,31 +1581,6 @@ where
 mod tests {
     use super::*;
 
-    #[derive(Clone)]
-    struct NoopProvider;
-
-    #[async_trait::async_trait]
-    impl mimir_provider::Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            1_024
-        }
-
-        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
-            mimir_provider::ProviderCapabilities::default()
-        }
-
-        async fn complete(
-            &self,
-            _: mimir_provider::CompletionRequest,
-        ) -> mimir_types::Result<mimir_provider::CompletionStream> {
-            unreachable!("progress test does not call the provider")
-        }
-    }
-
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn stdio_stderr_is_piped_and_drained_before_initialization() {
@@ -1987,7 +1962,12 @@ mod tests {
         let targets = Arc::new(Mutex::new(HashMap::new()));
         let events = ClientEvents::new(Arc::new(Mutex::new(None)), Arc::clone(&targets));
         let agent = mimir_agent::Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "progress test does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
             .build()
             .expect("agent should build");
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);

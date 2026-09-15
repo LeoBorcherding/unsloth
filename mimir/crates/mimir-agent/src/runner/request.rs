@@ -1265,29 +1265,7 @@ mod tests {
 
     use mimir_tools::Tool as _;
 
-    struct NoopProvider;
     struct CacheProvider(&'static str);
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            4096
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-            Err(mimir_types::MimirError::Provider(
-                "noop provider should not run".to_string(),
-            ))
-        }
-    }
 
     #[async_trait]
     impl Provider for CacheProvider {
@@ -1337,7 +1315,7 @@ mod tests {
 
     fn planning_agent() -> Agent {
         Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tools(planning_tools())
             .build()
             .expect("planning agent should build")
@@ -1347,7 +1325,7 @@ mod tests {
         let mut tools = coding_tools();
         tools.extend(planning_tools());
         Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tools(tools)
             .build()
             .expect("coding planning agent should build")
@@ -1405,7 +1383,7 @@ mod tests {
                 .to_definition(),
         ];
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tools(vec![Box::new(mimir_tools::file_read::ReadFileTool)])
             .working_dir("/repo")
             .build()
@@ -1854,7 +1832,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let memory = mimir_memory::JsonlSessionStore::temporary();
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .memory(memory)
             .session_id("session-plan-context")
             .working_dir(temp.path())
@@ -2470,7 +2448,7 @@ mod tests {
         let file = temp.path().join("sample.txt");
         std::fs::write(&file, "old\n").expect("fixture should be written");
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::file_read::ReadFileTool)
             .working_dir(temp.path())
             .build()
@@ -2519,7 +2497,7 @@ mod tests {
         std::fs::write(&file, "changed\n").expect("external edit should be written");
 
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::file_read::ReadFileTool)
             .memory(mimir_memory::JsonlSessionStore::with_cwd(
                 &sessions,

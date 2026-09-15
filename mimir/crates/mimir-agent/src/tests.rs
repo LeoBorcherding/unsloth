@@ -1,35 +1,12 @@
-use async_trait::async_trait;
 use mimir_memory::JsonlSessionStore;
-use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use mimir_types::{BuildSubmode, Message, MimirError, ModeSelectionOrigin, SelectedMode, TurnMode};
+use mimir_types::{BuildSubmode, Message, ModeSelectionOrigin, SelectedMode, TurnMode};
 
 use crate::{Agent, SessionMode};
-
-struct NoopProvider;
-
-#[async_trait]
-impl Provider for NoopProvider {
-    fn name(&self) -> &'static str {
-        "noop"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        4096
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities::default()
-    }
-
-    async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-        Err(MimirError::Provider("noop provider should not run".into()))
-    }
-}
 
 #[tokio::test]
 async fn frontend_stream_observers_receive_only_their_activity() {
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     let first = agent.event_emitter().new_activity();
@@ -64,7 +41,7 @@ async fn frontend_stream_observers_receive_only_their_activity() {
 #[tokio::test]
 async fn terminal_observation_closes_frontend_stream_with_registration_retained() {
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     let activity = agent.event_emitter().new_activity();
@@ -92,7 +69,7 @@ async fn terminal_observation_closes_frontend_stream_with_registration_retained(
 #[tokio::test]
 async fn paused_frontend_stream_does_not_stall_other_observers_or_barrier() {
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     let activity = agent.event_emitter().new_activity();
@@ -135,12 +112,12 @@ async fn paused_frontend_stream_does_not_stall_other_observers_or_barrier() {
 #[test]
 fn session_mode_facade_is_agent_scoped() {
     let first = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .session_id("first")
         .build()
         .expect("first agent should build");
     let second = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .session_id("second")
         .build()
         .expect("second agent should build");
@@ -157,7 +134,7 @@ fn session_mode_facade_is_agent_scoped() {
 #[test]
 fn session_mode_facade_preserves_a_compatible_selected_submode() {
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     let selected = SelectedMode::new(
@@ -184,7 +161,7 @@ async fn append_message_preserves_loaded_history_shape() {
         .expect("initial history should checkpoint");
 
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .memory(memory.clone())
         .session_id("session-a")
         .build()
@@ -274,7 +251,7 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
     assert_eq!(projection.model_messages, [checkpoint]);
 
     let public_restore = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     public_restore.restore_session_projection(&projection);
@@ -295,7 +272,7 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
     );
 
     let runner_restore = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     crate::runner::history::restore_session_projection(&runner_restore, &projection)
@@ -313,7 +290,7 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
 #[tokio::test]
 async fn timed_out_host_shutdown_keeps_tracked_task_retryable() {
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     agent.runtime.tools.tool_runtime.record_runtime_observation(
@@ -363,7 +340,7 @@ async fn timed_out_host_shutdown_keeps_tracked_task_retryable() {
 #[tokio::test]
 async fn failed_tracked_task_is_reported_and_cleanup_remains_retryable() {
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
     agent
@@ -394,7 +371,7 @@ async fn failed_tracked_task_is_reported_and_cleanup_remains_retryable() {
 async fn waiting_for_tracked_task_does_not_hold_tracking_lock() {
     let agent = std::sync::Arc::new(
         Agent::builder()
-            .provider(NoopProvider)
+            .provider(mimir_test_support::NoopProvider::new())
             .build()
             .expect("agent should build"),
     );

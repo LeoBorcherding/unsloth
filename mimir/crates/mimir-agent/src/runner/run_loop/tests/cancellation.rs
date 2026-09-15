@@ -575,7 +575,7 @@ async fn boundary_source_does_not_claim_after_cancellation() {
 #[tokio::test]
 async fn boundary_source_continues_an_otherwise_finished_run() {
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
-    let requests = provider.requests.clone();
+    let source_provider = provider.clone();
     let pending = Arc::new(Mutex::new(Some(RunInput::subagent_completion_follow_up([
         completed_subagent(),
     ]))));
@@ -584,7 +584,7 @@ async fn boundary_source_continues_an_otherwise_finished_run() {
         Agent::builder()
             .provider(provider.clone())
             .boundary_input_source(Arc::new(move || {
-                if requests.lock().unwrap().is_empty() {
+                if source_provider.requests().is_empty() {
                     None
                 } else {
                     source_pending.lock().unwrap().take()
@@ -599,7 +599,7 @@ async fn boundary_source_continues_an_otherwise_finished_run() {
         .await
         .unwrap();
     assert_eq!(output.turns, 2);
-    let requests = provider.requests.lock().unwrap();
+    let requests = provider.requests();
     assert_eq!(requests.len(), 2);
     assert!(
         requests[1]

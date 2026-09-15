@@ -373,7 +373,7 @@ async fn jsonl_cleanup_and_session_delete_use_all_entries_and_exact_subtree() {
     let root = parent.path().join("artifact-session");
     let memory = JsonlSessionStore::new(&sessions);
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(&root)
         .session_id("artifact-session")
         .memory(memory.clone())
@@ -412,7 +412,7 @@ async fn failed_artifact_delete_is_retried_after_authoritative_transcript_delete
     let root = parent.path().join("artifact-session");
     let memory = JsonlSessionStore::new(&sessions);
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(&root)
         .session_id("artifact-session")
         .memory(memory.clone())
@@ -448,14 +448,14 @@ fn artifact_root_rejects_a_second_session_through_equivalent_spelling() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("artifact-root");
     let first = Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(&root)
         .session_id("session-a")
         .build()
         .unwrap();
 
     let Err(error) = Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(parent.path().join("./artifact-root"))
         .session_id("session-b")
         .build()
@@ -520,7 +520,7 @@ async fn fresh_runtime_recovers_tombstone_after_transcript_delete() {
     let root = artifact_sessions.join("artifact-session");
     let memory = JsonlSessionStore::new(&sessions);
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(&root)
         .session_id("artifact-session")
         .memory(memory.clone())
@@ -559,7 +559,7 @@ async fn stale_tombstone_is_cleared_while_transcript_is_live() {
     let root = artifact_sessions.join("artifact-session");
     let memory = JsonlSessionStore::new(&sessions);
     let agent = Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(&root)
         .session_id("artifact-session")
         .memory(memory.clone())

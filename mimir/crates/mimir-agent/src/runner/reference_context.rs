@@ -774,38 +774,18 @@ mod tests {
         registry.snapshot()
     }
 
-    use async_trait::async_trait;
     use image::{ImageBuffer, Rgba};
-    use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use mimir_types::{IMAGE_SOURCE_TYPE_BASE64, ImageSource, MessageContent};
-
-    struct NoopProvider;
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            128_000
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities {
-                vision: true,
-                ..ProviderCapabilities::default()
-            }
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-            unreachable!("reference context tests never call the provider")
-        }
-    }
 
     fn agent(root: &Path) -> crate::Agent {
         crate::Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "reference context tests never call the provider",
+                )
+                .with_context_window(128_000)
+                .with_vision(true),
+            )
             .working_dir(root)
             .tool_output_artifact_dir(root)
             .build()

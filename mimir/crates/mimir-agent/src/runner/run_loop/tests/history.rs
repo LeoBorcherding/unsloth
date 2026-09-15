@@ -709,7 +709,7 @@ async fn active_checkpoint_stops_at_hard_deadline() {
         crate::HistoryCompressionOutcome::TimeUnavailable
     ));
     assert_eq!(execution.snapshot().elapsed_ms, 10_000);
-    assert_eq!(summary.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(summary.calls(), 1);
     let events = events.lock().unwrap();
     assert!(events.iter().any(|event| matches!(
         event,

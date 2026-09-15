@@ -1,0 +1,14 @@
+//! `mimir-test-support`: shared provider test doubles for crate tests.
+//!
+//! These doubles were previously reimplemented per test module. They are
+//! dev-only dependencies; no production crate depends on this one.
+
+#![warn(clippy::pedantic)]
+
+mod capturing;
+mod noop;
+mod pending;
+
+pub use capturing::{CapturingProvider, streaming_text_response_with_input};
+pub use noop::NoopProvider;
+pub use pending::PendingProvider;

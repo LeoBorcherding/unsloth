@@ -1,0 +1,15 @@
+[package]
+name = "mimir-test-support"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Shared provider test doubles for Mimir crate tests"
+publish = false
+
+[dependencies]
+mimir-types = { workspace = true }
+mimir-provider = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }

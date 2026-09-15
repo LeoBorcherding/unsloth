@@ -2579,6 +2579,7 @@ dependencies = [
  "image",
  "mimir-memory",
  "mimir-provider",
+ "mimir-test-support",
  "mimir-tools",
  "mimir-types",
  "parking_lot",
@@ -2616,6 +2617,7 @@ dependencies = [
  "mimir-plugin",
  "mimir-provider",
  "mimir-runtime",
+ "mimir-test-support",
  "mimir-tools",
  "mimir-types",
  "notify",
@@ -2755,6 +2757,17 @@ dependencies = [
  "async-trait",
  "futures",
  "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
+name = "mimir-test-support"
+version = "0.2.15"
+dependencies = [
+ "async-trait",
+ "mimir-provider",
+ "mimir-types",
+ "serde_json",
  "tokio",
 ]
 

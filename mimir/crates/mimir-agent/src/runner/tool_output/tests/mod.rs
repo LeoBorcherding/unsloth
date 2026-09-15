@@ -7,10 +7,8 @@ use super::artifacts::{
 };
 use super::projection::MAX_MODEL_TEXT_CHARS;
 use crate::Agent;
-use async_trait::async_trait;
 use mimir_tools::ToolResult;
 
-use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use mimir_tools::{
     FileReadEntry, FileReadProfile, RetrievalProfile, ShellExecutionMetadata, ToolOutputProfile,
     ToolRetryPolicy,
@@ -22,30 +20,15 @@ use mimir_memory::{
 
 use super::*;
 
-struct NoopProvider;
-
-#[async_trait]
-impl Provider for NoopProvider {
-    fn name(&self) -> &'static str {
-        "noop"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        128_000
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities::default()
-    }
-
-    async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-        unreachable!("projection tests never call the provider")
-    }
+/// No-op provider matching the former local test double.
+fn noop_provider() -> mimir_test_support::NoopProvider {
+    mimir_test_support::NoopProvider::unreachable("projection tests never call the provider")
+        .with_context_window(128_000)
 }
 
 fn test_agent(root: &Path) -> Agent {
     Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(root)
         .build()
         .expect("agent should build")
@@ -53,7 +36,7 @@ fn test_agent(root: &Path) -> Agent {
 
 fn test_agent_without_artifacts() -> Agent {
     Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .build()
         .expect("agent should build")
 }
@@ -88,7 +71,7 @@ fn exact_string_copies(value: &serde_json::Value, expected: &str) -> usize {
 
 fn lifecycle_agent(root: &Path, memory: JsonlSessionStore) -> Agent {
     Agent::builder()
-        .provider(NoopProvider)
+        .provider(noop_provider())
         .tool_output_artifact_dir(root)
         .session_id("artifact-session")
         .memory(memory)

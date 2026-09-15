@@ -688,28 +688,6 @@ mod cancellation_tests {
     use super::*;
     use std::sync::Arc;
 
-    struct PendingProvider(Arc<tokio::sync::Notify>);
-
-    #[async_trait::async_trait]
-    impl mimir_provider::Provider for PendingProvider {
-        fn name(&self) -> &'static str {
-            "pending"
-        }
-        fn context_window(&self, _: &str) -> u64 {
-            32_768
-        }
-        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
-            mimir_provider::ProviderCapabilities::default()
-        }
-        async fn complete(
-            &self,
-            _: mimir_provider::CompletionRequest,
-        ) -> mimir_types::Result<mimir_provider::CompletionStream> {
-            self.0.notify_one();
-            std::future::pending().await
-        }
-    }
-
     #[tokio::test]
     async fn interruption_drains_real_agent_completion_and_records_one_terminal_before_close() {
         interruption_case(false).await;
@@ -757,7 +735,11 @@ mod cancellation_tests {
         let started = Arc::new(tokio::sync::Notify::new());
         host.session.attach_agent(Arc::new(
             mimir_agent::Agent::builder()
-                .provider(PendingProvider(Arc::clone(&started)))
+                .provider(
+                    mimir_test_support::PendingProvider::signalling(Arc::clone(&started))
+                        .with_context_window(32_768)
+                        .with_capabilities(mimir_provider::ProviderCapabilities::default()),
+                )
                 .session_id(config.id.clone())
                 .build()
                 .unwrap(),

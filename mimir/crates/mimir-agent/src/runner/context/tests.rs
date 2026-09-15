@@ -16,29 +16,6 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-struct NoopProvider {
-    context_window: u64,
-}
-
-#[async_trait]
-impl Provider for NoopProvider {
-    fn name(&self) -> &'static str {
-        "noop"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        self.context_window
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities::default()
-    }
-
-    async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-        unreachable!("context tests never call the provider")
-    }
-}
-
 struct CountingProvider {
     cache_policy_calls: Arc<AtomicUsize>,
 }
@@ -67,9 +44,15 @@ impl Provider for CountingProvider {
     }
 }
 
+/// No-op provider with a test-chosen window, matching the former local double.
+fn noop_provider(context_window: u64) -> mimir_test_support::NoopProvider {
+    mimir_test_support::NoopProvider::unreachable("context tests never call the provider")
+        .with_context_window(context_window)
+}
+
 fn agent(context_window: u64) -> Agent {
     Agent::builder()
-        .provider(NoopProvider { context_window })
+        .provider(noop_provider(context_window))
         .build()
         .expect("agent should build")
 }

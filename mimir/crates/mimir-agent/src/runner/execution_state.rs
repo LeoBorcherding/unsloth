@@ -537,31 +537,16 @@ fn bounded_runtime_path(path: &Path, working_dir: &Path) -> String {
 mod tests {
     use super::*;
     use crate::{ExecutionBudgetSource, ExecutionWindow};
-    use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use std::time::Duration;
-
-    #[derive(Debug)]
-    struct NoopProvider;
-
-    #[async_trait::async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-        fn context_window(&self, _: &str) -> u64 {
-            100_000
-        }
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities::default()
-        }
-        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-            unreachable!("render tests do not call the provider")
-        }
-    }
 
     fn agent() -> Agent {
         Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "render tests do not call the provider",
+                )
+                .with_context_window(100_000),
+            )
             .build()
             .expect("agent")
     }
@@ -666,7 +651,12 @@ mod tests {
     #[tokio::test]
     async fn retained_terminal_state_remains_dynamic_after_checkpoint_history() {
         let agent = Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "render tests do not call the provider",
+                )
+                .with_context_window(100_000),
+            )
             .tool(mimir_tools::shell::ShellTool)
             .build()
             .expect("agent");

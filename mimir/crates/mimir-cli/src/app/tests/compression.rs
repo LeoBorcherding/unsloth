@@ -73,7 +73,7 @@ async fn manual_compression_runs_immediately_while_idle() {
 async fn manual_compression_failure_is_visible() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let agent = mimir_agent::Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .session_id(app.session.config.id.clone())
         .build()
         .expect("agent without a session store should build");

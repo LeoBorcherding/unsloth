@@ -56,7 +56,6 @@ pub(super) fn instruction_file(
     }
 }
 
-pub(super) struct NoopProvider;
 #[derive(Debug, Default)]
 pub(super) struct RecordedCompletionRequest {
     pub(super) instructions: String,
@@ -67,30 +66,6 @@ pub(super) struct RecordedCompletionRequest {
 
 pub(super) struct RecordingProvider {
     pub(super) request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
-}
-
-#[async_trait::async_trait]
-impl mimir_provider::Provider for NoopProvider {
-    fn name(&self) -> &'static str {
-        "noop"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        4096
-    }
-
-    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
-        mimir_provider::ProviderCapabilities::default()
-    }
-
-    async fn complete(
-        &self,
-        _: mimir_provider::CompletionRequest,
-    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
-        Err(mimir_types::MimirError::Provider(
-            "noop provider should not run".to_string(),
-        ))
-    }
 }
 
 #[async_trait::async_trait]
@@ -138,32 +113,8 @@ impl mimir_provider::Provider for RecordingProvider {
     }
 }
 
-pub(super) struct PendingProvider;
-
 pub(super) struct AskUserProvider {
     pub(super) calls: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl mimir_provider::Provider for PendingProvider {
-    fn name(&self) -> &'static str {
-        "pending"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        128_000
-    }
-
-    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
-        mimir_provider::ProviderCapabilities::default()
-    }
-
-    async fn complete(
-        &self,
-        _: mimir_provider::CompletionRequest,
-    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
-        std::future::pending().await
-    }
 }
 
 #[async_trait::async_trait]
@@ -414,7 +365,7 @@ pub(super) fn attach_noop_agent_with_memory(
 ) {
     let tool_view = app.controller().host_for_test().tool_catalog.view();
     let agent = mimir_agent::Agent::builder()
-        .provider(NoopProvider)
+        .provider(mimir_test_support::NoopProvider::new())
         .tool_catalog(tool_view)
         .shared_memory(Arc::new(memory))
         .session_id(app.session.config.id.clone())
@@ -481,7 +432,10 @@ pub(super) fn attach_pending_agent_with_memory(
     memory: mimir_memory::JsonlSessionStore,
 ) {
     let agent = mimir_agent::Agent::builder()
-        .provider(PendingProvider)
+        .provider(
+            mimir_test_support::PendingProvider::new()
+                .with_capabilities(mimir_provider::ProviderCapabilities::default()),
+        )
         .shared_memory(Arc::new(memory))
         .session_id(app.session.config.id.clone())
         .observation_broker(

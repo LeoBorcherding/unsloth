@@ -475,37 +475,17 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_trait::async_trait;
     use image::{ImageBuffer, Rgba};
-    use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-
-    struct NoopProvider;
-
-    #[async_trait]
-    impl Provider for NoopProvider {
-        fn name(&self) -> &'static str {
-            "noop"
-        }
-
-        fn context_window(&self, _: &str) -> u64 {
-            128_000
-        }
-
-        fn capabilities(&self, _: &str) -> ProviderCapabilities {
-            ProviderCapabilities {
-                vision: true,
-                ..ProviderCapabilities::default()
-            }
-        }
-
-        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-            unreachable!("image processor tests never call the provider")
-        }
-    }
 
     fn agent(root: &Path) -> Agent {
         Agent::builder()
-            .provider(NoopProvider)
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "image processor tests never call the provider",
+                )
+                .with_context_window(128_000)
+                .with_vision(true),
+            )
             .working_dir(root)
             .tool_output_artifact_dir(root)
             .build()

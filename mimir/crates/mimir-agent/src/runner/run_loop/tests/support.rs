@@ -19,6 +19,10 @@ use mimir_types::{
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
 
+use mimir_test_support::{
+    CapturingProvider, PendingProvider, streaming_text_response_with_input,
+};
+
 use super::super::context_events;
 use super::*;
 
@@ -160,18 +164,7 @@ async fn wait_for_stream_completion(stream: &mut crate::AgentStream, context: &s
     }
 }
 
-#[derive(Clone)]
-struct CapturingProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    stop_reasons: Arc<Mutex<VecDeque<StopReason>>>,
-    context_window: u64,
-    input_tokens: u64,
-}
 
-#[derive(Clone, Default)]
-struct PendingProvider {
-    calls: Arc<AtomicUsize>,
-}
 
 #[derive(Clone, Default)]
 struct UsageThenPendingProvider {
@@ -362,49 +355,7 @@ impl CatalogStreamingProvider {
     }
 }
 
-impl CapturingProvider {
-    fn new(stop_reasons: impl IntoIterator<Item = StopReason>) -> Self {
-        Self {
-            requests: Arc::new(Mutex::new(Vec::new())),
-            stop_reasons: Arc::new(Mutex::new(stop_reasons.into_iter().collect())),
-            context_window: TEST_CONTEXT_WINDOW,
-            input_tokens: 10,
-        }
-    }
 
-    fn with_context_window(
-        stop_reasons: impl IntoIterator<Item = StopReason>,
-        context_window: u64,
-    ) -> Self {
-        Self {
-            context_window,
-            ..Self::new(stop_reasons)
-        }
-    }
-
-    fn with_input_tokens(
-        stop_reasons: impl IntoIterator<Item = StopReason>,
-        input_tokens: u64,
-    ) -> Self {
-        Self {
-            input_tokens,
-            ..Self::new(stop_reasons)
-        }
-    }
-
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
-    }
-}
-
-impl PendingProvider {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-}
 
 impl UsageThenPendingProvider {
     fn calls(&self) -> usize {
@@ -616,41 +567,6 @@ impl mimir_tools::Tool for ControlledTool {
     }
 }
 
-#[async_trait]
-impl Provider for CapturingProvider {
-    fn name(&self) -> &'static str {
-        "capture"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        self.context_window
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        let stop_reason = self
-            .stop_reasons
-            .lock()
-            .expect("stop reason mutex should not be poisoned")
-            .pop_front()
-            .unwrap_or(StopReason::EndTurn);
-        Ok(streaming_text_response_with_input(
-            stop_reason,
-            self.input_tokens,
-        ))
-    }
-}
 
 #[async_trait]
 impl Provider for OpenPendingStreamProvider {
@@ -897,29 +813,6 @@ impl Provider for ControlledToolThenCaptureProvider {
     }
 }
 
-#[async_trait]
-impl Provider for PendingProvider {
-    fn name(&self) -> &'static str {
-        "pending"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        pending().await
-    }
-}
 
 #[async_trait]
 impl Provider for UsageThenPendingProvider {
@@ -1431,12 +1324,6 @@ fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
     streaming_text_response_with_input(stop_reason, 10)
 }
 
-fn streaming_text_response_with_input(
-    stop_reason: StopReason,
-    input_tokens: u64,
-) -> CompletionStream {
-    streaming_text_content_response_with_input("answer", stop_reason, input_tokens)
-}
 
 fn streaming_text_content_response(text: &str, stop_reason: StopReason) -> CompletionStream {
     streaming_text_content_response_with_input(text, stop_reason, 10)

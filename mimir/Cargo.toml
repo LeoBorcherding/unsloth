@@ -23,6 +23,7 @@ members = [
     "crates/mimir-plugin",
     "crates/mimir-plugin-sdk",
     "crates/mimir-cli",
+    "crates/mimir-test-support",
 ]
 
 [workspace.package]
@@ -126,6 +127,7 @@ mimir-tools = { path = "crates/mimir-tools", version = "0.2.8" }
 mimir-agent = { path = "crates/mimir-agent", version = "0.2.8" }
 mimir-memory = { path = "crates/mimir-memory", version = "0.2.8" }
 mimir-hooks = { path = "crates/mimir-hooks", version = "0.2.8" }
+mimir-test-support = { path = "crates/mimir-test-support" }
 
 [profile.release]
 strip = true
