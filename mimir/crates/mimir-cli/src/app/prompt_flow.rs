@@ -72,7 +72,7 @@ impl App {
         if self.should_reload_plan_before_prompt() && !self.reload_current_plan() {
             return;
         }
-        let input = self.agent_input_for_current_mode(prompt);
+        let input = prompt.into_agent_input();
         self.start_agent_input(input);
     }
 
@@ -123,7 +123,7 @@ impl App {
         if self.should_reload_plan_before_prompt() {
             let _ = self.reload_current_plan();
         }
-        let input = self.agent_input_for_current_mode(prompt);
+        let input = prompt.into_agent_input();
         let controller = self.controller().clone();
         tokio::spawn(async move {
             if let Err(error) = controller
@@ -246,44 +246,6 @@ impl App {
             && !self.state.plan.is_implementing()
     }
 
-    pub(super) fn queue_context_compression(&mut self) {
-        if self.session.runtime_state.is_none() {
-            self.state
-                .push_system("No agent is connected yet. Type / and choose /model.");
-            self.state.set_status("No agent attached");
-            return;
-        }
-        if self.controller().is_busy() {
-            self.state
-                .push_system("Finish or cancel the active task before compressing context.");
-            self.state.set_status("Compression not started");
-            return;
-        }
-        if self.pending_compression.is_some() {
-            self.state
-                .set_status("Context compression is already running");
-            return;
-        }
-        let lease = match self.controller().acquire_prompt() {
-            Ok(lease) => lease,
-            Err(error) => {
-                self.state.push_system(error);
-                return;
-            }
-        };
-        let request_id = lease.id().to_string();
-        let session_id = self.session.config.id.clone();
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        self.pending_compression = Some(super::PendingCompression {
-            request_id,
-            session_id: session_id.clone(),
-            cancellation: cancellation.clone(),
-            started_at: std::time::Instant::now(),
-        });
-        self.state.set_status("Compressing…");
-        lease.spawn_compression(cancellation);
-    }
-
     pub(super) fn handle_compression_finished(
         &mut self,
         request_id: &str,
@@ -302,19 +264,9 @@ impl App {
             return;
         }
         match result {
-            Ok(mimir_agent::HistoryCompressionOutcome::Applied {
-                projection,
-                used_prompt_tokens,
-            }) => {
-                let usage = mimir_agent::context_analyzer::reconcile_projected_prompt_tokens(
-                    &projection.model_messages,
-                );
-                debug_assert_eq!(usage.used_prompt_tokens, used_prompt_tokens);
-                self.apply_live_session_projection(
-                    &projection,
-                    &usage,
-                    self.state.stats.context_window,
-                );
+            Ok(mimir_agent::HistoryCompressionOutcome::Applied { .. }) => {
+                // ContextEvent::Projection owns the live projection. Completion
+                // only settles the compression-specific presentation state.
                 self.state.set_status("The context has been compressed!");
             }
             Ok(mimir_agent::HistoryCompressionOutcome::NoCompletedHistory) => {
@@ -335,40 +287,6 @@ impl App {
                     .push_system(format!("Error compressing context: {error}"));
                 self.state.set_status("Compression failed");
             }
-        }
-    }
-
-    pub(super) fn agent_input_for_current_mode(
-        &self,
-        prompt: SubmittedPrompt,
-    ) -> mimir_agent::RunInput {
-        let input = prompt.into_agent_input();
-        let Some(plan) = self.state.plan.document() else {
-            return input;
-        };
-
-        let artifact = self
-            .state
-            .plan
-            .lifecycle()
-            .map_or_else(|| plan.identity(), |lifecycle| lifecycle.artifact.clone());
-        if self.state.is_plan_mode() {
-            let default_new = self.state.plan.lifecycle().is_some_and(|lifecycle| {
-                !matches!(
-                    lifecycle.status,
-                    mimir_memory::PlanLifecycleStatus::Drafting
-                        | mimir_memory::PlanLifecycleStatus::ReviewPending
-                )
-            });
-            input
-                .with_task_intent(mimir_agent::TaskIntent::PlanRefine {
-                    artifact,
-                    default_new,
-                })
-                .with_prompt_intent(mimir_agent::PromptIntent::Continue)
-                .with_plan_markdown(plan.markdown.as_str())
-        } else {
-            input
         }
     }
 
@@ -489,116 +407,131 @@ impl App {
         command: SessionCommand,
         prompt: Option<SubmittedPrompt>,
     ) {
-        match command {
-            SessionCommand::PluginsReload => self.reload_plugins().await,
-
-            SessionCommand::Compress => self.queue_context_compression(),
-
-            SessionCommand::Goal(command) => {
-                let input = command.start_objective().map(|objective| {
-                    prompt
-                        .expect("inline goal start has a submitted prompt")
-                        .lower_command_argument(objective, "")
-                        .expect("parsed goal objective is the submitted prompt suffix")
-                        .into_agent_input()
+        let input = match (&command, prompt) {
+            (SessionCommand::Goal(command), Some(prompt)) => command
+                .start_objective()
+                .and_then(|objective| prompt.lower_command_argument(objective, ""))
+                .map(SubmittedPrompt::into_agent_input)
+                .unwrap_or_else(|| mimir_agent::RunInput::new("")),
+            (SessionCommand::Init { focus: Some(focus) }, Some(prompt)) => {
+                let template = init_run_input(Some(focus));
+                let prefix = template
+                    .visible_text()
+                    .strip_suffix(focus)
+                    .expect("init template ends with user focus");
+                prompt
+                    .lower_command_argument(focus, prefix)
+                    .expect("parsed init focus is the submitted prompt suffix")
+                    .into_agent_input()
+            }
+            (SessionCommand::Plan { task: Some(task) }, Some(prompt)) => prompt
+                .lower_command_argument(task, "")
+                .expect("parsed plan task is the submitted prompt suffix")
+                .into_agent_input(),
+            (_, Some(prompt)) => prompt.into_agent_input(),
+            (_, None) => mimir_agent::RunInput::new(""),
+        };
+        let action = crate::runtime::controller::lower_session_command(command, input);
+        let result = self.controller().execute_session_action(action).await;
+        match result {
+            Ok(crate::runtime::controller::SessionCommandCompletion::Reloaded(message)) => {
+                self.state.push_system(message);
+                self.state.set_status("Plugins reconciled");
+            }
+            Ok(crate::runtime::controller::SessionCommandCompletion::CompressionStarted {
+                request_id,
+                cancellation,
+            }) => {
+                self.pending_compression = Some(super::PendingCompression {
+                    request_id,
+                    session_id: self.session.config.id.clone(),
+                    cancellation,
+                    started_at: std::time::Instant::now(),
                 });
-                let starts = matches!(
-                    command,
-                    crate::commands::GoalCommand::Start { .. }
-                        | crate::commands::GoalCommand::Resume { .. }
-                );
-                if starts && self.session.runtime_state.is_none() {
-                    if let Some(input) = input {
-                        self.start_agent_input(input);
+                self.state.set_status("Compressing…");
+            }
+            Ok(crate::runtime::controller::SessionCommandCompletion::Goal {
+                record,
+                started,
+                show,
+            }) => {
+                if started {
+                    self.close_goal_view();
+                    self.state.set_input_mode(InputMode::Chat);
+                    self.state.set_status_items(Vec::new());
+                    self.state.set_status("Starting goal");
+                } else if let Some(record) = record {
+                    if show {
+                        self.open_goal_view(record);
                     } else {
-                        self.state
-                            .push_system("No agent is connected yet. Type / and choose /model.");
-                        self.state.set_status("No agent attached");
-                    }
-                    return;
-                }
-                let show = command == crate::commands::GoalCommand::Show;
-                match self.controller().execute_goal(command, input).await {
-                    Ok(record) if starts => {
-                        self.close_goal_view();
-                        self.state.set_input_mode(InputMode::Chat);
-                        self.state.set_status_items(Vec::new());
-                        self.state.set_status("Starting goal");
-                        let _ = record;
-                    }
-                    Ok(Some(record)) if show => self.open_goal_view(record),
-                    Ok(Some(record)) => {
                         self.state.push_system(crate::goal::render(&record));
                         self.state.set_status("Goal updated");
                     }
-                    Ok(None) => {
-                        self.state.push_system("No goal exists in this session.");
-                        self.state.set_status("No goal");
-                    }
-                    Err(error) => {
-                        self.state.push_system(error);
-                        self.state.set_status("Command rejected");
-                    }
+                } else {
+                    self.state.push_system("No goal exists in this session.");
+                    self.state.set_status("No goal");
                 }
             }
-
-            SessionCommand::Init { focus } => {
-                let input = if let Some(focus) = focus {
-                    let template = init_run_input(Some(&focus));
-                    let prefix = template
-                        .visible_text()
-                        .strip_suffix(&focus)
-                        .expect("init template ends with user focus");
-                    prompt
-                        .expect("inline init focus has a submitted prompt")
-                        .lower_command_argument(&focus, prefix)
-                        .expect("parsed init focus is the submitted prompt suffix")
-                        .into_agent_input()
-                        .with_task_intent(mimir_agent::TaskIntent::CodeTask)
-                } else {
-                    init_run_input(None)
-                };
-                self.submit_init_input(input).await;
+            Ok(crate::runtime::controller::SessionCommandCompletion::ModeChanged(mode)) => {
+                self.present_session_mode(mode);
+                self.state.set_status("Ready");
             }
-            SessionCommand::Plan { task } => {
-                if self.has_active_goal() {
-                    self.state.push_system(
-                        "Clear the active goal with /goal clear before entering Plan mode.",
-                    );
-                    self.state.set_status("Command rejected");
-                    return;
+            Ok(crate::runtime::controller::SessionCommandCompletion::Submitted { mode, input }) => {
+                self.present_session_mode(mode);
+                self.present_submitted_input(&input, true);
+            }
+            Ok(crate::runtime::controller::SessionCommandCompletion::NoAgent { mode, input }) => {
+                if let Some(mode) = mode {
+                    self.present_session_mode(mode);
                 }
-                if task.is_some() {
-                    self.set_input_mode(InputMode::Plan).await;
-                } else {
-                    self.state.set_input_mode(InputMode::Plan);
-                    self.configure_mode_in_background();
+                if let Some(input) = input.as_ref() {
+                    self.present_submitted_input(input, false);
                 }
-                if !self.state.plan.review_is_pending() {
-                    self.state.plan.begin_planning();
-                }
-                if let Some(task) = task {
-                    let prompt = prompt
-                        .expect("inline plan task has a submitted prompt")
-                        .lower_command_argument(&task, "")
-                        .expect("parsed plan task is the submitted prompt suffix");
-                    self.start_agent_prompt(prompt);
-                }
+                self.state
+                    .push_system("No agent is connected yet. Type / and choose /model.");
+                self.state.set_status("No agent attached");
+            }
+            Err(error) => {
+                self.state.push_system(error);
+                self.state.set_status("Command rejected");
             }
         }
     }
 
-    async fn reload_plugins(&mut self) {
-        match self.controller().reload_plugins().await {
-            Ok(message) => {
-                self.state.push_system(message);
-                self.state.set_status("Plugins reconciled");
+    fn present_session_mode(&mut self, mode: mimir_agent::SessionMode) {
+        match mode {
+            mimir_agent::SessionMode::Plan => {
+                self.state.set_input_mode(InputMode::Plan);
+                if !self.state.plan.review_is_pending() {
+                    self.state.plan.begin_planning();
+                }
             }
-            Err(error) => {
-                self.state.push_system(error);
-                self.state.set_status("Plugin reload failed");
+            mimir_agent::SessionMode::Build => {
+                self.state.set_input_mode(InputMode::Chat);
+                self.state.plan.finish_planning();
             }
         }
+    }
+
+    fn present_submitted_input(&mut self, input: &mimir_agent::RunInput, streaming: bool) {
+        self.clear_stream_control();
+        let prompt = TextPart::new(
+            input.visible_text(),
+            input.selected_mention_ranges().cloned(),
+        );
+        self.state.push_user(prompt.clone());
+        self.pending_turn_input_echo = Some(prompt);
+        if !streaming {
+            return;
+        }
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
+        self.subagent_wait_eligible = false;
+        self.state.transcript.set_subagent_waiting(0);
+        if self.state.is_plan_mode() {
+            self.state.plan.mark_submit_pending();
+        }
+        self.state.begin_parent_agent_execution();
+        self.state.begin_stream();
     }
 
     fn run_mcp_command(&mut self, command: McpCommand) {
@@ -726,12 +659,6 @@ impl App {
                 .resolved()
                 .and_then(|resolved| resolved.model.thinking_level_map.as_ref()),
         )
-    }
-
-    async fn submit_init_input(&mut self, input: mimir_agent::RunInput) {
-        self.set_input_mode(InputMode::Chat).await;
-        self.state.plan.finish_planning();
-        self.start_agent_input(input);
     }
 
     pub(super) fn toggle_plan_mode(&mut self) {

@@ -1,9 +1,13 @@
 use std::{
     fs,
-    io::Write,
     path::Path,
     process::{Command, Output, Stdio},
 };
+
+#[path = "support/process.rs"]
+mod process;
+
+use process::ProcessSandbox;
 
 #[test]
 fn plugin_commands_work_without_provider_credentials() {
@@ -126,40 +130,9 @@ fn run_mimir_with_setup(
     stdin: Option<&str>,
     setup: impl FnOnce(&Path, &Path),
 ) -> Output {
-    let sandbox = tempfile::tempdir().expect("test sandbox should be created");
-    let sandbox_root = sandbox
-        .path()
-        .canonicalize()
-        .expect("canonicalize test sandbox");
-    let agent_dir = sandbox_root.join("agent");
-    let models_cache = sandbox_root.join("models.dev.catalog.json");
-    setup(&sandbox_root, &agent_dir);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mimir"));
-    command
-        .args(args)
-        .current_dir(&sandbox_root)
-        .env_clear()
-        .env("HOME", &sandbox_root)
-        .env("MIMIR_CODING_AGENT_DIR", &agent_dir)
-        .env("MIMIR_MODELS_PATH", &models_cache)
-        .env("MIMIR_DISABLE_MODELS_FETCH", "1")
-        .env("MIMIR_HYPERLINKS", "0")
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if stdin.is_some() {
-        command.stdin(Stdio::piped());
-    }
-    let mut child = command.spawn().expect("mimir should start");
-    if let Some(stdin) = stdin {
-        child
-            .stdin
-            .take()
-            .expect("stdin should be piped")
-            .write_all(stdin.as_bytes())
-            .expect("stdin should be writable");
-    }
-    child.wait_with_output().expect("mimir should exit")
+    let sandbox = ProcessSandbox::empty();
+    setup(sandbox.project(), sandbox.agent_dir());
+    sandbox.run(args, stdin)
 }
 
 #[test]

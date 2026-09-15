@@ -241,10 +241,10 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
 
 #[derive(Clone, Copy, Default)]
 struct AnthropicUsageState {
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
 }
 
 fn anthropic_instructions(
@@ -546,7 +546,7 @@ fn parse_message_start_usage_event(
     let json: serde_json::Value = serde_json::from_str(&data).ok()?;
     let usage = json["message"]["usage"].as_object()?;
     let mut usage = anthropic_usage(usage, usage_state);
-    usage_state.output_tokens = 0;
+    usage_state.output = 0;
     usage.output_tokens = 0;
     usage.total_tokens = usage.input_tokens;
     Some(StreamEvent::MessageDelta {
@@ -566,34 +566,22 @@ fn anthropic_usage(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(previous)
     };
-    state.input_tokens = field("input_tokens", state.input_tokens);
-    state.output_tokens = field("output_tokens", state.output_tokens);
-    state.cache_read_tokens = field("cache_read_input_tokens", state.cache_read_tokens);
-    state.cache_write_tokens = field("cache_creation_input_tokens", state.cache_write_tokens);
+    state.input = field("input_tokens", state.input);
+    state.output = field("output_tokens", state.output);
+    state.cache_read = field("cache_read_input_tokens", state.cache_read);
+    state.cache_write = field("cache_creation_input_tokens", state.cache_write);
 
     let input_tokens = state
-        .input_tokens
-        .saturating_sub(previous.input_tokens)
-        .saturating_add(
-            state
-                .cache_read_tokens
-                .saturating_sub(previous.cache_read_tokens),
-        )
-        .saturating_add(
-            state
-                .cache_write_tokens
-                .saturating_sub(previous.cache_write_tokens),
-        );
-    let output_tokens = state.output_tokens.saturating_sub(previous.output_tokens);
+        .input
+        .saturating_sub(previous.input)
+        .saturating_add(state.cache_read.saturating_sub(previous.cache_read))
+        .saturating_add(state.cache_write.saturating_sub(previous.cache_write));
+    let output_tokens = state.output.saturating_sub(previous.output);
     Usage {
         input_tokens,
         output_tokens,
-        cache_read_tokens: state
-            .cache_read_tokens
-            .saturating_sub(previous.cache_read_tokens),
-        cache_write_tokens: state
-            .cache_write_tokens
-            .saturating_sub(previous.cache_write_tokens),
+        cache_read_tokens: state.cache_read.saturating_sub(previous.cache_read),
+        cache_write_tokens: state.cache_write.saturating_sub(previous.cache_write),
         total_tokens: input_tokens.saturating_add(output_tokens),
         provider_usage: anthropic_provider_usage(usage),
         ..Default::default()

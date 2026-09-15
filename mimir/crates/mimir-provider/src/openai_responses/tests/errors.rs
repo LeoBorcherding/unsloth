@@ -1,7 +1,7 @@
 use super::*;
 
-#[tokio::test]
-async fn parses_all_documented_provider_error_message_shapes() {
+#[test]
+fn parses_all_documented_provider_error_message_shapes() {
     let cases = [
         (
             serde_json::json!({
@@ -28,15 +28,16 @@ async fn parses_all_documented_provider_error_message_shapes() {
     ];
 
     for (payload, expected) in cases {
-        let (tx, mut rx) = mpsc::channel(1);
         let mut state = OpenAiResponsesStreamState::default();
-        assert!(parse_json_stream_event(&tx, &payload, &mut state).await);
+        let parsed = parse_json_stream_event(&payload, &mut state);
+        assert!(parsed.terminal);
+        let mut events = parsed.events.into_iter();
         assert!(matches!(
-            rx.try_recv(),
-            Ok(StreamEvent::Error { failure })
+            events.next(),
+            Some(StreamEvent::Error { failure })
                 if failure.message == expected && !failure.is_retryable()
         ));
-        assert!(rx.try_recv().is_err());
+        assert!(events.next().is_none());
     }
 }
 
@@ -62,9 +63,8 @@ async fn stream_end_without_terminal_event_is_error() {
     ));
 }
 
-#[tokio::test]
-async fn malformed_event_payloads_are_ignored_without_fabricating_output() {
-    let (tx, mut rx) = mpsc::channel(8);
+#[test]
+fn malformed_event_payloads_are_ignored_without_fabricating_output() {
     let mut state = OpenAiResponsesStreamState::default();
     for event in [
         serde_json::json!({"type": "response.output_text.delta", "delta": {"bad": true}}),
@@ -73,12 +73,10 @@ async fn malformed_event_payloads_are_ignored_without_fabricating_output() {
         serde_json::json!({"type": 42}),
         serde_json::json!({"unknown": true}),
     ] {
-        assert!(!parse_json_stream_event(&tx, &event, &mut state).await);
+        let parsed = parse_json_stream_event(&event, &mut state);
+        assert!(!parsed.terminal);
+        assert!(parsed.events.is_empty());
     }
-    assert!(matches!(
-        rx.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
 }
 #[tokio::test]
 async fn malformed_terminal_payload_ends_as_missing_terminal_without_completion() {
@@ -122,9 +120,8 @@ async fn done_marker_before_terminal_is_missing_terminal_error() {
     assert!(rx.recv().await.is_none());
 }
 
-#[tokio::test]
-async fn late_and_duplicate_item_events_do_not_reopen_stopped_blocks() {
-    let (tx, mut rx) = mpsc::channel(32);
+#[test]
+fn late_and_duplicate_item_events_do_not_reopen_stopped_blocks() {
     let mut state = OpenAiResponsesStreamState::default();
     let events = [
         serde_json::json!({
@@ -158,36 +155,37 @@ async fn late_and_duplicate_item_events_do_not_reopen_stopped_blocks() {
             }
         }),
     ];
+    let mut emitted = Vec::new();
     for event in events {
-        assert!(!parse_json_stream_event(&tx, &event, &mut state).await);
+        let parsed = parse_json_stream_event(&event, &mut state);
+        assert!(!parsed.terminal);
+        emitted.extend(parsed.events);
     }
+    let mut emitted = emitted.into_iter();
 
     assert!(matches!(
-        rx.try_recv(),
-        Ok(StreamEvent::ContentBlockStart { index: 0, ref block_type, .. })
+        emitted.next(),
+        Some(StreamEvent::ContentBlockStart { index: 0, ref block_type, .. })
             if block_type == "text"
     ));
     assert!(matches!(
-        rx.try_recv(),
-        Ok(StreamEvent::ContentBlockStop { index: 0 })
+        emitted.next(),
+        Some(StreamEvent::ContentBlockStop { index: 0 })
     ));
     assert!(matches!(
-        rx.try_recv(),
-        Ok(StreamEvent::ContentBlockStart { index: 1, ref block_type, .. })
+        emitted.next(),
+        Some(StreamEvent::ContentBlockStart { index: 1, ref block_type, .. })
             if block_type == "thinking"
     ));
     assert!(matches!(
-        rx.try_recv(),
-        Ok(StreamEvent::ThinkingSignatureDelta { index: 1, .. })
+        emitted.next(),
+        Some(StreamEvent::ThinkingSignatureDelta { index: 1, .. })
     ));
     assert!(matches!(
-        rx.try_recv(),
-        Ok(StreamEvent::ContentBlockStop { index: 1 })
+        emitted.next(),
+        Some(StreamEvent::ContentBlockStop { index: 1 })
     ));
-    assert!(matches!(
-        rx.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
+    assert!(emitted.next().is_none());
     assert_eq!(state.completed_items.len(), 2);
     assert_eq!(state.completed_items[0]["id"], "msg_1");
     assert_eq!(state.completed_items[1]["id"], "rs_1");

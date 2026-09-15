@@ -629,7 +629,7 @@ async fn goal_runtime_held_answer_is_published_once_with_durable_identity() {
     let output = loop {
         match stream.next().await.expect("completion should be published") {
             SessionEvent::Run(RunEvent::MessageCommitted { entry_id }) => {
-                committed_ids.push(entry_id)
+                committed_ids.push(entry_id);
             }
             SessionEvent::Run(RunEvent::Complete(output)) => break output,
             SessionEvent::Run(RunEvent::Error { message: error, .. }) => {
@@ -742,17 +742,31 @@ async fn goal_runtime_held_answer_append_failure_does_not_publish_or_acknowledge
     std::fs::rename(&path, &saved).unwrap();
     std::fs::create_dir(&path).unwrap();
     let answer = Message::assistant("ABC");
-    let result =
-        history::commit_goal_completion(&agent, &agent.event_emitter(), &goal, checking.revision, Some(&answer)).await;
+    let result = history::commit_goal_completion(
+        &agent,
+        &agent.event_emitter(),
+        &goal,
+        checking.revision,
+        Some(&answer),
+    )
+    .await;
     assert!(result.is_err());
     assert!(agent.conversation.messages.lock().is_empty());
     assert!(controller.pending_changes().is_empty());
     assert_eq!(controller.snapshot().unwrap(), checking);
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(&saved, &path).unwrap();
-    assert!(history::commit_goal_completion(&agent, &agent.event_emitter(), &goal, checking.revision, Some(&answer))
+    assert!(
+        history::commit_goal_completion(
+            &agent,
+            &agent.event_emitter(),
+            &goal,
+            checking.revision,
+            Some(&answer)
+        )
         .await
-        .unwrap());
+        .unwrap()
+    );
     assert_eq!(
         memory.load("answer-append-failure").await.unwrap(),
         vec![answer]

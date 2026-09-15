@@ -260,12 +260,11 @@ async fn parse_response_with_idle_timeout(
     parse_byte_stream(response.bytes_stream(), tx, idle_timeout).await;
 }
 
-pub(crate) async fn parse_json_stream_event(
-    tx: &mpsc::Sender<StreamEvent>,
+pub(crate) fn parse_json_stream_event(
     json: &serde_json::Value,
     state: &mut OpenAiResponsesStreamState,
-) -> bool {
-    event::handle_event(tx, json, state).await
+) -> event::ParsedResponseEvent {
+    event::handle_event(json, state)
 }
 
 pub(crate) async fn parse_byte_stream<S, B, E>(
@@ -294,10 +293,17 @@ pub(crate) async fn parse_byte_stream<S, B, E>(
             send_missing_terminal_error(&tx).await;
             return;
         }
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data)
-            && event::handle_event(&tx, &json, &mut state).await
-        {
-            return;
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data) {
+            let parsed = event::handle_event(&json, &mut state);
+            let terminal = parsed.terminal;
+            for event in parsed.events {
+                if tx.send(event).await.is_err() {
+                    return;
+                }
+            }
+            if terminal {
+                return;
+            }
         }
     }
 }

@@ -100,7 +100,7 @@ fn bound_block(block: &mut DisplayContent, truncated: &mut bool) {
             bound_optional(&mut source.url, MAX_DISPLAY_FIELD_BYTES, truncated);
         }
         DisplayContent::Audio { mime_type, .. } => {
-            bound_text(mime_type, MAX_DISPLAY_FIELD_BYTES, truncated)
+            bound_text(mime_type, MAX_DISPLAY_FIELD_BYTES, truncated);
         }
         DisplayContent::ResourceText {
             uri,

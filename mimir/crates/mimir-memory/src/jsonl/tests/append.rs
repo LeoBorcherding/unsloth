@@ -6,6 +6,41 @@ use crate::{
 };
 use mimir_types::SelectedMode;
 
+fn assert_authored_invocations(
+    messages: &[&Message],
+    model_messages: &[Message],
+    expected: &[(mimir_types::ToolInvocation, Message)],
+) {
+    for (index, (invocation, result)) in expected.iter().enumerate() {
+        let Some(mimir_types::MessageContent::Blocks(blocks)) = messages[index * 2 + 1].content()
+        else {
+            panic!("call blocks");
+        };
+        let mimir_types::ContentBlock::ToolCall {
+            invocation: stored,
+            arguments,
+            ..
+        } = &blocks[0]
+        else {
+            panic!("call");
+        };
+        assert_eq!(stored.as_ref(), Some(invocation));
+        assert_eq!(arguments["path"], format!("effective-{index}.rs"));
+        assert_eq!(blocks.len(), 1, "exactly one authored call per invocation");
+        let Some(mimir_types::MessageContent::Blocks(model_blocks)) =
+            model_messages[index * 2 + 1].content()
+        else {
+            panic!("model call blocks");
+        };
+        let mimir_types::ContentBlock::ToolCall { arguments, .. } = &model_blocks[0] else {
+            panic!("model call");
+        };
+        assert_eq!(arguments["path"], format!("effective-{index}.rs"));
+        assert_eq!(messages[index * 2 + 2], result);
+    }
+}
+
+
 #[tokio::test]
 async fn authored_invocations_and_rich_results_survive_cold_replay_with_reused_provider_ids() {
     use mimir_types::{
@@ -106,33 +141,7 @@ async fn authored_invocations_and_rich_results_survive_cold_replay_with_reused_p
         })
         .collect::<Vec<_>>();
     assert_eq!(messages.len(), 5);
-    for (index, (invocation, result)) in expected.iter().enumerate() {
-        let Some(mimir_types::MessageContent::Blocks(blocks)) = messages[index * 2 + 1].content()
-        else {
-            panic!("call blocks")
-        };
-        let mimir_types::ContentBlock::ToolCall {
-            invocation: stored,
-            arguments,
-            ..
-        } = &blocks[0]
-        else {
-            panic!("call")
-        };
-        assert_eq!(stored.as_ref(), Some(invocation));
-        assert_eq!(arguments["path"], format!("effective-{index}.rs"));
-        assert_eq!(blocks.len(), 1, "exactly one authored call per invocation");
-        let Some(mimir_types::MessageContent::Blocks(model_blocks)) =
-            restored.model_messages[index * 2 + 1].content()
-        else {
-            panic!("model call blocks")
-        };
-        let mimir_types::ContentBlock::ToolCall { arguments, .. } = &model_blocks[0] else {
-            panic!("model call")
-        };
-        assert_eq!(arguments["path"], format!("effective-{index}.rs"));
-        assert_eq!(messages[index * 2 + 2], result);
-    }
+    assert_authored_invocations(&messages, &restored.model_messages, &expected);
 }
 
 #[tokio::test]
@@ -150,7 +159,7 @@ async fn cold_replay_keeps_text_beside_unadmitted_calls_without_empty_rows() {
         arguments: serde_json::json!({"path": "original.rs"}),
         invocation: None,
         provider_data: serde_json::Value::Null,
-        provider_metadata: Default::default(),
+        provider_metadata: mimir_types::ProviderMetadata::default(),
     };
     let text = ContentBlock::DisplayText {
         text: "Inspecting the file.".into(),

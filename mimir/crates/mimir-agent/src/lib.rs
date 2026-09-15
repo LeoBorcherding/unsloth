@@ -320,6 +320,10 @@ pub struct ToolExecutionRuntime {
 
 impl ToolExecutionRuntime {
     /// Creates tool execution state without requiring a model provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configured artifact directory cannot be opened safely.
     pub fn new(
         working_dir: PathBuf,
         session_id: &str,
@@ -578,8 +582,8 @@ impl Agent {
         thinking_budget: Option<u32>,
     ) {
         *self.model.reasoning.lock() = ReasoningSettings {
-            effort,
             thinking_budget,
+            effort,
         };
     }
 
@@ -713,8 +717,8 @@ impl Agent {
         let agent = Arc::clone(self);
         let runner_cancel = graceful_cancel.clone();
 
-        let task = tokio::spawn(async move {
-            let result = runner::run_agent_streaming(
+        let task = tokio::spawn(Box::pin(async move {
+            let result = Box::pin(runner::run_agent_streaming(
                 &agent,
                 input,
                 event_emitter.clone(),
@@ -722,7 +726,7 @@ impl Agent {
                 steering_rx,
                 runner_steering_gate,
                 runner_cancel,
-            )
+            ))
             .await;
             let event = match result {
                 Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
@@ -735,7 +739,7 @@ impl Agent {
 
             let _ = terminal.await;
             drop(close_guard);
-        });
+        }));
         let mut tasks = self.runtime.active_run_tasks.lock();
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);

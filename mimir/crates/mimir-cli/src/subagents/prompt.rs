@@ -173,7 +173,7 @@ fn render_attempt_context(
     let mut body = format!(
         "{instruction}\n- Worker: {worker}\n- Attempt: {}\n- Agent/role: {agent}\n- Description: {description}\n- Status: {}",
         attempt.reference.attempt,
-        attempt.status.label(),
+        attempt.status.as_str(),
     );
 
     let mut brief = String::new();
@@ -661,7 +661,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 verification: Vec::new(),
             },
-            status: super::super::runs::SubagentStatus::Completed,
+            status: super::super::runs::SubagentRunStatus::Completed,
             result: Some(format!(
                 "result-sentinel finding-sentinel {}",
                 "x".repeat(20_000)

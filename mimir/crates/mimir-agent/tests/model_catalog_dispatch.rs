@@ -9,11 +9,9 @@ use mimir_agent::{
     RunInput,
 };
 use mimir_provider::{
-    CompletionRequest, ProviderCacheHintPolicy, ProviderCapabilities,
-    catalog::{
-        InvocationContext, ModelDescriptor, ModelProviderCatalog, ProviderExecution,
-        ProviderFactory, ProviderTerminal,
-    },
+    CompletionOutcome, CompletionRequest, CompletionStream, ProviderCacheHintPolicy,
+    ProviderCapabilities,
+    catalog::{InvocationContext, ModelDescriptor, ModelProviderCatalog, ProviderFactory},
 };
 use mimir_types::{StopReason, StreamEvent, Usage};
 
@@ -33,11 +31,11 @@ impl ProviderFactory for RecordingFactory {
         &self,
         request: CompletionRequest,
         _context: InvocationContext,
-    ) -> mimir_types::Result<ProviderExecution> {
+    ) -> mimir_types::Result<CompletionStream> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         *self.request.lock().expect("request lock") = Some(request.clone());
         let (events, receiver) = tokio::sync::mpsc::channel(8);
-        let (finished, outcome) = tokio::sync::oneshot::channel();
+        let (stream, finished) = CompletionStream::pending(receiver, _context.cancellation);
         tokio::spawn(async move {
             for event in [
                 StreamEvent::MessageStart {
@@ -66,9 +64,12 @@ impl ProviderFactory for RecordingFactory {
                     return;
                 }
             }
-            let _ = finished.send(Ok(ProviderTerminal::End(StopReason::EndTurn)));
+            finished.finish(CompletionOutcome::end(
+                StopReason::EndTurn,
+                Some(Usage::default()),
+            ));
         });
-        Ok(ProviderExecution::new(receiver, outcome))
+        Ok(stream)
     }
 }
 
@@ -144,7 +145,10 @@ async fn post_interception_selection_dispatches_only_effective_provider_generati
     assert_eq!(request.max_tokens, 64);
     assert_eq!(request.options.thinking_budget, None);
     assert_eq!(request.options.reasoning_effort, None);
-    assert_eq!(request.options.cache_affinity, Default::default());
+    assert_eq!(
+        request.options.cache_affinity,
+        mimir_provider::CacheAffinity::default()
+    );
     assert!(!request.options.prompt_cache_breakpoint);
 }
 

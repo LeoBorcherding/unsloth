@@ -22,10 +22,6 @@ use super::{
     tool_state::ToolExecutionState,
 };
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "tool result persistence and observation publication must use the same ordered batch"
-)]
 pub(super) async fn record_tool_results(
     agent: &Agent,
     _execution: &ExecutionController,
@@ -48,95 +44,62 @@ pub(super) async fn record_tool_results(
         results
             .iter()
             .map(|result| (result.tool_id.clone(), result.tool_input.clone())),
-    )
-    .await?;
+    );
 
     let mut result_blocks = Vec::new();
     let transcript_group_id = transcript_group_id(agent);
-    for result in results {
-        let ToolExecutionResult {
-            invocation_id,
-            presentation,
-            tool_id,
-            tool_name,
-            tool_input,
-            mut result,
-            duration,
-            ..
-        } = result;
-        if let Some(usage) = take_subagent_usage(&mut result) {
+    for mut execution in results {
+        if let Some(usage) = take_subagent_usage(&mut execution.result) {
             record_auxiliary_usage_event(agent, event_tx, &usage).await;
         }
-        annotate_tool_error_counts(state, &tool_name, &tool_input, &mut result);
-        if let Some(outcome_guidance) = tool_outcome_guidance(&tool_name, &result) {
+        annotate_tool_error_counts(
+            state,
+            &execution.tool_name,
+            &execution.tool_input,
+            &mut execution.result,
+        );
+        if let Some(outcome_guidance) =
+            tool_outcome_guidance(&execution.tool_name, &execution.result)
+        {
             guidance.push_tool_outcome(outcome_guidance);
         }
-        let projection =
-            tool_output::project_tool_output(agent, &tool_name, &tool_input, &result, duration)
+        let (mut finished, reductions) =
+            finalize_tool_output(&agent.runtime.tools, &execution, Some(&transcript_group_id))
                 .await;
-
-        for reduction in &projection.reductions {
-            emit_completed_tool_event(
-                agent,
-                event_tx,
-                SessionEvent::Tool(ToolEvent::ResultCompacted(
-                    crate::events::ToolResultCompaction::from_reduction(
-                        &tool_id,
-                        &tool_name,
-                        result.output_profile.diagnostic_kind(),
-                        reduction,
-                        projection.raw_artifact.as_ref(),
-                    ),
-                )),
-            )
-            .await;
+        for event in reductions {
+            emit_completed_tool_event(agent, event_tx, event).await;
         }
-        let workspace_state =
-            record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
-        let mut details = result.details();
-
-        if !result.is_error && agent.runtime.tools.terminal_tool_names.contains(&tool_name) {
+        if !finished.is_error
+            && agent
+                .runtime
+                .tools
+                .terminal_tool_names
+                .contains(&finished.name)
+        {
             state.terminal_tool_seen = true;
         }
-        projection.write_to_details(&mut details);
-
-        if let Some(workspace_state) = workspace_state {
-            workspace_state.write_to_details(&mut details);
-        }
-        write_context_visibility_for_result(&mut details, &projection.model_text);
-        write_canonical_tool_metadata(
-            &mut details,
-            duration_millis(duration),
-            &transcript_group_id,
-        );
-
         let model_content =
-            match prepare_tool_result_content(agent, &mut result, &projection.model_text) {
+            match prepare_tool_result_content(agent, &mut execution.result, &finished.model_result)
+            {
                 Ok(content) => content,
                 Err(error) => {
                     model_content_error.get_or_insert(error);
-                    ToolResultContent::Text(projection.model_text.clone())
+                    ToolResultContent::Text(finished.model_result.clone())
                 }
             };
-
-        let finished = FinishedTool {
-            invocation_id,
-            display_content: result.display_content.clone(),
-            name: tool_name.clone(),
-            id: tool_id.clone(),
-            input: tool_input.clone(),
-            result: projection.display.text.clone(),
-            model_result: projection.model_text.clone(),
-            is_error: result.is_error,
-            details: details.clone(),
-            output_profile: result.output_profile.clone(),
-            presentation,
-            duration,
-        };
+        // Image preparation can replace explicitly public pixels; model-only
+        // images remain absent from the display projection.
+        finished
+            .display_content
+            .clone_from(&execution.result.display_content);
         completion_events.push(SessionEvent::Tool(ToolEvent::Finished(finished.clone())));
-        if let Some(event) =
-            plan_event_after_tool_end(state, &tool_name, &tool_id, &result, &details)
-        {
+        if let Some(event) = plan_event_after_tool_end(
+            state,
+            &finished.name,
+            &finished.id,
+            &execution.result,
+            &finished.details,
+        ) {
             completion_events.push(event);
         }
 
@@ -164,6 +127,71 @@ pub(super) async fn record_tool_results(
 
     emit_projected_context_snapshot(agent, event_tx, 0).await;
     model_content_error.map_or(Ok(()), Err)
+}
+
+/// Project one effective invocation once. Callers retain ownership of transcript
+/// commitment and publish the finished event only after their persistence succeeds.
+pub(super) async fn finalize_tool_output(
+    runtime: &crate::ToolExecutionRuntime,
+    execution: &ToolExecutionResult,
+    transcript_group: Option<&str>,
+) -> (FinishedTool, Vec<SessionEvent>) {
+    let result = &execution.result;
+    let projection = tool_output::project_tool_output_with_runtime(
+        runtime,
+        &execution.tool_name,
+        &execution.tool_input,
+        result,
+        execution.duration,
+    )
+    .await;
+    let reductions = projection
+        .reductions
+        .iter()
+        .map(|reduction| {
+            SessionEvent::Tool(ToolEvent::ResultCompacted(
+                crate::events::ToolResultCompaction::from_reduction(
+                    &execution.tool_id,
+                    &execution.tool_name,
+                    result.output_profile.diagnostic_kind(),
+                    reduction,
+                    projection.raw_artifact.as_ref(),
+                ),
+            ))
+        })
+        .collect();
+    let mut details = result.details();
+    projection.write_to_details(&mut details);
+    if let Some(workspace_state) = record_runtime_observation_with(
+        &runtime.tool_runtime,
+        &execution.tool_name,
+        &execution.tool_input,
+        result,
+        execution.duration,
+    ) {
+        workspace_state.write_to_details(&mut details);
+    }
+    if let Some(group) = transcript_group {
+        write_context_visibility_for_result(&mut details, &projection.model_text);
+        write_canonical_tool_metadata(&mut details, duration_millis(execution.duration), group);
+    }
+    (
+        FinishedTool {
+            invocation_id: execution.invocation_id.clone(),
+            display_content: result.display_content.clone(),
+            name: execution.tool_name.clone(),
+            id: execution.tool_id.clone(),
+            input: execution.tool_input.clone(),
+            result: projection.display.text,
+            model_result: projection.model_text,
+            is_error: result.is_error,
+            details,
+            output_profile: result.output_profile.clone(),
+            presentation: execution.presentation.clone(),
+            duration: execution.duration,
+        },
+        reductions,
+    )
 }
 
 async fn emit_completed_tool_event(
@@ -228,22 +256,6 @@ fn is_terminal_validation_attempt(tool_name: &str, result: &ToolResult) -> bool 
             execution.status != Some(mimir_tools::RetainedTerminalStatus::Running)
                 && execution_state::is_validation_command(&execution.command)
         })
-}
-
-pub(super) fn record_runtime_observation(
-    agent: &Agent,
-    tool_name: &str,
-    tool_input: &serde_json::Value,
-    result: &ToolResult,
-    duration: Duration,
-) -> Option<mimir_tools::WorkspaceRuntimeState> {
-    record_runtime_observation_with(
-        &agent.runtime.tools.tool_runtime,
-        tool_name,
-        tool_input,
-        result,
-        duration,
-    )
 }
 
 pub(super) fn record_runtime_observation_with(
@@ -347,6 +359,10 @@ mod tests {
     };
     use tokio_util::sync::CancellationToken;
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the image persistence regression keeps source replacement and replay assertions together"
+    )]
     #[tokio::test]
     async fn native_image_display_persists_pixels_after_source_replacement() {
         use base64::Engine as _;
@@ -612,8 +628,8 @@ mod tests {
             )
             .build()
             .expect("agent should build");
-        record_runtime_observation(
-            &agent,
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
             mimir_tools::tool_names::SHELL,
             &serde_json::json!({"action": "inspect", "session_id": 1234}),
             &result,
@@ -628,8 +644,8 @@ mod tests {
             "sessionId": 1234,
             "status": "terminated"
         }));
-        record_runtime_observation(
-            &agent,
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
             mimir_tools::tool_names::SHELL,
             &serde_json::json!({"action": "inspect", "session_id": 1234}),
             &terminated,
@@ -721,8 +737,8 @@ mod tests {
                 hunks: Vec::new(),
             })),
         );
-        record_runtime_observation(
-            &agent,
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
             "edit_file",
             &serde_json::Value::Null,
             &change,
@@ -733,8 +749,8 @@ mod tests {
             "exitCode": 0,
             "status": "completed"
         }));
-        record_runtime_observation(
-            &agent,
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
             mimir_tools::tool_names::SHELL,
             &serde_json::json!({"command": "cargo test -p demo"}),
             &passed,
@@ -745,8 +761,8 @@ mod tests {
             "exitCode": 101,
             "status": "completed"
         }));
-        record_runtime_observation(
-            &agent,
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
             mimir_tools::tool_names::SHELL,
             &serde_json::json!({"command": "cargo test -p demo"}),
             &failed,
@@ -783,8 +799,8 @@ mod tests {
             "exitCode": 0,
             "status": "completed"
         }));
-        record_runtime_observation(
-            &agent,
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
             mimir_tools::tool_names::SHELL,
             &serde_json::json!({"command": "printf generated > src/generated.rs"}),
             &shell,

@@ -2600,6 +2600,10 @@ async fn failed_activation_tool_batch_does_not_leak_staged_prefix() {
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the live publication regression keeps activation, recovery, and teardown assertions together"
+)]
 #[tokio::test]
 async fn tool_publication_after_activation_is_live_and_recovered() {
     use crate::agent_types as ai;
@@ -2723,6 +2727,10 @@ async fn tool_publication_after_activation_is_live_and_recovered() {
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the provider guest regression keeps streaming and exact retirement assertions together"
+)]
 #[tokio::test]
 async fn sdk_provider_guest_registers_streams_and_retires_its_exact_callback() {
     use crate::agent_types as ai;

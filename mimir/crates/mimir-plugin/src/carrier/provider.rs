@@ -52,6 +52,9 @@ impl GuestProvider {
     }
 
     /// Invoke the exact guest callback without consulting any other provider.
+    ///
+    /// # Errors
+    /// Returns an error when the guest endpoint is unavailable or the callback fails.
     pub async fn infer(
         &self,
         request: agent_types::ModelRequest,

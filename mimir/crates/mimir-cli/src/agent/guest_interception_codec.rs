@@ -861,7 +861,7 @@ pub(crate) fn usage_to_wit(usage: &Usage) -> Result<wit::Usage, String> {
     })
 }
 
-fn usage_from_wit(usage: wit::Usage) -> Result<Usage, String> {
+pub(crate) fn usage_from_wit(usage: wit::Usage) -> Result<Usage, String> {
     Ok(Usage {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,

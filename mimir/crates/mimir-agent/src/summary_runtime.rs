@@ -186,6 +186,10 @@ impl SummaryRuntime {
             .await
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "completion failures retain typed provider diagnostics and observed usage"
+    )]
     pub(crate) async fn complete(
         &self,
         request: CompletionRequest,
@@ -257,8 +261,19 @@ impl SummaryRuntime {
                 resume.notified().await;
             }
         }
-        let failure_usage = usage_observed.then(|| accumulator.usage().clone());
-        match accumulator.into_response() {
+        let Ok(outcome) = tokio::time::timeout_at(deadline, stream.finish()).await else {
+            return TimedSummaryCompletion::TimedOut(
+                usage_observed.then(|| accumulator.usage().clone()),
+            );
+        };
+        let failure_usage = outcome
+            .usage
+            .clone()
+            .or_else(|| usage_observed.then(|| accumulator.usage().clone()));
+        match accumulator
+            .into_response()
+            .and_then(|response| outcome.apply(response))
+        {
             Ok(response) => TimedSummaryCompletion::Completed(response),
             Err(error) => TimedSummaryCompletion::Failed(crate::CompletionFailure {
                 error,
@@ -314,6 +329,10 @@ impl SummaryRuntime {
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "completion failures retain typed provider diagnostics and observed usage"
+)]
 async fn collect_stream(
     mut stream: mimir_provider::CompletionStream,
 ) -> std::result::Result<CompletionResponse, crate::CompletionFailure> {
@@ -334,11 +353,14 @@ async fn collect_stream(
             observed_usage = Some(accumulator.usage().clone());
         }
     }
+    let outcome = stream.finish().await;
+    let failure_usage = outcome.usage.clone().or(observed_usage);
     accumulator
         .into_response()
+        .and_then(|response| outcome.apply(response))
         .map_err(|error| crate::CompletionFailure {
             error,
-            usage: observed_usage,
+            usage: failure_usage,
         })
 }
 

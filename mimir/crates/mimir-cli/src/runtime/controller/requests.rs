@@ -865,7 +865,7 @@ mod tests {
     }
 
     async fn steering_preserves_children(waiting_for_results: bool, explicit_stop: bool) {
-        use crate::subagents::runs::{CleanupBarrier, SubagentRuns, SubagentStatus};
+        use crate::subagents::runs::{CleanupBarrier, SubagentRunStatus, SubagentRuns};
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             let temp = tempfile::tempdir().unwrap();
             let (controller, runtime) = child_drain_controller(temp.path());
@@ -942,11 +942,11 @@ mod tests {
             if explicit_stop {
                 assert_eq!(
                     runs.snapshot(&running).unwrap().status,
-                    SubagentStatus::Stopped
+                    SubagentRunStatus::Stopped
                 );
                 assert_eq!(
                     runs.snapshot(&queued).unwrap().status,
-                    SubagentStatus::Stopped
+                    SubagentRunStatus::Stopped
                 );
                 controller.cancel_queued_inputs();
                 controller.flush_cancelled_requests().await.unwrap();
@@ -961,18 +961,21 @@ mod tests {
                 );
                 assert_eq!(
                     runs.snapshot(&running).unwrap().status,
-                    SubagentStatus::Running
+                    SubagentRunStatus::Running
                 );
                 assert_eq!(
                     runs.snapshot(&queued).unwrap().status,
-                    SubagentStatus::Queued
+                    SubagentRunStatus::Queued
                 );
                 child_release.add_permits(2);
                 for id in [&running, &queued] {
                     while runs.outcome(id).unwrap().is_none() {
                         tokio::task::yield_now().await;
                     }
-                    assert_eq!(runs.snapshot(id).unwrap().status, SubagentStatus::Completed);
+                    assert_eq!(
+                        runs.snapshot(id).unwrap().status,
+                        SubagentRunStatus::Completed
+                    );
                     runs.claim_completion(id);
                 }
                 parent_release.add_permits(1);
@@ -1010,7 +1013,7 @@ mod tests {
     }
 
     async fn child_drain_boundary(cancel_before_seal: bool) {
-        use crate::subagents::runs::{CleanupBarrier, SubagentStatus};
+        use crate::subagents::runs::{CleanupBarrier, SubagentRunStatus};
         let temp = tempfile::tempdir().unwrap();
         let (controller, runtime) = child_drain_controller(temp.path());
         let lease = controller.acquire_prompt().unwrap();
@@ -1074,7 +1077,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             runs.snapshot(&child).unwrap().status,
-            SubagentStatus::Stopped
+            SubagentRunStatus::Stopped
         );
         assert_eq!(
             outcome.as_ref().unwrap().stop_reason,
@@ -1116,7 +1119,7 @@ mod tests {
 
     #[tokio::test]
     async fn raw_frontend_cancellation_drains_live_child_before_completion() {
-        use crate::subagents::runs::{CleanupBarrier, SubagentStatus};
+        use crate::subagents::runs::{CleanupBarrier, SubagentRunStatus};
         let temp = tempfile::tempdir().unwrap();
         let (controller, runtime) = child_drain_controller(temp.path());
         let parent_started = Arc::new(tokio::sync::Notify::new());
@@ -1193,7 +1196,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             runs.snapshot(&child).unwrap().status,
-            SubagentStatus::Stopped
+            SubagentRunStatus::Stopped
         );
         assert_eq!(
             completion.outcome.as_ref().unwrap().stop_reason,

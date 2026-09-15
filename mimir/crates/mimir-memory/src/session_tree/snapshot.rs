@@ -73,6 +73,10 @@ pub struct SessionDisplayEntry {
 }
 
 /// Display item for rebuilding the active visible transcript.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "session display items are persisted projection values; boxing only messages would add pervasive API churn for a size-only lint"
+)]
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum SessionDisplayItem {
     Message(Message),

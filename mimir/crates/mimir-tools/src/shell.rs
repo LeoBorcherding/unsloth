@@ -360,33 +360,46 @@ fn process_adapter(ctx: &ToolContext) -> Option<ShellProcessAdapterHandle> {
         .map(|adapter| std::sync::Arc::clone(adapter.as_ref()))
 }
 
+
+fn create_retained_log(runtime_session_id: &str, process_session_id: u32) -> std::io::Result<PathBuf> {
+    let path = retained_log_path(runtime_session_id, process_session_id);
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)?;
+    Ok(path)
+}
+
+
+fn prepare_frontend_command(
+    input: &ShellInput,
+    ctx: &ToolContext,
+) -> Result<(u32, PreparedShellCommand, PathBuf), Box<ToolResult>> {
+    let Some(session_id) = ctx.tool_runtime.allocate_terminal_session_id() else {
+        return Err(Box::new(ToolResult::error(
+            "Retained terminal capacity reached",
+        )));
+    };
+    let prepared = PreparedShellCommand::new(input, ctx, session_id).map_err(|result| {
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        Box::new(result)
+    })?;
+    let log_path = create_retained_log(&ctx.session_id, session_id).map_err(|error| {
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        Box::new(ToolResult::error(format!(
+            "Failed to open retained log: {error}"
+        )))
+    })?;
+    Ok((session_id, prepared, log_path))
+}
+
 async fn start_frontend_command(
     input: &ShellInput,
     ctx: &ToolContext,
     adapter: ShellProcessAdapterHandle,
     timeout: RetainedTerminalTimeout,
-) -> Result<RetainedTerminal, ToolResult> {
-    let Some(session_id) = ctx.tool_runtime.allocate_terminal_session_id() else {
-        return Err(ToolResult::error("Retained terminal capacity reached"));
-    };
-    let mut prepared = match PreparedShellCommand::new(input, ctx, session_id) {
-        Ok(prepared) => prepared,
-        Err(result) => {
-            ctx.tool_runtime.release_terminal_session_id(session_id);
-            return Err(result);
-        }
-    };
-    let log_path = retained_log_path(&ctx.session_id, session_id);
-    if let Err(error) = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&log_path)
-    {
-        ctx.tool_runtime.release_terminal_session_id(session_id);
-        return Err(ToolResult::error(format!(
-            "Failed to open retained log: {error}"
-        )));
-    }
+) -> Result<RetainedTerminal, Box<ToolResult>> {
+    let (session_id, mut prepared, log_path) = prepare_frontend_command(input, ctx)?;
     let (program, args) = prepared.frontend_program_and_args();
     let launch = ShellProcessLaunch {
         program,
@@ -400,7 +413,7 @@ async fn start_frontend_command(
         Err(error) => {
             ctx.tool_runtime.release_terminal_session_id(session_id);
             let _ = std::fs::remove_file(&log_path);
-            return Err(ToolResult::error(error));
+            return Err(Box::new(ToolResult::error(error)));
         }
     };
     let started_at_ms = unix_time_millis();
@@ -426,7 +439,9 @@ async fn start_frontend_command(
         ctx.tool_runtime.release_terminal_session_id(session_id);
         process.retire();
         let _ = std::fs::remove_file(&log_path);
-        return Err(ToolResult::error("Failed to register retained terminal"));
+        return Err(Box::new(ToolResult::error(
+            "Failed to register retained terminal",
+        )));
     }
 
     let runtime = ctx.tool_runtime.clone();
@@ -553,7 +568,7 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     let launched = if let Some(adapter) = process_adapter(ctx) {
         match start_frontend_command(input, ctx, adapter, timeout).await {
             Ok(terminal) => terminal,
-            Err(result) => return result,
+            Err(result) => return *result,
         }
     } else {
         let shell = default_shell();

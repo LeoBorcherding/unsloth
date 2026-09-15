@@ -957,8 +957,7 @@ fn read_verified_artifact_at_root(
 
 fn artifact_extension(bytes: &[u8]) -> &'static str {
     let is_json = std::str::from_utf8(bytes)
-        .ok()
-        .is_some_and(|text| serde_json::from_str::<serde_json::Value>(text).is_ok());
+        .is_ok_and(|text| serde_json::from_str::<serde_json::Value>(text).is_ok());
     if is_json { "json" } else { "txt" }
 }
 

@@ -37,6 +37,10 @@ fn null_json() -> ai::JsonValue {
 }
 
 impl exports::mimir::plugin_core::lifecycle::Guest for AgentInterceptorGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn activate(_context: &runtime::CallContext) {
         use ai::{Placement::Normal, Point};
         for (id, point) in [
@@ -65,6 +69,10 @@ impl exports::mimir::plugin_core::lifecycle::Guest for AgentInterceptorGuest {
 }
 
 impl exports::mimir::agent::turn_input_handler::Guest for AgentInterceptorGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_turn_input(
         _handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,
@@ -80,6 +88,10 @@ impl exports::mimir::agent::turn_input_handler::Guest for AgentInterceptorGuest 
 }
 
 impl exports::mimir::agent::model_request_handler::Guest for AgentInterceptorGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_model_request(
         _handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,
@@ -107,6 +119,10 @@ impl exports::mimir::agent::model_response_stream_handler::Guest for AgentInterc
 }
 
 impl exports::mimir::agent::tool_pre_execution_handler::Guest for AgentInterceptorGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_tool_pre_execution(
         _handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,
@@ -137,6 +153,10 @@ impl exports::mimir::agent::tool_pre_execution_handler::Guest for AgentIntercept
 }
 
 impl exports::mimir::agent::tool_execution_handler::Guest for AgentInterceptorGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_tool_execution(
         _handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,
@@ -157,6 +177,10 @@ impl exports::mimir::agent::tool_execution_handler::Guest for AgentInterceptorGu
 }
 
 impl exports::mimir::agent::tool_post_execution_handler::Guest for AgentInterceptorGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_tool_post_execution(
         _handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,
@@ -167,6 +191,10 @@ impl exports::mimir::agent::tool_post_execution_handler::Guest for AgentIntercep
 }
 
 impl exports::mimir::agent::turn_stopping_handler::Guest for AgentInterceptorGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_turn_stopping(
         _handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,

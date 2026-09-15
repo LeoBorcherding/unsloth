@@ -34,7 +34,7 @@ impl mimir_provider::catalog::ProviderFactory for ContributedFixture {
         &self,
         _: mimir_provider::CompletionRequest,
         _: mimir_provider::catalog::InvocationContext,
-    ) -> mimir_types::Result<mimir_provider::catalog::ProviderExecution> {
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
         unreachable!("catalog projection does not invoke the provider")
     }
 }

@@ -110,7 +110,7 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                             "{}  {} · {} · {progress}",
                             display_agent_name(&run.agent),
                             run.description,
-                            run.status.label(),
+                            run.status.as_str(),
                         ),
                         row_width(area.width),
                     )
@@ -126,9 +126,9 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
             if let Some(run) = agents.selected_run() {
                 let detail_y = list_area.bottom().saturating_add(1);
                 let activity_label = match run.status {
-                    crate::subagents::runs::SubagentStatus::Completed => "Result",
-                    crate::subagents::runs::SubagentStatus::Failed
-                    | crate::subagents::runs::SubagentStatus::Deadline => "Failure",
+                    crate::subagents::runs::SubagentRunStatus::Completed => "Result",
+                    crate::subagents::runs::SubagentRunStatus::Failed
+                    | crate::subagents::runs::SubagentRunStatus::Deadline => "Failure",
                     _ => "Activity",
                 };
 
@@ -407,7 +407,7 @@ mod tests {
     use crate::{
         config::SubagentSettings,
         state::{AgentsAction, SubagentSetting},
-        subagents::runs::{SubagentSnapshot, SubagentStatus, SubagentType},
+        subagents::runs::{SubagentRunStatus, SubagentSnapshot, SubagentType},
     };
 
     fn running_agent() -> SubagentSnapshot {
@@ -419,7 +419,7 @@ mod tests {
             description: "Refactor auth module".to_string(),
 
             continued: false,
-            status: SubagentStatus::Running,
+            status: SubagentRunStatus::Running,
             background: true,
             parent_invocation_id: Some("call-1".to_string()),
             turns: 5,
@@ -568,7 +568,7 @@ mod tests {
         let area = Rect::new(0, 0, 80, 20);
         let mut buffer = Buffer::empty(area);
         let mut agents = overlay();
-        agents.runs[0].status = SubagentStatus::Queued;
+        agents.runs[0].status = SubagentRunStatus::Queued;
 
         assert!(matches!(agents.activate(), AgentsAction::None));
         render(&agents, area, true, &mut buffer);
@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn queued_guidance_can_be_submitted_but_terminal_runs_have_no_actions() {
         let mut agents = overlay();
-        agents.runs[0].status = SubagentStatus::Queued;
+        agents.runs[0].status = SubagentRunStatus::Queued;
         assert!(matches!(agents.activate(), AgentsAction::None));
         assert!(matches!(agents.activate(), AgentsAction::None));
         agents.apply_message_edit(crate::state::TextEdit::plain_char('x'));
@@ -593,7 +593,7 @@ mod tests {
             matches!(agents.activate(), AgentsAction::Steer { run_id, attempt, message }
             if run_id == "agent-123" && attempt == 1 && message == "x")
         );
-        agents.runs[0].status = SubagentStatus::Completed;
+        agents.runs[0].status = SubagentRunStatus::Completed;
         assert!(matches!(agents.activate(), AgentsAction::None));
         assert!(matches!(agents.run_mode, AgentsRunMode::List));
     }

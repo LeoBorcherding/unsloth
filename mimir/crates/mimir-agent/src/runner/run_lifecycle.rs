@@ -5,7 +5,7 @@ use mimir_memory::{
     PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendOutcome,
     SessionAppendParent, SessionPromptCommand, SessionRunLifecycle,
 };
-use mimir_types::{MimirError, Result, Role, StopReason, TaskIntent};
+use mimir_types::{MimirError, PromptIntent, Result, Role, StopReason, TaskIntent};
 
 use super::{
     context_events::{emit_turn_start, record_cancelled_model_turn},
@@ -354,6 +354,7 @@ pub(super) async fn prepare_plan_input_for_run(
             artifact: lifecycle.artifact,
             default_new,
         })
+        .with_prompt_intent(PromptIntent::Continue)
         .with_plan_markdown(markdown))
 }
 

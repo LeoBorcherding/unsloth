@@ -91,6 +91,8 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 portable-pty = "0.9"
+
+vt100 = "0.16"
 tokio = { workspace = true, features = ["test-util"] }
 
 wat.workspace = true

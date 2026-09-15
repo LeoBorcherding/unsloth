@@ -6,19 +6,18 @@ use std::sync::{
 };
 
 use mimir_provider::{
-    CompletionRequest, ProviderCacheHintPolicy, ProviderCapabilities,
-    catalog::{
-        InvocationContext, ModelDescriptor, ProviderExecution, ProviderFactory, ProviderTerminal,
-    },
+    CompletionRequest, CompletionSender, CompletionStream, ProviderCacheHintPolicy,
+    ProviderCapabilities,
+    catalog::{InvocationContext, ModelDescriptor, ProviderFactory},
 };
 use mimir_types::{Result, StreamEvent};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct StartedCall {
     pub(crate) request: CompletionRequest,
     pub(crate) events: mpsc::Sender<StreamEvent>,
-    pub(crate) finished: oneshot::Sender<Result<ProviderTerminal>>,
+    pub(crate) finished: CompletionSender,
     pub(crate) cancellation: CancellationToken,
 }
 
@@ -64,18 +63,19 @@ impl ProviderFactory for ControlledFactory {
         &self,
         request: CompletionRequest,
         context: InvocationContext,
-    ) -> Result<ProviderExecution> {
+    ) -> Result<CompletionStream> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         let (events, receiver) = mpsc::channel(8);
-        let (finished, outcome) = oneshot::channel();
+        let cancellation = context.cancellation;
+        let (stream, finished) = CompletionStream::pending(receiver, cancellation.clone());
         self.calls
             .send(StartedCall {
                 request,
                 events,
                 finished,
-                cancellation: context.cancellation,
+                cancellation,
             })
             .map_err(|_| mimir_types::MimirError::Provider("test call receiver closed".into()))?;
-        Ok(ProviderExecution::new(receiver, outcome))
+        Ok(stream)
     }
 }

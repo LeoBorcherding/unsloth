@@ -264,7 +264,6 @@ fn prompt_command_round_trips_subagent_completion_context() {
             "omittedChangedFiles": 2,
             "resultPreview": "Found the call graph",
             "resultTruncated": true,
-            "report": null,
             "usage": {
                 "input_tokens": 0,
                 "output_tokens": 0,
@@ -285,6 +284,12 @@ fn prompt_command_round_trips_subagent_completion_context() {
     assert!(command.text.is_empty());
     assert_eq!(command.subagent_completions.len(), 1);
     assert_eq!(command.subagent_completions[0].agent_id(), "agent-42");
+
+    assert_eq!(
+        command.subagent_completions[0].result_preview(),
+        "Found the call graph"
+    );
+    assert!(command.subagent_completions[0].result_truncated());
     validate_prompt_command("entry-1", &command)
         .expect("typed completion should allow empty visible prompt text");
     let mut empty_without_context = command.clone();

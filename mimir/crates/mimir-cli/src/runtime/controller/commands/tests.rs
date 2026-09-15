@@ -536,3 +536,46 @@ async fn retirement_cancels_stalled_command_without_retargeting_successor() {
     assert!(output.try_recv().is_err());
     controller.shutdown().await.unwrap();
 }
+
+#[test]
+fn native_session_commands_share_one_lowering_contract() {
+    let plan = lower_session_command(
+        crate::commands::SessionCommand::Plan {
+            task: Some("tighten tests".into()),
+        },
+        RunInput::new("/plan tighten tests"),
+    );
+    let SessionCommandAction::Start { mode, input } = plan else {
+        panic!("plan task should start a request");
+    };
+    assert_eq!(mode, mimir_agent::SessionMode::Plan);
+    assert_eq!(input.visible_text(), "tighten tests");
+
+    let goal = lower_session_command(
+        crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Start {
+            objective: "finish safely".into(),
+            duration: None,
+        }),
+        RunInput::new("/goal finish safely"),
+    );
+    let SessionCommandAction::Goal {
+        input: Some(input), ..
+    } = goal
+    else {
+        panic!("goal start should retain lowered input");
+    };
+    assert_eq!(input.visible_text(), "finish safely");
+
+    let init = lower_session_command(
+        crate::commands::SessionCommand::Init {
+            focus: Some("api docs".into()),
+        },
+        RunInput::new("/init api docs"),
+    );
+    let SessionCommandAction::Start { mode, input } = init else {
+        panic!("init should start a request");
+    };
+    assert_eq!(mode, mimir_agent::SessionMode::Build);
+    assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::CodeTask);
+    assert!(input.visible_text().ends_with("## User Focus\napi docs"));
+}

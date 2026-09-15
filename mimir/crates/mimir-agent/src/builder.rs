@@ -554,18 +554,17 @@ impl AgentBuilder {
         let router = self
             .router
             .map(|router| router.with_cache_identity(cache_scope_id.clone(), session_id.clone()));
-        let tools = match self.runtime.tools {
-            Some(tools) => tools,
-            None => {
-                let mut tools = crate::ToolExecutionRuntime::new(
-                    working_dir,
-                    &session_id,
-                    self.runtime.tool_output_artifact_dir,
-                    self.integrations.memory.clone(),
-                )?;
-                tools.terminal_tool_names = self.runtime.terminal_tool_names;
-                Arc::new(tools)
-            }
+        let tools = if let Some(tools) = self.runtime.tools {
+            tools
+        } else {
+            let mut tools = crate::ToolExecutionRuntime::new(
+                working_dir,
+                &session_id,
+                self.runtime.tool_output_artifact_dir,
+                self.integrations.memory.clone(),
+            )?;
+            tools.terminal_tool_names = self.runtime.terminal_tool_names;
+            Arc::new(tools)
         };
 
         let observation_agent_id = self

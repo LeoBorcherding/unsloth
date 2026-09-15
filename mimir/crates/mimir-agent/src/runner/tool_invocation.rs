@@ -335,73 +335,23 @@ async fn finalize_nested_tool(
     events: Option<&crate::SessionEventEmitter>,
     message_count: usize,
 ) -> ToolResult {
-    let ToolExecutionResult {
-        invocation_id,
-        presentation,
-        persistence_error,
-        tool_id,
-        tool_name,
-        tool_input,
-        mut result,
-        duration,
-    } = execution;
-    if let Some(error) = persistence_error {
+    if let Some(error) = execution.persistence_error {
         return ToolResult::error(error);
     }
-    let projection = super::tool_output::project_tool_output_with_runtime(
+    let (finished, reductions) = super::tool_results::finalize_tool_output(
         runtime,
-        &tool_name,
-        &tool_input,
-        &result,
-        duration,
+        &execution,
+        Some(&format!("tool-round-{message_count}")),
     )
     .await;
     if let Some(events) = events {
-        for reduction in &projection.reductions {
-            events.emit(crate::events::SessionEvent::Tool(
-                crate::events::ToolEvent::ResultCompacted(
-                    crate::events::ToolResultCompaction::from_reduction(
-                        &tool_id,
-                        &tool_name,
-                        result.output_profile.diagnostic_kind(),
-                        reduction,
-                        projection.raw_artifact.as_ref(),
-                    ),
-                ),
-            ));
+        for event in reductions {
+            events.emit(event);
         }
     }
-    let mut details = result.details();
-    if let Some(workspace_state) = super::tool_results::record_runtime_observation_with(
-        &runtime.tool_runtime,
-        &tool_name,
-        &tool_input,
-        &result,
-        duration,
-    ) {
-        workspace_state.write_to_details(&mut details);
-    }
-    projection.write_to_details(&mut details);
-    super::context::write_context_visibility_for_result(&mut details, &projection.model_text);
-    super::context::write_canonical_tool_metadata(
-        &mut details,
-        u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-        &format!("tool-round-{message_count}"),
-    );
-    let finished = crate::FinishedTool {
-        name: tool_name,
-        id: tool_id,
-        invocation_id,
-        input: tool_input,
-        result: projection.display.text.clone(),
-        model_result: projection.model_text.clone(),
-        is_error: result.is_error,
-        details: details.clone(),
-        output_profile: result.output_profile.clone(),
-        presentation: presentation.clone(),
-        display_content: result.display_content.clone(),
-        duration,
-    };
+    let mut result = execution.result;
+    result.metadata = (!finished.details.is_null()).then(|| finished.details.clone());
+    result.presentation = Some(finished.presentation.clone().into());
     if let Err(error) = persist_public_tool_result(runtime, &finished).await {
         return ToolResult::error(error);
     }
@@ -411,8 +361,6 @@ async fn finalize_nested_tool(
         ));
     }
 
-    result.metadata = (!details.is_null()).then_some(details);
-    result.presentation = Some(presentation.into());
     result
 }
 

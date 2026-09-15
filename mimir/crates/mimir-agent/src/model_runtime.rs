@@ -2,9 +2,9 @@
 
 use mimir_provider::{
     CompletionRequest, CompletionStream, ProviderCapabilities,
-    catalog::{CatalogModel, InvocationContext, ModelProviderCatalog, ProviderTerminal},
+    catalog::{CatalogModel, InvocationContext, ModelProviderCatalog},
 };
-use mimir_types::{MimirError, ProviderFailure, Result, StreamEvent};
+use mimir_types::{MimirError, Result};
 
 #[cfg(test)]
 mod catalog_tests;
@@ -50,8 +50,7 @@ impl ModelRuntime {
         request: CompletionRequest,
         context: InvocationContext,
     ) -> Result<CompletionStream> {
-        let inference = self
-            .catalog
+        self.catalog
             .infer_exact(
                 &selection.id,
                 selection.generation,
@@ -59,51 +58,6 @@ impl ModelRuntime {
                 request,
                 context,
             )
-            .await?;
-        Ok(completion_stream(inference))
+            .await
     }
-}
-
-fn completion_stream(mut inference: mimir_provider::catalog::CatalogInference) -> CompletionStream {
-    let (sender, receiver) = tokio::sync::mpsc::channel(64);
-    tokio::spawn(async move {
-        loop {
-            let event = tokio::select! {
-                () = sender.closed() => return,
-                event = inference.events.recv() => event,
-            };
-            let Some(event) = event else { break };
-            if sender.send(event).await.is_err() {
-                return;
-            }
-        }
-        let terminal = tokio::select! {
-            () = sender.closed() => return,
-            terminal = &mut inference.outcome => terminal,
-        };
-        let failure = match terminal {
-            Ok(Ok(ProviderTerminal::End(_))) => None,
-            Ok(Ok(ProviderTerminal::Cancelled)) => Some(ProviderFailure::fatal(
-                "provider request was cancelled",
-                None,
-            )),
-            Ok(Ok(ProviderTerminal::Deadline)) => {
-                let mut failure = ProviderFailure::fatal("provider request deadline expired", None);
-                failure.diagnostic = mimir_types::FailureDiagnostic::Timeout;
-                Some(failure)
-            }
-            Ok(
-                Ok(ProviderTerminal::Failed(failure)) | Err(MimirError::ProviderStream { failure }),
-            ) => Some(failure),
-            Ok(Err(error)) => Some(ProviderFailure::from_error(&error)),
-            Err(_) => Some(ProviderFailure::fatal(
-                "provider ended without a terminal outcome",
-                None,
-            )),
-        };
-        if let Some(failure) = failure {
-            let _ = sender.send(StreamEvent::Error { failure }).await;
-        }
-    });
-    CompletionStream::new(receiver)
 }

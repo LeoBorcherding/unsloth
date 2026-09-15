@@ -3,37 +3,12 @@
 use std::collections::{BTreeSet, HashMap};
 
 use mimir_types::{
-    DelegationAttemptRecord, DelegationAttemptRef, DelegationAttemptStatus,
-    DelegationOperationKind, DelegationStep, SubagentBrief, Usage,
+    DelegationAttemptRecord, DelegationAttemptRef, DelegationOperationKind, DelegationStep,
+    SubagentBrief, SubagentRunStatus, Usage,
 };
 
 use serde::Deserialize;
 
-use super::runs::SubagentStatus;
-
-fn durable_status(status: SubagentStatus) -> DelegationAttemptStatus {
-    match status {
-        SubagentStatus::Queued => DelegationAttemptStatus::Queued,
-        SubagentStatus::Running => DelegationAttemptStatus::Running,
-        SubagentStatus::Completed => DelegationAttemptStatus::Completed,
-        SubagentStatus::Failed => DelegationAttemptStatus::Failed,
-        SubagentStatus::Deadline => DelegationAttemptStatus::Deadline,
-        SubagentStatus::Stopped => DelegationAttemptStatus::Stopped,
-        SubagentStatus::Interrupted => DelegationAttemptStatus::Interrupted,
-    }
-}
-
-fn runtime_status(status: DelegationAttemptStatus) -> SubagentStatus {
-    match status {
-        DelegationAttemptStatus::Queued => SubagentStatus::Queued,
-        DelegationAttemptStatus::Running => SubagentStatus::Running,
-        DelegationAttemptStatus::Completed => SubagentStatus::Completed,
-        DelegationAttemptStatus::Failed => SubagentStatus::Failed,
-        DelegationAttemptStatus::Deadline => SubagentStatus::Deadline,
-        DelegationAttemptStatus::Stopped => SubagentStatus::Stopped,
-        DelegationAttemptStatus::Interrupted => SubagentStatus::Interrupted,
-    }
-}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DelegationOperation {
     Launch,
@@ -94,7 +69,7 @@ pub(crate) struct AttemptRecord {
     pub(crate) brief: SubagentBrief,
 
     pub(crate) description: String,
-    pub(crate) status: SubagentStatus,
+    pub(crate) status: SubagentRunStatus,
     pub(crate) result: Option<String>,
     pub(crate) changed_files: Vec<String>,
     pub(crate) usage: Usage,
@@ -107,7 +82,7 @@ pub(crate) struct DelegationAttemptSnapshot {
     pub(crate) agent: String,
     pub(crate) description: String,
     pub(crate) brief: SubagentBrief,
-    pub(crate) status: SubagentStatus,
+    pub(crate) status: SubagentRunStatus,
     pub(crate) result: Option<String>,
     pub(crate) changed_files: Vec<String>,
     pub(crate) error: Option<String>,
@@ -220,7 +195,7 @@ impl AssignmentLedger {
             agent: agent.to_string(),
             brief: brief.clone(),
             description: description.to_string(),
-            status: SubagentStatus::Queued,
+            status: SubagentRunStatus::Queued,
             result: None,
             changed_files: Vec::new(),
             usage: Usage::default(),
@@ -231,7 +206,7 @@ impl AssignmentLedger {
         Ok(handoff)
     }
 
-    pub(crate) fn set_status(&mut self, worker: &str, status: SubagentStatus) {
+    pub(crate) fn set_status(&mut self, worker: &str, status: SubagentRunStatus) {
         if let Some(attempt) = self.current_attempt_mut(worker) {
             attempt.status = status;
         }
@@ -240,7 +215,7 @@ impl AssignmentLedger {
     pub(crate) fn finish(
         &mut self,
         worker: &str,
-        status: SubagentStatus,
+        status: SubagentRunStatus,
         result: Option<String>,
         changed_files: Vec<String>,
         usage: Usage,
@@ -276,7 +251,7 @@ impl AssignmentLedger {
             }),
             reviews: attempt.handoff.reviews.clone(),
             depends_on: attempt.handoff.depends_on.clone(),
-            status: durable_status(attempt.status),
+            status: attempt.status,
             result: attempt.result.clone(),
             changed_files: attempt.changed_files.clone(),
             usage: attempt.usage.clone(),
@@ -320,7 +295,7 @@ impl AssignmentLedger {
                 brief: record.brief,
 
                 description: record.description,
-                status: runtime_status(record.status),
+                status: record.status,
                 result: record.result,
                 changed_files: record.changed_files,
                 usage: record.usage,
@@ -374,10 +349,10 @@ impl AssignmentLedger {
 
     fn require_known_dependency(&self, worker: &str) -> Result<DelegationAttemptRef, String> {
         let attempt = self.relation_attempt(worker, "dependency")?;
-        if attempt.status.is_terminal() && attempt.status != SubagentStatus::Completed {
+        if attempt.status.is_terminal() && attempt.status != SubagentRunStatus::Completed {
             return Err(format!(
                 "Dependency subagent '{worker}' already ended {} and cannot gate a new attempt",
-                attempt.status.label()
+                attempt.status.as_str()
             ));
         }
         Ok(attempt_reference(attempt))
@@ -389,7 +364,7 @@ impl AssignmentLedger {
         relation: &str,
     ) -> Result<DelegationAttemptRef, String> {
         let attempt = self.relation_attempt(worker, relation)?;
-        if attempt.status != SubagentStatus::Completed {
+        if attempt.status != SubagentRunStatus::Completed {
             return Err(format!(
                 "The {relation} subagent '{worker}' must complete successfully before this attempt can start"
             ));
@@ -489,7 +464,7 @@ mod tests {
     fn complete(ledger: &mut AssignmentLedger, worker: &str, result: &str) {
         ledger.finish(
             worker,
-            SubagentStatus::Completed,
+            SubagentRunStatus::Completed,
             Some(result.to_string()),
             Vec::new(),
             Usage::default(),

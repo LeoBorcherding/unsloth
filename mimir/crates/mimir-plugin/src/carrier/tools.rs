@@ -32,7 +32,7 @@ impl GuestStore {
     fn publish_tools(
         &mut self,
         contributions: Vec<tool_catalog::Contribution>,
-        expected: Option<Vec<mimir_tools::ToolGeneration>>,
+        expected: Option<&[mimir_tools::ToolGeneration]>,
     ) -> Result<Resource<tool_catalog::Registration>, String> {
         if contributions.is_empty() {
             return Err("tool publication must contain at least one contribution".into());
@@ -40,7 +40,7 @@ impl GuestStore {
         if contributions.len() > 64 {
             return Err("tool publication exceeds the 64-tool limit".into());
         }
-        if let Some(expected) = &expected
+        if let Some(expected) = expected
             && expected.len() != contributions.len()
         {
             return Err("tool replacement must preserve the registration batch size".into());
@@ -56,7 +56,7 @@ impl GuestStore {
             mutations.push(ToolCatalogMutation {
                 callback: GuestAgentInterceptorCallback(contribution.callback.rep()),
                 descriptor: contribution.descriptor,
-                expected: expected.as_ref().map(|values| values[index]).or_else(|| {
+                expected: expected.map(|values| values[index]).or_else(|| {
                     contribution
                         .expected_generation
                         .map(mimir_tools::ToolGeneration::from_raw)
@@ -84,9 +84,9 @@ impl GuestStore {
                     activation.tool_owner(),
                     mutations,
                     Vec::new(),
-                    activation.interceptor(),
-                    activation.gate.clone(),
-                    Arc::clone(&activation.publication),
+                    &activation.interceptor(),
+                    &activation.gate,
+                    &activation.publication,
                 );
             let registrations = match result {
                 Ok(registrations) => registrations,
@@ -314,7 +314,7 @@ impl tool_catalog::HostRegistration for GuestStore {
         if generations.is_empty() {
             return Err("tool registration is not published yet".into());
         }
-        let replacement = self.publish_tools(contributions, Some(generations))?;
+        let replacement = self.publish_tools(contributions, Some(&generations))?;
         drop(self.close_tools(handle.rep())?);
         Ok(replacement)
     }
@@ -457,9 +457,9 @@ impl ToolCatalogService {
         owner: mimir_tools::ToolOwner,
         mutations: Vec<ToolCatalogMutation>,
         checks: Vec<(String, Option<mimir_tools::ToolGeneration>)>,
-        guest: GuestInterceptor,
-        gate: mimir_runtime::UseGate,
-        publication: Arc<AtomicBool>,
+        guest: &GuestInterceptor,
+        gate: &mimir_runtime::UseGate,
+        publication: &Arc<AtomicBool>,
     ) -> Result<Vec<ToolCatalogRegistration>, String> {
         let mut batch = self.catalog.begin_batch(owner);
         for (name, expected) in checks {
@@ -476,7 +476,7 @@ impl ToolCatalogService {
                 mutation,
                 guest.clone(),
                 gate.clone(),
-                Arc::clone(&publication),
+                Arc::clone(publication),
             )?;
             match expected {
                 Some(expected) => batch.takeover(expected, tool, pin),

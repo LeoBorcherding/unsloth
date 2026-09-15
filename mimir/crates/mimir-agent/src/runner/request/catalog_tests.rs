@@ -7,8 +7,7 @@ use std::{
 
 use mimir_memory::UsageJournal;
 use mimir_provider::{
-    ProviderCacheHintPolicy,
-    catalog::{ModelProviderCatalog, ProviderTerminal},
+    CompletionOutcome, CompletionTerminal, ProviderCacheHintPolicy, catalog::ModelProviderCatalog,
 };
 
 use super::*;
@@ -48,6 +47,10 @@ async fn build_request_after_configured_provider_withdrawal_returns_error_withou
     assert_eq!(factory.starts.load(Ordering::SeqCst), 0);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "retirement, usage, and terminal-failure assertions form one end-to-end regression"
+)]
 #[tokio::test]
 async fn collect_stream_retirement_preserves_observed_usage_and_original_terminal_error() {
     let temp = tempfile::tempdir().unwrap();
@@ -140,7 +143,10 @@ async fn collect_stream_retirement_preserves_observed_usage_and_original_termina
         .unwrap();
     assert!(catalog.model("provider/model").is_none());
     drop(call.events);
-    call.finished.send(Ok(ProviderTerminal::Cancelled)).unwrap();
+    call.finished.finish(CompletionOutcome {
+        terminal: CompletionTerminal::Cancelled,
+        usage: Some(usage.clone()),
+    });
     tokio::time::timeout(Duration::from_secs(5), retirement)
         .await
         .unwrap()

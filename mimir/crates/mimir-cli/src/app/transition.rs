@@ -25,7 +25,7 @@ pub(crate) enum TransitionResult {
     },
     PlanDecision {
         document: crate::plan::PlanDocument,
-        result: Result<mimir_memory::SessionPlanLifecycle, String>,
+        result: Result<(), String>,
         decision: mimir_plugin::session_control::PlanDecision,
     },
 
@@ -312,8 +312,9 @@ impl App {
                 result,
                 decision,
             }) => match result {
-                Ok(lifecycle) => {
-                    self.apply_plan_decision_state(lifecycle);
+                Ok(()) => {
+                    // SessionUpdate::PlanChanged is the sole owner of lifecycle state.
+                    // This transition only settles the TUI's loading presentation.
                     match decision {
                         mimir_plugin::session_control::PlanDecision::SaveAndStop => self
                             .state

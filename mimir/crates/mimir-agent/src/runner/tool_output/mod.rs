@@ -27,7 +27,7 @@ pub(crate) use artifacts::{
 };
 pub(in crate::runner) use projection::{
     hydrate_artifact_recovery_paths_from_filesystem, project_largest_file_read_for_pressure,
-    project_tool_output, project_tool_output_with_runtime,
+    project_tool_output_with_runtime,
 };
 
 #[cfg(test)]

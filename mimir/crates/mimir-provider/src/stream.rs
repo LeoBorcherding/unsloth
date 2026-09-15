@@ -6,7 +6,7 @@ use mimir_types::{
     StreamEvent, ThinkingKind, Usage,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, VecDeque},
     sync::atomic::{AtomicU64, Ordering},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -39,19 +39,33 @@ struct MiniMaxProtocolDiagnostic {
     truncated: bool,
 }
 
+#[derive(Default)]
+struct PendingBlock {
+    block_type: Option<String>,
+    text: Option<String>,
+    json: Option<String>,
+    thinking: Option<String>,
+    thinking_kind: Option<ThinkingKind>,
+    thinking_signature: Option<String>,
+    thinking_started_at: Option<Instant>,
+    tool_call_id: Option<String>,
+    tool_call_name: Option<String>,
+    provider_data: Option<serde_json::Value>,
+}
+
+impl PendingBlock {
+    fn has_content(&self) -> bool {
+        self.text.is_some()
+            || self.json.is_some()
+            || self.thinking.is_some()
+            || self.thinking_signature.is_some()
+    }
+}
+
 /// Accumulates streaming events into content blocks.
 pub struct StreamAccumulator {
     content_blocks: BTreeMap<usize, ContentBlock>,
-    partial_text: HashMap<usize, String>,
-    partial_json: HashMap<usize, String>,
-    partial_thinking: HashMap<usize, String>,
-    partial_thinking_kinds: HashMap<usize, ThinkingKind>,
-    partial_thinking_signatures: HashMap<usize, String>,
-    thinking_started_at: HashMap<usize, Instant>,
-    block_types: HashMap<usize, String>,
-    tool_call_ids: HashMap<usize, String>,
-    tool_call_names: HashMap<usize, String>,
-    provider_data: HashMap<usize, serde_json::Value>,
+    pending_blocks: BTreeMap<usize, PendingBlock>,
     stop_reason: Option<StopReason>,
     usage: Usage,
     model: Option<String>,
@@ -63,16 +77,7 @@ impl StreamAccumulator {
     pub fn new() -> Self {
         Self {
             content_blocks: BTreeMap::new(),
-            partial_text: HashMap::new(),
-            partial_json: HashMap::new(),
-            partial_thinking: HashMap::new(),
-            partial_thinking_kinds: HashMap::new(),
-            partial_thinking_signatures: HashMap::new(),
-            thinking_started_at: HashMap::new(),
-            block_types: HashMap::new(),
-            tool_call_ids: HashMap::new(),
-            tool_call_names: HashMap::new(),
-            provider_data: HashMap::new(),
+            pending_blocks: BTreeMap::new(),
             stop_reason: None,
             usage: Usage::default(),
             model: None,
@@ -93,36 +98,38 @@ impl StreamAccumulator {
                 name,
                 provider_data,
             } => {
-                self.block_types.insert(index, block_type);
-                if self
-                    .block_types
-                    .get(&index)
-                    .is_some_and(|kind| kind == "thinking")
-                {
-                    self.thinking_started_at
-                        .entry(index)
-                        .or_insert_with(Instant::now);
+                let pending = self.pending_blocks.entry(index).or_default();
+                if block_type == "thinking" {
+                    pending.thinking_started_at.get_or_insert_with(Instant::now);
                 }
+                pending.block_type = Some(block_type);
                 if !provider_data.is_null() {
-                    self.provider_data.insert(index, provider_data);
+                    pending.provider_data = Some(provider_data);
                 }
                 if let Some(id) = id {
-                    self.tool_call_ids.insert(index, id);
+                    pending.tool_call_id = Some(id);
                 }
                 if let Some(name) = name {
-                    self.tool_call_names.insert(index, name);
+                    pending.tool_call_name = Some(name);
                 }
             }
             StreamEvent::TextDelta { index, text } => {
-                self.partial_text.entry(index).or_default().push_str(&text);
+                self.pending_blocks
+                    .entry(index)
+                    .or_default()
+                    .text
+                    .get_or_insert_default()
+                    .push_str(&text);
             }
             StreamEvent::InputJsonDelta {
                 index,
                 partial_json,
             } => {
-                self.partial_json
+                self.pending_blocks
                     .entry(index)
                     .or_default()
+                    .json
+                    .get_or_insert_default()
                     .push_str(&partial_json);
             }
             StreamEvent::ThinkingDelta {
@@ -131,9 +138,11 @@ impl StreamAccumulator {
                 kind,
             } => self.push_thinking(index, &thinking, kind),
             StreamEvent::ThinkingSignatureDelta { index, signature } => {
-                self.partial_thinking_signatures
+                self.pending_blocks
                     .entry(index)
                     .or_default()
+                    .thinking_signature
+                    .get_or_insert_default()
                     .push_str(&signature);
             }
             StreamEvent::ContentBlockStop { index } => {
@@ -157,113 +166,66 @@ impl StreamAccumulator {
     }
 
     fn push_thinking(&mut self, index: usize, thinking: &str, kind: ThinkingKind) {
-        self.block_types
-            .entry(index)
-            .or_insert_with(|| "thinking".to_string());
-        self.thinking_started_at
-            .entry(index)
-            .or_insert_with(Instant::now);
-        match self.partial_thinking_kinds.get(&index).copied() {
+        let pending = self.pending_blocks.entry(index).or_default();
+        pending
+            .block_type
+            .get_or_insert_with(|| "thinking".to_string());
+        pending.thinking_started_at.get_or_insert_with(Instant::now);
+        match pending.thinking_kind {
             Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => {}
             Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
-                self.partial_thinking.insert(index, thinking.to_string());
-                self.partial_thinking_kinds.insert(index, kind);
+                pending.thinking = Some(thinking.to_string());
+                pending.thinking_kind = Some(kind);
             }
             _ => {
-                self.partial_thinking
-                    .entry(index)
-                    .or_default()
-                    .push_str(thinking);
-                self.partial_thinking_kinds.entry(index).or_insert(kind);
+                pending.thinking.get_or_insert_default().push_str(thinking);
+                pending.thinking_kind.get_or_insert(kind);
             }
         }
     }
 
     fn finish_content_block(&mut self, index: usize) -> Option<ContentBlock> {
-        let block_type = self.block_types.remove(&index).unwrap_or_default();
-        match block_type.as_str() {
-            "text" => Some(ContentBlock::Text {
-                text: self.partial_text.remove(&index).unwrap_or_default(),
-                provider_metadata: self.take_provider_metadata(index).0,
-            }),
+        let pending = self.pending_blocks.remove(&index)?;
+        match pending.block_type.as_deref().unwrap_or_default() {
+            "text" => {
+                let (provider_metadata, _) = split_provider_data(pending.provider_data);
+                Some(ContentBlock::Text {
+                    text: pending.text.unwrap_or_default(),
+                    provider_metadata,
+                })
+            }
             "tool_use" => {
-                let json_str = self.partial_json.remove(&index).unwrap_or_default();
-                let arguments = parse_tool_arguments(&json_str);
-                let (provider_metadata, provider_data) = self.take_provider_metadata(index);
+                let arguments = parse_tool_arguments(&pending.json.unwrap_or_default());
+                let (provider_metadata, provider_data) = split_provider_data(pending.provider_data);
                 Some(ContentBlock::ToolCall {
                     invocation: None,
-                    id: self.tool_call_id(index),
-                    name: self.tool_call_names.remove(&index).unwrap_or_default(),
+                    id: pending
+                        .tool_call_id
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or_else(|| generated_tool_call_id(index)),
+                    name: pending.tool_call_name.unwrap_or_default(),
                     arguments,
                     provider_data,
                     provider_metadata,
                 })
             }
-            "thinking" => Some(ContentBlock::Thinking {
-                thinking: self.partial_thinking.remove(&index).unwrap_or_default(),
-                signature: self
-                    .partial_thinking_signatures
-                    .remove(&index)
-                    .unwrap_or_default(),
-                kind: self
-                    .partial_thinking_kinds
-                    .remove(&index)
-                    .unwrap_or_default(),
-                duration_ms: self.take_thinking_duration_ms(index),
-                provider_metadata: self.take_provider_metadata(index).0,
-            }),
-            "redacted_thinking" | "redactedThinking" => Some(ContentBlock::RedactedThinking {
-                data: self.redacted_thinking_data(index),
-            }),
-            _ => {
-                self.partial_text.remove(&index);
-                self.partial_json.remove(&index);
-                self.partial_thinking.remove(&index);
-                self.partial_thinking_kinds.remove(&index);
-                self.partial_thinking_signatures.remove(&index);
-                self.thinking_started_at.remove(&index);
-                self.tool_call_ids.remove(&index);
-                self.tool_call_names.remove(&index);
-                self.provider_data.remove(&index);
-                None
+            "thinking" => {
+                let (provider_metadata, _) = split_provider_data(pending.provider_data);
+                Some(ContentBlock::Thinking {
+                    thinking: pending.thinking.unwrap_or_default(),
+                    signature: pending.thinking_signature.unwrap_or_default(),
+                    kind: pending.thinking_kind.unwrap_or_default(),
+                    duration_ms: pending.thinking_started_at.map_or(0, |started_at| {
+                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+                    }),
+                    provider_metadata,
+                })
             }
+            "redacted_thinking" | "redactedThinking" => Some(ContentBlock::RedactedThinking {
+                data: redacted_thinking_data(pending.provider_data),
+            }),
+            _ => None,
         }
-    }
-
-    fn take_thinking_duration_ms(&mut self, index: usize) -> u64 {
-        self.thinking_started_at
-            .remove(&index)
-            .map_or(0, |started_at| {
-                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
-            })
-    }
-
-    fn tool_call_id(&mut self, index: usize) -> String {
-        self.tool_call_ids
-            .remove(&index)
-            .filter(|id| !id.is_empty())
-            .unwrap_or_else(|| generated_tool_call_id(index))
-    }
-    fn take_provider_metadata(&mut self, index: usize) -> (ProviderMetadata, serde_json::Value) {
-        let provider_data = self
-            .provider_data
-            .remove(&index)
-            .unwrap_or(serde_json::Value::Null);
-        match serde_json::from_value::<ProviderMetadata>(provider_data.clone()) {
-            Ok(metadata) if !metadata.is_empty() => (metadata, serde_json::Value::Null),
-            _ => (ProviderMetadata::default(), provider_data),
-        }
-    }
-
-    fn redacted_thinking_data(&mut self, index: usize) -> String {
-        self.provider_data
-            .remove(&index)
-            .and_then(|value| match value {
-                serde_json::Value::Object(mut map) => map.remove("data"),
-                _ => None,
-            })
-            .and_then(|value| value.as_str().map(ToString::to_string))
-            .unwrap_or_default()
     }
 
     /// Build the final completion response.
@@ -339,10 +301,12 @@ impl StreamAccumulator {
     #[must_use]
     pub fn has_output(&self) -> bool {
         !self.content_blocks.is_empty()
-            || !self.partial_text.is_empty()
-            || !self.partial_thinking.is_empty()
-            || !self.partial_thinking_signatures.is_empty()
-            || !self.thinking_started_at.is_empty()
+            || self.pending_blocks.values().any(|pending| {
+                pending.text.is_some()
+                    || pending.thinking.is_some()
+                    || pending.thinking_signature.is_some()
+                    || pending.thinking_started_at.is_some()
+            })
     }
 
     /// Build a cancelled response from the stream content accumulated so far.
@@ -364,23 +328,16 @@ impl StreamAccumulator {
     }
 
     fn finish_open_blocks(&mut self) {
-        let mut pending = BTreeSet::new();
-        pending.extend(self.block_types.keys().copied());
-        pending.extend(self.partial_text.keys().copied());
-        pending.extend(self.partial_json.keys().copied());
-        pending.extend(self.partial_thinking.keys().copied());
-        pending.extend(self.partial_thinking_signatures.keys().copied());
-
-        for index in pending {
-            let has_pending_content = self.partial_text.contains_key(&index)
-                || self.partial_json.contains_key(&index)
-                || self.partial_thinking.contains_key(&index)
-                || self.partial_thinking_signatures.contains_key(&index);
-            let has_final_block = self.content_blocks.contains_key(&index);
-            if has_final_block && !has_pending_content {
+        let indices = self.pending_blocks.keys().copied().collect::<Vec<_>>();
+        for index in indices {
+            let has_pending_content = self
+                .pending_blocks
+                .get(&index)
+                .is_some_and(PendingBlock::has_content);
+            if self.content_blocks.contains_key(&index) && !has_pending_content {
+                self.pending_blocks.remove(&index);
                 continue;
             }
-
             if let Some(block) = self.finish_content_block(index) {
                 self.content_blocks.insert(index, block);
             }
@@ -391,6 +348,26 @@ impl StreamAccumulator {
         self.content_blocks
             .retain(|_, block| !matches!(block, ContentBlock::ToolCall { .. }));
     }
+}
+
+fn split_provider_data(
+    provider_data: Option<serde_json::Value>,
+) -> (ProviderMetadata, serde_json::Value) {
+    let provider_data = provider_data.unwrap_or(serde_json::Value::Null);
+    match serde_json::from_value::<ProviderMetadata>(provider_data.clone()) {
+        Ok(metadata) if !metadata.is_empty() => (metadata, serde_json::Value::Null),
+        _ => (ProviderMetadata::default(), provider_data),
+    }
+}
+
+fn redacted_thinking_data(provider_data: Option<serde_json::Value>) -> String {
+    provider_data
+        .and_then(|value| match value {
+            serde_json::Value::Object(mut map) => map.remove("data"),
+            _ => None,
+        })
+        .and_then(|value| value.as_str().map(ToString::to_string))
+        .unwrap_or_default()
 }
 
 fn minimax_protocol_diagnostic(
@@ -702,8 +679,11 @@ mod tests {
             thinking: "reasoning".into(),
             kind: ThinkingKind::Hidden,
         });
-        accumulator.thinking_started_at.insert(
-            0,
+        accumulator
+            .pending_blocks
+            .get_mut(&0)
+            .expect("thinking block should be pending")
+            .thinking_started_at = Some(
             Instant::now()
                 .checked_sub(std::time::Duration::from_millis(1_250))
                 .unwrap(),
@@ -727,8 +707,11 @@ mod tests {
             thinking: "reasoning".into(),
             kind: ThinkingKind::Hidden,
         });
-        accumulator.thinking_started_at.insert(
-            0,
+        accumulator
+            .pending_blocks
+            .get_mut(&0)
+            .expect("thinking block should be pending")
+            .thinking_started_at = Some(
             Instant::now()
                 .checked_sub(std::time::Duration::from_millis(1_250))
                 .unwrap(),
@@ -821,6 +804,70 @@ mod tests {
     }
 
     #[test]
+    fn out_of_order_deltas_and_partial_cancellation_preserve_non_tool_blocks() {
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::TextDelta {
+            index: 2,
+            text: "partial answer".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 2,
+            block_type: "text".into(),
+            id: None,
+            name: None,
+            provider_data: serde_json::to_value(ProviderMetadata::openai_responses(
+                "msg-2",
+                Some(mimir_types::OpenAiResponsesPhase::FinalAnswer),
+            ))
+            .unwrap(),
+        });
+        accumulator.process_event(StreamEvent::ThinkingSignatureDelta {
+            index: 1,
+            signature: "sig-1".into(),
+        });
+        accumulator.process_event(StreamEvent::ThinkingDelta {
+            index: 1,
+            thinking: "partial reasoning".into(),
+            kind: ThinkingKind::Hidden,
+        });
+        accumulator.process_event(StreamEvent::InputJsonDelta {
+            index: 3,
+            partial_json: "{\"path\":\"ignored\"}".into(),
+        });
+        accumulator.process_event(StreamEvent::ContentBlockStart {
+            index: 3,
+            block_type: "tool_use".into(),
+            id: Some("call-3".into()),
+            name: Some("read_file".into()),
+            provider_data: serde_json::Value::Null,
+        });
+
+        let response = accumulator.into_cancelled_response("test-model").unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+
+        assert_eq!(response.stop_reason, StopReason::Cancelled);
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { thinking, signature, .. }
+                if thinking == "partial reasoning" && signature == "sig-1"
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::Text { text, provider_metadata }
+                if text == "partial answer"
+                    && provider_metadata
+                        .openai_responses
+                        .as_ref()
+                        .is_some_and(|metadata| metadata.item_id == "msg-2")
+        ));
+        assert!(!response.message.has_tool_call());
+    }
+
+    #[test]
+
     fn redacted_thinking_block_preserves_data() {
         let mut accumulator = StreamAccumulator::new();
         accumulator.process_event(StreamEvent::ContentBlockStart {

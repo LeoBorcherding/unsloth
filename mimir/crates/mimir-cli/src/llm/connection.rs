@@ -1240,8 +1240,9 @@ mod tests {
 
     #[tokio::test]
     async fn refreshed_contributed_metadata_forces_next_preparation_to_use_new_facts() {
-        use mimir_provider::catalog::{
-            InvocationContext, ModelDescriptor, ProviderExecution, ProviderFactory,
+        use mimir_provider::{
+            CompletionStream,
+            catalog::{InvocationContext, ModelDescriptor, ProviderFactory},
         };
         use std::sync::Mutex;
 
@@ -1257,7 +1258,7 @@ mod tests {
                 &self,
                 _request: mimir_provider::CompletionRequest,
                 _context: InvocationContext,
-            ) -> mimir_types::Result<ProviderExecution> {
+            ) -> mimir_types::Result<CompletionStream> {
                 unreachable!("metadata refresh does not start inference")
             }
         }
@@ -1314,12 +1315,12 @@ mod tests {
     }
 
     mod contributed_model_fixture {
-        use mimir_provider::catalog::{
-            InvocationContext, ModelDescriptor, ProviderExecution, ProviderFactory,
-            ProviderTerminal,
+        use mimir_provider::{
+            CompletionOutcome, CompletionStream,
+            catalog::{InvocationContext, ModelDescriptor, ProviderFactory},
         };
         use std::sync::{Arc, Mutex};
-        use tokio::sync::{mpsc, oneshot};
+        use tokio::sync::mpsc;
 
         pub(super) struct Fixture {
             pub(super) calls: Arc<Mutex<Vec<InvocationContext>>>,
@@ -1346,20 +1347,23 @@ mod tests {
                 &self,
                 request: mimir_provider::CompletionRequest,
                 context: InvocationContext,
-            ) -> mimir_types::Result<ProviderExecution> {
+            ) -> mimir_types::Result<CompletionStream> {
                 assert_eq!(request.model, "bridge-model");
+                let cancellation = context.cancellation.clone();
                 self.calls.lock().unwrap().push(context);
                 let (events, receiver) = mpsc::channel(1);
-                let (finished, outcome) = oneshot::channel();
+                let (stream, finished) = CompletionStream::pending(receiver, cancellation);
                 tokio::spawn(async move {
                     events
                         .send(mimir_types::StreamEvent::MessageStop)
                         .await
                         .unwrap();
-                    let _ =
-                        finished.send(Ok(ProviderTerminal::End(mimir_types::StopReason::EndTurn)));
+                    finished.finish(CompletionOutcome::end(
+                        mimir_types::StopReason::EndTurn,
+                        None,
+                    ));
                 });
-                Ok(ProviderExecution::new(receiver, outcome))
+                Ok(stream)
             }
         }
     }
@@ -1428,12 +1432,12 @@ mod tests {
                 .unwrap();
             let mut inference = inference;
             assert!(matches!(
-                inference.events.recv().await,
+                inference.recv().await,
                 Some(mimir_types::StreamEvent::MessageStop)
             ));
             assert!(matches!(
-                (&mut inference.outcome).await.unwrap().unwrap(),
-                mimir_provider::catalog::ProviderTerminal::End(_)
+                inference.finish().await.terminal,
+                mimir_provider::CompletionTerminal::End(_)
             ));
         }
 

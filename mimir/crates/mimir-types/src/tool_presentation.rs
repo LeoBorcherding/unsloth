@@ -107,6 +107,7 @@ impl ToolPresentation {
         self.semantic_content = Some(semantic);
         self
     }
+    #[must_use]
     pub const fn with_preview(mut self, preview: ToolPreviewPolicy) -> Self {
         self.preview = preview;
         self

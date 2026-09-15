@@ -55,7 +55,7 @@ use crate::{
     plan::PlanStore,
     session::{MimirSession, SessionConfig},
     subagents::runs::{
-        COMPLETION_FOLLOW_UP_MAX_ITEMS, SubagentCompletion, SubagentRuns, SubagentStatus,
+        COMPLETION_FOLLOW_UP_MAX_ITEMS, SubagentCompletion, SubagentRunStatus, SubagentRuns,
     },
 };
 
@@ -1546,7 +1546,7 @@ impl SessionHost {
             .filter(|snapshot| {
                 matches!(
                     snapshot.status,
-                    SubagentStatus::Queued | SubagentStatus::Running
+                    SubagentRunStatus::Queued | SubagentRunStatus::Running
                 )
             })
             .map(|snapshot| snapshot.id)

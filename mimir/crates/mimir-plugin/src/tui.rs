@@ -124,6 +124,9 @@ impl TuiBrokerService {
     }
 
     /// Saves one current inline revision exactly once as an inert session entry.
+    ///
+    /// # Errors
+    /// Returns an error when broker state is unavailable, stale, or cannot be persisted.
     pub async fn save_snapshot(
         &self,
         owner: &TuiOwner,

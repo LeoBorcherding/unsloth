@@ -25,82 +25,71 @@ pub(crate) fn build_body(
     )
 }
 
-pub(crate) fn build_body_with_params(
+fn chat_messages(
     request: &CompletionRequest,
-    model: &str,
     replay_reasoning_content: bool,
-    thinking_level_map: Option<&ThinkingLevelMap>,
-    thinking_toggle: bool,
-    body_params: &serde_json::Map<String, serde_json::Value>,
-) -> serde_json::Value {
-    let mut api_messages = Vec::new();
-
+) -> Vec<serde_json::Value> {
+    let mut messages = Vec::new();
     if let Some(system) = &request.instructions.stable {
-        api_messages.push(serde_json::json!({
+        messages.push(serde_json::json!({
             "role": "system",
             "content": system,
         }));
     }
 
     let mut tool_image_messages = Vec::new();
-    for msg in &request.messages {
+    for message in &request.messages {
         // Chat Completions requires every parallel tool result before a user message.
-        if !matches!(msg, Message::ToolResult(_)) {
-            api_messages.append(&mut tool_image_messages);
+        if !matches!(message, Message::ToolResult(_)) {
+            messages.append(&mut tool_image_messages);
         }
-        match msg {
-            Message::User(_) => {
-                api_messages.push(serde_json::json!({
-                    "role": "user",
-                    "content": user_content(msg),
-                }));
-            }
-            Message::Assistant(message) => {
-                let tool_calls = assistant_tool_calls(&message.content);
-                let reasoning_content =
-                    replay_reasoning_content.then(|| assistant_reasoning(&message.content));
-                if tool_calls.is_empty() {
-                    let mut assistant_message = serde_json::json!({
-                        "role": "assistant",
-                        "content": msg.model_text(),
-                    });
-                    if let Some(reasoning) = reasoning_content.filter(|text| !text.is_empty()) {
-                        assistant_message["reasoning_content"] = serde_json::json!(reasoning);
+        match message {
+            Message::User(_) => messages.push(serde_json::json!({
+                "role": "user",
+                "content": user_content(message),
+            })),
+            Message::Assistant(assistant) => {
+                let tool_calls = assistant_tool_calls(&assistant.content);
+                let reasoning = replay_reasoning_content
+                    .then(|| assistant_reasoning(&assistant.content))
+                    .filter(|text| !text.is_empty());
+                let mut api_message = serde_json::json!({
+                    "role": "assistant",
+                    "content": message.model_text(),
+                });
+                if !tool_calls.is_empty() {
+                    api_message["tool_calls"] = serde_json::json!(tool_calls);
+                    if api_message["content"] == "" {
+                        api_message
+                            .as_object_mut()
+                            .expect("message object")
+                            .remove("content");
                     }
-                    api_messages.push(assistant_message);
-                } else {
-                    let mut assistant_message = serde_json::json!({
-                        "role": "assistant",
-                        "tool_calls": tool_calls,
-                    });
-                    let text = msg.model_text();
-                    if !text.is_empty() {
-                        assistant_message["content"] = serde_json::json!(text);
-                    }
-                    if let Some(reasoning) = reasoning_content.filter(|text| !text.is_empty()) {
-                        assistant_message["reasoning_content"] = serde_json::json!(reasoning);
-                    }
-                    api_messages.push(assistant_message);
                 }
+                if let Some(reasoning) = reasoning {
+                    api_message["reasoning_content"] = serde_json::json!(reasoning);
+                }
+                messages.push(api_message);
             }
-            Message::System(_) => {
-                api_messages.push(serde_json::json!({
-                    "role": "system",
-                    "content": msg.model_text(),
-                }));
-            }
-            Message::ToolResult(message) => {
-                api_messages.push(serde_json::json!({
+            Message::System(_) => messages.push(serde_json::json!({
+                "role": "system",
+                "content": message.model_text(),
+            })),
+            Message::ToolResult(result) => {
+                messages.push(serde_json::json!({
                     "role": "tool",
-                    "tool_call_id": message.tool_call_id,
-                    "content": message.model_content_text(),
+                    "tool_call_id": result.tool_call_id,
+                    "content": result.model_content_text(),
                 }));
-                if let mimir_types::ToolResultContent::Blocks(blocks) = &message.content {
+                if let mimir_types::ToolResultContent::Blocks(blocks) = &result.content {
                     let images: Vec<_> = blocks.iter().filter_map(image_content).collect();
                     if !images.is_empty() {
                         let mut content = vec![serde_json::json!({
                             "type": "text",
-                            "text": format!("Images from tool result {} ({}):", message.tool_call_id, message.tool_name),
+                            "text": format!(
+                                "Images from tool result {} ({}):",
+                                result.tool_call_id, result.tool_name
+                            ),
                         })];
                         content.extend(images);
                         tool_image_messages.push(serde_json::json!({
@@ -112,14 +101,25 @@ pub(crate) fn build_body_with_params(
             }
         }
     }
-    api_messages.append(&mut tool_image_messages);
+    messages.append(&mut tool_image_messages);
     if let Some(context) = request.request_local_instructions() {
-        api_messages.push(serde_json::json!({
+        messages.push(serde_json::json!({
             "role": "user",
             "content": context,
         }));
     }
+    messages
+}
 
+pub(crate) fn build_body_with_params(
+    request: &CompletionRequest,
+    model: &str,
+    replay_reasoning_content: bool,
+    thinking_level_map: Option<&ThinkingLevelMap>,
+    thinking_toggle: bool,
+    body_params: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let api_messages = chat_messages(request, replay_reasoning_content);
     let mut body = serde_json::json!({
         "model": model,
         "messages": api_messages,

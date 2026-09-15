@@ -14,7 +14,7 @@ use super::artifacts::{
     runtime_artifact_hint_at_root, verified_artifact, write_raw_output_artifact_with_runtime,
 };
 use super::retention::{ToolRetentionFacts, retention_facts};
-use crate::{Agent, ArtifactFilesystem, ToolExecutionRuntime};
+use crate::{ArtifactFilesystem, ToolExecutionRuntime};
 
 pub(super) const MAX_MODEL_TEXT_CHARS: usize = 20_000;
 const MIN_PRESSURE_READ_BODY_CHARS: usize = 2_000;
@@ -234,23 +234,6 @@ impl ToolOutputProjection {
         let body = generic_excerpt(body.trim_end(), body_budget);
         format!("{body}\n\n{runtime_hint}")
     }
-}
-
-pub(in crate::runner) async fn project_tool_output(
-    agent: &Agent,
-    tool_name: &str,
-    tool_input: &serde_json::Value,
-    result: &ToolResult,
-    duration: Duration,
-) -> ToolOutputProjection {
-    project_tool_output_with_runtime(
-        &agent.runtime.tools,
-        tool_name,
-        tool_input,
-        result,
-        duration,
-    )
-    .await
 }
 
 pub(in crate::runner) async fn project_tool_output_with_runtime(

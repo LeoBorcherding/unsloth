@@ -153,7 +153,7 @@ impl App {
                 Some(reason) => format!(
                     "Agents · guidance not delivered ({reason:?}); attempt {} is {}. Reassess before sending again.",
                     delivery.snapshot.attempt,
-                    delivery.snapshot.status.label(),
+                    delivery.snapshot.status.as_str(),
                 ),
             }),
             Err(error) => self.state.set_status(format!("Agents · {error}")),

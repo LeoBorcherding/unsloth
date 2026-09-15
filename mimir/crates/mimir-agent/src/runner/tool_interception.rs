@@ -25,6 +25,10 @@ pub(super) struct FailedToolPreExecution {
     pub(super) result: ToolResult,
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "pre-execution failures retain the effective input and owner-authored result"
+)]
 pub(super) async fn run_tool_pre_execution(
     interception: &AgentInterception,
     request: &ToolRunRequest,
@@ -137,6 +141,10 @@ fn approval_input(input: &serde_json::Value) -> String {
     approval_text(&input.to_string(), 240)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "approval failures retain the effective input and owner-authored result"
+)]
 async fn request_tool_approval(
     request: &ToolRunRequest,
     effective: ToolPreExecution,

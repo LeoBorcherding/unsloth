@@ -91,6 +91,10 @@ impl TuiBrokerService {
         self.inner.composer.lock().ok()?.draft.clone()
     }
 
+    /// Applies one revision-checked UTF-8 composer edit.
+    ///
+    /// # Errors
+    /// Returns an error for unavailable, stale, invalid, or oversized drafts.
     pub fn edit_composer(&self, edit: ComposerEdit) -> Result<ComposerDraft, String> {
         let mut state = self
             .inner
@@ -151,6 +155,7 @@ impl TuiBrokerService {
         }
     }
 
+    #[must_use]
     pub fn take_composer_edits(&self) -> Vec<ComposerEdit> {
         self.inner.composer.lock().map_or_else(
             |_| Vec::new(),
@@ -158,6 +163,10 @@ impl TuiBrokerService {
         )
     }
 
+    /// Registers an owned composer shortcut.
+    ///
+    /// # Errors
+    /// Returns an error when generations cannot be reserved or the shortcut is invalid.
     pub fn register_shortcut(
         &self,
         owner: TuiOwner,
@@ -188,6 +197,10 @@ impl TuiBrokerService {
         })
     }
 
+    /// Registers an owned completion handler for one trigger.
+    ///
+    /// # Errors
+    /// Returns an error when the trigger or broker state is invalid.
     pub fn register_completion(
         &self,
         owner: TuiOwner,
@@ -433,7 +446,10 @@ mod tests {
     #[test]
     fn edits_are_revision_checked_utf8_safe_and_preserve_structured_ranges() {
         let broker = TuiBrokerService::new();
-        broker.sync_composer(draft("aé [Image #1]", 3, 7), vec![4..14]);
+        broker.sync_composer(
+            draft("aé [Image #1]", 3, 7),
+            std::iter::once(4..14).collect(),
+        );
 
         assert_eq!(
             broker
@@ -488,7 +504,10 @@ mod tests {
     #[test]
     fn chained_edits_shift_structured_ranges_before_validating_the_next_revision() {
         let broker = TuiBrokerService::new();
-        broker.sync_composer(draft("prefix[Image]", 6, 0), vec![6..13]);
+        broker.sync_composer(
+            draft("prefix[Image]", 6, 0),
+            std::iter::once(6..13).collect(),
+        );
         assert_eq!(
             broker
                 .edit_composer(ComposerEdit {

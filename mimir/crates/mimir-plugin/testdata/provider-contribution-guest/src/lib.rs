@@ -47,6 +47,10 @@ impl Plugin for ProviderGuest {
 }
 
 impl ModelProvider for ProviderGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn infer(
         &self,
         context: &CallContext,

@@ -81,7 +81,7 @@ async fn foreground_and_background_launch_publish_before_result() {
             .unwrap();
         assert_eq!(
             runs.snapshot(&snapshot.id).unwrap().status,
-            SubagentStatus::Failed
+            SubagentRunStatus::Failed
         );
         invocation.await.unwrap();
     }
@@ -96,11 +96,11 @@ async fn steering_silent_children_publishes_once_per_activity_change() {
     let queued = runs.launch(launch("queued", true, 60)).unwrap().id;
     assert_eq!(
         runs.snapshot(&running).unwrap().status,
-        SubagentStatus::Running
+        SubagentRunStatus::Running
     );
     assert_eq!(
         runs.snapshot(&queued).unwrap().status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
     changes.borrow_and_update();
 
@@ -191,12 +191,15 @@ async fn queued_admission_and_continuation_publish_new_attempt_identity() {
     let mut changes = runs.subscribe();
     let b = runs.launch(launch("queued", true, 60)).unwrap().id;
     changes.changed().await.unwrap();
-    assert_eq!(runs.snapshot(&b).unwrap().status, SubagentStatus::Queued);
+    assert_eq!(runs.snapshot(&b).unwrap().status, SubagentRunStatus::Queued);
     release_a.send(()).unwrap();
     wait_outcome(&runs, &a).await;
     let (_, _, release_b) = next_build_start(&mut starts).await;
     changes.changed().await.unwrap();
-    assert_eq!(runs.snapshot(&b).unwrap().status, SubagentStatus::Running);
+    assert_eq!(
+        runs.snapshot(&b).unwrap().status,
+        SubagentRunStatus::Running
+    );
     release_b.send(()).unwrap();
     wait_outcome(&runs, &b).await;
     changes.borrow_and_update();

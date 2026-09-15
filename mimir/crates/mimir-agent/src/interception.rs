@@ -472,6 +472,10 @@ impl ToolPreExecution {
     }
 
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics only if constructed without the host-admitted tool identity.
     pub fn tool_call_id(&self) -> &str {
         self.execution_context
             .tool_call_id
@@ -533,6 +537,10 @@ impl ToolExecution {
     }
 
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics only if constructed without the host-admitted tool identity.
     pub fn tool_call_id(&self) -> &str {
         self.execution_context
             .tool_call_id
@@ -690,6 +698,10 @@ impl ToolPostExecution {
     }
 
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics only if constructed without the host-admitted tool identity.
     pub fn tool_call_id(&self) -> &str {
         self.execution_context
             .tool_call_id
@@ -1300,6 +1312,10 @@ impl AgentInterception {
     /// # Errors
     ///
     /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
+    #[expect(
+        clippy::result_large_err,
+        reason = "failure retains the effective intercepted request for deterministic recovery"
+    )]
     pub async fn tool_pre_execution(
         &self,
         input: ToolPreExecution,
@@ -1308,6 +1324,10 @@ impl AgentInterception {
         self.tool_pre_execution_tracked(input, accepted).await
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "failure retains the effective intercepted request for deterministic recovery"
+    )]
     pub(crate) async fn tool_pre_execution_tracked(
         &self,
         mut input: ToolPreExecution,
@@ -1389,6 +1409,10 @@ impl AgentInterception {
     /// # Errors
     ///
     /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
+    #[expect(
+        clippy::result_large_err,
+        reason = "failure retains the effective intercepted result for deterministic recovery"
+    )]
     pub async fn tool_post_execution(
         &self,
         input: ToolPostExecution,
@@ -1397,6 +1421,10 @@ impl AgentInterception {
         self.tool_post_execution_tracked(input, accepted).await
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "failure retains the effective intercepted result for deterministic recovery"
+    )]
     pub(crate) async fn tool_post_execution_tracked(
         &self,
         mut input: ToolPostExecution,
@@ -1465,26 +1493,30 @@ fn pin_model_stream(
     lifetime: Arc<ModelStreamDispatchLifetime>,
 ) -> CompletionStream {
     let (sender, receiver) = mpsc::channel(64);
+    let cancellation = CancellationToken::new();
+    let output_cancel = cancellation.clone();
+    let (output, completion) = CompletionStream::pending(receiver, cancellation);
     tokio::spawn(async move {
         loop {
             let event = tokio::select! {
                 biased;
-                () = lifetime.cancel.cancelled() => break,
-                () = sender.closed() => break,
+                () = lifetime.cancel.cancelled() => return,
+                () = output_cancel.cancelled() => return,
                 event = stream.recv() => event,
             };
             let Some(event) = event else {
-                break;
+                let outcome = stream.finish().await;
+                lifetime.close_and_wait().await;
+                drop(entries);
+                completion.finish(outcome);
+                return;
             };
             if sender.send(event).await.is_err() {
-                break;
+                return;
             }
         }
-        drop(stream);
-        lifetime.close_and_wait().await;
-        drop(entries);
     });
-    CompletionStream::new(receiver)
+    output
 }
 
 fn point_registry_remove<C: Send + Sync + 'static>(
@@ -1782,7 +1814,10 @@ mod tests {
             None,
         )
         .unwrap()
-        .context(Default::default(), Default::default());
+        .context(
+            tokio_util::sync::CancellationToken::default(),
+            mimir_tools::Extensions::default(),
+        );
         context.tool_call_id = Some(id.to_string());
         context
     }

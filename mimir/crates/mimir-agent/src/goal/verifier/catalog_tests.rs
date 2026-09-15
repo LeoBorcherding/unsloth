@@ -3,8 +3,7 @@
 use std::{sync::atomic::Ordering, time::Duration};
 
 use mimir_provider::{
-    ProviderCacheHintPolicy,
-    catalog::{ModelProviderCatalog, ProviderTerminal},
+    CompletionOutcome, CompletionTerminal, ProviderCacheHintPolicy, catalog::ModelProviderCatalog,
 };
 use mimir_types::{GoalCause, GoalCompletionProposal, GoalId, GoalPhase, ProviderFailure};
 
@@ -63,10 +62,10 @@ async fn verifier_retry_rejects_replacement_factory_with_stale_request_options()
     assert!(first.request.options.prompt_cache_breakpoint);
     let failure = ProviderFailure::retryable("retry this stream", Some(Duration::from_mins(1)));
     drop(first.events);
-    first
-        .finished
-        .send(Ok(ProviderTerminal::Failed(failure)))
-        .unwrap();
+    first.finished.finish(CompletionOutcome {
+        terminal: CompletionTerminal::Failed(failure),
+        usage: None,
+    });
 
     // Drive the first attempt into its retry wait; virtual time cannot reach the
     // 60-second retry while this one-second timer is pending.

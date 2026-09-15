@@ -73,6 +73,10 @@ impl UsageQueryService {
         }
     }
 
+    /// Queries usage visible to one plugin.
+    ///
+    /// # Errors
+    /// Returns the configured query service error.
     pub async fn query(
         &self,
         plugin_id: String,

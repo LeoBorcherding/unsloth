@@ -4,8 +4,8 @@ mod catalog_tests;
 use std::time::Duration;
 
 use mimir_provider::{
-    CompletionInstructions, CompletionRequest, CompletionResponse, CompletionStream,
-    StreamAccumulator,
+    CompletionInstructions, CompletionOutcome, CompletionRequest, CompletionResponse,
+    CompletionStream, CompletionTerminal, StreamAccumulator,
 };
 use mimir_types::{
     Message, MessageContent, MessageMetadata, MimirError, ProviderFailure, Result, StopReason,
@@ -268,6 +268,10 @@ fn model_visible_tool(
     turn_tool_policy::model_visible_tool(&selection, tool, has_existing_plan, active_goal)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "attempt errors retain partial responses needed for cancellation and deadline recovery"
+)]
 pub(super) async fn open_stream(
     agent: &Agent,
     (request, model_selection): (CompletionRequest, &mimir_provider::catalog::CatalogModel),
@@ -370,6 +374,7 @@ fn intercept_model_stream(
 ) -> CompletionStream {
     let (sender, receiver) = mpsc::channel(64);
     let cancel = CancellationToken::new();
+    let (stream, completion) = CompletionStream::pending(receiver, cancel.clone());
     let dispatch_cancel = cancel.clone();
     tokio::spawn(async move {
         let opened = interception.model_response_stream(source, dispatch_cancel.clone());
@@ -382,11 +387,13 @@ fn intercept_model_stream(
             outcome = opened => match outcome {
                 Ok(stream) => stream,
                 Err(failure) => {
-                    let _ = sender
-                        .send(ProviderStreamEvent::Error {
-                            failure: ProviderFailure::fatal(failure.to_string(), None),
-                        })
-                        .await;
+                    completion.finish(CompletionOutcome {
+                        terminal: CompletionTerminal::Failed(ProviderFailure::fatal(
+                            failure.to_string(),
+                            None,
+                        )),
+                        usage: None,
+                    });
                     return;
                 }
             },
@@ -401,6 +408,7 @@ fn intercept_model_stream(
                 event = effective.recv() => event,
             };
             let Some(event) = event else {
+                completion.finish(effective.finish().await);
                 return;
             };
             if sender.send(event).await.is_err() {
@@ -409,7 +417,7 @@ fn intercept_model_stream(
             }
         }
     });
-    CompletionStream::new(receiver)
+    stream
 }
 
 pub(super) async fn admit_provider_call<T, F>(
@@ -526,6 +534,10 @@ fn hard_cancelled_stream_response(
         })
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "attempt errors retain partial responses needed for cancellation and deadline recovery"
+)]
 pub(super) async fn collect_stream_response(
     agent: &Agent,
     rx: CompletionStream,
@@ -580,6 +592,10 @@ fn attempt_error_has_response(error: &ModelAttemptError) -> bool {
 #[expect(
     clippy::too_many_lines,
     reason = "the stream event loop keeps terminal events and cancellation handling in one state machine"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "attempt errors retain partial responses needed for cancellation and deadline recovery"
 )]
 async fn collect_stream_response_inner(
     agent: &Agent,
@@ -715,12 +731,13 @@ async fn collect_stream_response_inner(
                     }
                 }
                 if stream_finished {
-                    return accumulator
-                        .into_response()
-                        .map_err(|error| ModelAttemptError::Failed {
-                            error,
-                            semantic_output,
-                        });
+                    return finish_provider_response(
+                        &mut rx,
+                        accumulator,
+                        observed_usage,
+                        semantic_output,
+                    )
+                    .await;
                 }
                 let response = accumulator
                     .into_cancelled_response(model)
@@ -802,13 +819,40 @@ async fn collect_stream_response_inner(
         }
     }
 
-    accumulator
-        .into_response()
-        .map_err(|error| ModelAttemptError::Failed {
-            error,
-            semantic_output,
-        })
+    finish_provider_response(&mut rx, accumulator, observed_usage, semantic_output).await
 }
+#[expect(
+    clippy::result_large_err,
+    reason = "attempt errors retain partial responses needed for terminal recovery"
+)]
+async fn finish_provider_response(
+    stream: &mut CompletionStream,
+    accumulator: StreamAccumulator,
+    observed_usage: &mut Option<Usage>,
+    semantic_output: bool,
+) -> std::result::Result<CompletionResponse, ModelAttemptError> {
+    let mut outcome = stream.finish().await;
+    if let Some(usage) = &outcome.usage {
+        *observed_usage = Some(usage.clone());
+    }
+    if matches!(outcome.terminal, CompletionTerminal::Cancelled) {
+        outcome = CompletionOutcome {
+            terminal: CompletionTerminal::Failed(ProviderFailure::fatal(
+                "provider request was cancelled",
+                None,
+            )),
+            usage: outcome.usage,
+        };
+    }
+    let response = accumulator
+        .into_response()
+        .and_then(|response| outcome.apply(response));
+    response.map_err(|error| ModelAttemptError::Failed {
+        error,
+        semantic_output,
+    })
+}
+
 fn observe_attempt_event(
     event: &ProviderStreamEvent,
     accumulator: &StreamAccumulator,
@@ -825,6 +869,10 @@ fn observe_attempt_event(
 #[expect(
     clippy::too_many_arguments,
     reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "attempt errors retain partial responses needed for cancellation and deadline recovery"
 )]
 async fn process_stream_event_bounded(
     agent: &Agent,
@@ -1159,6 +1207,10 @@ pub(super) fn can_retry_assistant(retry_count: u32) -> bool {
 #[expect(
     clippy::too_many_arguments,
     reason = "retry wait needs explicit event, cancellation, and failure context"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "attempt errors retain partial responses needed for cancellation recovery"
 )]
 pub(super) async fn wait_before_assistant_retry(
     agent: &Agent,

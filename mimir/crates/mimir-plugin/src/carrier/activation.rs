@@ -307,9 +307,9 @@ impl Component for GuestComponent {
                     owner,
                     mutations,
                     checks,
-                    activation.interceptor(),
-                    activation.gate.clone(),
-                    Arc::clone(&activation.publication),
+                    &activation.interceptor(),
+                    &activation.gate,
+                    &activation.publication,
                 )
                 .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)?;
             super::tools::retain_tool_registrations(&activation.recovery_ledger, registrations)

@@ -37,8 +37,7 @@ pub use compaction::ContextTokenBreakdown;
 
 #[doc(inline)]
 pub use delegation::{
-    DelegationAttemptRecord, DelegationAttemptRef, DelegationAttemptStatus,
-    DelegationOperationKind, DelegationStep,
+    DelegationAttemptRecord, DelegationAttemptRef, DelegationOperationKind, DelegationStep,
 };
 #[doc(inline)]
 pub use error::{
@@ -341,6 +340,29 @@ mod tests {
         let encoded = serde_json::to_value(&message).expect("anchor should serialize");
         let decoded: Message = serde_json::from_value(encoded).expect("anchor should deserialize");
         assert_eq!(decoded.metadata(), message.metadata());
+    }
+
+    #[test]
+    fn subagent_run_status_serialized_spelling_is_stable() {
+        let cases = [
+            (SubagentRunStatus::Queued, "queued"),
+            (SubagentRunStatus::Running, "running"),
+            (SubagentRunStatus::Completed, "completed"),
+            (SubagentRunStatus::Failed, "failed"),
+            (SubagentRunStatus::Deadline, "deadline"),
+            (SubagentRunStatus::Stopped, "stopped"),
+            (SubagentRunStatus::Interrupted, "interrupted"),
+        ];
+
+        for (status, spelling) in cases {
+            let encoded = serde_json::to_string(&status).expect("status should serialize");
+            assert_eq!(encoded, format!("\"{spelling}\""));
+            assert_eq!(
+                serde_json::from_str::<SubagentRunStatus>(&encoded)
+                    .expect("status should deserialize"),
+                status
+            );
+        }
     }
 
     #[test]

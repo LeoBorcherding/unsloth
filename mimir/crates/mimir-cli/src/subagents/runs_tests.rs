@@ -190,7 +190,7 @@ async fn unbounded_watchdog_starts_after_admission_and_fails_stuck_builds() {
 
     tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT).await;
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Failed);
     assert!(outcome.error.as_deref().is_some_and(|error| {
         error.contains("stalled after 30 minutes without activity while building")
     }));
@@ -225,7 +225,7 @@ async fn accepted_steering_refreshes_the_watchdog_while_building() {
     tokio::time::advance(Duration::from_mins(20)).await;
     assert_eq!(
         runs.snapshot(&run_id).map(|snapshot| snapshot.status),
-        Some(SubagentStatus::Running)
+        Some(SubagentRunStatus::Running)
     );
     release.send(()).expect("release steered builder");
     let outcome = wait_outcome(&runs, &run_id).await;
@@ -250,7 +250,7 @@ async fn unbounded_queue_wait_does_not_consume_the_watchdog() {
         runs.snapshot(&unbounded_id)
             .expect("queued snapshot")
             .status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
 
     first_release.send(()).expect("release bounded occupant");
@@ -261,7 +261,7 @@ async fn unbounded_queue_wait_does_not_consume_the_watchdog() {
         runs.snapshot(&unbounded_id)
             .expect("admitted snapshot")
             .status,
-        SubagentStatus::Running
+        SubagentRunStatus::Running
     );
     unbounded_release
         .send(())
@@ -304,7 +304,7 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
     release.send(()).expect("builder should remain live");
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
 }
 
@@ -445,11 +445,11 @@ async fn queued_child_expiry_is_terminal_and_admission_continues() {
     first_release.send(()).expect("active builder remains live");
     assert_eq!(
         wait_outcome(&runs, &first_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
 
     let expired = runs.wait(&expired_id).await.expect("expired outcome");
-    assert_eq!(expired.snapshot.status, SubagentStatus::Deadline);
+    assert_eq!(expired.snapshot.status, SubagentRunStatus::Deadline);
     assert_eq!(expired.snapshot.activity, "deadline expired while queued");
     assert!(
         expired
@@ -485,7 +485,7 @@ async fn queued_child_expiry_is_terminal_and_admission_continues() {
         .expect("viable builder should remain live");
     assert_eq!(
         wait_outcome(&runs, &viable_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
 }
 #[tokio::test(start_paused = true)]
@@ -504,7 +504,7 @@ async fn child_expiring_during_builder_never_starts_and_notifies_once() {
     tokio::task::yield_now().await;
 
     let outcome = runs.wait(&run_id).await.expect("expired outcome");
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Deadline);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Deadline);
     assert_eq!(outcome.snapshot.activity, "deadline expired while building");
     assert_eq!(outcome.snapshot.turns, 0);
     assert!(
@@ -540,7 +540,7 @@ async fn running_child_deadline_is_terminal_even_while_provider_is_pending() {
     tokio::task::yield_now().await;
 
     let outcome = runs.wait(&run_id).await.expect("deadline outcome");
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Deadline);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Deadline);
     assert_eq!(outcome.snapshot.activity, "deadline");
     assert!(
         outcome
@@ -1083,7 +1083,7 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
         description: "Lifecycle probe".to_string(),
 
         continued: false,
-        status: SubagentStatus::Running,
+        status: SubagentRunStatus::Running,
         background,
         parent_invocation_id: None,
         turns: 1,
@@ -1105,7 +1105,7 @@ fn session_worker_presentations_include_foreground_and_terminal_runs() {
     runs.insert_snapshot_for_test(running_snapshot("background", true));
     runs.insert_snapshot_for_test(running_snapshot("foreground", false));
     let mut terminal = running_snapshot("terminal", true);
-    terminal.status = SubagentStatus::Completed;
+    terminal.status = SubagentRunStatus::Completed;
     runs.insert_snapshot_for_test(terminal);
 
     let active = runs.session_worker_presentations();
@@ -1123,7 +1123,7 @@ fn session_workers_order_finished_by_completion_recency() {
     let runs = SubagentRuns::new("worker-recency", 1, |_| {});
     for id in ["older-launch", "newer-launch"] {
         let mut snapshot = running_snapshot(id, false);
-        snapshot.status = SubagentStatus::Completed;
+        snapshot.status = SubagentRunStatus::Completed;
         runs.insert_snapshot_for_test(snapshot);
     }
     runs.inner
@@ -1249,13 +1249,13 @@ fn live_queries_do_not_materialize_completed_history() {
     let runs = SubagentRuns::new("bounded-query", 1, |_| {});
     for index in 0..512 {
         let mut completed = running_snapshot(&format!("completed-{index}"), index % 2 == 0);
-        completed.status = SubagentStatus::Completed;
+        completed.status = SubagentRunStatus::Completed;
         completed.activity = "completed".to_string();
         runs.insert_snapshot_for_test(completed);
     }
     runs.age_terminal_snapshots_for_test(Duration::from_mins(1));
     let mut lingering = running_snapshot("lingering", true);
-    lingering.status = SubagentStatus::Completed;
+    lingering.status = SubagentRunStatus::Completed;
     lingering.activity = "completed".to_string();
     runs.insert_snapshot_for_test(lingering);
     let active = running_snapshot("active", false);
@@ -1441,7 +1441,7 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
     assert!(
         active_snapshots
             .iter()
-            .all(|snapshot| snapshot.status == SubagentStatus::Running)
+            .all(|snapshot| snapshot.status == SubagentRunStatus::Running)
     );
 
     let active_widget = rendered_app_text(&app, 120, 24);
@@ -1453,8 +1453,8 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
         wait_outcome(&runs, &first_id),
         wait_outcome(&runs, &second_id)
     );
-    assert_eq!(first.snapshot.status, SubagentStatus::Completed);
-    assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(first.snapshot.status, SubagentRunStatus::Completed);
+    assert_eq!(second.snapshot.status, SubagentRunStatus::Completed);
     assert_eq!(first.result.as_deref(), Some("captured child result"));
     assert_eq!(second.result.as_deref(), Some("captured child result"));
     assert_eq!(provider.requests().len(), 2);
@@ -1508,7 +1508,7 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
         .expect("failed child should still launch into lifecycle tracking")
         .id;
     let failed = wait_outcome(&failing_runs, &failed_id).await;
-    assert_eq!(failed.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(failed.snapshot.status, SubagentRunStatus::Failed);
     assert!(failed.error.is_some(), "builder failure should be readable");
     assert_eq!(
         provider.call_count(),
@@ -1634,7 +1634,7 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
         runs.snapshot(&dependent_id)
             .expect("dependent snapshot")
             .status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
 
     runs.finish_completed(
@@ -1655,7 +1655,7 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
         runs.snapshot(&dependent_id)
             .expect("dependent snapshot")
             .status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
 
     for (index, dependency) in dependencies.iter().enumerate().skip(1) {
@@ -1672,7 +1672,7 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
         runs.snapshot(&dependent_id)
             .expect("dependent snapshot")
             .status,
-        SubagentStatus::Running
+        SubagentRunStatus::Running
     );
     assert!(
         tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
@@ -1705,10 +1705,10 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
 #[tokio::test]
 async fn every_unsuccessful_dependency_state_blocks_without_starting_the_child() {
     for status in [
-        SubagentStatus::Failed,
-        SubagentStatus::Deadline,
-        SubagentStatus::Stopped,
-        SubagentStatus::Interrupted,
+        SubagentRunStatus::Failed,
+        SubagentRunStatus::Deadline,
+        SubagentRunStatus::Stopped,
+        SubagentRunStatus::Interrupted,
     ] {
         let (runs, mut starts) = controlled_runs(1);
         let dependency = runs
@@ -1725,26 +1725,26 @@ async fn every_unsuccessful_dependency_state_blocks_without_starting_the_child()
 
         runs.finish(&dependency, false, "session-a", |record| {
             record.snapshot.status = status;
-            record.snapshot.activity = status.label().to_string();
-            record.error = Some(format!("dependency {}", status.label()));
+            record.snapshot.activity = status.as_str().to_string();
+            record.error = Some(format!("dependency {}", status.as_str()));
         });
         let outcome = wait_outcome(&runs, &dependent_id).await;
-        assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+        assert_eq!(outcome.snapshot.status, SubagentRunStatus::Failed);
         assert!(
             outcome
                 .error
                 .as_deref()
-                .is_some_and(|error| error.contains(&dependency) && error.contains(status.label()))
+                .is_some_and(|error| error.contains(&dependency) && error.contains(status.as_str()))
         );
         assert!(
             tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
                 .await
                 .is_err(),
             "blocked child started after dependency {}",
-            status.label()
+            status.as_str()
         );
         let assignment = runs.assignment(&dependent_id).expect("assignment lineage");
-        assert_eq!(assignment.attempts[0].status, SubagentStatus::Failed);
+        assert_eq!(assignment.attempts[0].status, SubagentRunStatus::Failed);
         drop(dependency_release);
     }
 }
@@ -1758,7 +1758,7 @@ async fn already_failed_dependency_is_rejected_before_child_creation() {
         .id;
     let (_, _, dependency_release) = next_build_start(&mut starts).await;
     runs.finish(&dependency, false, "session-a", |record| {
-        record.snapshot.status = SubagentStatus::Failed;
+        record.snapshot.status = SubagentRunStatus::Failed;
         record.snapshot.activity = "failed".to_string();
         record.error = Some("dependency failed".to_string());
     });
@@ -1808,7 +1808,7 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
         runs.snapshot(&dependent_id)
             .expect("dependent snapshot")
             .status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
     runs.update(&second, |record| {
         record.changed_files.insert("src/second.rs".to_string());
@@ -1851,7 +1851,7 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
     observed_provider.release(3);
     assert_eq!(
         wait_outcome(&runs, &dependent_id).await.snapshot.status,
-        SubagentStatus::Completed
+        SubagentRunStatus::Completed
     );
 }
 
@@ -1877,7 +1877,7 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
     let queued = runs
         .snapshots()
         .into_iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Queued)
         .map(|snapshot| snapshot.description)
         .collect::<Vec<_>>();
     assert!(queued.contains(&"second foreground".to_string()));
@@ -1888,7 +1888,7 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
         .expect("first build should be active");
     assert_eq!(
         wait_outcome(&runs, &first_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
     let (second_description, second_background, second_release) =
         next_build_start(&mut starts).await;
@@ -1900,7 +1900,7 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
         .expect("second build should be active");
     assert_eq!(
         wait_outcome(&runs, &second_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
     let (third_description, third_background, third_release) = next_build_start(&mut starts).await;
     assert_eq!(third_description, "third background");
@@ -1911,7 +1911,7 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
         .expect("third build should be active");
     assert_eq!(
         wait_outcome(&runs, &third_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
 }
 
@@ -1944,13 +1944,13 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
         runs.snapshot(&third_id)
             .expect("third snapshot should exist")
             .status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
 
     first_release.send(()).expect("first run should be active");
     assert_eq!(
         wait_outcome(&runs, &first_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
     assert!(
         tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
@@ -1964,14 +1964,14 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
         .expect("second run should remain active");
     assert_eq!(
         wait_outcome(&runs, &second_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
     let (third_description, _, third_release) = next_build_start(&mut starts).await;
     assert_eq!(third_description, "third");
     third_release.send(()).expect("third run should be active");
     assert_eq!(
         wait_outcome(&runs, &third_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
 }
 
@@ -1995,7 +1995,7 @@ async fn queued_guidance_is_in_the_first_model_request() {
     let queued = runs.launch(launch("queued research", true, 30)).unwrap().id;
     assert_eq!(
         runs.snapshot(&queued).unwrap().status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
     runs.steer(&queued, 1, "First guidance: inspect ownership")
         .unwrap();
@@ -2024,7 +2024,7 @@ async fn queued_guidance_is_in_the_first_model_request() {
     observed.release(1);
     assert_eq!(
         wait_outcome(&runs, &queued).await.snapshot.status,
-        SubagentStatus::Completed
+        SubagentRunStatus::Completed
     );
 }
 
@@ -2053,7 +2053,7 @@ async fn stopping_a_queued_run_never_builds_it() {
         .unwrap()
         .unwrap();
     let stopped = runs.outcome(&queued_id).unwrap().unwrap();
-    assert_eq!(stopped.snapshot.status, SubagentStatus::Stopped);
+    assert_eq!(stopped.snapshot.status, SubagentRunStatus::Stopped);
     let delivery = runs.steer(&queued_id, 1, "too late").unwrap();
     assert_eq!(
         delivery.not_delivered,
@@ -2091,11 +2091,11 @@ async fn stop_all_cancels_running_and_queued_children() {
         .unwrap();
     assert_eq!(
         runs.outcome(&running).unwrap().unwrap().snapshot.status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     assert_eq!(
         runs.outcome(&queued).unwrap().unwrap().snapshot.status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     drop(release);
 }
@@ -2119,7 +2119,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
             .await
             .snapshot
             .status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     let running_completion = tokio::time::timeout(TEST_TIMEOUT, completion_rx.recv())
         .await
@@ -2142,7 +2142,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
         runs.snapshot(&queued_background)
             .expect("queued snapshot should exist")
             .status,
-        SubagentStatus::Queued
+        SubagentRunStatus::Queued
     );
     runs.stop(&queued_background)
         .expect("queued background should stop");
@@ -2151,7 +2151,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
             .await
             .snapshot
             .status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     let queued_completion = tokio::time::timeout(TEST_TIMEOUT, completion_rx.recv())
         .await
@@ -2164,7 +2164,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
         .expect("foreground run should stop without notifying");
     assert_eq!(
         wait_outcome(&runs, &foreground).await.snapshot.status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     assert!(completion_rx.try_recv().is_err());
     drop(foreground_release);
@@ -2182,13 +2182,13 @@ async fn dropping_a_wait_keeps_background_work_running() {
     );
     assert_eq!(
         runs.snapshot(&run_id).unwrap().status,
-        SubagentStatus::Running
+        SubagentRunStatus::Running
     );
     assert!(runs.has_background_work());
     release.send(()).unwrap();
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.status,
-        SubagentStatus::Failed
+        SubagentRunStatus::Failed
     );
 }
 
@@ -2217,7 +2217,7 @@ async fn wait_registration_cannot_miss_completion_before_await() {
         .wait("wait-race")
         .await
         .expect("terminal outcome should remain available");
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
     assert_eq!(outcome.result.as_deref(), Some("finished"));
 }
 
@@ -2242,7 +2242,7 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
         .expect("background run should launch")
         .id;
     let completed = wait_outcome(&runs, &background_id).await;
-    assert_eq!(completed.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(completed.snapshot.status, SubagentRunStatus::Completed);
     assert_eq!(completed.result.as_deref(), Some(full_result.as_str()));
     let retained = runs
         .outcome(&background_id)
@@ -2272,7 +2272,7 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
         .id;
     assert_eq!(
         wait_outcome(&runs, &foreground_id).await.snapshot.status,
-        SubagentStatus::Completed
+        SubagentRunStatus::Completed
     );
     assert!(
         tokio::time::timeout(NO_EVENT_TIMEOUT, completion_rx.recv())
@@ -2322,7 +2322,7 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     observed_provider.release(1);
     let first = wait_outcome(&runs, &run_id).await;
     assert!(!first.snapshot.continued);
-    assert_eq!(first.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(first.snapshot.status, SubagentRunStatus::Completed);
     assert_eq!(
         first.snapshot.model.as_deref(),
         Some(expected_display.as_str())
@@ -2347,7 +2347,7 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
 
     let second = wait_outcome(&runs, &run_id).await;
     assert!(second.snapshot.continued);
-    assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(second.snapshot.status, SubagentRunStatus::Completed);
     assert_eq!(
         second.snapshot.model.as_deref(),
         Some(expected_display.as_str())
@@ -2433,14 +2433,14 @@ async fn reopening_completed_worker_restores_its_user_and_assistant_conversation
         .id;
     assert_eq!(
         wait_outcome(&runs, &handle).await.snapshot.status,
-        SubagentStatus::Completed
+        SubagentRunStatus::Completed
     );
     let records = tokio::time::timeout(TEST_TIMEOUT, async {
         loop {
             let records = journal.load().unwrap();
             if records
                 .iter()
-                .any(|record| record.status == mimir_types::DelegationAttemptStatus::Completed)
+                .any(|record| record.status == mimir_types::SubagentRunStatus::Completed)
             {
                 break records;
             }
@@ -2471,7 +2471,7 @@ async fn reopening_completed_worker_restores_its_user_and_assistant_conversation
     );
     assert_eq!(
         wait_outcome(&reopened, &handle).await.snapshot.status,
-        SubagentStatus::Completed
+        SubagentRunStatus::Completed
     );
     assert_eq!(
         builds.load(Ordering::SeqCst),
@@ -2528,7 +2528,7 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
         .assignments
         .durable(&handle)
         .unwrap();
-    assert_eq!(record.status, mimir_types::DelegationAttemptStatus::Running);
+    assert_eq!(record.status, mimir_types::SubagentRunStatus::Running);
     original.stop(&handle).unwrap();
     let _ = wait_outcome(&original, &handle).await;
     drop(release);
@@ -2548,7 +2548,7 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
     assert_eq!(builds.load(Ordering::SeqCst), 0);
     assert_eq!(
         reopened.snapshot(&handle).unwrap().status,
-        SubagentStatus::Interrupted
+        SubagentRunStatus::Interrupted
     );
     let visible = reopened.session_worker_presentations();
     assert_eq!(visible[0].agent_id, handle);
@@ -2574,7 +2574,7 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
         .unwrap();
     assert_eq!(
         wait_outcome(&reopened, &handle).await.snapshot.status,
-        SubagentStatus::Completed
+        SubagentRunStatus::Completed
     );
     assert_eq!(builds.load(Ordering::SeqCst), 1);
     assert_eq!(reopened.session_worker_presentations()[0].attempt, Some(2));
@@ -2603,7 +2603,7 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
         step: None,
         reviews: None,
         depends_on: Vec::new(),
-        status: mimir_types::DelegationAttemptStatus::Completed,
+        status: mimir_types::SubagentRunStatus::Completed,
         result: Some("original result".to_string()),
         changed_files: Vec::new(),
         usage: Usage::default(),
@@ -2631,7 +2631,7 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
         .id;
     assert_eq!(continued, "agent-recovered");
     let outcome = wait_outcome(&runs, &continued).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
     assert!(outcome.snapshot.continued);
     assert_eq!(outcome.result.as_deref(), Some("continued after restart"));
 
@@ -2665,7 +2665,7 @@ async fn recovered_review_continuation_preserves_original_target() {
             step: None,
             reviews: None,
             depends_on: Vec::new(),
-            status: mimir_types::DelegationAttemptStatus::Completed,
+            status: mimir_types::SubagentRunStatus::Completed,
             result: Some("immutable target result".to_string()),
             changed_files: vec!["src/target.rs".to_string()],
             usage: Usage::default(),
@@ -2693,7 +2693,7 @@ async fn recovered_review_continuation_preserves_original_target() {
                 attempt: 1,
             }),
             depends_on: Vec::new(),
-            status: mimir_types::DelegationAttemptStatus::Failed,
+            status: mimir_types::SubagentRunStatus::Failed,
             result: Some("review needs correction".to_string()),
             changed_files: Vec::new(),
             usage: Usage::default(),
@@ -2717,7 +2717,7 @@ async fn recovered_review_continuation_preserves_original_target() {
         .expect("recovered reviewer should preserve and reuse its target")
         .id;
     let outcome = wait_outcome(&runs, &continued).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Failed);
 
     let assignment = runs
         .assignment(&continued)
@@ -2847,7 +2847,7 @@ async fn final_answer_history_reaches_the_next_provider_request() {
     initial.role = Some(mimir_types::SubagentRole::Explore);
     let run_id = runs.launch(initial).expect("first attempt").id;
     let first = wait_outcome(&runs, &run_id).await;
-    assert_eq!(first.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(first.snapshot.status, SubagentRunStatus::Completed);
     let first_result = first.result.expect("retained final answer");
 
     runs.continue_handle(
@@ -2856,7 +2856,7 @@ async fn final_answer_history_reaches_the_next_provider_request() {
     )
     .expect("continuation");
     let second = wait_outcome(&runs, &run_id).await;
-    assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(second.snapshot.status, SubagentRunStatus::Completed);
 
     let requests = observed.requests();
     assert_eq!(requests.len(), 2);
@@ -2891,7 +2891,7 @@ async fn build_failed_handle_can_be_continued_with_the_same_identity() {
         .expect("initial launch should register")
         .id;
     let first = wait_outcome(&runs, &run_id).await;
-    assert_eq!(first.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(first.snapshot.status, SubagentRunStatus::Failed);
 
     let continuation = launch("retry failed build", false, 5);
     let continued = runs
@@ -2970,7 +2970,7 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
 
     let run_id = runs.launch(child).expect("plan child should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
     assert_eq!(outcome.usage.input_tokens, 10);
     assert_eq!(outcome.usage.output_tokens, 5);
     let requests = observed_provider.requests();
@@ -3027,7 +3027,7 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     let run_id = runs.launch(child).expect("read-only run should launch").id;
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.status,
-        SubagentStatus::Completed
+        SubagentRunStatus::Completed
     );
 
     let requests = observed_provider.requests();
@@ -3066,7 +3066,7 @@ async fn builtin_review_accepts_a_current_workspace_brief_without_target_relatio
         .expect("workspace review should be admitted")
         .id;
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Failed);
 }
 
 #[tokio::test]
@@ -3118,7 +3118,7 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
         step: None,
         reviews: None,
         depends_on: Vec::new(),
-        status: mimir_types::DelegationAttemptStatus::Completed,
+        status: mimir_types::SubagentRunStatus::Completed,
         result: Some("completed review target result".to_string()),
         changed_files: vec!["src/restore.rs".to_string()],
         usage: Usage::default(),
@@ -3141,7 +3141,7 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
     child.attempt.brief.acceptance_criteria = vec!["Session restore remains race-free".to_string()];
     let run_id = runs.launch(child).expect("review child should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
 
     let requests = observed_provider.requests();
     assert_eq!(
@@ -3197,7 +3197,7 @@ async fn builtin_final_answer_completes_without_correction_and_preserves_full_te
         let run_id = runs.launch(child).expect("built-in child should launch").id;
         let outcome = wait_outcome(&runs, &run_id).await;
 
-        assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+        assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
         assert_eq!(outcome.result.as_deref(), Some(answer.as_str()));
         assert!(outcome.error.is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -3252,7 +3252,7 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
     let run_id = runs.launch(launch).expect("skill run should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
 
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
     let requests = observed_provider.requests();
     assert_eq!(requests.len(), 1);
     let model_text = requests[0]
@@ -3352,7 +3352,7 @@ async fn textual_tool_call_markup_is_never_accepted_as_a_completed_result() {
         .id;
     let outcome = wait_outcome(&runs, &run_id).await;
 
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Failed);
     assert!(outcome.result.is_none());
     let error = outcome.error.expect("failure should be readable");
     assert_eq!(
@@ -3422,7 +3422,7 @@ async fn steering_remains_available_at_the_soft_boundary() {
     release.notify_one();
 
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
     assert_eq!(outcome.result.as_deref(), Some("steered result"));
     let requests = observed_provider
         .requests
@@ -3483,7 +3483,7 @@ async fn completed_warm_child_session_retirement_preserves_result_and_reclaims_g
         .expect("production-composed child should launch")
         .id;
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
     let retained_agent = runs
         .retained_agent_probe_for_memory_diagnostic(&run_id)
         .expect("completed child should remain warm");
@@ -3645,17 +3645,17 @@ async fn goal_settlement_stops_only_active_goal_owned_children() {
     assert_eq!(runs.settle_goal(&goal_id), 1);
     assert_eq!(
         wait_outcome(&runs, &owned_id).await.snapshot.status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     assert_eq!(
         runs.snapshot(&ordinary_id).unwrap().status,
-        SubagentStatus::Running
+        SubagentRunStatus::Running
     );
 
     runs.stop_all();
     assert_eq!(
         wait_outcome(&runs, &ordinary_id).await.snapshot.status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
 }
 
@@ -3692,7 +3692,7 @@ async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first
     release.send(()).unwrap();
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     assert!(!warm_handles(&runs).contains(&run_id));
 }

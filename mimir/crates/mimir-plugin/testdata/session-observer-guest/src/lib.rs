@@ -11,6 +11,10 @@ struct Observer {
     sequence: Cell<u64>,
 }
 impl Plugin for Observer {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT plugin ABI fixes activation as async while this fixture completes synchronously"
+    )]
     async fn activate(_: &CallContext) -> Result<Self, String> {
         Ok(Self {
             count: Cell::new(0),

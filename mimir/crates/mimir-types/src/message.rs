@@ -73,6 +73,10 @@ pub enum OpenAiResponsesPhase {
     FinalAnswer,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "content blocks are persisted wire values; boxing only tool-call metadata would add API and allocation churn throughout every provider adapter"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ContentBlock {
     Text {
@@ -409,6 +413,10 @@ impl ImageSource {
 
 // ─── Messages ────────────────────────────────────────────────────────────────
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "messages are pervasive persisted wire values; boxing one role would impose broad API churn for a size-only lint"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "role", rename_all = "camelCase")]
 pub enum Message {

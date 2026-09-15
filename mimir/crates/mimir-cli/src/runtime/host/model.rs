@@ -105,46 +105,53 @@ async fn current_revision(
 }
 
 fn catalog_model_event_stream(
-    mut inference: mimir_provider::catalog::CatalogInference,
+    mut inference: mimir_provider::CompletionStream,
 ) -> mimir_plugin::ModelEventStream {
     let (sender, receiver) = tokio::sync::mpsc::channel(64);
     tokio::spawn(async move {
-        while let Some(event) = inference.events.recv().await {
+        while let Some(event) = inference.recv().await {
             let event = crate::agent::guest_interception_codec::stream_event_to_wit(&event)
-                .map_or_else(
-                    |_| {
-                        mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
-                            "provider stream conversion failed",
-                        ))
-                    },
-                    sanitize_model_runtime_event,
-                );
+                .unwrap_or_else(|_| {
+                    mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
+                        "provider stream conversion failed",
+                    ))
+                });
             if sender.send(event).await.is_err() {
                 return;
             }
         }
-        let terminal = (&mut inference.outcome).await;
-        let failure = match terminal {
-            Ok(Ok(mimir_provider::catalog::ProviderTerminal::End(_))) => None,
-            Ok(Ok(mimir_provider::catalog::ProviderTerminal::Cancelled)) => {
-                Some(model_runtime_failure("provider request was cancelled"))
+        let outcome = inference.finish().await;
+        let event = match outcome.terminal {
+            mimir_provider::CompletionTerminal::End(reason) => {
+                crate::agent::guest_interception_codec::stream_event_to_wit(
+                    &mimir_types::StreamEvent::MessageDelta {
+                        stop_reason: Some(reason),
+                        usage: outcome.usage,
+                    },
+                )
+                .unwrap_or_else(|_| {
+                    mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
+                        "provider completion conversion failed",
+                    ))
+                })
             }
-            Ok(Ok(mimir_provider::catalog::ProviderTerminal::Deadline)) => {
-                Some(model_runtime_failure("provider request deadline expired"))
+            mimir_provider::CompletionTerminal::Cancelled => {
+                mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
+                    "provider request was cancelled",
+                ))
             }
-            Ok(Ok(mimir_provider::catalog::ProviderTerminal::Failed(failure))) => {
-                Some(model_runtime_classified_failure(&failure))
+            mimir_provider::CompletionTerminal::Deadline => {
+                mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
+                    "provider request deadline expired",
+                ))
             }
-            Ok(Err(error)) => Some(model_runtime_provider_error(error)),
-            Err(_) => Some(model_runtime_failure(
-                "provider ended without a terminal outcome",
-            )),
+            mimir_provider::CompletionTerminal::Failed(failure) => {
+                mimir_plugin::agent_types::ModelStreamEvent::Error(
+                    model_runtime_classified_failure(&failure),
+                )
+            }
         };
-        if let Some(failure) = failure {
-            let _ = sender
-                .send(mimir_plugin::agent_types::ModelStreamEvent::Error(failure))
-                .await;
-        }
+        let _ = sender.send(event).await;
     });
     let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
     mimir_plugin::ModelEventStream::new(move || {
@@ -223,27 +230,6 @@ pub(super) fn model_runtime_classified_failure(
     }
 }
 
-pub(super) fn sanitize_model_runtime_event(
-    event: mimir_plugin::agent_types::ModelStreamEvent,
-) -> mimir_plugin::agent_types::ModelStreamEvent {
-    match event {
-        mimir_plugin::agent_types::ModelStreamEvent::Error(mut failure) => {
-            failure.message = match failure.kind {
-                mimir_plugin::agent_types::ProviderFailureKind::Retryable => {
-                    "provider stream temporarily failed"
-                }
-                mimir_plugin::agent_types::ProviderFailureKind::ContextOverflow => {
-                    "model context window exceeded"
-                }
-                mimir_plugin::agent_types::ProviderFailureKind::Fatal => "provider stream failed",
-            }
-            .to_string();
-            mimir_plugin::agent_types::ModelStreamEvent::Error(failure)
-        }
-        event => event,
-    }
-}
-
 #[derive(Clone)]
 struct GuestCatalogFactory {
     models: Vec<mimir_provider::catalog::ModelDescriptor>,
@@ -260,9 +246,10 @@ impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
         &self,
         request: mimir_provider::CompletionRequest,
         context: mimir_provider::catalog::InvocationContext,
-    ) -> mimir_types::Result<mimir_provider::catalog::ProviderExecution> {
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
         let request = crate::agent::guest_interception_codec::model_request_to_wit(&request)
             .map_err(mimir_types::MimirError::Provider)?;
+        let cancellation = context.cancellation.clone();
         let execution = self
             .provider
             .infer(
@@ -279,7 +266,8 @@ impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
             .await
             .map_err(mimir_types::MimirError::Provider)?;
         let (events, receiver) = tokio::sync::mpsc::channel(64);
-        let (finished, outcome) = tokio::sync::oneshot::channel();
+        let (stream, completion) =
+            mimir_provider::CompletionStream::pending(receiver, cancellation);
         tokio::spawn(async move {
             let mut source = execution.events;
             while let Some(event) = source.recv().await {
@@ -287,7 +275,12 @@ impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
                     match crate::agent::guest_interception_codec::stream_event_from_wit(event) {
                         Ok(event) => event,
                         Err(error) => {
-                            let _ = finished.send(Err(mimir_types::MimirError::Provider(error)));
+                            completion.finish(mimir_provider::CompletionOutcome {
+                                terminal: mimir_provider::CompletionTerminal::Failed(
+                                    mimir_types::ProviderFailure::fatal(error, None),
+                                ),
+                                usage: None,
+                            });
                             return;
                         }
                     };
@@ -295,41 +288,62 @@ impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
                     return;
                 }
             }
-            let terminal = execution
-                .outcome
-                .await
-                .map_err(|_| {
-                    mimir_types::MimirError::Provider("guest provider dropped its outcome".into())
-                })
-                .and_then(|outcome| match outcome.terminal {
-                    mimir_plugin::ModelTerminal::End(reason) => {
-                        Ok(mimir_provider::catalog::ProviderTerminal::End(
-                            crate::agent::guest_interception_codec::stop_reason_from_wit(reason),
-                        ))
-                    }
-                    mimir_plugin::ModelTerminal::Cancelled => {
-                        Ok(mimir_provider::catalog::ProviderTerminal::Cancelled)
-                    }
-                    mimir_plugin::ModelTerminal::Deadline => {
-                        Ok(mimir_provider::catalog::ProviderTerminal::Deadline)
-                    }
-                    mimir_plugin::ModelTerminal::Failed(failure) => {
-                        match crate::agent::guest_interception_codec::stream_event_from_wit(
-                            mimir_plugin::agent_types::ModelStreamEvent::Error(failure),
-                        ) {
-                            Ok(mimir_types::StreamEvent::Error { failure }) => {
-                                Ok(mimir_provider::catalog::ProviderTerminal::Failed(failure))
-                            }
-                            Ok(_) => unreachable!(),
-                            Err(error) => Err(mimir_types::MimirError::Provider(error)),
+            let outcome = match execution.outcome.await {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    completion.finish(mimir_provider::CompletionOutcome {
+                        terminal: mimir_provider::CompletionTerminal::Failed(
+                            mimir_types::ProviderFailure::fatal(
+                                "guest provider dropped its outcome",
+                                None,
+                            ),
+                        ),
+                        usage: None,
+                    });
+                    return;
+                }
+            };
+            let usage = outcome
+                .usage
+                .map(crate::agent::guest_interception_codec::usage_from_wit)
+                .transpose();
+            let terminal = match outcome.terminal {
+                mimir_plugin::ModelTerminal::End(reason) => {
+                    mimir_provider::CompletionTerminal::End(
+                        crate::agent::guest_interception_codec::stop_reason_from_wit(reason),
+                    )
+                }
+                mimir_plugin::ModelTerminal::Cancelled => {
+                    mimir_provider::CompletionTerminal::Cancelled
+                }
+                mimir_plugin::ModelTerminal::Deadline => {
+                    mimir_provider::CompletionTerminal::Deadline
+                }
+                mimir_plugin::ModelTerminal::Failed(failure) => {
+                    match crate::agent::guest_interception_codec::stream_event_from_wit(
+                        mimir_plugin::agent_types::ModelStreamEvent::Error(failure),
+                    ) {
+                        Ok(mimir_types::StreamEvent::Error { failure }) => {
+                            mimir_provider::CompletionTerminal::Failed(failure)
                         }
+                        Ok(_) => unreachable!(),
+                        Err(error) => mimir_provider::CompletionTerminal::Failed(
+                            mimir_types::ProviderFailure::fatal(error, None),
+                        ),
                     }
-                });
-            let _ = finished.send(terminal);
+                }
+            };
+            completion.finish(match usage {
+                Ok(usage) => mimir_provider::CompletionOutcome { terminal, usage },
+                Err(error) => mimir_provider::CompletionOutcome {
+                    terminal: mimir_provider::CompletionTerminal::Failed(
+                        mimir_types::ProviderFailure::fatal(error, None),
+                    ),
+                    usage: None,
+                },
+            });
         });
-        Ok(mimir_provider::catalog::ProviderExecution::new(
-            receiver, outcome,
-        ))
+        Ok(stream)
     }
 }
 #[derive(Clone)]
@@ -359,7 +373,7 @@ impl mimir_provider::catalog::ProviderFactory for NativeCatalogFactory {
         &self,
         request: mimir_provider::CompletionRequest,
         context: mimir_provider::catalog::InvocationContext,
-    ) -> mimir_types::Result<mimir_provider::catalog::ProviderExecution> {
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
         let spec = &self.provider;
         let registry = mimir_provider::registry::ProviderRegistry::with_configured([spec.clone()]);
         let qualified_local_model = format!("{}/{}", spec.id, request.model);

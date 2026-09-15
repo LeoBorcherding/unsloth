@@ -11,8 +11,9 @@ use std::{
 
 use mimir_agent::{
     Agent, ExecutionBudgetSource, ExecutionWindow, PromptCommandSubagentCompletion, RunEvent,
-    RunInput, RunSkill, SessionEvent, SubagentRunStatus,
+    RunInput, RunSkill, SessionEvent,
 };
+pub(crate) use mimir_types::SubagentRunStatus;
 use mimir_types::{ModeCandidates, StopReason, SubagentRunPresentation, TaskIntent};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -181,41 +182,6 @@ pub(crate) struct SubagentBuildRequest {
     pub launch: SubagentLaunch,
 }
 
-/// Stable lifecycle status for a subagent run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SubagentStatus {
-    Queued,
-    Running,
-    Completed,
-    Failed,
-    Deadline,
-    Stopped,
-
-    Interrupted,
-}
-
-impl SubagentStatus {
-    pub(crate) const fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped | Self::Interrupted
-        )
-    }
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Queued => "queued",
-            Self::Running => "running",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Deadline => "deadline",
-            Self::Stopped => "stopped",
-
-            Self::Interrupted => "interrupted",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GuidanceNotDeliveredReason {
     AttemptChanged,
@@ -238,7 +204,7 @@ pub(crate) struct SubagentSnapshot {
     pub model: Option<String>,
     pub description: String,
     pub continued: bool,
-    pub status: SubagentStatus,
+    pub status: SubagentRunStatus,
     pub background: bool,
     pub parent_invocation_id: Option<String>,
     pub turns: u32,
@@ -266,7 +232,7 @@ impl SubagentSnapshot {
             agent: self.agent.clone(),
             model: self.model.clone(),
             description: self.description.clone(),
-            status: self.status.into(),
+            status: self.status,
             continued: self.continued,
             background: self.background,
             turns: self.turns,
@@ -436,7 +402,7 @@ struct StoredSnapshot {
     model: Option<String>,
     description: String,
     continued: bool,
-    status: SubagentStatus,
+    status: SubagentRunStatus,
     background: bool,
     parent_invocation_id: Option<String>,
 
@@ -588,15 +554,8 @@ impl SubagentRuns {
                 .expect("first-seen worker remains in latest recovery map");
             let (commands, _command_rx) = mpsc::unbounded_channel();
             let (changes, _changes_rx) = watch::channel(());
-            let status = match record.status {
-                mimir_types::DelegationAttemptStatus::Completed => SubagentStatus::Completed,
-                mimir_types::DelegationAttemptStatus::Failed => SubagentStatus::Failed,
-                mimir_types::DelegationAttemptStatus::Deadline => SubagentStatus::Deadline,
-                mimir_types::DelegationAttemptStatus::Stopped => SubagentStatus::Stopped,
-                mimir_types::DelegationAttemptStatus::Interrupted
-                | mimir_types::DelegationAttemptStatus::Queued
-                | mimir_types::DelegationAttemptStatus::Running => SubagentStatus::Interrupted,
-            };
+            debug_assert!(record.status.is_terminal());
+            let status = record.status;
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
             let now = Instant::now();
@@ -628,7 +587,7 @@ impl SubagentRuns {
                         started_at: Some(now),
                         finished_after: Some(Duration::ZERO),
                         finished_at: Some(now),
-                        activity: status.label().to_string(),
+                        activity: status.as_str().to_string(),
                     },
                     result: record.result,
                     error: record.error,
@@ -1092,7 +1051,7 @@ impl SubagentRuns {
                         model: Some(launch.connection.display_label()),
                         description: launch.attempt.description.clone(),
                         continued: false,
-                        status: SubagentStatus::Queued,
+                        status: SubagentRunStatus::Queued,
                         background: launch.attempt.run_in_background,
                         parent_invocation_id: launch.attempt.parent_invocation_id.clone(),
 
@@ -1292,7 +1251,7 @@ impl SubagentRuns {
                 .snapshot
                 .description
                 .clone_from(&launch.attempt.description);
-            record.snapshot.status = SubagentStatus::Queued;
+            record.snapshot.status = SubagentRunStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
             record
                 .snapshot
@@ -1681,7 +1640,7 @@ impl SubagentRuns {
                 record.snapshot.background
                     && matches!(
                         record.snapshot.status,
-                        SubagentStatus::Queued | SubagentStatus::Running
+                        SubagentRunStatus::Queued | SubagentRunStatus::Running
                     )
             })
     }
@@ -1695,7 +1654,7 @@ impl SubagentRuns {
         state.records.values().any(|record| {
             matches!(
                 record.snapshot.status,
-                SubagentStatus::Queued | SubagentStatus::Running
+                SubagentRunStatus::Queued | SubagentRunStatus::Running
             )
         })
     }
@@ -2499,7 +2458,7 @@ impl SubagentRuns {
 
     fn finish_completed(&self, run_id: &str, output: String, background: bool, session_id: &str) {
         self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentStatus::Completed;
+            record.snapshot.status = SubagentRunStatus::Completed;
             let summary = output
                 .lines()
                 .find(|line| !line.trim().is_empty())
@@ -2512,7 +2471,7 @@ impl SubagentRuns {
 
     fn finish_failed(&self, run_id: &str, error: String, background: bool, session_id: &str) {
         self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentStatus::Failed;
+            record.snapshot.status = SubagentRunStatus::Failed;
             record.snapshot.activity =
                 mimir_types::text::truncate_end_with_marker(&error, 120, "…");
             record.error = Some(error);
@@ -2521,7 +2480,7 @@ impl SubagentRuns {
 
     fn finish_deadline(&self, run_id: &str, error: String, background: bool, session_id: &str) {
         self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentStatus::Deadline;
+            record.snapshot.status = SubagentRunStatus::Deadline;
             if !record.snapshot.activity.contains("deadline") {
                 record.snapshot.activity = "deadline".to_string();
             }
@@ -2531,7 +2490,7 @@ impl SubagentRuns {
 
     fn finish_stopped(&self, run_id: &str, background: bool, session_id: &str) {
         self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentStatus::Stopped;
+            record.snapshot.status = SubagentRunStatus::Stopped;
             record.snapshot.activity = "stopped".to_string();
         });
     }
@@ -2581,7 +2540,7 @@ impl SubagentRuns {
         if record.snapshot.status.is_terminal() {
             return;
         }
-        let occupied_slot = record.snapshot.status == SubagentStatus::Running;
+        let occupied_slot = record.snapshot.status == SubagentRunStatus::Running;
         let elapsed = record
             .snapshot
             .started_at
@@ -2748,7 +2707,7 @@ impl RunsState {
             let Some(record) = self.records.get(&run_id) else {
                 continue;
             };
-            if record.snapshot.status != SubagentStatus::Queued {
+            if record.snapshot.status != SubagentRunStatus::Queued {
                 continue;
             }
             if record
@@ -2772,11 +2731,12 @@ impl RunsState {
                 .filter_map(|dependency| self.assignments.relation(dependency))
                 .collect::<Vec<_>>();
             let blocked = dependency_attempts.iter().find_map(|dependency| {
-                (dependency.status.is_terminal() && dependency.status != SubagentStatus::Completed)
+                (dependency.status.is_terminal()
+                    && dependency.status != SubagentRunStatus::Completed)
                     .then(|| {
                         (
                             dependency.reference.worker_id.clone(),
-                            format!("ended {}", dependency.status.label()),
+                            format!("ended {}", dependency.status.as_str()),
                         )
                     })
             });
@@ -2793,7 +2753,7 @@ impl RunsState {
                     .records
                     .get_mut(&run_id)
                     .expect("queued subagent remains present while locked");
-                record.snapshot.status = SubagentStatus::Failed;
+                record.snapshot.status = SubagentRunStatus::Failed;
                 record.snapshot.activity = "blocked by dependency".to_string();
                 record.error = Some(error);
                 self.terminalize_queued(run_id, &mut admission);
@@ -2807,7 +2767,7 @@ impl RunsState {
                     .records
                     .get_mut(&run_id)
                     .expect("queued subagent remains present while locked");
-                record.snapshot.status = SubagentStatus::Failed;
+                record.snapshot.status = SubagentRunStatus::Failed;
                 record.snapshot.activity = "blocked by dependency".to_string();
                 record.snapshot.remaining_after = record
                     .snapshot
@@ -2820,7 +2780,7 @@ impl RunsState {
             }
             if dependency_attempts
                 .iter()
-                .any(|dependency| dependency.status != SubagentStatus::Completed)
+                .any(|dependency| dependency.status != SubagentRunStatus::Completed)
             {
                 self.queued.push_back(run_id);
                 continue;
@@ -2845,9 +2805,9 @@ impl RunsState {
                 continue;
             };
             record.dependency_results = dependency_results;
-            record.snapshot.status = SubagentStatus::Running;
+            record.snapshot.status = SubagentRunStatus::Running;
             self.assignments
-                .set_status(&run_id, SubagentStatus::Running);
+                .set_status(&run_id, SubagentRunStatus::Running);
             let admitted_at = Instant::now();
             record.snapshot.started_at = Some(admitted_at);
             record.snapshot.activity = "starting".to_string();
@@ -2895,21 +2855,21 @@ impl RunsState {
 }
 
 fn mark_expired(record: &mut RunRecord, stage: &str) {
-    record.snapshot.status = SubagentStatus::Deadline;
+    record.snapshot.status = SubagentRunStatus::Deadline;
     record.snapshot.remaining_after = Some(Duration::ZERO);
     record.snapshot.activity = format!("deadline expired {stage}");
     record.error = Some(format!("Subagent execution window expired {stage}"));
 }
 
-const fn status_rank(status: SubagentStatus) -> u8 {
+const fn status_rank(status: SubagentRunStatus) -> u8 {
     match status {
-        SubagentStatus::Running => 0,
-        SubagentStatus::Queued => 1,
-        SubagentStatus::Completed
-        | SubagentStatus::Failed
-        | SubagentStatus::Deadline
-        | SubagentStatus::Stopped
-        | SubagentStatus::Interrupted => 2,
+        SubagentRunStatus::Running => 0,
+        SubagentRunStatus::Queued => 1,
+        SubagentRunStatus::Completed
+        | SubagentRunStatus::Failed
+        | SubagentRunStatus::Deadline
+        | SubagentRunStatus::Stopped
+        | SubagentRunStatus::Interrupted => 2,
     }
 }
 
@@ -2930,12 +2890,12 @@ pub(crate) fn completion_context(
     preview_chars: usize,
 ) -> Option<PromptCommandSubagentCompletion> {
     match outcome.snapshot.status {
-        SubagentStatus::Completed
-        | SubagentStatus::Failed
-        | SubagentStatus::Deadline
-        | SubagentStatus::Stopped
-        | SubagentStatus::Interrupted => {}
-        SubagentStatus::Queued | SubagentStatus::Running => return None,
+        SubagentRunStatus::Completed
+        | SubagentRunStatus::Failed
+        | SubagentRunStatus::Deadline
+        | SubagentRunStatus::Stopped
+        | SubagentRunStatus::Interrupted => {}
+        SubagentRunStatus::Queued | SubagentRunStatus::Running => return None,
     }
     let full = outcome
         .result
@@ -3015,20 +2975,6 @@ impl StoredSnapshot {
 fn display_duration(value: Duration) -> Duration {
     let milliseconds = u64::try_from(value.as_millis()).unwrap_or(u64::MAX);
     Duration::from_millis(milliseconds / 100 * 100)
-}
-
-impl From<SubagentStatus> for SubagentRunStatus {
-    fn from(status: SubagentStatus) -> Self {
-        match status {
-            SubagentStatus::Queued => Self::Queued,
-            SubagentStatus::Running => Self::Running,
-            SubagentStatus::Completed => Self::Completed,
-            SubagentStatus::Failed => Self::Failed,
-            SubagentStatus::Deadline => Self::Deadline,
-            SubagentStatus::Stopped => Self::Stopped,
-            SubagentStatus::Interrupted => Self::Interrupted,
-        }
-    }
 }
 
 enum DriveResult {

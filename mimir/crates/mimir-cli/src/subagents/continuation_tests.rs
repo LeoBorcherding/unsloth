@@ -49,7 +49,10 @@ async fn retrieved_a_does_not_finish_running_b() {
     let waiting = next_subagent_follow_up_for(&runs, &mut received, "session-a", None);
     tokio::pin!(waiting);
     assert_pending(waiting.as_mut()).await;
-    assert_eq!(runs.snapshot(&b).unwrap().status, SubagentStatus::Running);
+    assert_eq!(
+        runs.snapshot(&b).unwrap().status,
+        SubagentRunStatus::Running
+    );
     release_b.send(()).unwrap();
     let SessionHostFollowUp::Ready(completions) = waiting.await else {
         panic!("B still requires delivery");
@@ -120,7 +123,10 @@ async fn stale_drain_preserves_parent_deadline() {
     assert_pending(waiting.as_mut()).await;
     tokio::time::advance(Duration::from_secs(5)).await;
     assert!(matches!(waiting.await, SessionHostFollowUp::Finished));
-    assert_eq!(runs.snapshot(&b).unwrap().status, SubagentStatus::Running);
+    assert_eq!(
+        runs.snapshot(&b).unwrap().status,
+        SubagentRunStatus::Running
+    );
     release.send(()).unwrap();
     wait_outcome(&runs, &b).await;
     assert!(
@@ -162,7 +168,7 @@ async fn stale_drain_is_cancellable_without_consuming_pending_results() {
     runs.stop_all();
     assert_eq!(
         wait_outcome(&runs, &b).await.snapshot.status,
-        SubagentStatus::Stopped
+        SubagentRunStatus::Stopped
     );
     assert!(release.send(()).is_err());
     let SessionHostFollowUp::Ready(completions) =

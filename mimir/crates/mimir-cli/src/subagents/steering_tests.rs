@@ -64,7 +64,7 @@ async fn guidance_is_not_delivered_while_the_real_driver_is_cleaning_up() {
             .await
             .expect("real driver must reach cleanup");
         let before = runs.snapshot(&id).unwrap();
-        assert_eq!(before.status, SubagentStatus::Running);
+        assert_eq!(before.status, SubagentRunStatus::Running);
         let mut changes = runs.subscribe();
         changes.borrow_and_update();
 
@@ -82,9 +82,9 @@ async fn guidance_is_not_delivered_while_the_real_driver_is_cleaning_up() {
         assert_eq!(
             outcome.snapshot.status,
             if stopped {
-                SubagentStatus::Stopped
+                SubagentRunStatus::Stopped
             } else {
-                SubagentStatus::Completed
+                SubagentRunStatus::Completed
             }
         );
     }
@@ -117,7 +117,7 @@ async fn stale_guidance_cannot_enter_a_continued_attempt() {
         .unwrap();
     assert_eq!(second.id, first.id);
     assert_eq!(second.attempt, 2);
-    assert_eq!(second.status, SubagentStatus::Queued);
+    assert_eq!(second.status, SubagentRunStatus::Queued);
     assert_eq!(first.attempt, 1, "admission receipt must remain immutable");
 
     let rejected = send(&runs, &first.id, first.attempt, "STALE_FIRST_ATTEMPT_ONLY").await;
@@ -162,13 +162,13 @@ async fn stale_guidance_cannot_enter_a_continued_attempt() {
 #[tokio::test]
 async fn terminal_and_closed_finalizing_guidance_are_not_tool_errors() {
     for status in [
-        SubagentStatus::Completed,
-        SubagentStatus::Failed,
-        SubagentStatus::Deadline,
-        SubagentStatus::Stopped,
-        SubagentStatus::Interrupted,
-        SubagentStatus::Queued,
-        SubagentStatus::Running,
+        SubagentRunStatus::Completed,
+        SubagentRunStatus::Failed,
+        SubagentRunStatus::Deadline,
+        SubagentRunStatus::Stopped,
+        SubagentRunStatus::Interrupted,
+        SubagentRunStatus::Queued,
+        SubagentRunStatus::Running,
     ] {
         let runs = SubagentRuns::new("session-a", 1, |_| {});
         let mut snapshot = running_snapshot("agent-lifecycle", true);
@@ -189,7 +189,7 @@ async fn terminal_and_closed_finalizing_guidance_are_not_tool_errors() {
             }
         );
         assert_eq!(result["current_attempt"], 7);
-        assert_eq!(result["current_status"], status.label());
+        assert_eq!(result["current_status"], status.as_str());
         let action = result["action"].as_str().unwrap();
         assert!(action.contains(if status.is_terminal() {
             "operation=continue"

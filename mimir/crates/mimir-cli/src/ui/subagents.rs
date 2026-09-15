@@ -18,7 +18,7 @@ use ratatui::{
 use crate::{
     app::App,
     config::AgentWidgetMode,
-    subagents::runs::{SubagentSnapshot, SubagentStatus},
+    subagents::runs::{SubagentRunStatus, SubagentSnapshot},
 };
 
 use super::{
@@ -54,7 +54,7 @@ impl PreparedAgentsWidget {
         visible_snapshots(&snapshots, self.height)
             .iter()
             .enumerate()
-            .filter(|(_, snapshot)| snapshot.status == SubagentStatus::Running)
+            .filter(|(_, snapshot)| snapshot.status == SubagentRunStatus::Running)
             .map(|(index, snapshot)| {
                 (
                     snapshot.id.clone(),
@@ -99,15 +99,15 @@ fn snapshot_lines(snapshots: &[SubagentSnapshot], width: u16, height: u16) -> Ve
     let visible = visible_snapshots(&snapshots, height);
     let queued = snapshots
         .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Queued)
         .count();
     let visible_running = visible
         .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Running)
         .count();
     let hidden_running = snapshots
         .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Running)
         .count()
         .saturating_sub(visible_running);
     let has_tail = queued > 0 || hidden_running > 0;
@@ -157,11 +157,11 @@ fn snapshot_lines(snapshots: &[SubagentSnapshot], width: u16, height: u16) -> Ve
 fn widget_height(snapshots: &[&SubagentSnapshot], terminal_height: u16) -> Option<u16> {
     let running = snapshots
         .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Running)
         .count();
     let queued = snapshots
         .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Queued)
         .count();
     if running == 0 && queued == 0 {
         return None;
@@ -185,12 +185,12 @@ fn visible_snapshots<'a>(
 ) -> Vec<&'a SubagentSnapshot> {
     let queued = snapshots
         .iter()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Queued)
         .count();
     let displayable = snapshots
         .iter()
         .copied()
-        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
+        .filter(|snapshot| snapshot.status == SubagentRunStatus::Running)
         .collect::<Vec<_>>();
     let available_content_rows = usize::from(height.saturating_sub(1));
     let required_rows = displayable.len();
@@ -492,7 +492,7 @@ mod tests {
         config::SubagentSettings,
         session::SessionConfig,
         state::{Overlay, ReferenceToken},
-        subagents::runs::{SubagentSnapshot, SubagentStatus},
+        subagents::runs::{SubagentRunStatus, SubagentSnapshot},
     };
 
     fn app_with_mode(widget_mode: AgentWidgetMode) -> App {
@@ -507,7 +507,7 @@ mod tests {
 
     fn snapshot(
         id: &str,
-        status: SubagentStatus,
+        status: SubagentRunStatus,
         background: bool,
         description: &str,
     ) -> SubagentSnapshot {
@@ -542,7 +542,7 @@ mod tests {
             &app,
             snapshot(
                 "background",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 true,
                 "Background work",
             ),
@@ -551,7 +551,7 @@ mod tests {
             &app,
             snapshot(
                 "foreground",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 false,
                 "Foreground work",
             ),
@@ -560,7 +560,7 @@ mod tests {
             &app,
             snapshot(
                 "completed",
-                SubagentStatus::Completed,
+                SubagentRunStatus::Completed,
                 true,
                 "Finished work",
             ),
@@ -589,7 +589,7 @@ mod tests {
                 &app,
                 snapshot(
                     &format!("running-{index}"),
-                    SubagentStatus::Running,
+                    SubagentRunStatus::Running,
                     true,
                     "Overflow work",
                 ),
@@ -597,7 +597,7 @@ mod tests {
         }
         insert(
             &app,
-            snapshot("queued", SubagentStatus::Queued, true, "Queued work"),
+            snapshot("queued", SubagentRunStatus::Queued, true, "Queued work"),
         );
 
         let terminal = Rect::new(0, 0, 80, 24);
@@ -724,7 +724,7 @@ mod tests {
         let app = app_with_mode(AgentWidgetMode::Background);
         let mut run = snapshot(
             "agent-test",
-            SubagentStatus::Running,
+            SubagentRunStatus::Running,
             true,
             "Find auth files",
         );
@@ -763,7 +763,7 @@ mod tests {
                 &overflow,
                 snapshot(
                     &format!("running-{index}"),
-                    SubagentStatus::Running,
+                    SubagentRunStatus::Running,
                     true,
                     "Overflow agent",
                 ),
@@ -771,7 +771,7 @@ mod tests {
         }
         insert(
             &overflow,
-            snapshot("queued", SubagentStatus::Queued, true, "Queued agent"),
+            snapshot("queued", SubagentRunStatus::Queued, true, "Queued agent"),
         );
         let buffers = [
             render_buffer(&app, 100, 3),
@@ -808,7 +808,7 @@ mod tests {
             &app,
             snapshot(
                 "background",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 true,
                 "Background work",
             ),
@@ -817,7 +817,7 @@ mod tests {
             &app,
             snapshot(
                 "foreground",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 false,
                 "Foreground inline work",
             ),
@@ -836,7 +836,7 @@ mod tests {
             &app,
             snapshot(
                 "b-background",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 true,
                 "Background task",
             ),
@@ -845,7 +845,7 @@ mod tests {
             &app,
             snapshot(
                 "a-foreground",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 false,
                 "Foreground inline task",
             ),
@@ -863,14 +863,14 @@ mod tests {
             &app,
             snapshot(
                 "running-first",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 true,
                 "Still running",
             ),
         );
         let mut failed = snapshot(
             "failed-second",
-            SubagentStatus::Failed,
+            SubagentRunStatus::Failed,
             true,
             "Failed immediately",
         );
@@ -894,7 +894,7 @@ mod tests {
             &app,
             snapshot(
                 "background",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 true,
                 "Must stay hidden",
             ),
@@ -909,14 +909,14 @@ mod tests {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
-            snapshot("running", SubagentStatus::Running, true, "Current work"),
+            snapshot("running", SubagentRunStatus::Running, true, "Current work"),
         );
         for index in 0..3 {
             insert(
                 &app,
                 snapshot(
                     &format!("queued-{index}"),
-                    SubagentStatus::Queued,
+                    SubagentRunStatus::Queued,
                     true,
                     "Queued work",
                 ),
@@ -937,7 +937,7 @@ mod tests {
                 &app,
                 snapshot(
                     &format!("running-{index}"),
-                    SubagentStatus::Running,
+                    SubagentRunStatus::Running,
                     true,
                     &format!("Visible candidate {index}"),
                 ),
@@ -948,7 +948,7 @@ mod tests {
                 &app,
                 snapshot(
                     &format!("queued-{index}"),
-                    SubagentStatus::Queued,
+                    SubagentRunStatus::Queued,
                     true,
                     "Queued work",
                 ),
@@ -966,7 +966,7 @@ mod tests {
         let app = app_with_mode(AgentWidgetMode::Background);
         let mut run = snapshot(
             "long-running",
-            SubagentStatus::Running,
+            SubagentRunStatus::Running,
             true,
             "A very long description that must not displace progress",
         );
@@ -1001,7 +1001,7 @@ mod tests {
             &app,
             snapshot(
                 "narrow-description",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 true,
                 "Verify active widget",
             ),
@@ -1022,7 +1022,7 @@ mod tests {
                 &app,
                 snapshot(
                     &format!("running-{index}"),
-                    SubagentStatus::Running,
+                    SubagentRunStatus::Running,
                     true,
                     &format!("Run {index}"),
                 ),
@@ -1047,7 +1047,7 @@ mod tests {
             &app,
             snapshot(
                 "background",
-                SubagentStatus::Running,
+                SubagentRunStatus::Running,
                 true,
                 "Hidden under overlay",
             ),
@@ -1072,7 +1072,12 @@ mod tests {
         let mut app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
-            snapshot("background", SubagentStatus::Running, true, "Layout check"),
+            snapshot(
+                "background",
+                SubagentRunStatus::Running,
+                true,
+                "Layout check",
+            ),
         );
         let area = Rect::new(0, 0, 100, 24);
         let mut transcript_cache = crate::ui::transcript::TranscriptRenderCache::default();

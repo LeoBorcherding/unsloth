@@ -493,7 +493,7 @@ pub(super) fn completed_subagent_snapshot(
         description: description.to_string(),
 
         continued: false,
-        status: crate::subagents::runs::SubagentStatus::Completed,
+        status: crate::subagents::runs::SubagentRunStatus::Completed,
         background: true,
         parent_invocation_id: None,
         turns: 3,

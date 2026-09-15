@@ -211,7 +211,7 @@ async fn selected_mentions_stay_closed_during_cursor_navigation() {
 async fn inline_quit_command_uses_the_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let mut running = completed_subagent_snapshot("agent-on-quit", "Inspect shutdown");
-    running.status = crate::subagents::runs::SubagentStatus::Running;
+    running.status = crate::subagents::runs::SubagentRunStatus::Running;
     app.subagents.insert_snapshot_for_test(running);
     let mut commands =
         crate::commands::CommandPalette::inline(crate::commands::test_command_snapshot());

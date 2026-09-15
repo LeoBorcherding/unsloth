@@ -14,16 +14,14 @@ use std::{
 };
 
 use async_trait::async_trait;
-use mimir_types::{MimirError, ProviderFailure, Result, StopReason, StreamEvent};
-use tokio::sync::{Notify, mpsc, oneshot};
+use mimir_types::{MimirError, Result};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
 };
-
-const EVENT_CAPACITY: usize = 64;
-
+const CLEANUP_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stable model metadata published by one provider generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelDescriptor {
@@ -63,31 +61,6 @@ pub struct InvocationContext {
     pub cancellation: CancellationToken,
 }
 
-/// The independently reported terminal state of a provider stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProviderTerminal {
-    End(StopReason),
-    Cancelled,
-    Deadline,
-    Failed(ProviderFailure),
-}
-
-/// A factory-owned stream. EOF has no terminal meaning; consumers must await `outcome`.
-pub struct ProviderExecution {
-    pub events: mpsc::Receiver<StreamEvent>,
-    pub outcome: oneshot::Receiver<Result<ProviderTerminal>>,
-}
-
-impl ProviderExecution {
-    #[must_use]
-    pub fn new(
-        events: mpsc::Receiver<StreamEvent>,
-        outcome: oneshot::Receiver<Result<ProviderTerminal>>,
-    ) -> Self {
-        Self { events, outcome }
-    }
-}
-
 /// Native and guest providers share this one factory boundary.
 #[async_trait]
 pub trait ProviderFactory: Send + Sync {
@@ -99,7 +72,7 @@ pub trait ProviderFactory: Send + Sync {
         &self,
         request: CompletionRequest,
         context: InvocationContext,
-    ) -> Result<ProviderExecution>;
+    ) -> Result<CompletionStream>;
 }
 
 /// Adapts an existing native [`Provider`] without changing its request wire format.
@@ -112,7 +85,8 @@ impl NativeProviderFactory {
     pub fn new(provider: Arc<dyn Provider>, models: Vec<String>) -> Self {
         let models = models
             .into_iter()
-            .map(|id| {
+            .zip(std::iter::repeat(provider))
+            .map(|(id, provider)| {
                 let descriptor = ModelDescriptor {
                     context_window: Some(provider.context_window(&id)),
                     capabilities: provider.capabilities(&id),
@@ -121,7 +95,7 @@ impl NativeProviderFactory {
                     max_output_tokens: None,
                     cache_hints: provider.cache_hint_policy(),
                 };
-                (descriptor, Arc::clone(&provider))
+                (descriptor, provider)
             })
             .collect();
         Self { models }
@@ -147,7 +121,7 @@ impl ProviderFactory for NativeProviderFactory {
         &self,
         request: CompletionRequest,
         context: InvocationContext,
-    ) -> Result<ProviderExecution> {
+    ) -> Result<CompletionStream> {
         let provider = self
             .models
             .iter()
@@ -158,7 +132,7 @@ impl ProviderFactory for NativeProviderFactory {
             })?;
         let completion = provider.complete(request);
         tokio::pin!(completion);
-        let stream = if let Some(deadline) = context.deadline {
+        let mut stream = if let Some(deadline) = context.deadline {
             tokio::select! {
                 biased;
                 () = context.cancellation.cancelled() => return Err(MimirError::Cancelled),
@@ -174,135 +148,16 @@ impl ProviderFactory for NativeProviderFactory {
                 result = &mut completion => result?,
             }
         };
-        Ok(normalize_native_stream(stream, context))
-    }
-}
-
-fn normalize_native_stream(
-    mut stream: CompletionStream,
-    context: InvocationContext,
-) -> ProviderExecution {
-    let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
-    let (finished, outcome) = oneshot::channel();
-    tokio::spawn(async move {
-        let mut stop_reason = None;
-        let terminal = loop {
-            let next = if let Some(deadline) = context.deadline {
-                tokio::select! {
-                    biased;
-                    () = context.cancellation.cancelled() => break ProviderTerminal::Cancelled,
-                    () = tokio::time::sleep_until(deadline) => break ProviderTerminal::Deadline,
-                    event = stream.recv() => event,
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    () = context.cancellation.cancelled() => break ProviderTerminal::Cancelled,
-                    event = stream.recv() => event,
-                }
-            };
-            let Some(event) = next else {
-                let _ = finished.send(Err(MimirError::ProviderStream {
-                    failure: ProviderFailure::retryable(
-                        "provider stream ended without a terminal event",
-                        None,
-                    ),
-                }));
-                return;
-            };
-            let failure = match &event {
-                StreamEvent::Error { failure } => Some(ProviderTerminal::Failed(failure.clone())),
-                StreamEvent::MessageDelta {
-                    stop_reason: Some(reason),
-                    ..
-                } => {
-                    stop_reason = Some(reason.clone());
-                    None
-                }
-                _ => None,
-            };
-            let stopped = matches!(event, StreamEvent::MessageStop);
-            let sent = if let Some(deadline) = context.deadline {
-                tokio::select! {
-                    biased;
-                    () = context.cancellation.cancelled() => break ProviderTerminal::Cancelled,
-                    () = tokio::time::sleep_until(deadline) => break ProviderTerminal::Deadline,
-                    result = events.send(event) => result,
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    () = context.cancellation.cancelled() => break ProviderTerminal::Cancelled,
-                    result = events.send(event) => result,
-                }
-            };
-            if sent.is_err() {
-                break ProviderTerminal::Cancelled;
-            }
-            if let Some(failure) = failure {
-                break failure;
-            }
-            if stopped {
-                break ProviderTerminal::End(stop_reason.unwrap_or(StopReason::EndTurn));
-            }
-        };
-        let _ = finished.send(Ok(terminal));
-    });
-    ProviderExecution::new(receiver, outcome)
-}
-async fn relay_execution(
-    execution: ProviderExecution,
-    events: mpsc::Sender<StreamEvent>,
-    finished: oneshot::Sender<Result<ProviderTerminal>>,
-    cancellation: CancellationToken,
-    forwarding_done: CancellationToken,
-    _lease: Lease,
-) {
-    let ProviderExecution {
-        events: mut source_events,
-        outcome: mut source_outcome,
-    } = execution;
-    loop {
-        let event = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => {
-                drop(source_events);
-                let _ = tokio::time::timeout(Duration::from_secs(1), &mut source_outcome).await;
-                let _ = finished.send(Ok(ProviderTerminal::Cancelled));
-                forwarding_done.cancel();
-                return;
-            }
-            event = source_events.recv() => event,
-        };
-        let Some(event) = event else { break };
-        let sent = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => false,
-            result = events.send(event) => result.is_ok(),
-        };
-        if !sent {
-            cancellation.cancel();
-            drop(source_events);
-            let _ = tokio::time::timeout(Duration::from_secs(1), &mut source_outcome).await;
-            let _ = finished.send(Ok(ProviderTerminal::Cancelled));
-            forwarding_done.cancel();
-            return;
+        if let Some(transport) = stream.cancellation_token() {
+            let context_cancel = context.cancellation.clone();
+            tokio::spawn(async move {
+                context_cancel.cancelled().await;
+                transport.cancel();
+            });
         }
+        stream.add_cancellation(context.cancellation);
+        Ok(stream)
     }
-    let outcome = tokio::select! {
-        biased;
-        () = cancellation.cancelled() => {
-            let _ = tokio::time::timeout(Duration::from_secs(1), &mut source_outcome).await;
-            Ok(ProviderTerminal::Cancelled)
-        }
-        outcome = &mut source_outcome => outcome.unwrap_or_else(|_| {
-            Err(MimirError::Provider(
-                "provider dropped its terminal outcome".to_string(),
-            ))
-        }),
-    };
-    let _ = finished.send(outcome);
-    forwarding_done.cancel();
 }
 
 #[derive(Default)]
@@ -319,7 +174,7 @@ struct FactorySnapshot {
 struct Generation {
     provider_id: String,
     owner: String,
-    generation: u64,
+    id: u64,
     snapshot: RwLock<FactorySnapshot>,
     accepting: AtomicBool,
     cancellation: CancellationToken,
@@ -357,6 +212,27 @@ impl Generation {
             notified.await;
         }
     }
+}
+
+fn relay_call_cancellation(
+    cancellation: CancellationToken,
+    retirement: CancellationToken,
+    caller: CancellationToken,
+    settlement: Option<crate::CompletionSettlement>,
+) {
+    tokio::spawn(async move {
+        tokio::select! {
+            () = caller.cancelled() => cancellation.cancel(),
+            () = retirement.cancelled() => cancellation.cancel(),
+            () = cancellation.cancelled() => {},
+            () = async {
+                match settlement {
+                    Some(settlement) => settlement.wait().await,
+                    None => std::future::pending().await,
+                }
+            } => {},
+        }
+    });
 }
 
 struct Lease(Arc<Generation>);
@@ -422,6 +298,10 @@ impl ModelProviderCatalog {
     /// Native composition uses this synchronous boundary because its registry has
     /// already resolved the complete metadata. Inference is still admitted and
     /// executed exclusively through this catalog.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the catalog lock was poisoned by another thread.
     pub fn register_models(
         &self,
         owner: impl Into<String>,
@@ -448,7 +328,7 @@ impl ModelProviderCatalog {
         let entry = Arc::new(Generation {
             provider_id: provider_id.clone(),
             owner,
-            generation,
+            id: generation,
             snapshot: RwLock::new(FactorySnapshot {
                 factory,
                 models,
@@ -477,6 +357,10 @@ impl ModelProviderCatalog {
     }
 
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics if a catalog or provider snapshot lock was poisoned by another thread.
     pub fn models(&self) -> Vec<CatalogModel> {
         let mut models = self
             .parent
@@ -502,7 +386,7 @@ impl ModelProviderCatalog {
                 id: format!("{}/{}", provider.provider_id, model.id),
                 provider_id: provider.provider_id.clone(),
                 owner: provider.owner.clone(),
-                generation: provider.generation,
+                generation: provider.id,
                 revision,
                 model,
             }));
@@ -524,7 +408,7 @@ impl ModelProviderCatalog {
         qualified_model: &str,
         request: CompletionRequest,
         context: InvocationContext,
-    ) -> Result<CatalogInference> {
+    ) -> Result<CompletionStream> {
         self.infer_generation(qualified_model, None, request, context)
             .await
     }
@@ -537,7 +421,7 @@ impl ModelProviderCatalog {
         revision: u64,
         request: CompletionRequest,
         context: InvocationContext,
-    ) -> Result<CatalogInference> {
+    ) -> Result<CompletionStream> {
         self.infer_generation(
             qualified_model,
             Some((generation, revision)),
@@ -553,7 +437,7 @@ impl ModelProviderCatalog {
         expected_snapshot: Option<(u64, u64)>,
         mut request: CompletionRequest,
         mut context: InvocationContext,
-    ) -> Result<CatalogInference> {
+    ) -> Result<CompletionStream> {
         let (provider_id, model_id) = split_qualified_model(qualified_model)?;
         let local = self
             .state
@@ -561,23 +445,21 @@ impl ModelProviderCatalog {
             .expect("provider catalog lock poisoned")
             .providers
             .contains_key(provider_id);
-        if !local {
-            if let Some(parent) = &self.parent {
-                return Box::pin(parent.infer_generation(
-                    qualified_model,
-                    expected_snapshot,
-                    request,
-                    context,
-                ))
-                .await;
-            }
+        if !local && let Some(parent) = &self.parent {
+            return Box::pin(parent.infer_generation(
+                qualified_model,
+                expected_snapshot,
+                request,
+                context,
+            ))
+            .await;
         }
         let (entry, lease) = {
             let state = self.state.lock().expect("provider catalog lock poisoned");
             let entry = state.providers.get(provider_id).cloned().ok_or_else(|| {
                 MimirError::Provider(format!("provider `{provider_id}` is unavailable"))
             })?;
-            if expected_snapshot.is_some_and(|(generation, _)| generation != entry.generation) {
+            if expected_snapshot.is_some_and(|(generation, _)| generation != entry.id) {
                 return Err(MimirError::Provider(format!(
                     "provider `{provider_id}` generation {} is stale",
                     expected_snapshot.expect("checked").0
@@ -611,43 +493,39 @@ impl ModelProviderCatalog {
         let call_cancel = CancellationToken::new();
         context.cancellation = call_cancel.clone();
         let retirement = entry.cancellation.clone();
-        let forwarding_done = CancellationToken::new();
-        let cancellation = call_cancel.clone();
-        let done = forwarding_done.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                () = caller_cancel.cancelled() => cancellation.cancel(),
-                () = retirement.cancelled() => cancellation.cancel(),
-                () = done.cancelled() => {},
+        let start = factory.start(request, context);
+        tokio::pin!(start);
+        let mut execution = tokio::select! {
+            biased;
+            () = caller_cancel.cancelled() => {
+                call_cancel.cancel();
+                return Err(MimirError::Cancelled);
             }
-        });
-        let execution = match factory.start(request, context).await {
-            Ok(execution) => execution,
-            Err(error) => {
-                forwarding_done.cancel();
-                return Err(error);
+            () = retirement.cancelled() => {
+                call_cancel.cancel();
+                return Err(MimirError::Cancelled);
             }
+            result = &mut start => result?,
         };
-        let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
-        let (finished, outcome) = oneshot::channel();
-        let provider_id = entry.provider_id.clone();
-        let generation = entry.generation;
-        let task_cancel = call_cancel.clone();
-        tokio::spawn(relay_execution(
-            execution,
-            events,
-            finished,
-            task_cancel,
-            forwarding_done,
-            lease,
-        ));
-        Ok(CatalogInference {
-            events: receiver,
-            outcome,
-            cancellation: call_cancel,
-            provider_id,
-            generation,
-        })
+        execution.add_cancellation(call_cancel.clone());
+
+        let settlement = execution.settlement();
+        relay_call_cancellation(
+            call_cancel.clone(),
+            retirement.clone(),
+            caller_cancel.clone(),
+            settlement.clone(),
+        );
+        execution.set_catalog_identity(entry.provider_id.clone(), entry.id);
+        if let Some(settlement) = settlement {
+            tokio::spawn(async move {
+                settlement.wait().await;
+                drop(lease);
+            });
+        } else {
+            execution.set_lifecycle_guard(lease);
+        }
+        Ok(execution)
     }
 
     async fn refresh(&self, provider_id: &str, generation: u64) -> Result<Vec<CatalogModel>> {
@@ -731,7 +609,7 @@ impl ModelProviderCatalog {
         let entry = state.providers.get(provider_id).cloned().ok_or_else(|| {
             MimirError::Provider(format!("provider `{provider_id}` is unavailable"))
         })?;
-        if entry.generation != generation {
+        if entry.id != generation {
             return Err(MimirError::Provider(format!(
                 "provider `{provider_id}` generation {generation} is stale"
             )));
@@ -744,7 +622,7 @@ impl ModelProviderCatalog {
         let Some(entry) = state.providers.get(provider_id) else {
             return Ok(None);
         };
-        if entry.generation != generation {
+        if entry.id != generation {
             return Err(MimirError::Provider(format!(
                 "provider `{provider_id}` generation {generation} is stale"
             )));
@@ -760,7 +638,14 @@ impl ModelProviderCatalog {
 
     async fn retire(&self, provider_id: &str, generation: u64) -> Result<()> {
         if let Some(entry) = self.begin_retire(provider_id, generation)? {
-            entry.wait_drained().await;
+            tokio::time::timeout(CLEANUP_SETTLE_TIMEOUT, entry.wait_drained())
+                .await
+                .map_err(|_| {
+                    MimirError::Provider(format!(
+                        "provider `{provider_id}` cleanup did not settle within {}s",
+                        CLEANUP_SETTLE_TIMEOUT.as_secs()
+                    ))
+                })?;
         }
         Ok(())
     }
@@ -829,37 +714,6 @@ impl Drop for ProviderRegistration {
     }
 }
 
-/// One admitted exact-generation inference.
-pub struct CatalogInference {
-    pub events: mpsc::Receiver<StreamEvent>,
-    pub outcome: oneshot::Receiver<Result<ProviderTerminal>>,
-    cancellation: CancellationToken,
-    provider_id: String,
-    generation: u64,
-}
-
-impl CatalogInference {
-    #[must_use]
-    pub fn provider_id(&self) -> &str {
-        &self.provider_id
-    }
-
-    #[must_use]
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    pub fn cancel(&self) {
-        self.cancellation.cancel();
-    }
-}
-
-impl Drop for CatalogInference {
-    fn drop(&mut self) {
-        self.cancellation.cancel();
-    }
-}
-
 fn validate_provider_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.contains('/')
@@ -910,7 +764,10 @@ fn split_qualified_model(id: &str) -> Result<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use crate::{CompletionOutcome, CompletionTerminal};
+    use mimir_types::{StopReason, StreamEvent};
+    use std::{sync::atomic::AtomicUsize, time::Duration};
+    use tokio::sync::mpsc;
 
     struct Factory {
         models: Mutex<std::result::Result<Vec<ModelDescriptor>, String>>,
@@ -958,7 +815,7 @@ mod tests {
             &self,
             request: CompletionRequest,
             context: InvocationContext,
-        ) -> Result<ProviderExecution> {
+        ) -> Result<CompletionStream> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             if let Some(unrelated) = &self.unrelated {
                 unrelated.fetch_add(1, Ordering::SeqCst);
@@ -968,12 +825,12 @@ mod tests {
             assert_eq!(context.session_id.as_deref(), Some("session-1"));
             assert_eq!(context.conversation_revision, Some(7));
             let (tx, rx) = mpsc::channel(1);
-            let (done, outcome) = oneshot::channel();
+            let (stream, completion) = CompletionStream::pending(rx, context.cancellation);
             tokio::spawn(async move {
                 tx.send(StreamEvent::MessageStop).await.unwrap();
-                let _ = done.send(Ok(ProviderTerminal::End(StopReason::EndTurn)));
+                completion.finish(CompletionOutcome::end(StopReason::EndTurn, None));
             });
-            Ok(ProviderExecution::new(rx, outcome))
+            Ok(stream)
         }
     }
 
@@ -1010,14 +867,14 @@ mod tests {
             .infer("selected/m", CompletionRequest::new("ignored"), context())
             .await
             .unwrap();
-        assert_eq!(inference.generation(), first.generation());
+        assert_eq!(inference.generation(), Some(first.generation()));
         assert!(matches!(
-            inference.events.recv().await,
+            inference.recv().await,
             Some(StreamEvent::MessageStop)
         ));
         assert_eq!(
-            (&mut inference.outcome).await.unwrap().unwrap(),
-            ProviderTerminal::End(StopReason::EndTurn)
+            inference.finish().await,
+            CompletionOutcome::end(StopReason::EndTurn, None)
         );
         assert_eq!(selected.starts.load(Ordering::SeqCst), 1);
         assert_eq!(unrelated.starts.load(Ordering::SeqCst), 0);
@@ -1027,13 +884,9 @@ mod tests {
     async fn native_stream_eof_before_terminal_is_retryable_failure() {
         let (sender, receiver) = mpsc::channel(1);
         drop(sender);
-        let mut execution = normalize_native_stream(CompletionStream::new(receiver), context());
-
-        assert!(execution.events.recv().await.is_none());
-        let error = execution
-            .outcome
+        let error = CompletionStream::new(receiver)
+            .collect()
             .await
-            .expect("normalizer must report an outcome")
             .expect_err("EOF without MessageStop or Error must not succeed");
         assert!(matches!(
             error,
@@ -1060,7 +913,7 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(replacement.generation(), first_generation);
-        let error = match scoped
+        let Err(error) = scoped
             .infer_exact(
                 "bridge/m",
                 first_generation,
@@ -1069,9 +922,8 @@ mod tests {
                 context(),
             )
             .await
-        {
-            Ok(_) => panic!("stale connection must not switch generations"),
-            Err(error) => error,
+        else {
+            panic!("stale connection must not switch generations");
         };
         assert!(error.to_string().contains("stale"));
 
@@ -1086,7 +938,7 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(
-            inference.events.recv().await,
+            inference.recv().await,
             Some(StreamEvent::MessageStop)
         ));
     }
@@ -1200,9 +1052,9 @@ mod tests {
             &self,
             _request: CompletionRequest,
             context: InvocationContext,
-        ) -> Result<ProviderExecution> {
+        ) -> Result<CompletionStream> {
             let (tx, rx) = mpsc::channel(1);
-            let (done, outcome) = oneshot::channel();
+            let (stream, completion) = CompletionStream::pending(rx, context.cancellation.clone());
             let started = self.started.clone();
             let cancelled = self.cancelled.clone();
             tokio::spawn(async move {
@@ -1210,9 +1062,12 @@ mod tests {
                 context.cancellation.cancelled().await;
                 cancelled.notify_waiters();
                 drop(tx);
-                let _ = done.send(Ok(ProviderTerminal::Cancelled));
+                completion.finish(CompletionOutcome {
+                    terminal: CompletionTerminal::Cancelled,
+                    usage: None,
+                });
             });
-            Ok(ProviderExecution::new(rx, outcome))
+            Ok(stream)
         }
     }
 
@@ -1246,8 +1101,8 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            (&mut inference.outcome).await.unwrap().unwrap(),
-            ProviderTerminal::Cancelled
+            inference.finish().await.terminal,
+            CompletionTerminal::Cancelled
         );
         drop(inference);
         retire.await.unwrap().unwrap();
@@ -1255,7 +1110,7 @@ mod tests {
             .register("guest", "bridge", factory(vec![model("m")]))
             .await
             .unwrap();
-        assert_ne!(replacement.generation(), generation);
+        assert_ne!(Some(replacement.generation()), generation);
     }
 
     #[tokio::test]
@@ -1300,8 +1155,8 @@ mod tests {
         let retirement = tokio::spawn(registration.retire());
         cancelled_wait.await;
         assert_eq!(
-            (&mut inference.outcome).await.unwrap().unwrap(),
-            ProviderTerminal::Cancelled
+            inference.finish().await.terminal,
+            CompletionTerminal::Cancelled
         );
         drop(inference);
         retirement.await.unwrap().unwrap();

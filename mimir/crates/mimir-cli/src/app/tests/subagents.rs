@@ -171,7 +171,7 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
     attach_recording_agent(&mut app, Arc::clone(&captured));
     let mut active_sibling =
         completed_subagent_snapshot("agent-still-running", "Inspect sibling work");
-    active_sibling.status = crate::subagents::runs::SubagentStatus::Running;
+    active_sibling.status = crate::subagents::runs::SubagentRunStatus::Running;
     app.subagents.insert_snapshot_for_test(active_sibling);
     for (id, description) in [
         ("agent-one", "Find auth files"),
@@ -290,7 +290,7 @@ async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
             )
         });
         let mut snapshot = completed_subagent_snapshot("foreground-agent", "Find auth files");
-        snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+        snapshot.status = crate::subagents::runs::SubagentRunStatus::Running;
         snapshot.background = false;
         snapshot.turns = 4;
         snapshot.tool_uses = 3;
@@ -730,7 +730,7 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_recording_agent(&mut app, Arc::clone(&request));
     let mut active = completed_subagent_snapshot("agent-live", "Inspect the router");
-    active.status = crate::subagents::runs::SubagentStatus::Running;
+    active.status = crate::subagents::runs::SubagentRunStatus::Running;
     active.remaining = None;
     app.subagents.insert_snapshot_for_test(active);
 
@@ -913,7 +913,7 @@ async fn active_agents_widget_ticks_while_parent_is_idle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
     let mut snapshot = completed_subagent_snapshot("background-agent", "Animate widget");
-    snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+    snapshot.status = crate::subagents::runs::SubagentRunStatus::Running;
     app.state
         .view
         .visible_subagent_ids
@@ -933,7 +933,7 @@ async fn foreground_inline_agent_ticks_while_parent_is_idle() {
     app.git_branch_refresh_in_flight = true;
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
     let mut snapshot = completed_subagent_snapshot("foreground-agent", "Animate inline row");
-    snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+    snapshot.status = crate::subagents::runs::SubagentRunStatus::Running;
     snapshot.background = false;
     app.subagents.insert_snapshot_for_test(snapshot);
 
@@ -1108,17 +1108,17 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
 #[tokio::test]
 async fn subagent_wait_counts_only_active_background_workers() {
     use crate::state::{SubagentNotice, TurnPart};
-    use crate::subagents::runs::SubagentStatus;
+    use crate::subagents::runs::SubagentRunStatus;
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let _admission = app.controller().acquire_prompt().unwrap();
     app.subagent_wait_eligible = true;
     for (id, status, background) in [
-        ("finished", SubagentStatus::Completed, true),
-        ("interrupted", SubagentStatus::Interrupted, false),
-        ("foreground", SubagentStatus::Running, false),
-        ("queued", SubagentStatus::Queued, true),
-        ("running", SubagentStatus::Running, true),
+        ("finished", SubagentRunStatus::Completed, true),
+        ("interrupted", SubagentRunStatus::Interrupted, false),
+        ("foreground", SubagentRunStatus::Running, false),
+        ("queued", SubagentRunStatus::Queued, true),
+        ("running", SubagentRunStatus::Running, true),
     ] {
         let mut snapshot = completed_subagent_snapshot(id, "Inspect");
         snapshot.status = status;
@@ -1146,7 +1146,7 @@ async fn subagent_idle_wait_requires_eligible_parent_and_resumes_without_scrolli
     let _admission = app.controller().acquire_prompt().unwrap();
     app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
     let mut snapshot = completed_subagent_snapshot("waiting-child", "Inspect");
-    snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+    snapshot.status = crate::subagents::runs::SubagentRunStatus::Running;
     app.subagents.insert_snapshot_for_test(snapshot.clone());
     app.refresh_subagent_waiting();
     assert!(!app.state.transcript.has_progressing_parts());
@@ -1163,7 +1163,7 @@ async fn subagent_idle_wait_requires_eligible_parent_and_resumes_without_scrolli
         .update_dimensions(300, 20);
     app.state.transcript.transcript_scroll.scroll_up(60);
     let offset = app.state.transcript.transcript_scroll.offset();
-    snapshot.status = crate::subagents::runs::SubagentStatus::Completed;
+    snapshot.status = crate::subagents::runs::SubagentRunStatus::Completed;
     app.subagents.insert_snapshot_for_test(snapshot);
     app.handle_subagent_completed("waiting-child");
     let completion = crate::subagents::runs::completion_context(
@@ -1214,7 +1214,7 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
         attach_noop_agent(&mut app);
         let admission = app.controller().acquire_prompt().unwrap();
         let mut child = completed_subagent_snapshot("child", "Inspect");
-        child.status = crate::subagents::runs::SubagentStatus::Running;
+        child.status = crate::subagents::runs::SubagentRunStatus::Running;
         app.subagents.insert_snapshot_for_test(child);
         app.subagent_wait_eligible = true;
         app.refresh_subagent_waiting();

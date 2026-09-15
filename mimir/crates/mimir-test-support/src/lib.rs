@@ -8,7 +8,11 @@
 mod capturing;
 mod noop;
 mod pending;
+pub mod transport;
 
 pub use capturing::{CapturingProvider, streaming_text_response_with_input};
 pub use noop::NoopProvider;
 pub use pending::PendingProvider;
+pub use transport::{
+    NormalizationRule, RecordingServer, ReplayServer, TransportError, TransportOptions,
+};

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SubagentBrief, Usage};
+use crate::{SubagentBrief, SubagentRunStatus, Usage};
 
 /// Model-selected relationship between a new worker attempt and its assignment.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,29 +29,6 @@ pub struct DelegationAttemptRef {
     pub attempt: u32,
 }
 
-/// Durable lifecycle status of one delegation attempt.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DelegationAttemptStatus {
-    Queued,
-    Running,
-    Completed,
-    Failed,
-    Deadline,
-    Stopped,
-    Interrupted,
-}
-
-impl DelegationAttemptStatus {
-    #[must_use]
-    pub const fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped | Self::Interrupted
-        )
-    }
-}
-
 /// Complete latest snapshot for one immutable assignment attempt.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -67,7 +44,7 @@ pub struct DelegationAttemptRecord {
     pub step: Option<DelegationStep>,
     pub reviews: Option<DelegationAttemptRef>,
     pub depends_on: Vec<DelegationAttemptRef>,
-    pub status: DelegationAttemptStatus,
+    pub status: SubagentRunStatus,
     pub result: Option<String>,
     pub changed_files: Vec<String>,
     pub usage: Usage,
@@ -79,7 +56,7 @@ impl DelegationAttemptRecord {
     #[must_use]
     pub fn interrupt_after_restart(mut self) -> Self {
         if !self.status.is_terminal() {
-            self.status = DelegationAttemptStatus::Interrupted;
+            self.status = SubagentRunStatus::Interrupted;
             self.error = Some("Mimir stopped while this subagent attempt was active".to_string());
         }
         self

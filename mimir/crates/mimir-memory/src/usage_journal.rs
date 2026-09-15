@@ -370,9 +370,10 @@ impl UsageService {
                 "Usage query cannot include dates after as-of".to_string(),
             ));
         }
+        let max_daily_buckets = i64::try_from(Self::MAX_DAILY_BUCKETS).unwrap_or(i64::MAX);
         let daily_len = if let Some(start) = query.start_date {
             let days = query.end_date.signed_duration_since(start).num_days() + 1;
-            if !(1..=Self::MAX_DAILY_BUCKETS as i64).contains(&days) {
+            if !(1..=max_daily_buckets).contains(&days) {
                 return Err(MimirError::Config(format!(
                     "Usage date range must contain 1 to {} days",
                     Self::MAX_DAILY_BUCKETS
@@ -529,7 +530,8 @@ fn activity_series(
     activity: &mut BTreeMap<NaiveDate, DailyUsage>,
     start: NaiveDate,
 ) -> Vec<DailyUsage> {
-    (0_i64..UsageService::MAX_DAILY_BUCKETS as i64)
+    let count = i64::try_from(UsageService::MAX_DAILY_BUCKETS).unwrap_or(i64::MAX);
+    (0_i64..count)
         .map(|offset| {
             let date = start + Duration::days(offset);
             activity.remove(&date).unwrap_or(DailyUsage {

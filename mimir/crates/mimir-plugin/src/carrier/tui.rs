@@ -253,7 +253,7 @@ impl composer_wit::Host for GuestStore {
 
     fn edit(&mut self, edit: composer_wit::TextEdit) -> Result<composer_wit::Draft, String> {
         self.bind_tui()?;
-        let edit = host_edit(edit)?;
+        let edit = host_edit(edit);
         self.tui_service()?.edit_composer(edit).map(guest_draft)
     }
 }
@@ -425,15 +425,15 @@ fn guest_draft(draft: ComposerDraft) -> composer_wit::Draft {
     }
 }
 
-fn host_edit(edit: composer_wit::TextEdit) -> Result<ComposerEdit, String> {
-    Ok(ComposerEdit {
+fn host_edit(edit: composer_wit::TextEdit) -> ComposerEdit {
+    ComposerEdit {
         session_id: edit.token.session_id,
         revision: edit.token.revision,
         range: usize::try_from(edit.start).unwrap_or(usize::MAX)
             ..usize::try_from(edit.end).unwrap_or(usize::MAX),
         replacement: edit.replacement,
         cursor: usize::try_from(edit.cursor).unwrap_or(usize::MAX),
-    })
+    }
 }
 
 fn guest_completion_request(
@@ -450,7 +450,7 @@ fn host_completion_candidate(
     expected_session_id: &str,
     expected_revision: u64,
 ) -> Option<CompletionCandidate> {
-    let edit = host_edit(candidate.edit).ok()?;
+    let edit = host_edit(candidate.edit);
     if edit.session_id != expected_session_id || edit.revision != expected_revision {
         return None;
     }

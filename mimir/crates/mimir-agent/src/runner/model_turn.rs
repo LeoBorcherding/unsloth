@@ -610,6 +610,10 @@ enum ModelAttemptOutcome {
     },
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the active stream stays inline on the hot path while transitions are boxed"
+)]
 enum OpenAttemptOutcome {
     Stream(CompletionStream, Box<StreamAccumulator>),
     Transition(Box<ModelAttemptOutcome>),

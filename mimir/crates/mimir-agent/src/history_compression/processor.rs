@@ -1359,7 +1359,7 @@ impl CheckpointFacts {
             };
             let run = result.presentation.as_ref()?.subagent.as_ref()?;
             if result.tool_name == "agent" && run.background && !run.status.is_terminal() {
-                return Some(SubagentFact::from_run(&run));
+                return Some(SubagentFact::from_run(run));
             }
             if !run.status.is_terminal()
                 || !matches!(result.tool_name.as_str(), "agent" | "get_subagent_result")
@@ -1368,7 +1368,7 @@ impl CheckpointFacts {
             }
             let result_preview = sanitize_factual_text(&result.display_content_text());
             let result_truncated = result_preview.chars().count() > FIELD_CHARS;
-            let mut fact = SubagentFact::from_run(&run);
+            let mut fact = SubagentFact::from_run(run);
             fact.result_preview = bounded(&result_preview, FIELD_CHARS);
             fact.result_truncated = result_truncated;
 
@@ -2320,10 +2320,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
-    )]
     fn subagent_checkpoint_upserts_terminal_records_and_preserves_ids_and_truncation() {
         let mut replaced = SubagentRunPresentation::new(
             "agent-replaced",
@@ -3301,16 +3297,16 @@ mod tests {
             messages: vec![summary.clone(), Message::assistant("raw observation")],
         };
         let entries = vec![
-            ProjectedSessionEntry::Compaction(mimir_memory::ProjectedCompaction {
+            ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
                 entry_id: "checkpoint".to_string(),
                 message: summary,
                 compaction: compaction.clone(),
-            }),
-            ProjectedSessionEntry::Compaction(mimir_memory::ProjectedCompaction {
+            })),
+            ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
                 entry_id: "checkpoint".to_string(),
                 message: Message::assistant("raw observation"),
                 compaction,
-            }),
+            })),
             ProjectedSessionEntry::Message(mimir_memory::ProjectedMessage {
                 entry_id: "incoming".to_string(),
                 message: Message::user("incoming task"),
@@ -3568,11 +3564,11 @@ mod tests {
         checkpoint_messages
             .into_iter()
             .map(|message| {
-                ProjectedSessionEntry::Compaction(mimir_memory::ProjectedCompaction {
+                ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
                     entry_id: "checkpoint-1".to_string(),
                     message,
                     compaction: compaction.clone(),
-                })
+                }))
             })
             .collect()
     }
@@ -3694,12 +3690,12 @@ mod tests {
             "## Objective\nImplement the current delegated assignment.\n{}\n## Constraints\n- Preserve existing edits.\n- Do not modify mimir-zg.",
             "supporting context ".repeat(200),
         );
+        let prior_attempt = format!(
+            "<delegated_task>stale delegated mandate</delegated_task>{}",
+            "stale prior work ".repeat(400)
+        );
         let prompt = format!(
-            "<issue_update>\n<continuation_handoff>\n<prior_attempt>{}</prior_attempt>\n<delegated_task>{mandate}</delegated_task>\n</continuation_handoff>\n</issue_update>",
-            format!(
-                "<delegated_task>stale delegated mandate</delegated_task>{}",
-                "stale prior work ".repeat(400)
-            ),
+            "<issue_update>\n<continuation_handoff>\n<prior_attempt>{prior_attempt}</prior_attempt>\n<delegated_task>{mandate}</delegated_task>\n</continuation_handoff>\n</issue_update>",
         );
         let entries = [projected_message("continuation", Message::user(prompt))];
 
@@ -4066,11 +4062,11 @@ mod tests {
         let entries = messages
             .into_iter()
             .map(|message| {
-                ProjectedSessionEntry::Compaction(mimir_memory::ProjectedCompaction {
+                ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
                     entry_id: "checkpoint-1".to_string(),
                     message,
                     compaction: compaction.clone(),
-                })
+                }))
             })
             .collect::<Vec<_>>();
 

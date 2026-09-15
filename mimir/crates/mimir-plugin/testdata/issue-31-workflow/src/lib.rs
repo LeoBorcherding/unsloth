@@ -295,6 +295,10 @@ impl human_command_handler::Guest for WorkspaceScout {
         command_handlers::HumanCommand::new()
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn execute_command(
         _handler: &command_handlers::HumanCommand,
         context: &runtime::CallContext,
@@ -333,6 +337,10 @@ impl lazy_skill_handler::Guest for WorkspaceScout {
         skill_handlers::LazySkill::new()
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn load_skill(
         _handler: &skill_handlers::LazySkill,
         _context: &runtime::CallContext,

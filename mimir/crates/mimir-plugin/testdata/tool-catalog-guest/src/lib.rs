@@ -136,6 +136,10 @@ fn retain(registration: tool_catalog::Registration) {
 }
 
 impl exports::mimir::plugin_core::lifecycle::Guest for ToolCatalogGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn activate(_context: &runtime::CallContext) {
         let configuration = runtime::configuration();
         if configuration == "partial-batch" {
@@ -203,6 +207,10 @@ impl exports::mimir::plugin_core::lifecycle::Guest for ToolCatalogGuest {
 }
 
 impl exports::mimir::agent::turn_input_handler::Guest for ToolCatalogGuest {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_turn_input(
         handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,

@@ -1,6 +1,7 @@
 mod commands;
 pub(crate) use commands::{
-    CommandCompletion, FrontendRequest, RequestCompletion, RequestObservation, plugin_input,
+    CommandCompletion, FrontendRequest, RequestCompletion, RequestObservation,
+    SessionCommandCompletion, lower_session_command, plugin_input,
 };
 mod goals;
 mod open;
@@ -855,14 +856,13 @@ impl SessionController {
                 }
                 crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
                     command,
-                )) => match command {
-                    crate::commands::SessionCommand::PluginsReload => {
+                )) => match commands::lower_session_command(command, input) {
+                    commands::SessionCommandAction::ReloadPlugins => {
                         let message = self.reload_plugins().await?;
                         self.display_response(&message).await?;
                         return Ok(PromptOutcome::new(StopReason::EndTurn));
                     }
-
-                    crate::commands::SessionCommand::Compress => {
+                    commands::SessionCommandAction::Compress => {
                         let result = self.compress_history(token).await;
                         return if token.is_cancelled() {
                             Ok(PromptOutcome::new(StopReason::Cancelled))
@@ -876,11 +876,10 @@ impl SessionController {
                                 .map(|_| PromptOutcome::new(StopReason::EndTurn))
                         };
                     }
-
-                    crate::commands::SessionCommand::Goal(command) => {
-                        let start_input = command
-                            .start_objective()
-                            .map(|text| input.clone().with_visible_text(text));
+                    commands::SessionCommandAction::Goal {
+                        command,
+                        input: start_input,
+                    } => {
                         let action = self
                             .host
                             .lock()
@@ -910,7 +909,6 @@ impl SessionController {
                             }
                             crate::goal::GoalAction::Changed(record) => {
                                 self.persist_goal_changes().await?;
-
                                 if let Some(host) = self.host.lock().await.as_ref() {
                                     Self::settle_stopped_goal_children(host);
                                 }
@@ -931,25 +929,34 @@ impl SessionController {
                             }
                         }
                     }
-                    crate::commands::SessionCommand::Plan { task } => {
-                        command_mode = Some(SessionMode::Plan);
-                        let Some(task) = task else {
-                            let selected = self
-                                .config
-                                .lock()
-                                .expect("Session config mutex poisoned")
-                                .clone()
-                                .with_mode(SessionMode::Plan);
-                            self.update_host(&selected, true, Some(token), false)
-                                .await?;
-                            self.display_response("Plan mode enabled.").await?;
-                            return Ok(PromptOutcome::new(StopReason::EndTurn));
-                        };
-                        input = RunInput::new(task);
+                    commands::SessionCommandAction::SetMode(mode) => {
+                        self.ensure_mode_available(mode)
+                            .await
+                            .map_err(PromptError::InvalidState)?;
+                        let selected = self
+                            .config
+                            .lock()
+                            .expect("Session config mutex poisoned")
+                            .clone()
+                            .with_mode(mode);
+                        self.update_host(&selected, true, Some(token), false)
+                            .await?;
+                        self.display_response(match mode {
+                            SessionMode::Plan => "Plan mode enabled.",
+                            SessionMode::Build => "Build mode enabled.",
+                        })
+                        .await?;
+                        return Ok(PromptOutcome::new(StopReason::EndTurn));
                     }
-                    crate::commands::SessionCommand::Init { focus } => {
-                        command_mode = Some(SessionMode::Build);
-                        input = crate::commands::init_run_input(focus.as_deref());
+                    commands::SessionCommandAction::Start {
+                        mode,
+                        input: lowered,
+                    } => {
+                        self.ensure_mode_available(mode)
+                            .await
+                            .map_err(PromptError::InvalidState)?;
+                        command_mode = Some(mode);
+                        input = lowered;
                     }
                 },
                 crate::commands::CommandOutcome::Native(_) => {

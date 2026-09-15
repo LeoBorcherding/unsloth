@@ -102,14 +102,14 @@ pub(super) fn emit_session_saved(agent: &Agent, event_tx: &crate::SessionEventEm
     });
     event_tx.emit(event);
 }
-pub(super) async fn revise_latest_tool_call_inputs(
+pub(super) fn revise_latest_tool_call_inputs(
     agent: &Agent,
     effective_inputs: impl IntoIterator<Item = (String, serde_json::Value)>,
-) -> Result<()> {
+) {
     let effective_inputs = effective_inputs.into_iter().collect::<BTreeMap<_, _>>();
     let mut messages = agent.conversation.messages.lock().clone();
     let Some(Message::Assistant(assistant)) = messages.last_mut() else {
-        return Ok(());
+        return;
     };
     if let MessageContent::Blocks(blocks) = &mut assistant.content {
         for block in blocks {
@@ -126,7 +126,6 @@ pub(super) async fn revise_latest_tool_call_inputs(
     // Effective inputs are already durable in admission records. Rewriting
     // this assistant entry would change its committed public identity.
     *agent.conversation.messages.lock() = messages;
-    Ok(())
 }
 
 /// Accept and publish through the store's serialized goal transaction. Existing

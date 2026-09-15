@@ -41,6 +41,23 @@ fn test_agent_without_artifacts() -> Agent {
         .expect("agent should build")
 }
 
+async fn project_tool_output(
+    agent: &Agent,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+    duration: Duration,
+) -> ToolOutputProjection {
+    project_tool_output_with_runtime(
+        &agent.runtime.tools,
+        tool_name,
+        tool_input,
+        result,
+        duration,
+    )
+    .await
+}
+
 fn shell_result(raw: String, exit_code: i32) -> ToolResult {
     ToolResult::error(raw).with_shell_metadata(serde_json::json!({
         "command": "cargo test -p demo",

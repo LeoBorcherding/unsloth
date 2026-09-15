@@ -13,14 +13,10 @@ pub struct ProjectedMessage {
 
 /// A projected transcript entry.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
-)]
 pub enum ProjectedSessionEntry {
     Message(ProjectedMessage),
     BranchSummary(ProjectedMessage),
-    Compaction(ProjectedCompaction),
+    Compaction(Box<ProjectedCompaction>),
 }
 
 impl ProjectedSessionEntry {
@@ -76,11 +72,11 @@ pub(crate) fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEnt
         messages: persisted.messages.to_vec(),
     };
     for message in persisted.messages {
-        projected.push(ProjectedSessionEntry::Compaction(ProjectedCompaction {
+        projected.push(ProjectedSessionEntry::Compaction(Box::new(ProjectedCompaction {
             entry_id: compaction_entry.id().to_string(),
             message: message.clone(),
             compaction: compaction.clone(),
-        }));
+        })));
     }
     for entry in &path[compaction_index + 1..] {
         push_projected_message(&mut projected, entry);

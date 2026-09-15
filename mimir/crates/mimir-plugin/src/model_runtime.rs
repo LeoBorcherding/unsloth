@@ -266,12 +266,8 @@ async fn run_inference(
                 }
                 _ => {}
             }
-            let stopped = matches!(event, ModelStreamEvent::MessageStop);
-            // Dropping events does not lose the independent final outcome.
+            // MessageStop is progress only; the source must settle before completion is final.
             let _ = select_with_context(&context, events.send(event)).await?;
-            if stopped {
-                return Ok(ModelTerminal::End(stop_reason));
-            }
         }
     }
     .await;
@@ -452,8 +448,11 @@ mod tests {
             move |request, _| {
                 captured.lock().unwrap().push(request.model);
                 async {
-                    Ok(ModelEventStream::new(|| async {
-                        Some(ModelStreamEvent::MessageStop)
+                    let mut sent = false;
+                    Ok(ModelEventStream::new(move || {
+                        let event = (!sent).then_some(ModelStreamEvent::MessageStop);
+                        sent = true;
+                        async move { event }
                     }))
                 }
             },
@@ -551,6 +550,44 @@ mod tests {
         assert!(matches!(
             observed.provider_usage.nodes.as_slice(),
             [crate::json_types::JsonNode::Null]
+        ));
+    }
+
+    #[tokio::test]
+    async fn message_stop_does_not_hide_a_late_failure() {
+        let failure = ProviderFailure {
+            kind: crate::agent_types::ProviderFailureKind::Retryable,
+            message: "late provider failure".to_string(),
+            retry_after_ms: Some(25),
+        };
+        let events = Arc::new(Mutex::new(VecDeque::from([
+            ModelStreamEvent::MessageStop,
+            ModelStreamEvent::Error(failure),
+        ])));
+        let service = ModelRuntimeService::new(vec![descriptor("p/m")], move |_, _| {
+            let events = Arc::clone(&events);
+            async move {
+                Ok(ModelEventStream::new(move || {
+                    let event = events.lock().unwrap().pop_front();
+                    async move { event }
+                }))
+            }
+        });
+        let inference = service
+            .infer(
+                request("p/m"),
+                context(None),
+                &tokio::runtime::Handle::current(),
+            )
+            .unwrap();
+
+        assert!(matches!(
+            terminal(&inference).await,
+            ModelTerminal::Failed(ProviderFailure {
+                kind: crate::agent_types::ProviderFailureKind::Retryable,
+                retry_after_ms: Some(25),
+                ..
+            })
         ));
     }
 

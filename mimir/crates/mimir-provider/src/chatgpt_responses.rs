@@ -919,12 +919,9 @@ impl BufferedStreamEvents {
         self.semantic_output
     }
 
-    async fn send(
-        &mut self,
-        event: StreamEvent,
-    ) -> std::result::Result<(), mpsc::error::SendError<StreamEvent>> {
+    async fn send(&mut self, event: StreamEvent) -> std::result::Result<(), ()> {
         if self.semantic_output || matches!(&event, StreamEvent::Error { .. }) {
-            return self.tx.send(event).await;
+            return self.tx.send(event).await.map_err(|_| ());
         }
         if !event.commits_output() {
             self.pending.push(event);
@@ -933,9 +930,9 @@ impl BufferedStreamEvents {
 
         self.semantic_output = true;
         for pending in self.pending.drain(..) {
-            self.tx.send(pending).await?;
+            self.tx.send(pending).await.map_err(|_| ())?;
         }
-        self.tx.send(event).await
+        self.tx.send(event).await.map_err(|_| ())
     }
 }
 
@@ -1070,28 +1067,15 @@ async fn parse_websocket_event(
     state: &mut OpenAiResponsesStreamState,
     events: &mut BufferedStreamEvents,
 ) -> std::result::Result<bool, WebSocketFailure> {
-    let (parse_tx, mut parse_rx) = mpsc::channel(16);
-    let mut parser = Box::pin(parse_json_stream_event(&parse_tx, json, state));
-    let finished = loop {
-        tokio::select! {
-            finished = &mut parser => break finished,
-            Some(event) = parse_rx.recv() => {
-                let committed_output = events.semantic_output();
-                events.send(event).await.map_err(|_| {
-                    websocket_failure("ChatGPT WebSocket consumer closed", committed_output)
-                })?;
-            }
-        }
-    };
-    drop(parser);
-    while let Ok(event) = parse_rx.try_recv() {
+    let parsed = parse_json_stream_event(json, state);
+    for event in parsed.events {
         let committed_output = events.semantic_output();
         events
             .send(event)
             .await
-            .map_err(|_| websocket_failure("ChatGPT WebSocket consumer closed", committed_output))?;
+            .map_err(|()| websocket_failure("ChatGPT WebSocket consumer closed", committed_output))?;
     }
-    Ok(finished)
+    Ok(parsed.terminal)
 }
 
 async fn connect_chatgpt_websocket(

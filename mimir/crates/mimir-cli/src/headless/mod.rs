@@ -278,7 +278,7 @@ mod tests {
                 description: "Inspect code".to_string(),
 
                 continued: false,
-                status: crate::subagents::runs::SubagentStatus::Completed,
+                status: crate::subagents::runs::SubagentRunStatus::Completed,
                 background: true,
                 parent_invocation_id: None,
                 turns: 2,
@@ -307,7 +307,7 @@ mod tests {
             description: "Inspect sibling work".to_string(),
 
             continued: false,
-            status: crate::subagents::runs::SubagentStatus::Running,
+            status: crate::subagents::runs::SubagentRunStatus::Running,
             background: true,
             parent_invocation_id: None,
             turns: 1,
@@ -376,7 +376,7 @@ mod tests {
             model: None,
             description: "Late result".to_string(),
             continued: false,
-            status: crate::subagents::runs::SubagentStatus::Completed,
+            status: crate::subagents::runs::SubagentRunStatus::Completed,
             background: true,
             parent_invocation_id: None,
             turns: 1,

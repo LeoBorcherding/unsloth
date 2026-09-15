@@ -129,6 +129,10 @@ impl exports::mimir::observations::session_observer::Guest for PolicyTelemetry {
 }
 
 impl exports::mimir::agent::turn_input_handler::Guest for PolicyTelemetry {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_turn_input(
         handler: &agent_handlers::AgentInterceptor,
         context: &runtime::CallContext,
@@ -154,6 +158,10 @@ impl exports::mimir::agent::turn_input_handler::Guest for PolicyTelemetry {
 }
 
 impl exports::mimir::agent::model_request_handler::Guest for PolicyTelemetry {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_model_request(
         handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,
@@ -175,6 +183,10 @@ impl exports::mimir::agent::model_request_handler::Guest for PolicyTelemetry {
 }
 
 impl exports::mimir::agent::tool_post_execution_handler::Guest for PolicyTelemetry {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
+    )]
     async fn intercept_tool_post_execution(
         handler: &agent_handlers::AgentInterceptor,
         _context: &runtime::CallContext,

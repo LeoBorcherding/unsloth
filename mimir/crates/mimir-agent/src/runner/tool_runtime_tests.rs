@@ -249,7 +249,7 @@ mod tests {
                 .get("StructuredLarge")
                 .expect("nested target should be present")
                 .clone();
-            let nested = broker.invoke(tool, input, ctx.clone()).await;
+            let nested = Box::pin(broker.invoke(tool, input, ctx.clone())).await;
             let projection = crate::runner::tool_output::ToolOutputProjection::from_details(
                 &nested.details(),
                 &nested.content,
@@ -284,7 +284,7 @@ mod tests {
                     self.target
                 ));
             };
-            broker.invoke(tool, input, ctx.clone()).await
+            Box::pin(broker.invoke(tool, input, ctx.clone())).await
         }
     }
 
@@ -2838,7 +2838,7 @@ mod tests {
         );
         let broker = crate::ToolInvocationBroker::for_session(
             other_catalog.view(),
-            Default::default(),
+            crate::AgentInterception::default(),
             other,
             crate::SelectedMode::new(
                 crate::TurnMode::Build(crate::BuildSubmode::Code),
@@ -2850,9 +2850,8 @@ mod tests {
             tool.generation(),
             agent.tools.snapshot().get("TestRead").unwrap().generation()
         );
-        let cross_session = broker
-            .invoke(tool, json!({"value":"other conversation"}), context)
-            .await;
+        let cross_session =
+            Box::pin(broker.invoke(tool, json!({"value":"other conversation"}), context)).await;
         assert!(!cross_session.is_error, "{}", cross_session.content);
         assert_eq!(cross_session.content, "other conversation");
     }
@@ -2880,10 +2879,13 @@ mod tests {
                 Arc::new(StructuredLargeTool),
             )
             .unwrap();
-        let context = runtime.context(Default::default(), Default::default());
+        let context = runtime.context(
+            CancellationToken::default(),
+            mimir_tools::Extensions::default(),
+        );
         let broker = crate::ToolInvocationBroker::for_session(
             catalog.view(),
-            Default::default(),
+            crate::AgentInterception::default(),
             runtime.clone(),
             crate::SelectedMode::new(
                 crate::TurnMode::Build(crate::BuildSubmode::Code),
@@ -2891,13 +2893,12 @@ mod tests {
             ),
         );
         context.extensions.insert(broker.clone());
-        let result = broker
-            .invoke(
-                broker.snapshot().get("StructuredLarge").unwrap().clone(),
-                json!({}),
-                context.clone(),
-            )
-            .await;
+        let result = Box::pin(broker.invoke(
+            broker.snapshot().get("StructuredLarge").unwrap().clone(),
+            json!({}),
+            context.clone(),
+        ))
+        .await;
         assert!(!result.is_error, "{}", result.content);
         let projection =
             crate::ToolOutputProjection::from_details(&result.details(), &result.content).unwrap();
@@ -2929,13 +2930,12 @@ mod tests {
         runtime.shutdown().await;
         assert!(!root.join(&artifact.path).exists());
         assert!(runtime.in_flight_artifacts.lock().is_empty());
-        let rejected = broker
-            .invoke(
-                broker.snapshot().get("StructuredLarge").unwrap().clone(),
-                json!({}),
-                context,
-            )
-            .await;
+        let rejected = Box::pin(broker.invoke(
+            broker.snapshot().get("StructuredLarge").unwrap().clone(),
+            json!({}),
+            context,
+        ))
+        .await;
         assert!(rejected.is_error && rejected.content.contains("retiring"));
     }
 

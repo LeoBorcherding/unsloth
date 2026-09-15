@@ -72,16 +72,6 @@ pub trait Provider: Send + Sync {
     /// Send a streaming completion request.
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream>;
 
-    /// Send a completion with host-only invocation authority. Native transports
-    /// ignore this metadata; catalog-backed providers preserve it.
-    async fn complete_with_context(
-        &self,
-        request: CompletionRequest,
-        _context: catalog::InvocationContext,
-    ) -> Result<CompletionStream> {
-        self.complete(request).await
-    }
-
     /// List models exposed by the provider, when supported.
     async fn list_models(&self) -> Result<Vec<String>> {
         Err(MimirError::Provider(format!(
@@ -108,13 +98,6 @@ impl Provider for Box<dyn Provider> {
     }
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
         (**self).complete(request).await
-    }
-    async fn complete_with_context(
-        &self,
-        request: CompletionRequest,
-        context: catalog::InvocationContext,
-    ) -> Result<CompletionStream> {
-        (**self).complete_with_context(request, context).await
     }
     async fn list_models(&self) -> Result<Vec<String>> {
         (**self).list_models().await
@@ -460,60 +443,333 @@ pub struct ProviderCapabilities {
 
 // ─── Completion stream ───────────────────────────────────────────────────────
 
-/// A streaming response from a provider. Wraps a channel of StreamEvents.
+/// The authoritative terminal state of one provider execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompletionTerminal {
+    End(StopReason),
+    Cancelled,
+    Deadline,
+    Failed(ProviderFailure),
+}
+
+/// The authoritative completion reported independently from streamed progress.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompletionOutcome {
+    pub terminal: CompletionTerminal,
+    pub usage: Option<Usage>,
+}
+
+impl CompletionOutcome {
+    #[must_use]
+    pub fn end(stop_reason: StopReason, usage: Option<Usage>) -> Self {
+        Self {
+            terminal: CompletionTerminal::End(stop_reason),
+            usage,
+        }
+    }
+
+    /// Applies this authoritative completion to an accumulated response.
+    pub fn apply(self, mut response: CompletionResponse) -> Result<CompletionResponse> {
+        match self.terminal {
+            CompletionTerminal::Failed(failure) => {
+                return Err(MimirError::ProviderStream { failure });
+            }
+            CompletionTerminal::Cancelled => return Err(MimirError::Cancelled),
+            CompletionTerminal::Deadline => {
+                let mut failure = ProviderFailure::fatal("provider request deadline expired", None);
+                failure.diagnostic = FailureDiagnostic::Timeout;
+                return Err(MimirError::ProviderStream { failure });
+            }
+            CompletionTerminal::End(stop_reason) => {
+                if response.stop_reason == StopReason::Error {
+                    return Ok(response);
+                }
+                response.stop_reason = stop_reason.clone();
+                if let Message::Assistant(message) = &mut response.message {
+                    message.stop_reason = Some(stop_reason);
+                    if let Some(usage) = self.usage {
+                        response.usage = usage.clone();
+                        message.usage = Some(usage);
+                    }
+                } else if let Some(usage) = self.usage {
+                    response.usage = usage;
+                }
+            }
+        }
+        Ok(response)
+    }
+}
+
+/// Completes a stream created with [`CompletionStream::pending`].
+pub struct CompletionSender(Option<tokio::sync::watch::Sender<Option<CompletionOutcome>>>);
+
+impl CompletionSender {
+    pub fn finish(mut self, outcome: CompletionOutcome) {
+        if let Some(sender) = self.0.take() {
+            sender.send_replace(Some(outcome));
+        }
+    }
+}
+
+enum CompletionState {
+    Events,
+    Spawned(tokio::sync::watch::Receiver<bool>),
+    Explicit(tokio::sync::watch::Receiver<Option<CompletionOutcome>>),
+}
+
+#[derive(Default)]
+struct ObservedCompletion {
+    stop_reason: Option<StopReason>,
+    usage: Option<Usage>,
+    failure: Option<ProviderFailure>,
+    message_stopped: bool,
+}
+
+/// One provider execution: streamed progress plus one authoritative completion.
 pub struct CompletionStream {
     rx: mpsc::Receiver<StreamEvent>,
-    cancel: Option<CancellationToken>,
+    cancellations: Vec<CancellationToken>,
+    completion: CompletionState,
+    observed: ObservedCompletion,
+    provider_id: Option<String>,
+    generation: Option<u64>,
+    lifecycle_guard: Option<Box<dyn Send>>,
 }
 
 impl CompletionStream {
+    /// Creates an event-backed execution. Its completion is derived only after EOF.
     pub fn new(rx: mpsc::Receiver<StreamEvent>) -> Self {
-        Self { rx, cancel: None }
+        Self {
+            rx,
+            cancellations: Vec::new(),
+            completion: CompletionState::Events,
+            observed: ObservedCompletion::default(),
+            provider_id: None,
+            generation: None,
+            lifecycle_guard: None,
+        }
+    }
+
+    /// Creates an execution whose independent completion is authoritative over events and EOF.
+    #[must_use]
+    pub fn pending(
+        rx: mpsc::Receiver<StreamEvent>,
+        cancellation: CancellationToken,
+    ) -> (Self, CompletionSender) {
+        let (sender, completion) = tokio::sync::watch::channel(None);
+        (
+            Self {
+                rx,
+                cancellations: vec![cancellation],
+                completion: CompletionState::Explicit(completion),
+                observed: ObservedCompletion::default(),
+                provider_id: None,
+                generation: None,
+                lifecycle_guard: None,
+            },
+            CompletionSender(Some(sender)),
+        )
     }
 
     pub(crate) fn spawned<F, Fut>(rx: mpsc::Receiver<StreamEvent>, transport: F) -> Self
     where
-        F: FnOnce(CancellationToken) -> Fut,
+        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let cancel = CancellationToken::new();
-        tokio::spawn(transport(cancel.clone()));
+        let (settled, completion) = tokio::sync::watch::channel(false);
+        tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                transport(cancel).await;
+                settled.send_replace(true);
+            }
+        });
         Self {
             rx,
-            cancel: Some(cancel),
+            cancellations: vec![cancel],
+            completion: CompletionState::Spawned(completion),
+            observed: ObservedCompletion::default(),
+            provider_id: None,
+            generation: None,
+            lifecycle_guard: None,
         }
     }
 
-    /// Consume the stream and collect into a complete response.
+    /// Consume the execution and collect its authoritative response.
     pub async fn collect(mut self) -> Result<CompletionResponse> {
-        let mut acc = StreamAccumulator::new();
+        let mut accumulator = StreamAccumulator::new();
         while let Some(event) = self.recv().await {
-            if let StreamEvent::Error { failure } = &event {
-                return Err(MimirError::ProviderStream {
-                    failure: failure.clone(),
-                });
-            }
-            acc.process_event(event);
+            accumulator.process_event(event);
         }
-        acc.into_response()
+        let outcome = self.finish().await;
+        outcome.apply(accumulator.into_response()?)
     }
 
-    /// Receives the next provider event.
+    /// Receives the next provider progress event.
     pub async fn recv(&mut self) -> Option<StreamEvent> {
-        self.rx.recv().await
+        let event = self.rx.recv().await;
+        if let Some(event) = &event {
+            self.observe(event);
+        }
+        event
     }
 
     /// Attempts to receive the next provider event without waiting.
     pub fn try_recv(&mut self) -> std::result::Result<StreamEvent, mpsc::error::TryRecvError> {
-        self.rx.try_recv()
+        let event = self.rx.try_recv()?;
+        self.observe(&event);
+        Ok(event)
+    }
+
+    /// Awaits the independent completion, or validates the terminal events for native streams.
+    pub async fn finish(&mut self) -> CompletionOutcome {
+        match &mut self.completion {
+            CompletionState::Events => {}
+            CompletionState::Spawned(settled) => loop {
+                if *settled.borrow_and_update() {
+                    break;
+                }
+                if settled.changed().await.is_err() {
+                    return failed_completion("provider transport dropped before settlement");
+                }
+            },
+            CompletionState::Explicit(completion) => loop {
+                if let Some(outcome) = completion.borrow_and_update().clone() {
+                    return outcome;
+                }
+                if completion.changed().await.is_err() {
+                    return failed_completion("provider dropped its terminal completion");
+                }
+            },
+        }
+        self.observed_outcome()
+    }
+
+    #[must_use]
+    pub fn provider_id(&self) -> Option<&str> {
+        self.provider_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> Option<u64> {
+        self.generation
+    }
+
+    pub fn cancel(&self) {
+        for cancellation in &self.cancellations {
+            cancellation.cancel();
+        }
+    }
+
+    pub(crate) fn cancellation_token(&self) -> Option<CancellationToken> {
+        self.cancellations.first().cloned()
+    }
+
+    pub(crate) fn add_cancellation(&mut self, cancellation: CancellationToken) {
+        self.cancellations.push(cancellation);
+    }
+
+    pub(crate) fn set_catalog_identity(&mut self, provider_id: String, generation: u64) {
+        self.provider_id = Some(provider_id);
+        self.generation = Some(generation);
+    }
+
+    pub(crate) fn set_lifecycle_guard(&mut self, guard: impl Send + 'static) {
+        self.lifecycle_guard = Some(Box::new(guard));
+    }
+
+    pub(crate) fn settlement(&self) -> Option<CompletionSettlement> {
+        match &self.completion {
+            CompletionState::Events => None,
+            CompletionState::Spawned(settled) => {
+                Some(CompletionSettlement::Spawned(settled.clone()))
+            }
+            CompletionState::Explicit(completion) => {
+                Some(CompletionSettlement::Explicit(completion.clone()))
+            }
+        }
+    }
+
+    fn observe(&mut self, event: &StreamEvent) {
+        match event {
+            StreamEvent::MessageDelta { stop_reason, usage } => {
+                if let Some(stop_reason) = stop_reason {
+                    self.observed.stop_reason = Some(stop_reason.clone());
+                }
+                if let Some(usage) = usage {
+                    self.observed.usage = Some(usage.clone());
+                }
+            }
+            StreamEvent::MessageStop => self.observed.message_stopped = true,
+            StreamEvent::Error { failure } => self.observed.failure = Some(failure.clone()),
+            _ => {}
+        }
+    }
+
+    fn observed_outcome(&self) -> CompletionOutcome {
+        if let Some(failure) = &self.observed.failure {
+            return CompletionOutcome {
+                terminal: CompletionTerminal::Failed(failure.clone()),
+                usage: self.observed.usage.clone(),
+            };
+        }
+        if self
+            .cancellations
+            .iter()
+            .any(CancellationToken::is_cancelled)
+            && !self.observed.message_stopped
+        {
+            return CompletionOutcome {
+                terminal: CompletionTerminal::Cancelled,
+                usage: self.observed.usage.clone(),
+            };
+        }
+        if !self.observed.message_stopped {
+            return failed_completion("provider stream ended without a terminal event");
+        }
+        CompletionOutcome::end(
+            self.observed
+                .stop_reason
+                .clone()
+                .unwrap_or(StopReason::EndTurn),
+            None,
+        )
+    }
+}
+
+#[derive(Clone)]
+
+pub(crate) enum CompletionSettlement {
+    Spawned(tokio::sync::watch::Receiver<bool>),
+    Explicit(tokio::sync::watch::Receiver<Option<CompletionOutcome>>),
+}
+
+impl CompletionSettlement {
+    pub(crate) async fn wait(mut self) {
+        match &mut self {
+            Self::Spawned(settled) => {
+                while !*settled.borrow_and_update() && settled.changed().await.is_ok() {}
+            }
+            Self::Explicit(completion) => {
+                while completion.borrow_and_update().is_none() && completion.changed().await.is_ok()
+                {
+                }
+            }
+        }
+    }
+}
+
+fn failed_completion(message: &str) -> CompletionOutcome {
+    CompletionOutcome {
+        terminal: CompletionTerminal::Failed(ProviderFailure::retryable(message, None)),
+        usage: None,
     }
 }
 
 impl Drop for CompletionStream {
     fn drop(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.cancel();
-        }
+        self.cancel();
     }
 }
 
@@ -521,6 +777,24 @@ impl Drop for CompletionStream {
 mod completion_stream_tests {
     use super::*;
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn transport_panic_after_message_stop_is_not_success() {
+        let (tx, rx) = mpsc::channel(1);
+        let mut stream = CompletionStream::spawned(rx, |_| async move {
+            tx.send(StreamEvent::MessageStop).await.unwrap();
+            panic!("intentional native transport panic after progress terminal");
+        });
+        assert!(matches!(
+            stream.recv().await,
+            Some(StreamEvent::MessageStop)
+        ));
+        assert!(stream.recv().await.is_none());
+        assert!(matches!(
+            stream.finish().await.terminal,
+            CompletionTerminal::Failed(_)
+        ));
+    }
 
     #[tokio::test]
     async fn collect_preserves_stream_error_retryability() {

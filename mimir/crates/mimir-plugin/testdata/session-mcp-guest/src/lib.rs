@@ -16,6 +16,10 @@ struct Attach {
 }
 
 impl Plugin for Probe {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT plugin ABI fixes activation as async while this fixture completes synchronously"
+    )]
     async fn activate(_: &CallContext) -> Result<Self, String> {
         let command = human_commands::add(&human_commands::Descriptor {
             name: "session-mcp".into(),

@@ -209,6 +209,10 @@ impl ModeRouter {
     ///
     /// # Errors
     /// Returns provider errors. Unparseable responses safely fall back to Code.
+    #[expect(
+        clippy::result_large_err,
+        reason = "routing failures retain typed provider diagnostics and observed usage"
+    )]
     pub(crate) async fn classify(
         &self,
         input: &RunInput,
@@ -282,8 +286,13 @@ impl ModeRouter {
                 *observed_usage = Some(accumulator.usage().clone());
             }
         }
+        let outcome = stream.finish().await;
+        if let Some(usage) = &outcome.usage {
+            *observed_usage = Some(usage.clone());
+        }
         let response = accumulator
             .into_response()
+            .and_then(|response| outcome.apply(response))
             .map_err(|error| crate::CompletionFailure {
                 error,
                 usage: observed_usage.clone(),

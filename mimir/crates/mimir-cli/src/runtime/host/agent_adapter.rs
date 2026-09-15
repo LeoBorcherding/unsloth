@@ -1,4 +1,4 @@
-use super::{Result, SessionMode, SubagentRuns, SubagentStatus};
+use super::{Result, SessionMode, SubagentRunStatus, SubagentRuns};
 
 pub(super) fn guest_agent_brief(
     brief: mimir_plugin::AgentRunBrief,
@@ -41,15 +41,15 @@ pub(super) fn guest_agent_parent_context(
     }
 }
 
-pub(super) fn guest_agent_status(status: SubagentStatus) -> mimir_plugin::AgentRunStatus {
+pub(super) fn guest_agent_status(status: SubagentRunStatus) -> mimir_plugin::AgentRunStatus {
     match status {
-        SubagentStatus::Queued => mimir_plugin::AgentRunStatus::Queued,
-        SubagentStatus::Running => mimir_plugin::AgentRunStatus::Running,
-        SubagentStatus::Completed => mimir_plugin::AgentRunStatus::Completed,
-        SubagentStatus::Failed => mimir_plugin::AgentRunStatus::Failed,
-        SubagentStatus::Deadline => mimir_plugin::AgentRunStatus::Deadline,
-        SubagentStatus::Stopped => mimir_plugin::AgentRunStatus::Cancelled,
-        SubagentStatus::Interrupted => mimir_plugin::AgentRunStatus::Interrupted,
+        SubagentRunStatus::Queued => mimir_plugin::AgentRunStatus::Queued,
+        SubagentRunStatus::Running => mimir_plugin::AgentRunStatus::Running,
+        SubagentRunStatus::Completed => mimir_plugin::AgentRunStatus::Completed,
+        SubagentRunStatus::Failed => mimir_plugin::AgentRunStatus::Failed,
+        SubagentRunStatus::Deadline => mimir_plugin::AgentRunStatus::Deadline,
+        SubagentRunStatus::Stopped => mimir_plugin::AgentRunStatus::Cancelled,
+        SubagentRunStatus::Interrupted => mimir_plugin::AgentRunStatus::Interrupted,
     }
 }
 
@@ -99,7 +99,7 @@ fn guest_guidance_delivery(
         Some(reason) => Err(format!(
             "Guidance not delivered ({reason:?}); current attempt {} is {}. Reassess before sending further guidance.",
             delivery.snapshot.attempt,
-            delivery.snapshot.status.label(),
+            delivery.snapshot.status.as_str(),
         )),
     }
 }

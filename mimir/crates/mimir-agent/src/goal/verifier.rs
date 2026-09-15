@@ -198,6 +198,10 @@ async fn collect_verifier_attempt(
         .map_err(|error| VerifierAttemptFailure { error })
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "completion failures retain typed provider diagnostics and observed usage"
+)]
 async fn collect_verifier_stream(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -223,9 +227,14 @@ async fn collect_verifier_stream(
         }
         accumulator.process_event(event);
     }
-    let failure_usage = usage_observed.then(|| accumulator.usage().clone());
+    let outcome = stream.finish().await;
+    let failure_usage = outcome
+        .usage
+        .clone()
+        .or_else(|| usage_observed.then(|| accumulator.usage().clone()));
     accumulator
         .into_response()
+        .and_then(|response| outcome.apply(response))
         .map_err(|error| crate::CompletionFailure {
             error,
             usage: failure_usage,

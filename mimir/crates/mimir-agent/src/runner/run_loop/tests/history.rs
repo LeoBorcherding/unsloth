@@ -1420,8 +1420,10 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
         expected_guidance
     );
     for (status, default_new) in [
+        (PlanLifecycleStatus::Drafting, false),
         (PlanLifecycleStatus::ReviewPending, false),
         (PlanLifecycleStatus::SavedStopped, true),
+        (PlanLifecycleStatus::Accepted, true),
         (PlanLifecycleStatus::Implementing, true),
     ] {
         cold.append_plan_lifecycle(SessionPlanLifecycle {
@@ -1659,7 +1661,7 @@ async fn automatic_checkpoint_retains_visible_anchors_but_rejects_changed_source
     assert!(!result.is_error, "{}", result.content);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\nTWO\n");
     std::fs::write(&path, "one\nexternal\n").unwrap();
-    let stale = EditFileTool.execute(edit, &state.tool_ctx).await;
-    assert!(stale.is_error);
+    let stale_result = EditFileTool.execute(edit, &state.tool_ctx).await;
+    assert!(stale_result.is_error);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\nexternal\n");
 }

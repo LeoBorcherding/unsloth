@@ -15,6 +15,17 @@ fn timestamped_plan_path(root: &std::path::Path, plan_slug: &str) -> Option<std:
         })
 }
 
+async fn finish_plan_decision(app: &mut App, status: mimir_memory::PlanLifecycleStatus) {
+    finish_loading(app).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while app.state.plan.lifecycle().map(|lifecycle| lifecycle.status) != Some(status) {
+            handle_next_session_event(app, "authoritative plan decision should arrive").await;
+        }
+    })
+    .await
+    .expect("plan decision update should arrive");
+}
+
 #[tokio::test]
 async fn ctrl_p_without_submitted_plan_keeps_plan_draft_closed() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -1140,22 +1151,6 @@ async fn non_empty_plan_review_enter_submits_refinement_text() {
     }
 }
 
-fn assert_plan_refinement_run_input(input: &mimir_agent::RunInput, document: &PlanDocument) {
-    match input.task_intent() {
-        mimir_agent::TaskIntent::PlanRefine { artifact, .. } => {
-            assert_eq!(artifact.plan_id, document.identity().plan_id);
-            assert_eq!(artifact.slug, document.identity().slug);
-            assert_eq!(artifact.display_name, "Ship feature");
-        }
-        other => panic!("expected direct plan-refinement RunInput, got {other:?}"),
-    }
-    assert_eq!(input.prompt_intent(), mimir_agent::PromptIntent::Continue);
-    assert!(
-        format!("{input:?}").contains("Reloaded plan body from disk."),
-        "direct RunInput owner must carry the current artifact markdown"
-    );
-}
-
 #[tokio::test]
 async fn plan_feedback_owner_emits_existing_artifact_request() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1189,8 +1184,6 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
         app.reload_current_plan(),
         "PlanStore owner should reload disk edits"
     );
-    let owner_input = app.agent_input_for_current_mode(prompt_submission("tighten the saved plan"));
-    assert_plan_refinement_run_input(&owner_input, &document);
     app.state.insert_str("tighten the saved plan");
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -1379,7 +1372,7 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
         .unwrap();
     assert_eq!(app.state.prompt.text(), "x");
     drop(locked_host);
-    finish_loading(&mut app).await;
+    finish_plan_decision(&mut app, mimir_memory::PlanLifecycleStatus::SavedStopped).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.review_is_pending());
@@ -1699,7 +1692,7 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
 
     assert!(app.pending_transition.is_some());
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
-    finish_loading(&mut app).await;
+    finish_plan_decision(&mut app, mimir_memory::PlanLifecycleStatus::SavedStopped).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(!app.state.plan.is_view_open());
@@ -1843,7 +1836,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .expect("save-and-stop should apply");
 
     assert!(app.pending_transition.is_some());
-    finish_loading(&mut app).await;
+    finish_plan_decision(&mut app, mimir_memory::PlanLifecycleStatus::SavedStopped).await;
 
     app.start_agent_input(mimir_agent::RunInput::new("What status is the plan?"));
     drain_until_idle(&mut app).await;
@@ -2158,25 +2151,20 @@ async fn restore_without_lifecycle_ignores_untagged_markdown() {
 }
 
 #[tokio::test]
-async fn plan_entry_defaults_follow_lifecycle_and_override_implementation_mode() {
+async fn plan_entry_review_state_follows_lifecycle() {
     use mimir_memory::PlanLifecycleStatus;
-    for (status, default_new) in [
-        (PlanLifecycleStatus::Drafting, false),
-        (PlanLifecycleStatus::ReviewPending, false),
-        (PlanLifecycleStatus::SavedStopped, true),
-        (PlanLifecycleStatus::Accepted, true),
-        (PlanLifecycleStatus::Implementing, true),
+    for status in [
+        PlanLifecycleStatus::Drafting,
+        PlanLifecycleStatus::ReviewPending,
+        PlanLifecycleStatus::SavedStopped,
+        PlanLifecycleStatus::Accepted,
+        PlanLifecycleStatus::Implementing,
     ] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
         open_plan_review(&mut app);
         set_plan_lifecycle(&mut app, status);
         app.set_input_mode(crate::state::InputMode::Chat).await;
         app.toggle_plan_mode();
-        let input = app.agent_input_for_current_mode(prompt_submission("Plan the next task"));
-        assert!(
-            matches!(input.task_intent(), mimir_types::TaskIntent::PlanRefine { default_new: actual, .. } if *actual == default_new),
-            "{status:?}"
-        );
         assert_eq!(
             app.state.plan.review_is_pending(),
             matches!(

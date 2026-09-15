@@ -99,7 +99,7 @@ impl Tool for ReadFileTool {
         for requested_path in &input.paths {
             let read = match read_one_file(requested_path, &input, ctx).await {
                 Ok(read) => read,
-                Err(result) => return result,
+                Err(result) => return *result,
             };
             sections.push(read.section);
             if let Some(entry) = read.entry {
@@ -140,7 +140,7 @@ async fn read_one_file(
     requested_path: &str,
     input: &ReadFileInput,
     ctx: &ToolContext,
-) -> Result<ReadFileOutput, ToolResult> {
+) -> Result<ReadFileOutput, Box<ToolResult>> {
     let path = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
     validate_regular_file(requested_path, &path, ctx).await?;
 
@@ -150,14 +150,14 @@ async fn read_one_file(
     }
 
     let raw = tokio::fs::read_to_string(&path).await.map_err(|error| {
-        ToolResult::error(crate::path_guidance::path_io_error(
+        Box::new(ToolResult::error(crate::path_guidance::path_io_error(
             "Failed to read file",
             &error,
             "paths",
             requested_path,
             &path,
             &ctx.working_dir,
-        ))
+        )))
     })?;
     let file_hash = line_anchors::content_hash_hex(&raw);
     let split = line_anchors::split_file_text(&raw);
@@ -171,7 +171,7 @@ async fn read_one_file(
     if let Some(message) =
         large_open_ended_selection_error(requested_path, input, visible_lines, split.newline)
     {
-        return Err(contract_error(message));
+        return Err(Box::new(contract_error(message)));
     }
 
     ctx.tool_runtime
@@ -187,7 +187,10 @@ async fn read_one_file(
     }
 
     let anchors = if input.include_anchors {
-        Some(reconcile_read_anchors(ctx, &path, &split.lines).map_err(ToolResult::error)?)
+        Some(
+            reconcile_read_anchors(ctx, &path, &split.lines)
+                .map_err(|error| Box::new(ToolResult::error(error)))?,
+        )
     } else {
         None
     };
@@ -237,32 +240,34 @@ async fn validate_regular_file(
     requested_path: &str,
     path: &Path,
     ctx: &ToolContext,
-) -> Result<(), ToolResult> {
+) -> Result<(), Box<ToolResult>> {
     if !path.exists() {
-        return Err(ToolResult::error(crate::path_guidance::missing_path_error(
-            "File",
-            "paths",
-            requested_path,
-            path,
-            &ctx.working_dir,
+        return Err(Box::new(ToolResult::error(
+            crate::path_guidance::missing_path_error(
+                "File",
+                "paths",
+                requested_path,
+                path,
+                &ctx.working_dir,
+            ),
         )));
     }
     let metadata = tokio::fs::metadata(path).await.map_err(|error| {
-        ToolResult::error(crate::path_guidance::path_io_error(
+        Box::new(ToolResult::error(crate::path_guidance::path_io_error(
             "Failed to inspect file",
             &error,
             "paths",
             requested_path,
             path,
             &ctx.working_dir,
-        ))
+        )))
     })?;
     if !metadata.is_file() {
-        return Err(ToolResult::error(format!(
+        return Err(Box::new(ToolResult::error(format!(
             "read_file reads regular text files only; directory paths are not valid.\nRequested path: {requested_path}\nResolved path: {}\nWorking directory: {}",
             path.display(),
             ctx.working_dir.display()
-        )));
+        ))));
     }
     Ok(())
 }
@@ -271,26 +276,26 @@ async fn reject_large_full_file(
     requested_path: &str,
     path: &Path,
     ctx: &ToolContext,
-) -> Result<(), ToolResult> {
+) -> Result<(), Box<ToolResult>> {
     let metadata = tokio::fs::metadata(path).await.map_err(|error| {
-        ToolResult::error(crate::path_guidance::path_io_error(
+        Box::new(ToolResult::error(crate::path_guidance::path_io_error(
             "Failed to inspect file",
             &error,
             "paths",
             requested_path,
             path,
             &ctx.working_dir,
-        ))
+        )))
     })?;
     if metadata.len() <= MAX_FULL_FILE_READ_BYTES {
         return Ok(());
     }
 
-    Err(contract_error(format!(
+    Err(Box::new(contract_error(format!(
         "Full-file read rejected for {requested_path}: file is {} bytes, above the {} byte limit. Recovery: rerun read_file with start_line and/or end_line for the range you need.",
         metadata.len(),
         MAX_FULL_FILE_READ_BYTES
-    )))
+    ))))
 }
 
 fn large_open_ended_selection_error(

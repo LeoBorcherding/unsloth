@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::definition::{
     AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
 };
-use super::runs::{SubagentRequest, SubagentRuns, SubagentStatus};
+use super::runs::{SubagentRequest, SubagentRunStatus, SubagentRuns};
 
 use super::assignment::{DelegationOperation, DelegationRelations, MAX_DEPENDENCIES};
 
@@ -553,7 +553,7 @@ impl Tool for AgentTool {
             .with_subagent(admitted.presentation());
         if input.run_in_background {
             return ToolResult::success(Self::background_receipt(
-                admitted.status.label(),
+                admitted.status.as_str(),
                 &run_id,
                 admitted.attempt,
             ))
@@ -656,7 +656,7 @@ impl Tool for GetSubagentResultTool {
                             ToolResult::success(format!(
                                 "Subagent {} is {}: {} ({timing}, phase {}, {} tool uses).",
                                 agent_id,
-                                snapshot.status.label(),
+                                snapshot.status.as_str(),
                                 snapshot.activity,
                                 snapshot.phase,
                                 snapshot.tool_uses
@@ -790,7 +790,7 @@ impl Tool for SendSubagentMessageTool {
                         "agent_id": agent_id,
                         "attempt": input.attempt.get(),
                         "current_attempt": delivery.snapshot.attempt,
-                        "current_status": delivery.snapshot.status.label(),
+                        "current_status": delivery.snapshot.status.as_str(),
                         "reason": reason,
                         "action": action,
                     })
@@ -820,7 +820,7 @@ fn terminal_status_note(snapshot: &super::runs::SubagentSnapshot) -> String {
         "Subagent {} attempt {} is {} (terminal). send_subagent_message cannot resume this worker. For a related follow-up, use agent with \"operation\":{operation} plus a new brief and description; this explicitly continues the retained conversation. No restart happens automatically.",
         snapshot.id,
         snapshot.attempt,
-        snapshot.status.label(),
+        snapshot.status.as_str(),
     )
 }
 
@@ -831,7 +831,7 @@ fn outcome_result(
 ) -> ToolResult {
     match outcome {
         Ok(outcome) => {
-            let completed = outcome.snapshot.status == SubagentStatus::Completed;
+            let completed = outcome.snapshot.status == SubagentRunStatus::Completed;
             let summary = outcome.snapshot.description.clone();
             let presentation = presentation
                 .with_summary(summary)
@@ -1420,7 +1420,7 @@ mod tests {
     fn continuation_start_does_not_reuse_the_predecessor_attempt() {
         let runs = SubagentRuns::new("presentation-test", 1, |_| {});
         runs.insert_snapshot_for_test(
-            test_outcome(SubagentStatus::Completed, Some("old result"), None).snapshot,
+            test_outcome(SubagentRunStatus::Completed, Some("old result"), None).snapshot,
         );
         let presentation = AgentTool::new(runs).presentation(&json!({
             "operation": {"kind": "continue", "handle": "agent-opaque"},
@@ -1459,7 +1459,7 @@ mod tests {
         let run_id = "agent-opaque";
         let result = outcome_result(
             Ok(test_outcome(
-                SubagentStatus::Completed,
+                SubagentRunStatus::Completed,
                 Some("Complete child report"),
                 None,
             )),
@@ -1486,23 +1486,23 @@ mod tests {
     #[test]
     fn terminal_outcomes_state_status_before_preserving_full_result() {
         for status in [
-            SubagentStatus::Completed,
-            SubagentStatus::Failed,
-            SubagentStatus::Deadline,
-            SubagentStatus::Stopped,
-            SubagentStatus::Interrupted,
+            SubagentRunStatus::Completed,
+            SubagentRunStatus::Failed,
+            SubagentRunStatus::Deadline,
+            SubagentRunStatus::Stopped,
+            SubagentRunStatus::Interrupted,
         ] {
             let mut outcome = test_outcome(
                 status,
                 Some("Complete child report\nwith evidence"),
-                (status != SubagentStatus::Completed).then_some("Provider protocol failed"),
+                (status != SubagentRunStatus::Completed).then_some("Provider protocol failed"),
             );
             outcome.snapshot.attempt = 7;
             let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), true);
             assert!(
                 result.content.starts_with(&format!(
                     "Subagent agent-opaque attempt 7 is {} (terminal).",
-                    status.label()
+                    status.as_str()
                 )),
                 "{}",
                 result.content
@@ -1521,7 +1521,7 @@ mod tests {
                     .content
                     .contains("Complete child report\nwith evidence")
             );
-            assert_eq!(result.is_error, status != SubagentStatus::Completed);
+            assert_eq!(result.is_error, status != SubagentRunStatus::Completed);
             if result.is_error {
                 assert!(result.content.contains("Provider protocol failed"));
             }
@@ -1530,7 +1530,7 @@ mod tests {
 
     #[test]
     fn terminal_recovery_uses_the_current_agent_input_shape() {
-        let snapshot = test_outcome(SubagentStatus::Interrupted, None, None).snapshot;
+        let snapshot = test_outcome(SubagentRunStatus::Interrupted, None, None).snapshot;
         let note = terminal_status_note(&snapshot);
         let operation = note
             .split_once("\"operation\":")
@@ -1555,9 +1555,9 @@ mod tests {
     #[test]
     fn builtin_result_preserves_plain_text_findings() {
         let findings = "Confirmed the runtime edge\n\nQueued continuations retain their handle.\nEvidence: crates/mimir-cli/src/subagents/runs.rs, continue_handle reuses the retained child.";
-        let mut outcome = test_outcome(SubagentStatus::Completed, Some(findings), None);
+        let mut outcome = test_outcome(SubagentRunStatus::Completed, Some(findings), None);
 
-        for status in [SubagentStatus::Completed, SubagentStatus::Failed] {
+        for status in [SubagentRunStatus::Completed, SubagentRunStatus::Failed] {
             outcome.snapshot.status = status;
             let result = outcome_result(
                 Ok(outcome.clone()),
@@ -1567,7 +1567,7 @@ mod tests {
 
             assert!(result.content.starts_with(&format!(
                 "Subagent agent-opaque attempt 1 is {} (terminal).",
-                status.label()
+                status.as_str()
             )));
             assert!(result.content.ends_with(findings));
             assert!(result.content.contains("continue_handle"));
@@ -1586,7 +1586,7 @@ mod tests {
     #[test]
     fn foreground_review_preserves_findings_without_changing_presentation() {
         let findings = "Changes requested: high severity.\nBroken continuation in crates/mimir-cli/src/subagents/runs.rs::continue_handle.\nImpact: continuation fails. Recommendation: preserve the handle.";
-        let outcome = test_outcome(SubagentStatus::Completed, Some(findings), None);
+        let outcome = test_outcome(SubagentRunStatus::Completed, Some(findings), None);
         let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), true);
         assert!(result.content.ends_with(findings));
         let summary = result
@@ -1597,7 +1597,7 @@ mod tests {
     }
 
     fn test_outcome(
-        status: SubagentStatus,
+        status: SubagentRunStatus,
         result: Option<&str>,
         error: Option<&str>,
     ) -> super::super::runs::SubagentOutcome {

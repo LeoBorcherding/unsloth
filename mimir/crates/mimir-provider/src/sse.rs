@@ -11,7 +11,7 @@ pub(crate) enum SseRead<T> {
 
 pub(crate) struct SseByteStream<S> {
     stream: S,
-    buffer: String,
+    buffer: Vec<u8>,
     idle_timeout: Duration,
     provider_name: &'static str,
 }
@@ -20,7 +20,7 @@ impl<S> SseByteStream<S> {
     pub(crate) fn new(stream: S, idle_timeout: Duration, provider_name: &'static str) -> Self {
         Self {
             stream,
-            buffer: String::new(),
+            buffer: Vec::new(),
             idle_timeout,
             provider_name,
         }
@@ -71,9 +71,15 @@ impl<S> SseByteStream<S> {
         E: Display,
     {
         loop {
-            if let Some(pos) = self.buffer.find(delimiter) {
-                let segment = self.buffer[..pos].to_string();
-                self.buffer = self.buffer[pos + delimiter.len()..].to_string();
+            if let Some(pos) = self
+                .buffer
+                .windows(delimiter.len())
+                .position(|bytes| bytes == delimiter.as_bytes())
+            {
+                // Decode a complete segment, never an arbitrary network chunk:
+                // a UTF-8 character may span any number of incoming chunks.
+                let segment = String::from_utf8_lossy(&self.buffer[..pos]).into_owned();
+                self.buffer.drain(..pos + delimiter.len());
                 return SseRead::Item(segment);
             }
 
@@ -100,11 +106,16 @@ impl<S> SseByteStream<S> {
 
             match chunk {
                 Ok(bytes) => {
-                    self.buffer
-                        .push_str(&String::from_utf8_lossy(bytes.as_ref()));
-                    if self.buffer.contains("\r\n") {
-                        self.buffer = self.buffer.replace("\r\n", "\n");
+                    self.buffer.extend_from_slice(bytes.as_ref());
+                    let mut write = 0;
+                    for read in 0..self.buffer.len() {
+                        if self.buffer[read] == b'\r' && self.buffer.get(read + 1) == Some(&b'\n') {
+                            continue;
+                        }
+                        self.buffer[write] = self.buffer[read];
+                        write += 1;
                     }
+                    self.buffer.truncate(write);
                 }
                 Err(error) => {
                     self.send_error(tx, error.to_string()).await;
@@ -123,6 +134,41 @@ impl<S> SseByteStream<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn utf8_survives_every_network_split() {
+        let wire = "data: café 🦀 東京\r\n\r\ndata: done\r\n\r\n".as_bytes();
+        for split in 1..wire.len() {
+            let chunks = [wire[..split].to_vec(), wire[split..].to_vec()];
+            let stream = futures::stream::iter(chunks.into_iter().map(Ok::<_, String>));
+            let (tx, _rx) = channel();
+            let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+            assert!(
+                matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: café 🦀 東京"),
+                "UTF-8 event corrupted at byte split {split}"
+            );
+            assert!(
+                matches!(reader.next_event(&tx).await, SseRead::Item(event) if event == "data: done")
+            );
+            assert!(matches!(reader.next_event(&tx).await, SseRead::End));
+        }
+    }
+
+    #[tokio::test]
+    async fn data_lines_preserve_utf8_in_single_byte_chunks() {
+        let stream = futures::stream::iter(
+            "data: café 🦀\r\ndata: 東京\n"
+                .bytes()
+                .map(|byte| Ok::<_, String>([byte])),
+        );
+        let (tx, _rx) = channel();
+        let mut reader = SseByteStream::new(stream, Duration::from_secs(1), "test");
+        assert!(
+            matches!(reader.next_data_line(&tx).await, SseRead::Item(line) if line == "café 🦀")
+        );
+        assert!(matches!(reader.next_data_line(&tx).await, SseRead::Item(line) if line == "東京"));
+        assert!(matches!(reader.next_data_line(&tx).await, SseRead::End));
+    }
 
     fn channel() -> (mpsc::Sender<StreamEvent>, mpsc::Receiver<StreamEvent>) {
         mpsc::channel(4)

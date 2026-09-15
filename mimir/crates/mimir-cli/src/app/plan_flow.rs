@@ -44,26 +44,14 @@ impl App {
         if self.transition_pending() {
             return;
         }
-        let Some(lifecycle) = self.state.plan.lifecycle().cloned() else {
+        let Some(lifecycle) = self.state.plan.lifecycle() else {
             self.state.set_status("No current plan decision available");
             return;
         };
         let controller = self.controller().clone();
         let plan_id = lifecycle.artifact.plan_id.clone();
         self.start_transition("Saving plan decision…", async move {
-            let result = controller.decide_plan(&plan_id, decision).await.map(|_| {
-                let mut lifecycle = lifecycle;
-                lifecycle.status = match decision {
-                    mimir_plugin::session_control::PlanDecision::Implement => {
-                        mimir_memory::PlanLifecycleStatus::Accepted
-                    }
-                    mimir_plugin::session_control::PlanDecision::SaveAndStop => {
-                        mimir_memory::PlanLifecycleStatus::SavedStopped
-                    }
-                };
-                lifecycle.source_tool_id = None;
-                lifecycle
-            });
+            let result = controller.decide_plan(&plan_id, decision).await.map(|_| ());
             Ok(super::transition::TransitionResult::PlanDecision {
                 document,
                 result,

@@ -27,6 +27,12 @@ fn cell(level: u8) -> SceneSpan {
 
 /// Fixed cells, Sunday-first weeks, month labels and an intensity legend.
 /// Missing days inside the range are zero; dates outside it are blank.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "calendar input is capped at 366 days and rendered output at 53 weeks, so every conversion is bounded"
+)]
 pub fn activity_calendar_lines(days: &[ActivityDay], width: u16) -> Vec<Vec<SceneSpan>> {
     let values: BTreeMap<_, _> = days
         .iter()

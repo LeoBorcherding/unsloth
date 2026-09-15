@@ -30,7 +30,7 @@ impl Provider for CompletionDuringRequest {
         if first {
             // The child finishes after the request snapshot, while the parent keeps working.
             let mut snapshot = running_snapshot("agent-completion-boundary", true);
-            snapshot.status = SubagentStatus::Completed;
+            snapshot.status = SubagentRunStatus::Completed;
             snapshot.attempt = 2;
             self.runs.complete_snapshot_for_test(snapshot);
             Ok(tool_call_input_stream(
@@ -117,7 +117,7 @@ fn boundary_completion_claims_are_bounded_and_share_retrieval_ownership() {
     let runs = SubagentRuns::new("boundary-claims", 2, |_| {});
     for index in 0..6 {
         let mut snapshot = running_snapshot(&format!("agent-{index}"), true);
-        snapshot.status = SubagentStatus::Completed;
+        snapshot.status = SubagentRunStatus::Completed;
         runs.insert_snapshot_for_test(snapshot);
     }
     assert!(
@@ -161,7 +161,7 @@ fn boundary_completion_claims_are_bounded_and_share_retrieval_ownership() {
 fn late_completion_wakeup_cannot_publish_a_running_continuation_as_terminal() {
     let runs = SubagentRuns::new("boundary-attempts", 2, |_| {});
     let mut old = running_snapshot("agent-retained", true);
-    old.status = SubagentStatus::Completed;
+    old.status = SubagentRunStatus::Completed;
     runs.insert_snapshot_for_test(old);
     let old_completion = runs.claim_completion_context("agent-retained").unwrap();
     assert_eq!(old_completion.run.attempt, Some(1));
@@ -171,7 +171,7 @@ fn late_completion_wakeup_cannot_publish_a_running_continuation_as_terminal() {
     runs.insert_snapshot_for_test(next.clone());
     assert!(runs.claim_completion_context("agent-retained").is_none());
     assert!(runs.take_pending_completion_input().is_none());
-    next.status = SubagentStatus::Completed;
+    next.status = SubagentRunStatus::Completed;
     runs.insert_snapshot_for_test(next);
     let new_completion = runs.claim_completion_context("agent-retained").unwrap();
     assert_eq!(new_completion.run.attempt, Some(2));

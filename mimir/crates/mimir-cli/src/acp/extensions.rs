@@ -101,7 +101,7 @@ pub(super) fn state(client: &SessionClient, id: &SessionId) -> Value {
     let snapshots = client.controller.subagents().snapshots();
     let children = snapshots.iter().take(MAX_CHILDREN).map(|child| {
         json!({"childId": child.id, "toolCallId": child.parent_invocation_id,
-            "title": bounded(&child.description), "agent": bounded(&child.agent), "status": child.status.label(),
+            "title": bounded(&child.description), "agent": bounded(&child.agent), "status": child.status.as_str(),
             "transcript": true})
     }).collect::<Vec<_>>();
     json!({"sessionId": id, "goal": goal.as_ref().map(public_goal), "children": children,

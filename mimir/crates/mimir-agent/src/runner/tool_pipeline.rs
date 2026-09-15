@@ -76,10 +76,6 @@ pub(super) async fn execute_tool_calls(
     .await
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one tool attempt keeps admission, execution, and result accounting ordered"
-)]
 pub(super) async fn execute_tool_once(
     agent: &Agent,
     tool_name: String,
@@ -137,60 +133,11 @@ pub(super) async fn execute_tool_once(
         )));
         return finished;
     };
-    let super::tool_invocation::ToolExecutionResult {
-        invocation_id,
-        presentation,
-        tool_id,
-        tool_name,
-        tool_input,
-        result,
-        duration,
-        ..
-    } = result;
-
-    let projection =
-        super::tool_output::project_tool_output(agent, &tool_name, &tool_input, &result, duration)
-            .await;
-    for reduction in &projection.reductions {
-        event_emitter.emit(SessionEvent::Tool(
-            crate::events::ToolEvent::ResultCompacted(
-                crate::events::ToolResultCompaction::from_reduction(
-                    &tool_id,
-                    &tool_name,
-                    result.output_profile.diagnostic_kind(),
-                    reduction,
-                    projection.raw_artifact.as_ref(),
-                ),
-            ),
-        ));
+    let (finished, reductions) =
+        super::tool_results::finalize_tool_output(&agent.runtime.tools, &result, None).await;
+    for event in reductions {
+        event_emitter.emit(event);
     }
-    let mut details = result.details();
-
-    if let Some(workspace_state) = super::tool_results::record_runtime_observation(
-        agent,
-        &tool_name,
-        &tool_input,
-        &result,
-        duration,
-    ) {
-        workspace_state.write_to_details(&mut details);
-    }
-    projection.write_to_details(&mut details);
-
-    let finished = FinishedTool {
-        invocation_id,
-        display_content: result.display_content,
-        name: tool_name,
-        id: tool_id,
-        input: tool_input,
-        result: projection.display.text,
-        model_result: projection.model_text,
-        is_error: result.is_error,
-        details,
-        output_profile: result.output_profile,
-        presentation,
-        duration,
-    };
     if let Err(error) =
         super::tool_invocation::persist_public_tool_result(&agent.runtime.tools, &finished).await
     {

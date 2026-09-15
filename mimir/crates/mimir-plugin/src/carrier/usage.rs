@@ -40,14 +40,14 @@ impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore>
 
 fn snapshot(value: UsageQueryResponse) -> wit::Snapshot {
     wit::Snapshot {
-        totals: totals(value.totals),
+        totals: totals(&value.totals),
         models: value
             .models
             .into_iter()
             .map(|model: UsageModel| wit::ModelUsage {
                 provider: model.provider,
                 model: model.model,
-                totals: totals(model.totals),
+                totals: totals(&model.totals),
             })
             .collect(),
         daily: value
@@ -62,7 +62,7 @@ fn snapshot(value: UsageQueryResponse) -> wit::Snapshot {
     }
 }
 
-fn totals(value: UsageTotals) -> wit::Totals {
+fn totals(value: &UsageTotals) -> wit::Totals {
     wit::Totals {
         input_tokens: value.input_tokens,
         output_tokens: value.output_tokens,

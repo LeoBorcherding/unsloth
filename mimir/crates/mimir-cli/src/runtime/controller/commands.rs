@@ -13,6 +13,86 @@ use super::SessionController;
 use crate::commands::{AcceptedCommand, CommandOutcome};
 
 #[derive(Debug)]
+pub(crate) enum SessionCommandAction {
+    ReloadPlugins,
+    Compress,
+    Goal {
+        command: crate::commands::GoalCommand,
+        input: Option<RunInput>,
+    },
+    SetMode(mimir_agent::SessionMode),
+    Start {
+        mode: mimir_agent::SessionMode,
+        input: RunInput,
+    },
+}
+
+/// Lower native session commands once while retaining frontend-authored attachments.
+pub(crate) fn lower_session_command(
+    command: crate::commands::SessionCommand,
+    input: RunInput,
+) -> SessionCommandAction {
+    match command {
+        crate::commands::SessionCommand::PluginsReload => SessionCommandAction::ReloadPlugins,
+        crate::commands::SessionCommand::Compress => SessionCommandAction::Compress,
+        crate::commands::SessionCommand::Goal(command) => {
+            let start = command
+                .start_objective()
+                .map(|objective| input.with_visible_text(objective));
+            SessionCommandAction::Goal {
+                command,
+                input: start,
+            }
+        }
+        crate::commands::SessionCommand::Plan { task: None } => {
+            SessionCommandAction::SetMode(mimir_agent::SessionMode::Plan)
+        }
+        crate::commands::SessionCommand::Plan { task: Some(task) } => SessionCommandAction::Start {
+            mode: mimir_agent::SessionMode::Plan,
+            input: input.with_visible_text(task),
+        },
+        crate::commands::SessionCommand::Init { focus } => {
+            let expanded = crate::commands::init_run_input(focus.as_deref());
+            let input = if input
+                .visible_text()
+                .starts_with("## [INIT] Project Guidelines")
+            {
+                input.with_task_intent(mimir_agent::TaskIntent::CodeTask)
+            } else {
+                expanded
+            };
+            SessionCommandAction::Start {
+                mode: mimir_agent::SessionMode::Build,
+                input,
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum SessionCommandCompletion {
+    Reloaded(String),
+    CompressionStarted {
+        request_id: String,
+        cancellation: CancellationToken,
+    },
+    Goal {
+        record: Option<mimir_types::GoalRecord>,
+        started: bool,
+        show: bool,
+    },
+    ModeChanged(mimir_agent::SessionMode),
+    Submitted {
+        mode: mimir_agent::SessionMode,
+        input: RunInput,
+    },
+    NoAgent {
+        mode: Option<mimir_agent::SessionMode>,
+        input: Option<RunInput>,
+    },
+}
+
+#[derive(Debug)]
 pub(crate) enum CommandCompletion {
     Handled,
     Display(String),
@@ -219,6 +299,116 @@ impl SessionController {
             token.cancel();
         }
         token
+    }
+
+    pub(crate) async fn execute_session_action(
+        self: &Arc<Self>,
+        action: SessionCommandAction,
+    ) -> Result<SessionCommandCompletion, String> {
+        match action {
+            SessionCommandAction::ReloadPlugins => self
+                .reload_plugins()
+                .await
+                .map(SessionCommandCompletion::Reloaded),
+            SessionCommandAction::Compress => {
+                let connected = self
+                    .host
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|host| host.session().agent().is_some());
+                if !connected {
+                    return Ok(SessionCommandCompletion::NoAgent {
+                        mode: None,
+                        input: None,
+                    });
+                }
+                let lease = self.acquire_prompt()?;
+                let request_id = lease.id().to_string();
+                let cancellation = CancellationToken::new();
+                lease.spawn_compression(cancellation.clone());
+                Ok(SessionCommandCompletion::CompressionStarted {
+                    request_id,
+                    cancellation,
+                })
+            }
+            SessionCommandAction::Goal { command, input } => {
+                let started = matches!(
+                    command,
+                    crate::commands::GoalCommand::Start { .. }
+                        | crate::commands::GoalCommand::Resume { .. }
+                );
+                let show = command == crate::commands::GoalCommand::Show;
+                if started
+                    && !self
+                        .host
+                        .lock()
+                        .await
+                        .as_ref()
+                        .is_some_and(|host| host.session().agent().is_some())
+                {
+                    return Ok(SessionCommandCompletion::NoAgent { mode: None, input });
+                }
+                let record = self.execute_goal(command, input).await?;
+                Ok(SessionCommandCompletion::Goal {
+                    record,
+                    started,
+                    show,
+                })
+            }
+            SessionCommandAction::SetMode(mode) => {
+                self.ensure_mode_available(mode).await?;
+                self.configure(crate::runtime::config::SessionConfigChange {
+                    mode: Some(mode),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+                Ok(SessionCommandCompletion::ModeChanged(mode))
+            }
+            SessionCommandAction::Start { mode, input } => {
+                self.ensure_mode_available(mode).await?;
+                self.configure(crate::runtime::config::SessionConfigChange {
+                    mode: Some(mode),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+                let connected = self
+                    .host
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|host| host.session().agent().is_some());
+                if !connected {
+                    return Ok(SessionCommandCompletion::NoAgent {
+                        mode: Some(mode),
+                        input: Some(input),
+                    });
+                }
+                self.submit(input.clone(), super::InputDelivery::Start)
+                    .await?;
+                Ok(SessionCommandCompletion::Submitted { mode, input })
+            }
+        }
+    }
+
+    pub(super) async fn ensure_mode_available(
+        &self,
+        mode: mimir_agent::SessionMode,
+    ) -> Result<(), String> {
+        if mode == mimir_agent::SessionMode::Plan
+            && self
+                .host
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|host| host.session().has_active_goal())
+        {
+            Err("Clear the active goal with /goal clear before entering Plan mode.".into())
+        } else {
+            Ok(())
+        }
     }
 
     pub(crate) async fn execute_human_command(

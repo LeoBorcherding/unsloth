@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use mimir_types::{DelegationAttemptRecord, DelegationAttemptStatus, MimirError, Result};
+use mimir_types::{DelegationAttemptRecord, MimirError, Result, SubagentRunStatus};
 use parking_lot::Mutex;
 
 use fs2::FileExt;
@@ -386,19 +386,19 @@ fn attempt_key(record: &DelegationAttemptRecord) -> AttemptKey {
     (record.assignment_id.clone(), record.attempt)
 }
 
-fn accepts_update(current: DelegationAttemptStatus, incoming: DelegationAttemptStatus) -> bool {
+fn accepts_update(current: SubagentRunStatus, incoming: SubagentRunStatus) -> bool {
     !current.is_terminal() && status_rank(incoming) >= status_rank(current)
 }
 
-const fn status_rank(status: DelegationAttemptStatus) -> u8 {
+const fn status_rank(status: SubagentRunStatus) -> u8 {
     match status {
-        DelegationAttemptStatus::Queued => 0,
-        DelegationAttemptStatus::Running => 1,
-        DelegationAttemptStatus::Completed
-        | DelegationAttemptStatus::Failed
-        | DelegationAttemptStatus::Deadline
-        | DelegationAttemptStatus::Stopped
-        | DelegationAttemptStatus::Interrupted => 2,
+        SubagentRunStatus::Queued => 0,
+        SubagentRunStatus::Running => 1,
+        SubagentRunStatus::Completed
+        | SubagentRunStatus::Failed
+        | SubagentRunStatus::Deadline
+        | SubagentRunStatus::Stopped
+        | SubagentRunStatus::Interrupted => 2,
     }
 }
 
@@ -414,7 +414,7 @@ mod tests {
 
     use super::*;
 
-    fn record(status: DelegationAttemptStatus) -> DelegationAttemptRecord {
+    fn record(status: SubagentRunStatus) -> DelegationAttemptRecord {
         DelegationAttemptRecord {
             assignment_id: "assignment-a".to_string(),
             attempt: 1,
@@ -444,7 +444,6 @@ mod tests {
                 attempt: 5,
             }],
             status,
-            report: None,
             result: None,
             changed_files: Vec::new(),
             usage: Usage::default(),
@@ -455,7 +454,7 @@ mod tests {
     fn record_for(
         assignment_id: &str,
         attempt: u32,
-        status: DelegationAttemptStatus,
+        status: SubagentRunStatus,
     ) -> DelegationAttemptRecord {
         let mut record = record(status);
         record.assignment_id = assignment_id.to_string();
@@ -477,23 +476,23 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = DelegationStore::new(temp.path(), "parent-a").unwrap();
         store
-            .append(&record(DelegationAttemptStatus::Queued))
+            .append(&record(SubagentRunStatus::Queued))
             .await
             .unwrap();
         store
-            .append(&record(DelegationAttemptStatus::Running))
+            .append(&record(SubagentRunStatus::Running))
             .await
             .unwrap();
 
         let loaded = store.load().unwrap();
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].status, DelegationAttemptStatus::Running);
+        assert_eq!(loaded[0].status, SubagentRunStatus::Running);
         assert_eq!(loaded[0].predecessor.as_ref().unwrap().attempt, 3);
         assert_eq!(loaded[0].reviews.as_ref().unwrap().attempt, 4);
         assert_eq!(loaded[0].depends_on[0].attempt, 5);
         assert_eq!(
             loaded[0].clone().interrupt_after_restart().status,
-            DelegationAttemptStatus::Interrupted
+            SubagentRunStatus::Interrupted
         );
         assert!(store.path.starts_with(temp.path()));
     }
@@ -503,12 +502,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = DelegationStore::new(temp.path(), "parent-a").unwrap();
         store
-            .append(&record(DelegationAttemptStatus::Queued))
+            .append(&record(SubagentRunStatus::Queued))
             .await
             .unwrap();
 
-        let terminal = record(DelegationAttemptStatus::Completed);
-        let stale = record(DelegationAttemptStatus::Queued);
+        let terminal = record(SubagentRunStatus::Completed);
+        let stale = record(SubagentRunStatus::Queued);
         let (terminal_result, stale_result) =
             tokio::join!(store.append(&terminal), store.append(&stale),);
         terminal_result.unwrap();
@@ -518,7 +517,7 @@ mod tests {
         let restarted = DelegationStore::new(temp.path(), "parent-a").unwrap();
         let loaded = restarted.load().unwrap();
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].status, DelegationAttemptStatus::Completed);
+        assert_eq!(loaded[0].status, SubagentRunStatus::Completed);
         assert!(physical_rows(&restarted) <= 3);
     }
 
@@ -527,17 +526,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let below = DelegationStore::new(temp.path(), "below").unwrap();
         below
-            .append(&record_for("a", 1, DelegationAttemptStatus::Queued))
+            .append(&record_for("a", 1, SubagentRunStatus::Queued))
             .await
             .unwrap();
         for _ in 0..62 {
             below
-                .append(&record_for("a", 1, DelegationAttemptStatus::Running))
+                .append(&record_for("a", 1, SubagentRunStatus::Running))
                 .await
                 .unwrap();
         }
         below
-            .append(&record_for("a", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("a", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
         assert_eq!(
@@ -548,27 +547,27 @@ mod tests {
 
         let store = DelegationStore::new(temp.path(), "compact").unwrap();
         store
-            .append(&record_for("a", 1, DelegationAttemptStatus::Queued))
+            .append(&record_for("a", 1, SubagentRunStatus::Queued))
             .await
             .unwrap();
         store
-            .append(&record_for("b", 1, DelegationAttemptStatus::Queued))
+            .append(&record_for("b", 1, SubagentRunStatus::Queued))
             .await
             .unwrap();
         for _ in 0..64 {
             store
-                .append(&record_for("a", 1, DelegationAttemptStatus::Running))
+                .append(&record_for("a", 1, SubagentRunStatus::Running))
                 .await
                 .unwrap();
         }
         store
-            .append(&record_for("a", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("a", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
         assert_eq!(physical_rows(&store), 2);
 
         store
-            .append(&record_for("c", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("c", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
         let restarted = DelegationStore::new(temp.path(), "compact").unwrap();
@@ -588,31 +587,31 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = DelegationStore::new(temp.path(), "parent-a").unwrap();
         store
-            .append(&record_for("a", 1, DelegationAttemptStatus::Queued))
+            .append(&record_for("a", 1, SubagentRunStatus::Queued))
             .await
             .unwrap();
         for _ in 0..64 {
             store
-                .append(&record_for("a", 1, DelegationAttemptStatus::Running))
+                .append(&record_for("a", 1, SubagentRunStatus::Running))
                 .await
                 .unwrap();
         }
         std::fs::create_dir(store.compaction_path()).unwrap();
         store
-            .append(&record_for("a", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("a", 1, SubagentRunStatus::Completed))
             .await
             .expect("successful terminal append must ignore compaction failure");
 
         let restarted = DelegationStore::new(temp.path(), "parent-a").unwrap();
         assert_eq!(
             restarted.load().unwrap()[0].status,
-            DelegationAttemptStatus::Completed
+            SubagentRunStatus::Completed
         );
         assert!(physical_rows(&restarted) > 1);
 
         std::fs::remove_dir(store.compaction_path()).unwrap();
         restarted
-            .append(&record_for("b", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("b", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
         assert_eq!(physical_rows(&restarted), 2);
@@ -627,18 +626,18 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let store = DelegationStore::new(temp.path(), "faulted").unwrap();
             store
-                .append(&record_for("a", 1, DelegationAttemptStatus::Queued))
+                .append(&record_for("a", 1, SubagentRunStatus::Queued))
                 .await
                 .unwrap();
             for _ in 0..64 {
                 store
-                    .append(&record_for("a", 1, DelegationAttemptStatus::Running))
+                    .append(&record_for("a", 1, SubagentRunStatus::Running))
                     .await
                     .unwrap();
             }
             store.inject_compaction_fault(fault);
             store
-                .append(&record_for("a", 1, DelegationAttemptStatus::Completed))
+                .append(&record_for("a", 1, SubagentRunStatus::Completed))
                 .await
                 .expect("terminal append remains successful when compaction fails");
 
@@ -648,10 +647,10 @@ mod tests {
                     .load()
                     .unwrap()[0]
                     .status,
-                DelegationAttemptStatus::Completed
+                SubagentRunStatus::Completed
             );
             store
-                .append(&record_for("b", 1, DelegationAttemptStatus::Completed))
+                .append(&record_for("b", 1, SubagentRunStatus::Completed))
                 .await
                 .unwrap();
             assert_eq!(physical_rows(&store), 2);
@@ -668,7 +667,7 @@ mod tests {
         for _ in 0..65 {
             serde_json::to_writer(
                 &mut journal,
-                &record_for("a", 1, DelegationAttemptStatus::Running),
+                &record_for("a", 1, SubagentRunStatus::Running),
             )
             .unwrap();
             journal.push(b'\n');
@@ -679,7 +678,7 @@ mod tests {
 
         let sibling = DelegationStore::new(&root, "parent-b").unwrap();
         sibling
-            .append(&record_for("b", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("b", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
         assert!(store.delete_blocking().unwrap());
@@ -690,7 +689,7 @@ mod tests {
 
         let orphan = DelegationStore::new(&root, "parent-a").unwrap();
         orphan
-            .append(&record_for("a", 2, DelegationAttemptStatus::Completed))
+            .append(&record_for("a", 2, SubagentRunStatus::Completed))
             .await
             .unwrap();
         assert_eq!(
@@ -718,11 +717,11 @@ mod tests {
 
         assert!(first.load().unwrap().is_empty());
         second
-            .append(&record_for("a", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("a", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
         first
-            .append(&record_for("b", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("b", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
 
@@ -744,22 +743,22 @@ mod tests {
         let second = DelegationStore::new(temp.path(), "parent-a").unwrap();
 
         first
-            .append(&record(DelegationAttemptStatus::Completed))
+            .append(&record(SubagentRunStatus::Completed))
             .await
             .unwrap();
         second
-            .append(&record(DelegationAttemptStatus::Queued))
+            .append(&record(SubagentRunStatus::Queued))
             .await
             .unwrap();
         assert_eq!(
             second.load().unwrap()[0].status,
-            DelegationAttemptStatus::Completed
+            SubagentRunStatus::Completed
         );
 
         std::fs::write(first.compaction_path(), b"private residue").unwrap();
         assert!(first.delete_blocking().unwrap());
         second
-            .append(&record_for("late", 1, DelegationAttemptStatus::Completed))
+            .append(&record_for("late", 1, SubagentRunStatus::Completed))
             .await
             .unwrap();
         assert!(!first.path.exists());

@@ -69,6 +69,10 @@ impl exports::mimir::plugin_core::lifecycle::Guest for GuestUi {
 }
 
 impl tui_input_handler::Guest for GuestUi {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the generated WIT guest ABI fixes this callback as async while this deterministic fixture completes synchronously"
+    )]
     async fn input(
         _handler: &tui::InputHandler,
         _context: &mimir::plugin_core::plugin_runtime::CallContext,

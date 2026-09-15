@@ -1310,7 +1310,7 @@ impl App {
                 .and_then(|outcome| outcome.result.as_deref().or(outcome.error.as_deref()));
             let output = crate::ui::subagents::inline_progress(&snapshot, terminal_output);
             let animation_owner =
-                if snapshot.status == crate::subagents::runs::SubagentStatus::Running {
+                if snapshot.status == crate::subagents::runs::SubagentRunStatus::Running {
                     if shown_in_widget {
                         crate::state::SubagentAnimationOwner::Widget
                     } else {
