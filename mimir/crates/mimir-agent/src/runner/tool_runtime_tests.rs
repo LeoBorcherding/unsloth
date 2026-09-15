@@ -65,6 +65,8 @@ mod tests {
 
     struct StrictSchemaTool(Arc<AtomicUsize>);
 
+    struct TransportNormalizingTool(Arc<parking_lot::Mutex<Option<serde_json::Value>>>);
+
     fn tool_state(agent: &Agent) -> ToolExecutionState {
         let mut state = ToolExecutionState::new(agent, CancellationToken::new());
         state.tool_ctx.session_mode = agent.mode();
@@ -303,6 +305,43 @@ mod tests {
 
         async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
             self.0.fetch_add(1, Ordering::SeqCst);
+            ToolResult::success("executed")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for TransportNormalizingTool {
+        fn name(&self) -> &'static str {
+            "TransportNormalizing"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "object",
+                        "properties": { "kind": { "const": "launch" } },
+                        "required": ["kind"],
+                        "additionalProperties": false
+                    }
+                },
+                "required": ["operation"],
+                "additionalProperties": false
+            })
+        }
+
+        fn normalize_input(&self, mut input: serde_json::Value) -> serde_json::Value {
+            if let Some(serde_json::Value::String(encoded)) = input.get_mut("operation")
+                && let Ok(operation @ serde_json::Value::Object(_)) = serde_json::from_str(encoded)
+            {
+                input["operation"] = operation;
+            }
+            input
+        }
+
+        async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            *self.0.lock() = Some(input);
             ToolResult::success("executed")
         }
     }
@@ -3136,6 +3175,29 @@ mod tests {
             .unwrap();
         assert!(!accepted.is_error);
         assert_eq!(executions.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn provider_transport_normalization_runs_before_schema_validation() {
+        let captured = Arc::new(parking_lot::Mutex::new(None));
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(TransportNormalizingTool(Arc::clone(&captured)))
+            .build()
+            .expect("agent should build");
+
+        let record = agent
+            .execute_tool_once(
+                "TransportNormalizing",
+                json!({ "operation": r#"{"kind":"launch"}"# }),
+            )
+            .await
+            .expect("normalized tool call should complete");
+
+        let expected = json!({ "operation": { "kind": "launch" } });
+        assert!(!record.is_error, "{}", record.result);
+        assert_eq!(record.input, expected);
+        assert_eq!(*captured.lock(), Some(expected));
     }
 
     #[cfg(unix)]

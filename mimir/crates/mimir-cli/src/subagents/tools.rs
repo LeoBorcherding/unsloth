@@ -289,6 +289,17 @@ impl Tool for AgentTool {
         AGENT_TOOL_NAME
     }
 
+    fn normalize_input(&self, mut input: Value) -> Value {
+        let Some(Value::String(encoded)) = input.get_mut("operation") else {
+            return input;
+        };
+        let Ok(operation @ Value::Object(_)) = serde_json::from_str(encoded) else {
+            return input;
+        };
+        input["operation"] = operation;
+        input
+    }
+
     fn presentation(&self, input: &Value) -> ToolPresentation {
         let background = input
             .get("run_in_background")
@@ -947,6 +958,42 @@ mod tests {
             }))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn agent_input_normalizes_json_encoded_operation_objects() {
+        let tool = AgentTool::new(SubagentRuns::new("normalization-test", 1, |_| {}));
+        let input = json!({
+            "operation": r#"{"agent":"review","kind":"launch"}"#,
+            "brief": {"objective": "Review the change"},
+            "description": "Review change"
+        });
+
+        let normalized = tool.normalize_input(input);
+
+        assert_eq!(
+            normalized["operation"],
+            json!({"agent": "review", "kind": "launch"})
+        );
+        assert!(serde_json::from_value::<AgentInput>(normalized).is_ok());
+    }
+
+    #[test]
+    fn agent_input_does_not_guess_incomplete_or_invalid_operations() {
+        let tool = AgentTool::new(SubagentRuns::new("normalization-test", 1, |_| {}));
+        for operation in [
+            json!("launch"),
+            json!("{not json}"),
+            json!({"kind": "launch"}),
+        ] {
+            let input = json!({
+                "operation": operation,
+                "brief": {"objective": "Review the change"},
+                "description": "Review change"
+            });
+
+            assert_eq!(tool.normalize_input(input.clone()), input);
+        }
     }
 
     #[test]

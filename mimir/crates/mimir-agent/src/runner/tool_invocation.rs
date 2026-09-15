@@ -517,6 +517,10 @@ async fn run_single_tool(
         .insert(ToolInvocationLineage(lineage));
     let tool = pinned.tool();
 
+    request.tool_input = tool.normalize_input(request.tool_input);
+    executed_input = request.tool_input.clone();
+    request.presentation = tool.presentation(&executed_input);
+
     if let Some(reason) = tool_policy::availability_denial(
         request.mode_selection,
         tool,
