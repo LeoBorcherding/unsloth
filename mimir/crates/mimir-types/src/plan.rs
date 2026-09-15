@@ -272,7 +272,6 @@ pub struct PromptCommandSubagentCompletion {
     pub omitted_changed_files: usize,
     pub result_preview: String,
     pub result_truncated: bool,
-    pub report: Option<crate::SubagentReport>,
     pub usage: crate::Usage,
 }
 
@@ -302,7 +301,6 @@ impl PromptCommandSubagentCompletion {
             omitted_changed_files: 0,
             result_preview: result_preview.into(),
             result_truncated: false,
-            report: None,
             usage: crate::Usage::default(),
         }
     }
@@ -330,19 +328,6 @@ impl PromptCommandSubagentCompletion {
     pub const fn with_result_truncated(mut self, result_truncated: bool) -> Self {
         self.result_truncated = result_truncated;
         self
-    }
-
-    /// Attaches a validated typed built-in report.
-    #[must_use]
-    pub fn with_report(mut self, report: crate::SubagentReport) -> Self {
-        self.report = Some(report);
-        self
-    }
-
-    /// Returns the typed built-in report, when present.
-    #[must_use]
-    pub const fn report(&self) -> Option<&crate::SubagentReport> {
-        self.report.as_ref()
     }
 
     /// Returns the opaque run identifier.

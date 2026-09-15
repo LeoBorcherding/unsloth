@@ -43,7 +43,6 @@ pub mod shell;
 pub mod skill_tool;
 pub mod skills;
 pub mod status_update;
-pub mod subagent_report;
 pub mod submit;
 
 #[cfg(test)]

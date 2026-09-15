@@ -32,13 +32,6 @@ impl ToolExecutionState {
                 ));
 
                 extensions.insert(agent.prompt_context.snapshot());
-                if let Some(sink) = &agent.runtime.subagent_report_sink {
-                    extensions.insert(sink.clone());
-
-                    if let Some(role) = agent.runtime.subagent_report_role {
-                        extensions.insert(mimir_tools::subagent_report::SubagentReportRole(role));
-                    }
-                }
                 agent.runtime.tools.context(cancel_token, extensions)
             },
             context_ledger,

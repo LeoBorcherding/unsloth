@@ -237,8 +237,6 @@ impl MimirAgentBuilder {
             mcp_access: Some(McpToolAccess::all(false)),
             role_prompt: None,
 
-            report_role: None,
-            report_sink: None,
             thinking_effort: None,
             artifact_dir: self.session.tool_output_artifact_dir()?,
 
@@ -283,8 +281,6 @@ impl MimirAgentBuilder {
             mcp_access,
             role_prompt: Some(&role_prompt),
 
-            report_role: launch.role,
-            report_sink: launch.report_sink.clone(),
             thinking_effort,
             artifact_dir,
             session_id: run_id.clone(),
@@ -335,8 +331,6 @@ struct AgentBuild<'a> {
     mcp_access: Option<McpToolAccess>,
     role_prompt: Option<&'a str>,
 
-    report_role: Option<mimir_types::SubagentRole>,
-    report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
     thinking_effort: Option<crate::session::ThinkingEffort>,
     artifact_dir: std::path::PathBuf,
 
@@ -365,8 +359,6 @@ impl MimirAgentBuilder {
             mcp_access,
             role_prompt,
 
-            report_role,
-            report_sink,
             thinking_effort,
             artifact_dir,
 
@@ -421,7 +413,6 @@ impl MimirAgentBuilder {
             capabilities.vision,
             has_subagents,
             tool_policy,
-            report_role.is_some(),
             mcp_enabled,
         );
         let installed_tool_names = catalog_installed_tool_names(&tool_view);
@@ -472,9 +463,6 @@ impl MimirAgentBuilder {
         }
         builder = builder.tool_extensions(tool_extensions);
 
-        if let (Some(role), Some(sink)) = (report_role, report_sink) {
-            builder = builder.subagent_report(role, sink);
-        }
         if root && let Some(policy) = self.tool_extensions.get::<crate::acp::QuestionPolicy>() {
             builder = builder.role_prompt(format!(
                 "{}\n\n{}",

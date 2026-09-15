@@ -764,71 +764,6 @@ impl Provider for SequencedTextProvider {
 }
 
 #[derive(Clone, Default)]
-struct TypedReportProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
-}
-
-impl TypedReportProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("typed report request lock poisoned")
-            .clone()
-    }
-}
-
-#[async_trait]
-impl Provider for TypedReportProvider {
-    fn name(&self) -> &'static str {
-        "typed-report-test"
-    }
-
-    fn context_window(&self, _model: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..ProviderCapabilities::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("typed report request lock poisoned")
-            .push(request);
-        let attempt = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(tool_call_input_stream(
-            mimir_tools::tool_names::REPORT_SUBAGENT_RESULT,
-            &serde_json::json!({
-                "role": "explore",
-                "summary": format!("typed report attempt {attempt}"),
-                "payload": {
-                    "kind": "investigation",
-                    "data": {
-                        "findings": [{
-                            "claim": format!("claim from attempt {attempt}"),
-                            "evidence": [{
-                                "path": "src/lib.rs",
-                                "symbol": "run",
-                                "detail": "provider-captured evidence"
-                            }],
-                            "confidence": "high"
-                        }],
-                        "uncertainties": [],
-                        "recommended_next_steps": []
-                    }
-                }
-            }),
-        ))
-    }
-}
-
-#[derive(Clone, Default)]
 struct SteeringProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
@@ -900,7 +835,6 @@ struct ReleasingCaptureProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
     release: Arc<Semaphore>,
-    submit_report: bool,
 }
 
 impl Default for ReleasingCaptureProvider {
@@ -909,18 +843,11 @@ impl Default for ReleasingCaptureProvider {
             requests: Arc::new(Mutex::new(Vec::new())),
             calls: Arc::new(AtomicUsize::new(0)),
             release: Arc::new(Semaphore::new(0)),
-
-            submit_report: false,
         }
     }
 }
 
 impl ReleasingCaptureProvider {
-    fn with_report(mut self) -> Self {
-        self.submit_report = true;
-        self
-    }
-
     fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -966,28 +893,7 @@ impl Provider for ReleasingCaptureProvider {
             .await
             .expect("test release semaphore should remain open")
             .forget();
-        if self.submit_report {
-            Ok(tool_call_input_stream(
-                mimir_tools::tool_names::REPORT_SUBAGENT_RESULT,
-                &serde_json::json!({
-                    "role": "general-purpose",
-                    "summary": "completed parallel lane",
-                    "payload": {
-                        "kind": "implementation",
-                        "data": {
-                            "changes": [],
-                            "verification": [{
-                                "command_or_check": "provider barrier",
-                                "outcome": "passed"
-                            }],
-                            "remaining_concerns": []
-                        }
-                    }
-                }),
-            ))
-        } else {
-            Ok(text_stream("captured child result", StopReason::EndTurn))
-        }
+        Ok(text_stream("captured child result", StopReason::EndTurn))
     }
 }
 
@@ -1104,7 +1010,6 @@ pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) 
         agent: "general-purpose".to_string(),
         role: None,
         _profile: None,
-        report_sink: None,
         attempt: SubagentAttemptInput {
             brief: mimir_types::SubagentBrief {
                 objective: format!("Complete {description}"),
@@ -1379,7 +1284,7 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
     let mut session = SessionConfig::with_id(temp.path(), "agent-tool-parallel");
     session.dir = temp.path().join("sessions");
     let connection = test_connection();
-    let provider = ReleasingCaptureProvider::default().with_report();
+    let provider = ReleasingCaptureProvider::default();
     let builder = MimirAgentBuilder::new(
         session.clone(),
         crate::mcp::McpRuntime::empty(),
@@ -1735,7 +1640,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     runs.finish_completed(
         &dependencies[0],
         "dependency one result".to_string(),
-        None,
         true,
         "session-a",
     );
@@ -1744,7 +1648,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     runs.finish_completed(
         &independent_id,
         "independent result".to_string(),
-        None,
         false,
         "session-a",
     );
@@ -1759,7 +1662,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
         runs.finish_completed(
             dependency,
             format!("dependency {} result", index + 1),
-            None,
             true,
             "session-a",
         );
@@ -1792,7 +1694,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     runs.finish_completed(
         &dependent_id,
         "planner result".to_string(),
-        None,
         false,
         "session-a",
     );
@@ -1915,14 +1816,12 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
     runs.finish_completed(
         &first,
         "first final result".to_string(),
-        None,
         true,
         "dependency-results",
     );
     runs.finish_completed(
         &second,
         "second final result".to_string(),
-        None,
         true,
         "dependency-results",
     );
@@ -2311,13 +2210,7 @@ async fn wait_registration_cannot_miss_completion_before_await() {
         .expect("running subagent should register a waiter");
     assert!(registration.outcome.is_none());
 
-    runs.finish_completed(
-        "wait-race",
-        "finished".to_string(),
-        None,
-        false,
-        "wait-session",
-    );
+    runs.finish_completed("wait-race", "finished".to_string(), false, "wait-session");
 
     assert!(matches!(registration.changes.has_changed(), Ok(true)));
     let outcome = runs
@@ -2711,7 +2604,6 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
         reviews: None,
         depends_on: Vec::new(),
         status: mimir_types::DelegationAttemptStatus::Completed,
-        report: None,
         result: Some("original result".to_string()),
         changed_files: Vec::new(),
         usage: Usage::default(),
@@ -2774,7 +2666,6 @@ async fn recovered_review_continuation_preserves_original_target() {
             reviews: None,
             depends_on: Vec::new(),
             status: mimir_types::DelegationAttemptStatus::Completed,
-            report: None,
             result: Some("immutable target result".to_string()),
             changed_files: vec!["src/target.rs".to_string()],
             usage: Usage::default(),
@@ -2803,7 +2694,6 @@ async fn recovered_review_continuation_preserves_original_target() {
             }),
             depends_on: Vec::new(),
             status: mimir_types::DelegationAttemptStatus::Failed,
-            report: None,
             result: Some("review needs correction".to_string()),
             changed_files: Vec::new(),
             usage: Usage::default(),
@@ -2814,7 +2704,6 @@ async fn recovered_review_continuation_preserves_original_target() {
         let mut resolved = launch(&request.attempt.description, false, 10);
         resolved.agent = request.agent;
         resolved.role = Some(mimir_types::SubagentRole::Review);
-        resolved.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
         resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
         Ok(resolved)
     });
@@ -2945,47 +2834,27 @@ async fn continuation_carries_usage_from_an_unclaimed_background_attempt() {
 }
 
 #[tokio::test]
-async fn typed_report_history_reaches_the_next_provider_request() {
-    let runs = SubagentRuns::new("typed-report-continuation", 1, |_| {});
-    let provider = TypedReportProvider::default();
+async fn final_answer_history_reaches_the_next_provider_request() {
+    let runs = SubagentRuns::new("final-answer-continuation", 1, |_| {});
+    let provider = RepeatingTextProvider::new("retained findings", StopReason::EndTurn);
     let observed = provider.clone();
-    runs.set_builder(move |request| {
+    runs.set_builder(move |_| {
         let provider = provider.clone();
-        async move {
-            let role = request.launch.role.expect("built-in role");
-            let sink = request.launch.report_sink.clone().expect("report sink");
-            let catalog = mimir_tools::ToolCatalog::new();
-            catalog
-                .add(
-                    mimir_tools::ToolOwner::new("mimir.cli.test"),
-                    Arc::new(mimir_tools::subagent_report::ReportSubagentResultTool::new()),
-                )
-                .expect("report tool should register");
-            Agent::builder()
-                .provider(provider)
-                .model("test-model")
-                .tool_catalog(catalog.view())
-                .subagent_report(role, sink)
-                .build()
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        }
+        async move { build_test_agent(provider) }
     });
 
-    let mut initial = launch("typed first attempt", false, 10);
+    let mut initial = launch("first attempt", false, 10);
     initial.role = Some(mimir_types::SubagentRole::Explore);
-    initial.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
     let run_id = runs.launch(initial).expect("first attempt").id;
     let first = wait_outcome(&runs, &run_id).await;
     assert_eq!(first.snapshot.status, SubagentStatus::Completed);
-    assert_eq!(
-        first.report.as_ref().map(|report| report.summary.as_str()),
-        Some("typed report attempt 1")
-    );
+    let first_result = first.result.expect("retained final answer");
 
-    let continuation = launch("typed second attempt", false, 10);
-    runs.continue_handle(&run_id, continuation_request(continuation))
-        .expect("continuation");
+    runs.continue_handle(
+        &run_id,
+        continuation_request(launch("second attempt", false, 10)),
+    )
+    .expect("continuation");
     let second = wait_outcome(&runs, &run_id).await;
     assert_eq!(second.snapshot.status, SubagentStatus::Completed);
 
@@ -2996,8 +2865,7 @@ async fn typed_report_history_reaches_the_next_provider_request() {
         .iter()
         .map(mimir_types::Message::model_text)
         .collect::<String>();
-    assert!(second_text.contains("typed report attempt 1"));
-    assert!(second_text.contains("claim from attempt 1"));
+    assert!(second_text.contains(&first_result));
 }
 
 #[tokio::test]
@@ -3079,7 +2947,6 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
     let mut child = launch("plan implementation", false, 5);
     child.working_dir = temp.path().to_path_buf();
     child.role = Some(mimir_types::SubagentRole::Plan);
-    child.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
     child.attempt.brief.scope = Some("Parser runtime".to_string());
     child.attempt.brief.known_findings = vec!["The old parser is obsolete".to_string()];
     child.attempt.brief.constraints = vec!["No compatibility wrapper".to_string()];
@@ -3103,9 +2970,9 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
 
     let run_id = runs.launch(child).expect("plan child should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
-    assert_eq!(outcome.usage.input_tokens, 20);
-    assert_eq!(outcome.usage.output_tokens, 10);
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(outcome.usage.input_tokens, 10);
+    assert_eq!(outcome.usage.output_tokens, 5);
     let requests = observed_provider.requests();
     let text = requests[0]
         .messages
@@ -3252,7 +3119,6 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
         reviews: None,
         depends_on: Vec::new(),
         status: mimir_types::DelegationAttemptStatus::Completed,
-        report: None,
         result: Some("completed review target result".to_string()),
         changed_files: vec!["src/restore.rs".to_string()],
         usage: Usage::default(),
@@ -3268,7 +3134,6 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
     let mut child = launch("review implementation", false, 5);
     child.working_dir = temp.path().to_path_buf();
     child.role = Some(mimir_types::SubagentRole::Review);
-    child.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
 
     child.attempt.relations.reviews = Some("agent-review-target".to_string());
     child.attempt.parent_context.current_request =
@@ -3276,10 +3141,14 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
     child.attempt.brief.acceptance_criteria = vec!["Session restore remains race-free".to_string()];
     let run_id = runs.launch(child).expect("review child should launch").id;
     let outcome = wait_outcome(&runs, &run_id).await;
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
 
     let requests = observed_provider.requests();
-    assert_eq!(requests.len(), 2, "one report correction turn is expected");
+    assert_eq!(
+        requests.len(),
+        1,
+        "final answer completes without continuation"
+    );
     let first_text = requests[0]
         .messages
         .iter()
@@ -3302,33 +3171,37 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
 }
 
 #[tokio::test]
-async fn builtin_prose_gets_one_corrective_turn_then_fails() {
-    let runs = SubagentRuns::new("report-correction-session", 1, |_| {});
-    let provider = SequencedTextProvider {
-        responses: Arc::new(vec![
-            Arc::from("initial diagnostic prose"),
-            Arc::from("corrective diagnostic prose"),
-        ]),
-        calls: Arc::new(AtomicUsize::new(0)),
-    };
-    runs.set_builder(move |_| {
-        let provider = provider.clone();
-        async move { build_test_agent(provider) }
-    });
+async fn builtin_final_answer_completes_without_correction_and_preserves_full_text() {
+    for role in [
+        mimir_types::SubagentRole::GeneralPurpose,
+        mimir_types::SubagentRole::Explore,
+        mimir_types::SubagentRole::Plan,
+        mimir_types::SubagentRole::Review,
+    ] {
+        let runs = SubagentRuns::new("final-answer-session", 1, |_| {});
+        let answer = format!(
+            "Findings for {role:?}: {}\nretained findings tail",
+            "x".repeat(COMPLETION_PREVIEW_CHARS * 2)
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = SequencedTextProvider {
+            responses: Arc::new(vec![Arc::from(answer.clone())]),
+            calls: Arc::clone(&calls),
+        };
+        runs.set_builder(move |_| {
+            let provider = provider.clone();
+            async move { build_test_agent(provider) }
+        });
+        let mut child = launch("return findings", false, 4);
+        child.role = Some(role);
+        let run_id = runs.launch(child).expect("built-in child should launch").id;
+        let outcome = wait_outcome(&runs, &run_id).await;
 
-    let mut child = launch("require typed report", false, 4);
-    child.role = Some(mimir_types::SubagentRole::Explore);
-    child.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
-    let run_id = runs.launch(child).expect("built-in child should launch").id;
-    let outcome = wait_outcome(&runs, &run_id).await;
-
-    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
-    let error = outcome.error.as_deref().expect("failure diagnostic");
-    assert!(
-        error.contains("did not submit report_subagent_result after one corrective continuation")
-    );
-    assert!(error.contains("Initial response:\ninitial diagnostic prose"));
-    assert!(error.contains("Corrective response:\ncorrective diagnostic prose"));
+        assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+        assert_eq!(outcome.result.as_deref(), Some(answer.as_str()));
+        assert!(outcome.error.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test]
@@ -3444,7 +3317,6 @@ fn file_change_events_become_typed_completion_facts() {
     runs.finish_completed(
         "agent-change",
         "Auth updated".to_string(),
-        None,
         false,
         "workspace-facts",
     );

@@ -256,11 +256,7 @@ fn child_transcript_is_public_normalized_and_parent_scoped() {
         json!({"sessionId":session,"childId":child,"cursor":1,"revision":"stale"}),
     );
     assert_eq!(acp.response(8)["error"]["code"], -32600);
-    held.respond(&tool_completion("report", "report_subagent_result", json!({
-        "role":"explore", "summary":"Inspection done", "payload":{"kind":"investigation","data":{"findings":[{
-            "claim":"Read file", "evidence":[{"path":"child.txt","symbol":"text","detail":"Read"}],"confidence":"high"
-        }]}}
-    })));
+    held.respond(&text_completion("Inspection done. Read child.txt."));
     provider
         .request()
         .respond(&text_completion("Child integrated"));
@@ -318,11 +314,9 @@ fn child_transcript_is_public_normalized_and_parent_scoped() {
         actual["params"]["update"]["toolCallId"],
         current["toolCallId"]
     );
-    continued.respond(&tool_completion("continued-report", "report_subagent_result", json!({
-        "role":"explore", "summary":"Second inspection done", "payload":{"kind":"investigation","data":{"findings":[{
-            "claim":"Inspection complete", "evidence":[{"path":"child.txt","symbol":"text","detail":"Previously read"}],"confidence":"high"
-        }]}}
-    })));
+    continued.respond(&text_completion(
+        "Second inspection done. Previously read child.txt.",
+    ));
     provider
         .request()
         .respond(&text_completion("Continuation integrated"));

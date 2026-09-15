@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use mimir_types::{
     DelegationAttemptRecord, DelegationAttemptRef, DelegationAttemptStatus,
-    DelegationOperationKind, DelegationStep, SubagentBrief, SubagentReport, Usage,
+    DelegationOperationKind, DelegationStep, SubagentBrief, Usage,
 };
 
 use serde::Deserialize;
@@ -95,8 +95,6 @@ pub(crate) struct AttemptRecord {
 
     pub(crate) description: String,
     pub(crate) status: SubagentStatus,
-    pub(crate) report: Option<SubagentReport>,
-
     pub(crate) result: Option<String>,
     pub(crate) changed_files: Vec<String>,
     pub(crate) usage: Usage,
@@ -110,7 +108,6 @@ pub(crate) struct DelegationAttemptSnapshot {
     pub(crate) description: String,
     pub(crate) brief: SubagentBrief,
     pub(crate) status: SubagentStatus,
-    pub(crate) report: Option<SubagentReport>,
     pub(crate) result: Option<String>,
     pub(crate) changed_files: Vec<String>,
     pub(crate) error: Option<String>,
@@ -224,7 +221,6 @@ impl AssignmentLedger {
             brief: brief.clone(),
             description: description.to_string(),
             status: SubagentStatus::Queued,
-            report: None,
             result: None,
             changed_files: Vec::new(),
             usage: Usage::default(),
@@ -241,16 +237,10 @@ impl AssignmentLedger {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
-    )]
     pub(crate) fn finish(
         &mut self,
         worker: &str,
         status: SubagentStatus,
-        report: Option<SubagentReport>,
-
         result: Option<String>,
         changed_files: Vec<String>,
         usage: Usage,
@@ -258,8 +248,6 @@ impl AssignmentLedger {
     ) {
         if let Some(attempt) = self.current_attempt_mut(worker) {
             attempt.status = status;
-            attempt.report = report;
-
             attempt.result = result;
             attempt.changed_files = changed_files;
             attempt.usage = usage;
@@ -289,8 +277,6 @@ impl AssignmentLedger {
             reviews: attempt.handoff.reviews.clone(),
             depends_on: attempt.handoff.depends_on.clone(),
             status: durable_status(attempt.status),
-            report: attempt.report.clone(),
-
             result: attempt.result.clone(),
             changed_files: attempt.changed_files.clone(),
             usage: attempt.usage.clone(),
@@ -335,8 +321,6 @@ impl AssignmentLedger {
 
                 description: record.description,
                 status: runtime_status(record.status),
-                report: record.report,
-
                 result: record.result,
                 changed_files: record.changed_files,
                 usage: record.usage,
@@ -477,7 +461,6 @@ fn attempt_snapshot(attempt: &AttemptRecord) -> DelegationAttemptSnapshot {
         description: attempt.description.clone(),
         brief: attempt.brief.clone(),
         status: attempt.status,
-        report: attempt.report.clone(),
         result: attempt.result.clone(),
         changed_files: attempt.changed_files.clone(),
         error: attempt.error.clone(),
@@ -507,7 +490,6 @@ mod tests {
         ledger.finish(
             worker,
             SubagentStatus::Completed,
-            None,
             Some(result.to_string()),
             Vec::new(),
             Usage::default(),

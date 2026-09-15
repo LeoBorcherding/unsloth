@@ -43,9 +43,6 @@ struct BuilderRuntimeSettings {
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     build_brainstorm_enabled: bool,
-    subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
-
-    subagent_report_role: Option<mimir_types::SubagentRole>,
     boundary_input_source: Option<Arc<dyn Fn() -> Option<crate::RunInput> + Send + Sync>>,
 
     tool_extensions: mimir_tools::Extensions,
@@ -97,9 +94,6 @@ impl Default for AgentBuilder {
                 tool_output_artifact_dir: None,
                 cancel_token: None,
                 build_brainstorm_enabled: false,
-                subagent_report_sink: None,
-
-                subagent_report_role: None,
                 boundary_input_source: None,
 
                 tool_extensions: mimir_tools::Extensions::default(),
@@ -446,21 +440,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Configures terminal typed-report authorization for a built-in child agent.
-    #[must_use]
-    pub fn subagent_report(
-        mut self,
-        role: mimir_types::SubagentRole,
-        sink: mimir_tools::subagent_report::SubagentReportSink,
-    ) -> Self {
-        self.runtime
-            .terminal_tool_names
-            .insert(mimir_tools::tool_names::REPORT_SUBAGENT_RESULT.to_string());
-        self.runtime.subagent_report_sink = Some(sink);
-        self.runtime.subagent_report_role = Some(role);
-        self
-    }
-
     /// Shares the owning session's tool state with this agent.
     #[must_use]
     pub fn tool_runtime(mut self, runtime: Arc<crate::ToolExecutionRuntime>) -> Self {
@@ -623,9 +602,6 @@ impl AgentBuilder {
                 active_run_tasks: parking_lot::Mutex::new(Vec::new()),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
-                subagent_report_sink: self.runtime.subagent_report_sink,
-
-                subagent_report_role: self.runtime.subagent_report_role,
                 boundary_input_source: self.runtime.boundary_input_source,
             }),
             integrations: AgentIntegrations {

@@ -69,9 +69,6 @@ pub(crate) fn session_tool_catalog(
     add_native(std::sync::Arc::new(
         subagent_tools::SendSubagentMessageTool::new(subagents),
     ));
-    add_native(std::sync::Arc::new(
-        mimir_tools::subagent_report::ReportSubagentResultTool::new(),
-    ));
     catalog
         .add(
             mimir_tools::ToolOwner::new("mimir.mcp"),
@@ -94,7 +91,6 @@ pub(crate) fn tool_view_for_agent(
     model_supports_images: bool,
     has_subagents: bool,
     tool_policy: Option<&ToolPolicy>,
-    report_enabled: bool,
     mcp_enabled: bool,
 ) -> mimir_tools::ToolCatalogView {
     let policy = tool_policy.cloned();
@@ -104,7 +100,6 @@ pub(crate) fn tool_view_for_agent(
             let name = descriptor.name();
             (can_ask_user || name != mimir_tools::tool_names::ASK_USER)
                 && (model_supports_images || name != mimir_tools::tool_names::VIEW_IMAGE)
-                && (report_enabled || name != mimir_tools::tool_names::REPORT_SUBAGENT_RESULT)
                 && (mcp_enabled || name != crate::mcp::TOOL_NAME)
                 && (has_subagents
                     || !matches!(
@@ -113,8 +108,7 @@ pub(crate) fn tool_view_for_agent(
                             | crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
                             | crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME
                     ))
-                && ((report_enabled && name == mimir_tools::tool_names::REPORT_SUBAGENT_RESULT)
-                    || policy.as_ref().is_none_or(|policy| policy.allows(name)))
+                && policy.as_ref().is_none_or(|policy| policy.allows(name))
         }))
 }
 

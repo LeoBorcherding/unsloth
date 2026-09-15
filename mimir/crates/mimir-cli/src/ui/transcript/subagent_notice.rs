@@ -117,12 +117,7 @@ fn completion_details(
             width,
         ));
     }
-    let summary = completion
-        .report
-        .as_ref()
-        .map(|report| report.summary.as_str())
-        .filter(|summary| !summary.trim().is_empty())
-        .unwrap_or(&completion.result_preview);
+    let summary = &completion.result_preview;
     if let Some(first) = summary.lines().find(|line| !line.trim().is_empty()) {
         lines.push(detail_line(
             &format!("Result: {}", crate::ui::subagents::single_line(first)),

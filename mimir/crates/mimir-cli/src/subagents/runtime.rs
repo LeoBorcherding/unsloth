@@ -116,7 +116,6 @@ fn configure_catalog(
         parent_connection.model_supports_image_input(),
         true,
         None,
-        false,
         true,
     );
     let selection = default_selection_for_session_mode(mimir_agent::SessionMode::Build)
@@ -665,9 +664,6 @@ impl CatalogRuntime {
             agent: definition.name,
             role: definition.role,
             _profile: Some(profile),
-            report_sink: definition
-                .role
-                .map(|_| mimir_tools::subagent_report::SubagentReportSink::default()),
             attempt: request.attempt.resolve(definition_timeout)?,
             role_context: None,
             working_dir: self.session.cwd.clone(),

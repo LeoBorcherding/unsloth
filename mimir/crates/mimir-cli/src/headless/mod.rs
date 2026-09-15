@@ -107,7 +107,6 @@ pub(crate) async fn dump_contract(
         false,
         true,
         None,
-        false,
         true,
     )
     .snapshot();
@@ -200,16 +199,8 @@ fn contract_dump_tools(
     );
     let tools =
         crate::agent::tools::session_tool_catalog(session, runs, crate::mcp::McpRuntime::empty());
-    crate::agent::tools::tool_view_for_agent(
-        &tools.catalog,
-        interactive,
-        false,
-        true,
-        None,
-        false,
-        true,
-    )
-    .snapshot()
+    crate::agent::tools::tool_view_for_agent(&tools.catalog, interactive, false, true, None, true)
+        .snapshot()
 }
 
 #[cfg(test)]

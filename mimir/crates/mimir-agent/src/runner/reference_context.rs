@@ -260,9 +260,6 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
             );
         }
         rendered.push_str("\n</changed_files>");
-        if let Some(report) = completion.report() {
-            render_subagent_report(&mut rendered, report);
-        }
         rendered.push_str("\n<result_preview>");
         push_xml_text(&mut rendered, completion.result_preview());
         rendered.push_str("</result_preview>\n<preview_truncated>");
@@ -272,7 +269,7 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
             "false"
         });
         rendered.push_str("</preview_truncated>\n<usage>");
-        if completion.result_truncated() && completion.report().is_none() {
+        if completion.result_truncated() {
             rendered.push_str(
                 "Interpret this completion and continue the current task. If the bounded preview is insufficient, use the `get_subagent_result` tool once with `agent_id` set to `",
             );
@@ -280,7 +277,7 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
             rendered.push_str("` to retrieve the full retained output.");
         } else {
             rendered.push_str(
-                "Interpret this attributed completion and continue the current task. The structured report or complete retained output is included above; do not call `get_subagent_result` unless material evidence is missing. Integrate available results now; do not wait on still-running siblings because their completions will be delivered separately.",
+                "Interpret this attributed completion and continue the current task. The complete retained output is included above; do not call `get_subagent_result` unless material evidence is missing. Integrate available results now; do not wait on still-running siblings because their completions will be delivered separately.",
             );
         }
         rendered.push_str(" This attempt is terminal; the worker's conversation is retained. For related follow-up work, use `agent` with `operation=continue` and this exact handle. Do not use `send_subagent_message` for this terminal attempt. Steering a newer queued or running attempt requires its exact attempt number and reassessing whether the guidance still applies. This completion describes only the attempt above, not any subsequently continued attempt.");
@@ -289,16 +286,11 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
 
     if !rendered.is_empty() {
         if completion_count > 1 {
-            rendered.push_str("<synthesis_instruction>Compare reports against their individual scopes. Merge duplicate evidence rather than repeating it; preserve disagreements, confidence, and uncertainty; distinguish review findings from implementation claims; and use concrete evidence when choosing the parent next action. Retrieve full output only when the structured report and bounded preview are insufficient.</synthesis_instruction>\n");
+            rendered.push_str("<synthesis_instruction>Compare results against their individual scopes. Merge duplicate evidence rather than repeating it; preserve disagreements, confidence, and uncertainty; distinguish review findings from implementation claims; and use concrete evidence when choosing the parent next action. Retrieve full output only when the bounded preview is insufficient.</synthesis_instruction>\n");
         }
         rendered.push_str("</subagent_completions>");
     }
     rendered
-}
-
-fn render_subagent_report(output: &mut String, report: &mimir_types::SubagentReport) {
-    output.push('\n');
-    output.push_str(&report.render_xml());
 }
 
 fn resolve_subagent_mentions(mentions: &[RunSubagentMention]) -> String {
@@ -943,56 +935,7 @@ mod tests {
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
     }
     #[tokio::test]
-    async fn mixed_typed_and_custom_completions_add_synthesis_guidance() {
-        let temp = tempdir().expect("temp dir");
-        let agent = agent(temp.path());
-        let custom = PromptCommandSubagentCompletion::new(
-            "agent-custom",
-            "custom",
-            "Inspect runtime",
-            crate::SubagentRunStatus::Completed,
-            "custom evidence",
-        );
-        let typed = PromptCommandSubagentCompletion::new(
-            "agent-plan",
-            "plan",
-            "Plan runtime",
-            crate::SubagentRunStatus::Completed,
-            "typed evidence",
-        )
-        .with_report(mimir_types::SubagentReport {
-            role: mimir_types::SubagentRole::Plan,
-            summary: "plan complete".to_string(),
-            payload: mimir_types::SubagentReportPayload::Planning(mimir_types::PlanningReport {
-                goal: "Update runtime".to_string(),
-                decisions: Vec::new(),
-                stages: vec![mimir_types::PlanningStage {
-                    title: "Implement".to_string(),
-                    files: vec!["src/lib.rs".to_string()],
-                    changes: vec!["Update runtime".to_string()],
-                    verification: vec!["cargo test".to_string()],
-                }],
-                risks: Vec::new(),
-                open_questions: Vec::new(),
-            }),
-        });
-
-        let input = RunInput::subagent_completion_follow_up([custom, typed]);
-        let message = user_message_for_input(&agent, &input)
-            .await
-            .expect("message");
-
-        assert!(message.model_text().contains("<synthesis_instruction>"));
-    }
-
-    #[tokio::test]
-    async fn multiple_typed_reports_keep_attribution_and_add_synthesis_guidance() {
-        use mimir_types::{
-            FindingConfidence, InvestigationFinding, InvestigationReport, ReviewFinding,
-            ReviewReport, ReviewSeverity, ReviewVerdict, SubagentEvidence, SubagentReport,
-            SubagentReportPayload, SubagentRole,
-        };
-
+    async fn plain_results_keep_attribution_and_add_synthesis_guidance() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let explore = PromptCommandSubagentCompletion::new(
@@ -1000,70 +943,30 @@ mod tests {
             "explore",
             "Trace auth callers",
             crate::SubagentRunStatus::Completed,
-            "investigation complete",
-        )
-        .with_report(SubagentReport {
-            role: SubagentRole::Explore,
-            summary: "auth evidence".to_string(),
-            payload: SubagentReportPayload::Investigation(InvestigationReport {
-                findings: vec![InvestigationFinding {
-                    claim: "Auth uses <session> state".to_string(),
-                    evidence: vec![SubagentEvidence {
-                        path: "src/auth.rs".to_string(),
-                        symbol: "authorize".to_string(),
-                        detail: "Reads session & token".to_string(),
-                    }],
-                    confidence: FindingConfidence::High,
-                }],
-                uncertainties: vec!["External provider behavior".to_string()],
-                recommended_next_steps: Vec::new(),
-            }),
-        });
+            "Auth uses <session> state. Reads session & token in src/auth.rs.",
+        );
         let mut review = PromptCommandSubagentCompletion::new(
             "agent-review",
             "review",
             "Review auth changes",
             crate::SubagentRunStatus::Completed,
-            "review complete",
-        )
-        .with_report(SubagentReport {
-            role: SubagentRole::Review,
-            summary: "one defect".to_string(),
-            payload: SubagentReportPayload::Review(ReviewReport {
-                verdict: ReviewVerdict::ChangesRequested,
-                findings: vec![ReviewFinding {
-                    severity: ReviewSeverity::High,
-                    title: "Missing expiry check".to_string(),
-                    path: "src/auth.rs".to_string(),
-                    line_or_symbol: "authorize".to_string(),
-                    impact: "Expired sessions remain valid".to_string(),
-                    recommendation: "Validate expiry before authorization".to_string(),
-                }],
-                spec_gaps: Vec::new(),
-                test_gaps: vec!["Expired session regression".to_string()],
-            }),
-        });
+            "High severity: missing expiry check. Validate expiry before authorization.",
+        );
         review.run.continued = true;
-
         let input = RunInput::subagent_completion_follow_up([explore, review]);
         let message = user_message_for_input(&agent, &input)
             .await
             .expect("message");
         let model_text = message.model_text();
-
         assert!(model_text.contains("<agent_id>agent-explore</agent_id>"));
         assert!(model_text.contains("<agent_id>agent-review</agent_id>"));
         assert!(model_text.contains("<continued>true</continued>"));
-        assert!(!model_text.contains("<attempt>"));
-        assert!(model_text.contains("<report role=\"explore\">"));
-        assert!(model_text.contains("<report role=\"review\">"));
-        assert!(
-            model_text.contains("&quot;claim&quot;:&quot;Auth uses &lt;session&gt; state&quot;")
-        );
-        assert!(model_text.contains("Reads session &amp; token"));
-        assert!(model_text.contains("&quot;severity&quot;:&quot;high&quot;"));
+        assert!(model_text.contains("Auth uses &lt;session&gt; state"));
+        assert!(model_text.contains("Reads session &amp; token in src/auth.rs."));
+        assert!(model_text.contains("High severity: missing expiry check."));
         assert!(model_text.contains("<synthesis_instruction>"));
         assert!(model_text.contains("preserve disagreements, confidence, and uncertainty"));
+        assert!(!model_text.contains("<report"));
     }
 
     #[tokio::test]
@@ -1161,9 +1064,7 @@ mod tests {
             .expect("message");
         let model_text = message.model_text();
 
-        assert!(
-            model_text.contains("structured report or complete retained output is included above")
-        );
+        assert!(model_text.contains("complete retained output is included above"));
         assert!(model_text.contains("do not call `get_subagent_result`"));
         assert!(!model_text.contains("to retrieve the full retained output"));
     }

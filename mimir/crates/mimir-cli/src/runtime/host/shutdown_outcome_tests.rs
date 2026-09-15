@@ -1533,7 +1533,6 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                 agent: "general-purpose".to_string(),
                 role: None,
                 _profile: None,
-                report_sink: None,
                 attempt: crate::subagents::runs::SubagentAttemptInput {
                     brief: mimir_types::SubagentBrief {
                         objective: "Invoke the installed guest tool".to_string(),

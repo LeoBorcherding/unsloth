@@ -83,12 +83,7 @@ pub use stream::{
     ToolDefinition,
 };
 #[doc(inline)]
-pub use subagents::{
-    FindingConfidence, ImplementationChange, ImplementationReport, InvestigationFinding,
-    InvestigationReport, PlanningReport, PlanningStage, ReviewFinding, ReviewReport,
-    ReviewSeverity, ReviewVerdict, SubagentBrief, SubagentEvidence, SubagentReport,
-    SubagentReportPayload, SubagentRole, VerificationResult,
-};
+pub use subagents::{SubagentBrief, SubagentRole};
 #[doc(inline)]
 pub use usage::Usage;
 

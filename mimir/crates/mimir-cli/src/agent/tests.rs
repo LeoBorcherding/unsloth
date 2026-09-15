@@ -92,7 +92,6 @@ fn tool_view_for_test(
     model_supports_images: bool,
     has_subagents: bool,
     tool_policy: Option<&crate::subagents::definition::ToolPolicy>,
-    report_enabled: bool,
 ) -> mimir_tools::ToolCatalogView {
     let runs = crate::subagents::runs::SubagentRuns::new(
         session.id.clone(),
@@ -106,13 +105,12 @@ fn tool_view_for_test(
         model_supports_images,
         has_subagents,
         tool_policy,
-        report_enabled,
         false,
     )
 }
 
 fn mimir_tools(session: &SessionConfig) -> mimir_tools::ToolCatalogSnapshot {
-    tool_view_for_test(session, true, true, true, None, false).snapshot()
+    tool_view_for_test(session, true, true, true, None).snapshot()
 }
 
 #[test]
@@ -411,7 +409,6 @@ fn build_summary_parent_and_child(
                 agent: "general".to_string(),
                 role: None,
                 _profile: None,
-                report_sink: None,
                 attempt: crate::subagents::runs::SubagentAttemptInput {
                     brief: mimir_types::SubagentBrief {
                         objective: "Inspect summary selection".to_string(),
@@ -720,7 +717,7 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
 fn plan_mode_trace_available_tools_include_shell_tool() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let tools = tool_view_for_test(&session, true, false, true, None, false);
+    let tools = tool_view_for_test(&session, true, false, true, None);
 
     let installed = catalog_installed_tool_names(&tools);
     assert!(installed.contains(&mimir_tools::tool_names::SHELL.to_string()));
@@ -736,7 +733,7 @@ fn plan_mode_trace_available_tools_include_shell_tool() {
 fn build_mode_visible_tools_include_source_edit_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let tools = tool_view_for_test(&session, true, false, true, None, false);
+    let tools = tool_view_for_test(&session, true, false, true, None);
 
     let available_tools = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
     assert!(available_tools.contains(&mimir_tools::tool_names::WRITE_FILE.to_string()));
@@ -745,7 +742,7 @@ fn build_mode_visible_tools_include_source_edit_tools() {
 
 fn parent_toolset_installs_mimir_subagent_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let tools = tool_view_for_test(&session, true, false, true, None, false);
+    let tools = tool_view_for_test(&session, true, false, true, None);
     let names = catalog_installed_tool_names(&tools);
 
     for name in [
@@ -760,11 +757,9 @@ fn parent_toolset_installs_mimir_subagent_tools() {
 fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let [general, explore, _, _] = crate::subagents::definition::AgentDefinition::builtins();
-    let general_tools =
-        tool_view_for_test(&session, false, true, false, Some(&general.tools), true);
+    let general_tools = tool_view_for_test(&session, false, true, false, Some(&general.tools));
     let general_names = catalog_installed_tool_names(&general_tools);
     assert!(general_names.contains(&mimir_tools::tool_names::EDIT_FILE.to_string()));
-    assert!(general_names.contains(&mimir_tools::tool_names::REPORT_SUBAGENT_RESULT.to_string()));
     for forbidden in [
         mimir_tools::tool_names::ASK_USER,
         crate::subagents::definition::AGENT_TOOL_NAME,
@@ -774,8 +769,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
         assert!(!general_names.iter().any(|name| name == forbidden));
     }
 
-    let explore_tools =
-        tool_view_for_test(&session, false, true, false, Some(&explore.tools), true);
+    let explore_tools = tool_view_for_test(&session, false, true, false, Some(&explore.tools));
     let explore_snapshot = explore_tools.snapshot();
     assert!(explore_snapshot.iter().all(|tool| matches!(
         tool.descriptor().permission_level(),
@@ -838,8 +832,8 @@ fn built_in_role_prompt_is_exact_and_custom_prompts_keep_runtime_guidance() {
 #[test]
 fn ask_user_is_interactive_only_in_mimir_toolset() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = tool_view_for_test(&session, true, false, false, None, false);
-    let headless = tool_view_for_test(&session, false, false, false, None, false);
+    let interactive = tool_view_for_test(&session, true, false, false, None);
+    let headless = tool_view_for_test(&session, false, false, false, None);
 
     assert!(
         catalog_installed_tool_names(&interactive)
@@ -853,9 +847,9 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
 
 fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = tool_view_for_test(&session, true, false, false, None, false);
-    let headless = tool_view_for_test(&session, false, false, false, None, false);
-    let vision = tool_view_for_test(&session, true, true, false, None, false);
+    let interactive = tool_view_for_test(&session, true, false, false, None);
+    let headless = tool_view_for_test(&session, false, false, false, None);
+    let vision = tool_view_for_test(&session, true, true, false, None);
 
     let interactive_names = interactive
         .snapshot()
@@ -915,7 +909,7 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
 
 fn subagent_build_catalog_excludes_plan_only_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let tools = tool_view_for_test(&session, false, false, false, None, false);
+    let tools = tool_view_for_test(&session, false, false, false, None);
     let visible = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
 
     assert!(visible.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
@@ -927,7 +921,7 @@ fn subagent_build_catalog_excludes_plan_only_tools() {
 fn mimir_tool_contract_tiers_have_exact_membership() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let tools = tool_view_for_test(&session, true, true, true, None, false).snapshot();
+    let tools = tool_view_for_test(&session, true, true, true, None).snapshot();
 
     let mut compact = HashSet::new();
     let mut detailed = HashSet::new();

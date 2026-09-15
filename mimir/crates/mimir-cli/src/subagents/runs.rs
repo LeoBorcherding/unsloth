@@ -159,7 +159,6 @@ pub(crate) struct SubagentLaunch {
     pub role: Option<mimir_types::SubagentRole>,
     pub _profile: Option<mimir_agent::profiles::PinnedAgentProfile>,
 
-    pub report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
     pub attempt: SubagentAttemptInput,
 
     pub role_context: Option<String>,
@@ -296,7 +295,6 @@ pub(crate) struct SubagentOutcome {
     pub result: Option<String>,
     pub error: Option<String>,
     pub changed_files: Vec<String>,
-    pub report: Option<mimir_types::SubagentReport>,
 }
 
 #[derive(Default)]
@@ -408,7 +406,6 @@ struct RunRecord {
     result: Option<String>,
     error: Option<String>,
     changed_files: BTreeSet<String>,
-    report: Option<mimir_types::SubagentReport>,
 
     dependency_results: Vec<super::prompt::DependencyResult>,
 
@@ -636,7 +633,6 @@ impl SubagentRuns {
                     result: record.result,
                     error: record.error,
                     changed_files: record.changed_files.into_iter().collect(),
-                    report: record.report,
 
                     dependency_results: Vec::new(),
 
@@ -1120,7 +1116,6 @@ impl SubagentRuns {
                     result: None,
                     error: None,
                     changed_files: BTreeSet::new(),
-                    report: None,
 
                     dependency_results: Vec::new(),
 
@@ -1323,7 +1318,6 @@ impl SubagentRuns {
             record.result = None;
             record.error = None;
             record.changed_files.clear();
-            record.report = None;
 
             record.dependency_results.clear();
 
@@ -1862,7 +1856,6 @@ impl SubagentRuns {
                 result: None,
                 error: None,
                 changed_files: BTreeSet::new(),
-                report: None,
 
                 dependency_results: Vec::new(),
 
@@ -2166,14 +2159,8 @@ impl SubagentRuns {
         session_id: &str,
     ) {
         match result {
-            DriveResult::Completed { output, report } => {
-                self.finish_completed(
-                    run_id,
-                    output,
-                    report,
-                    launch.attempt.run_in_background,
-                    session_id,
-                );
+            DriveResult::Completed { output } => {
+                self.finish_completed(run_id, output, launch.attempt.run_in_background, session_id);
             }
             DriveResult::Failed(error) => {
                 self.finish_failed(run_id, error, launch.attempt.run_in_background, session_id);
@@ -2288,10 +2275,6 @@ impl SubagentRuns {
         } else {
             input
         };
-        launch.report_sink.as_ref().inspect(|sink| sink.clear());
-
-        let mut first_unstructured_response = None;
-
         let mut stream = agent.run_stream(input);
 
         loop {
@@ -2346,45 +2329,6 @@ impl SubagentRuns {
                     match event {
                         SessionEvent::Run(RunEvent::Complete(output)) => {
 
-                            if let Some(report) = launch
-                                .report_sink
-                                .as_ref()
-                                .and_then(mimir_tools::subagent_report::SubagentReportSink::report)
-                            {
-                                let summary = report.summary.clone();
-                                return DriveResult::Completed {
-                                    output: summary,
-                                    report: Some(report),
-                                };
-                            }
-                            if launch.role.is_some() {
-                                let partial = output.message.display_text();
-                                if first_unstructured_response.is_none() {
-                                    first_unstructured_response = Some(partial);
-                                    let correction = RunInput::continue_task(
-                                        "Your response did not submit the required typed report. Call report_subagent_result now with the complete role-specific report; do not return prose.",
-                                    );
-                                    let correction = if let Some(window) = &launch.attempt.execution_window {
-                                        correction.with_execution_window(window.clone())
-                                    } else {
-                                        correction
-                                    };
-                                    stream = agent.run_stream(correction);
-                                    continue;
-                                }
-                                let first = first_unstructured_response.as_deref().unwrap_or_default();
-                                let diagnostic = format!(
-                                    "Initial response:\n{first}\n\nCorrective response:\n{partial}"
-                                );
-                                let diagnostic = mimir_types::text::truncate_end_with_marker(
-                                    &diagnostic,
-                                    FAILED_OUTPUT_PREVIEW_CHARS,
-                                    "\n[partial output truncated]",
-                                );
-                                return DriveResult::Failed(format!(
-                                    "Built-in subagent did not submit report_subagent_result after one corrective continuation.\nPartial output:\n{diagnostic}"
-                                ));
-                            }
                             if output.stop_reason == StopReason::EndTurn {
                                 let result = output.message.display_text();
                                 if result.trim().is_empty() {
@@ -2398,7 +2342,7 @@ impl SubagentRuns {
                                             .to_string(),
                                     );
                                 }
-                                return DriveResult::Completed { output: result, report: None };
+                                return DriveResult::Completed { output: result };
                             }
                             if output.stop_reason == StopReason::Deadline {
                                 return DriveResult::Deadline(
@@ -2553,16 +2497,7 @@ impl SubagentRuns {
         true
     }
 
-    fn finish_completed(
-        &self,
-
-        run_id: &str,
-        output: String,
-
-        report: Option<mimir_types::SubagentReport>,
-        background: bool,
-        session_id: &str,
-    ) {
+    fn finish_completed(&self, run_id: &str, output: String, background: bool, session_id: &str) {
         self.finish(run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Completed;
             let summary = output
@@ -2572,8 +2507,6 @@ impl SubagentRuns {
             record.snapshot.activity =
                 mimir_types::text::truncate_end_with_marker(summary, 120, "…");
             record.result = Some(output);
-
-            record.report = report;
         });
     }
 
@@ -2669,7 +2602,6 @@ impl SubagentRuns {
         let notify_parent = notify_parent && !record.completion_suppressed;
 
         let assignment_status = record.snapshot.status;
-        let assignment_report = record.report.clone();
 
         let assignment_result = record.result.clone();
         let assignment_changed_files = record.changed_files.iter().cloned().collect();
@@ -2678,7 +2610,6 @@ impl SubagentRuns {
         state.assignments.finish(
             run_id,
             assignment_status,
-            assignment_report,
             assignment_result,
             assignment_changed_files,
             assignment_usage,
@@ -2902,7 +2833,6 @@ impl RunsState {
                     attempt: attempt.reference.attempt,
                     agent: attempt.agent,
                     description: attempt.description,
-                    report: attempt.report,
                     result: attempt.result,
                     changed_files: attempt.changed_files,
                 })
@@ -2931,16 +2861,7 @@ impl RunsState {
 
 impl RunsState {
     fn terminalize_queued(&mut self, run_id: String, admission: &mut Admission) {
-        let (
-            status,
-            report,
-            result,
-            changed_files,
-            usage,
-            error,
-            background,
-            completion_suppressed,
-        ) = {
+        let (status, result, changed_files, usage, error, background, completion_suppressed) = {
             let record = self
                 .records
                 .get_mut(&run_id)
@@ -2951,7 +2872,6 @@ impl RunsState {
             record.changes.send_replace(());
             (
                 record.snapshot.status,
-                record.report.clone(),
                 record.result.clone(),
                 record.changed_files.iter().cloned().collect(),
                 record.snapshot.usage.clone(),
@@ -2961,7 +2881,7 @@ impl RunsState {
             )
         };
         self.assignments
-            .finish(&run_id, status, report, result, changed_files, usage, error);
+            .finish(&run_id, status, result, changed_files, usage, error);
         if background && !completion_suppressed && self.pending_completions.insert(run_id.clone()) {
             admission.completions.push(SubagentCompletion {
                 session_id: self.session_id.clone(),
@@ -3035,14 +2955,11 @@ pub(crate) fn completion_context(
         .len()
         .saturating_sub(changed_files.len());
 
-    let mut completion =
+    let completion =
         PromptCommandSubagentCompletion::from_run(outcome.snapshot.presentation(), preview)
             .with_changed_files(changed_files, omitted_changed_files)
             .with_result_truncated(truncated)
             .with_usage(outcome.usage.clone());
-    if let Some(report) = outcome.report.clone() {
-        completion = completion.with_report(report);
-    }
     Some(completion)
 }
 
@@ -3054,7 +2971,6 @@ impl RunRecord {
             result: self.result.clone(),
             error: self.error.clone(),
             changed_files: self.changed_files.iter().cloned().collect(),
-            report: self.report.clone(),
         }
     }
 }
@@ -3116,10 +3032,7 @@ impl From<SubagentStatus> for SubagentRunStatus {
 }
 
 enum DriveResult {
-    Completed {
-        output: String,
-        report: Option<mimir_types::SubagentReport>,
-    },
+    Completed { output: String },
     Failed(String),
     Deadline(String),
     Stopped,

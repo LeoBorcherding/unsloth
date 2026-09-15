@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SubagentBrief, SubagentReport, Usage};
+use crate::{SubagentBrief, Usage};
 
 /// Model-selected relationship between a new worker attempt and its assignment.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,8 +68,6 @@ pub struct DelegationAttemptRecord {
     pub reviews: Option<DelegationAttemptRef>,
     pub depends_on: Vec<DelegationAttemptRef>,
     pub status: DelegationAttemptStatus,
-    pub report: Option<SubagentReport>,
-
     pub result: Option<String>,
     pub changed_files: Vec<String>,
     pub usage: Usage,

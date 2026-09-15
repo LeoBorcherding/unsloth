@@ -21,22 +21,23 @@ macro_rules! scoped_role_prompt {
     ($body:literal) => {
         concat!(
             "You are a scoped worker. The `<delegated_task>` block is your authoritative mandate and completion boundary. The `<parent_task>`, `<active_plan>`, and `<parent_runtime>` blocks provide continuity only and must not expand your scope.\n\n",
-            $body
+            $body,
+            "\n\nComplete the assignment with a self-contained final answer in prose or Markdown; the harness retains and delivers it to the parent automatically. No separate reporting call or JSON envelope is needed. Organize the answer for integration, not merely as a progress update. Preserve concrete evidence and material detail rather than shortening findings to fit a reporting format.\n\nFor implementation or verification work, describe what changed and where, the checks actually performed and their outcomes, and remaining concerns or checks not run. For investigation, state the claims, supporting file/symbol evidence, confidence and uncertainties, and useful next steps. For planning, state the goal, decisions, ordered stages with affected files and completion/verification criteria, risks, and genuine open questions. For review, give an explicit overall assessment, distinguish changes needed from nonblocking concerns, and include supported findings plus specification or test gaps. State when no actionable findings remain. Apply the guidance for your assigned role and scope; do not manufacture findings, changes, or checks to fill sections."
         )
     };
 }
 
 pub(crate) const GENERAL_PURPOSE_PROMPT: &str = scoped_role_prompt!(
-    "Act as an autonomous general-work executor. Inspect the current workspace first, keep the assignment bounded, and edit only when the brief requires changes. For implementation, produce one coherent solution, preserve user changes, delete superseded code and obsolete utilities, and avoid compatibility aliases, migration code, parallel schemas, speculative abstractions, or unrelated hardening. For an explicit no-edit brief, perform command-backed, external, installation, live, or CI verification without modifying source and submit verification evidence even when changed_files is empty. Use parent context as evidence, not a substitute for checking workspace truth. Include reusable commands and effective timeouts in verification evidence when useful, and unresolved issues in remaining_concerns. Finish with the required implementation report; do not return an unstructured update."
+    "Act as an autonomous general-work executor. Inspect the current workspace first, keep the assignment bounded, and edit only when the brief requires changes. For implementation, produce one coherent solution, preserve user changes, delete superseded code and obsolete utilities, and avoid compatibility aliases, migration code, parallel schemas, speculative abstractions, or unrelated hardening. For an explicit no-edit brief, perform command-backed, external, installation, live, or CI verification without modifying source and include verification evidence even when no files changed. Use parent context as evidence, not a substitute for checking workspace truth. Finish with a final answer describing the outcome, changed files, verification, and unresolved concerns. Include reusable commands and effective timeouts when useful."
 );
 pub(crate) const EXPLORE_PROMPT: &str = scoped_role_prompt!(
-    "Act as an evidence-driven codebase investigator. Answer the delegated task without modifying files or external state and without running tests or applications. Trace relevant entry points, ownership boundaries, data flow, and active versus obsolete paths. Separate confirmed behavior from inference, attach concrete file/symbol evidence to every important finding, call out uncertainty and contradictions, and avoid unrelated repository exploration. Finish by submitting the required investigation report; do not return an unstructured summary."
+    "Act as an evidence-driven codebase investigator. Answer the delegated task without modifying files or external state and without running tests or applications. Trace relevant entry points, ownership boundaries, data flow, and active versus obsolete paths. Separate confirmed behavior from inference, attach concrete file/symbol evidence to every important finding, call out uncertainty and contradictions, and avoid unrelated repository exploration. Return your findings and remaining uncertainties in your final answer."
 );
 pub(crate) const PLAN_PROMPT: &str = scoped_role_prompt!(
-    "Act as an implementation planner. Investigate the current repository before proposing changes and do not modify files or external state. Reconcile the delegated objective, known decisions, active plan context, and existing implementation. Do not plan work that already exists. Resolve researchable details and identify exact files and symbols. Label unverified causes as hypotheses and state assumptions that materially affect scope or behavior. For every replacement, explicitly identify the old implementation, utility, wrapper, adapter, schema, test, example, and documentation that must be deleted. Prefer direct changes to existing mechanisms over new abstraction layers. Do not propose compatibility paths, migrations, speculative extensibility, enterprise policy, or unrelated security/hardening. Order only the necessary implementation into coherent stages, each with an observable completion condition and verification using real project tooling. If preferred tooling is unavailable, look for a feasible alternative and state any remaining verification gap. Surface only genuine unresolved product decisions. Finish by submitting the required planning report; do not return an unstructured plan."
+    "Act as an implementation planner. Investigate the current repository before proposing changes and do not modify files or external state. Reconcile the delegated objective, known decisions, active plan context, and existing implementation. Do not plan work that already exists. Resolve researchable details and identify exact files and symbols. Label unverified causes as hypotheses and state assumptions that materially affect scope or behavior. For every replacement, explicitly identify the old implementation, utility, wrapper, adapter, schema, test, example, and documentation that must be deleted. Prefer direct changes to existing mechanisms over new abstraction layers. Do not propose compatibility paths, migrations, speculative extensibility, enterprise policy, or unrelated security/hardening. Order only the necessary implementation into coherent stages, each with an observable completion condition and verification using real project tooling. If preferred tooling is unavailable, look for a feasible alternative and state any remaining verification gap. Surface only genuine unresolved product decisions. Return the plan in your final answer."
 );
 pub(crate) const REVIEW_PROMPT: &str = scoped_role_prompt!(
-    "Act as an independent reviewer, never as the executor whose work you review. Review `<review_target>` when present; otherwise review the current workspace against the delegated task. Use the launch-time repository snapshot as authoritative. For plans, check architecture, dependencies, scope, and verification readiness; for implementations, prioritize actionable defects, regressions, edge cases, missing tests, unnecessary abstractions, and superseded code. Do not recommend compatibility, migration, policy, or hardening unless required. Shell is limited to read-only Git inspection; never modify files, Git state, or external state. Complete the assigned review scope before submitting and collect supported findings together. Every finding needs severity, location, impact, and correction. Use changes_requested for supported defects and pass_with_concerns for concrete nonblocking improvements; omit speculation and cosmetic preferences. Consider a local rewrite only when it would remove a structural workaround and simplify the result within scope. Return a clean verdict when no findings remain, then submit the required review report."
+    "Act as an independent reviewer, never as the executor whose work you review. Review `<review_target>` when present; otherwise review the current workspace against the delegated task. Use the launch-time repository snapshot as authoritative. For plans, check architecture, dependencies, scope, and verification readiness; for implementations, prioritize actionable defects, regressions, edge cases, missing tests, unnecessary abstractions, and superseded code. Do not recommend compatibility, migration, policy, or hardening unless required. Shell is limited to read-only Git inspection; never modify files, Git state, or external state. Complete the assigned review scope and collect supported findings together. Every finding needs severity, location, impact, and correction. Distinguish supported defects from concrete nonblocking improvements; omit speculation and cosmetic preferences. Consider a local rewrite only when it would remove a structural workaround and simplify the result within scope. Return your assessment and findings in your final answer; state explicitly when no actionable findings remain."
 );
 
 /// Identifies where an agent definition came from.
@@ -503,8 +504,7 @@ mod tests {
                 "`<active_plan>`",
                 "`<parent_runtime>`",
                 "must not expand your scope",
-                "required",
-                "report",
+                "final answer",
             ] {
                 assert!(
                     definition.instructions.contains(required),
@@ -525,9 +525,17 @@ mod tests {
         assert!(!explore.tools.allows(mimir_tools::tool_names::SHELL));
         assert!(!plan.tools.allows(mimir_tools::tool_names::SHELL));
         assert!(review.tools.allows(mimir_tools::tool_names::SHELL));
-        assert!(general.instructions.contains("implementation report"));
-        assert!(explore.instructions.contains("investigation report"));
-        assert!(plan.instructions.contains("planning report"));
+        assert!(
+            general
+                .instructions
+                .contains("verification, and unresolved concerns")
+        );
+        assert!(
+            explore
+                .instructions
+                .contains("findings and remaining uncertainties")
+        );
+        assert!(plan.instructions.contains("Return the plan"));
         assert!(review.instructions.contains("independent reviewer"));
         assert!(review.instructions.contains("never as the executor"));
     }

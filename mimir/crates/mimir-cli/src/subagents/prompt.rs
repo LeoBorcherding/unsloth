@@ -15,7 +15,6 @@ const CHILD_PROMPT_CHARS: usize = 64_000;
 const HANDOFF_CHARS: usize = 1_500;
 const DELEGATED_TASK_CHARS: usize = 10_000;
 const DEPENDENCY_RESULTS_CHARS: usize = 14_000;
-const DEPENDENCY_REPORT_CHARS: usize = 6_000;
 const DEPENDENCY_RESULT_CHARS: usize = 4_000;
 const DEPENDENCY_CHANGED_FILES_CHARS: usize = 2_000;
 const DEPENDENCY_HANDLE_CHARS: usize = 120;
@@ -43,7 +42,6 @@ pub(crate) struct DependencyResult {
     pub(crate) attempt: u32,
     pub(crate) agent: String,
     pub(crate) description: String,
-    pub(crate) report: Option<mimir_types::SubagentReport>,
     pub(crate) result: Option<String>,
     pub(crate) changed_files: Vec<String>,
 }
@@ -187,9 +185,6 @@ fn render_attempt_context(
     if let Some(result) = &attempt.result {
         components.push(("\n\n## Final result\n", result.clone()));
     }
-    if let Some(report) = &attempt.report {
-        components.push(("\n\n## Structured report\n", report.render_xml()));
-    }
     if !attempt.changed_files.is_empty() {
         let mut files = String::new();
         for path in &attempt.changed_files {
@@ -254,13 +249,6 @@ fn render_dependency_result(result: &DependencyResult, budget: usize) -> String 
             "\n- Changed files:\n",
             files.trim_end().to_string(),
             DEPENDENCY_CHANGED_FILES_CHARS,
-        ));
-    }
-    if let Some(report) = &result.report {
-        components.push((
-            "\n- Structured report:\n",
-            report.render_xml(),
-            DEPENDENCY_REPORT_CHARS,
         ));
     }
 
@@ -535,27 +523,16 @@ mod tests {
 
     #[test]
     fn dependency_results_are_ordered_bounded_and_rendered_once() {
-        let report: mimir_types::SubagentReport = serde_json::from_value(serde_json::json!({
-            "role": "explore",
-            "summary": "structured alpha finding",
-            "payload": {
-                "kind": "investigation",
-                "data": {
-                    "findings": [],
-                    "uncertainties": [],
-                    "recommended_next_steps": []
-                }
-            }
-        }))
-        .expect("valid investigation report");
         let results = vec![
             DependencyResult {
                 attempt: 1,
                 handle: "agent-alpha".to_string(),
                 agent: "explore".to_string(),
                 description: "Trace alpha".to_string(),
-                report: Some(report),
-                result: Some("alpha final result".to_string()),
+                result: Some(
+                    "alpha final result\nAlpha finding: src/alpha.rs contains the parser."
+                        .to_string(),
+                ),
                 changed_files: vec!["src/alpha.rs".to_string()],
             },
             DependencyResult {
@@ -563,7 +540,6 @@ mod tests {
                 handle: "agent-beta".to_string(),
                 agent: "general-purpose".to_string(),
                 description: "Implement beta".to_string(),
-                report: None,
                 result: Some("b".repeat(DEPENDENCY_RESULT_CHARS + 7)),
                 changed_files: Vec::new(),
             },
@@ -577,7 +553,12 @@ mod tests {
         assert!(section < alpha && alpha < beta && beta < parent);
         assert_eq!(prompt.matches("<dependency_results>").count(), 1);
         assert_eq!(prompt.matches("alpha final result").count(), 1);
-        assert_eq!(prompt.matches("structured alpha finding").count(), 1);
+        assert_eq!(
+            prompt
+                .matches("Alpha finding: src/alpha.rs contains the parser.")
+                .count(),
+            1
+        );
         assert!(prompt.contains("src/alpha.rs"));
         assert!(prompt.contains("[dependency detail truncated]"));
         assert!(prompt.contains("## Objective\nImplement the parser replacement"));
@@ -586,26 +567,12 @@ mod tests {
 
     #[test]
     fn large_fan_in_preserves_every_dependency_and_parent_section() {
-        let report: mimir_types::SubagentReport = serde_json::from_value(serde_json::json!({
-            "role": "explore",
-            "summary": "report sentinel ".repeat(1_000),
-            "payload": {
-                "kind": "investigation",
-                "data": {
-                    "findings": [],
-                    "uncertainties": [],
-                    "recommended_next_steps": []
-                }
-            }
-        }))
-        .expect("valid investigation report");
         let results = (0..8)
             .map(|index| DependencyResult {
                 attempt: 1,
                 handle: format!("agent-dependency-{index}"),
                 agent: "explore".to_string(),
                 description: "large dependency description ".repeat(50),
-                report: Some(report.clone()),
                 result: Some(format!("result-{index}-{}", "r".repeat(10_000))),
                 changed_files: (0..200)
                     .map(|file| format!("src/dependency-{index}/file-{file}.rs"))
@@ -648,7 +615,6 @@ mod tests {
                 attempt: u32::try_from(index + 1).unwrap(),
                 agent: "a".repeat(DEPENDENCY_AGENT_CHARS),
                 description: "d".repeat(DEPENDENCY_DESCRIPTION_CHARS),
-                report: None,
                 result: Some(format!("result-sentinel-{index}-{}", "r".repeat(500))),
                 changed_files: vec![format!("src/dependency-{index}-sentinel.rs")],
             })
@@ -680,20 +646,6 @@ mod tests {
 
     #[test]
     fn attempt_context_preserves_every_required_fact_within_the_total_prompt_budget() {
-        let report: mimir_types::SubagentReport = serde_json::from_value(serde_json::json!({
-            "role": "review",
-            "summary": format!("report-sentinel {}", "r".repeat(20_000)),
-            "payload": {
-                "kind": "review",
-                "data": {
-                    "verdict": "changes_requested",
-                    "findings": [],
-                    "spec_gaps": [],
-                    "test_gaps": []
-                }
-            }
-        }))
-        .expect("valid review report");
         let attempt = DelegationAttemptSnapshot {
             reference: DelegationAttemptRef {
                 worker_id: "agent-attempt-sentinel".to_string(),
@@ -710,8 +662,10 @@ mod tests {
                 verification: Vec::new(),
             },
             status: super::super::runs::SubagentStatus::Completed,
-            report: Some(report),
-            result: Some(format!("result-sentinel {}", "x".repeat(20_000))),
+            result: Some(format!(
+                "result-sentinel finding-sentinel {}",
+                "x".repeat(20_000)
+            )),
             changed_files: std::iter::once("src/changed-file-sentinel.rs".to_string())
                 .chain((0..1_000).map(|index| format!("src/generated-{index}.rs")))
                 .collect(),
@@ -728,7 +682,6 @@ mod tests {
             attempt: 1,
             agent: "explore".to_string(),
             description: "Dependency".to_string(),
-            report: attempt.report.clone(),
             result: Some("dependency-sentinel ".repeat(2_000)),
             changed_files: attempt.changed_files.clone(),
         };
@@ -749,7 +702,7 @@ mod tests {
             "brief-sentinel",
             "error-sentinel",
             "result-sentinel",
-            "report-sentinel",
+            "finding-sentinel",
             "src/changed-file-sentinel.rs",
             "delegated-sentinel",
             "dependency-sentinel",

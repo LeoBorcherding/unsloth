@@ -10,9 +10,7 @@ use mimir_memory::{
 };
 
 use mimir_provider::{CompletionRequest, ProviderOptions};
-use mimir_types::{
-    Message, MimirError, Result, SubagentReport, SubagentRunPresentation, SubagentRunStatus, Usage,
-};
+use mimir_types::{Message, MimirError, Result, SubagentRunPresentation, SubagentRunStatus, Usage};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -57,7 +55,6 @@ const CHANGE_SECTION_CHARS: usize = 12_000;
 const ARTIFACT_SECTION_CHARS: usize = 8_000;
 const SUBAGENT_SECTION_CHARS: usize = 12_000;
 
-const CHECKPOINT_REPORT_CHARS: usize = 1_200;
 const TOOL_SECTION_CHARS: usize = 10_000;
 const TOOL_SUMMARY_SYSTEM_PROMPT: &str = "Compress only the observed tool response for later continuation. For tests or scripts, report success/failure and exact failing cases or reasons; for installations, report software and version or the failure reason; otherwise preserve the few facts useful later. Do not repeat or explain the tool call, speculate, or draw conclusions. Keep exact diagnostics, paths, artifact references, and unresolved actions when they matter. Return one compact line without labels such as command, response, or summary.";
 const TRUNCATION_MARKER: &str = "...[truncated]";
@@ -1047,8 +1044,6 @@ struct SubagentFact {
     changed_files: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     omitted_changed_files: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    report: Option<SubagentReport>,
 }
 
 impl SubagentFact {
@@ -1064,8 +1059,6 @@ impl SubagentFact {
             result_truncated: false,
             changed_files: Vec::new(),
             omitted_changed_files: 0,
-
-            report: None,
         }
     }
 
@@ -1087,9 +1080,6 @@ impl SubagentFact {
                 .map(|path| bounded(path, FIELD_CHARS))
                 .collect(),
             omitted_changed_files: completion.omitted_changed_files(),
-            report: completion
-                .report()
-                .and_then(|report| bounded_report(report, CHECKPOINT_REPORT_CHARS)),
         }
     }
 }
@@ -1099,47 +1089,6 @@ struct ToolOutcomeFact {
     tool: String,
     failed: bool,
     outcome: String,
-}
-
-fn report_from_details(details: &serde_json::Value) -> Option<SubagentReport> {
-    let report = serde_json::from_value(details.get("subagent_report")?.clone()).ok()?;
-    bounded_report(&report, CHECKPOINT_REPORT_CHARS)
-}
-
-fn bounded_report(report: &SubagentReport, max_chars: usize) -> Option<SubagentReport> {
-    let mut value = serde_json::to_value(report).ok()?;
-    if serde_json::to_string(&value).ok()?.chars().count() <= max_chars {
-        return Some(report.clone());
-    }
-    for (items, chars) in [(16, 512), (8, 384), (4, 256), (2, 128), (1, 64)] {
-        compact_report_value(&mut value, items, chars);
-        if serde_json::to_string(&value).ok()?.chars().count() <= max_chars {
-            let report = serde_json::from_value::<SubagentReport>(value).ok()?;
-            report.validate().ok()?;
-            return Some(report);
-        }
-    }
-    None
-}
-
-fn compact_report_value(value: &mut serde_json::Value, max_items: usize, max_chars: usize) {
-    match value {
-        serde_json::Value::String(text) if text.chars().count() > max_chars => {
-            *text = mimir_types::text::take_chars(text, max_chars);
-        }
-        serde_json::Value::Array(items) => {
-            items.truncate(max_items);
-            for item in items {
-                compact_report_value(item, max_items, max_chars);
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for value in fields.values_mut() {
-                compact_report_value(value, max_items, max_chars);
-            }
-        }
-        _ => {}
-    }
 }
 
 #[expect(
@@ -1423,7 +1372,6 @@ impl CheckpointFacts {
             fact.result_preview = bounded(&result_preview, FIELD_CHARS);
             fact.result_truncated = result_truncated;
 
-            fact.report = report_from_details(&result.details);
             Some(fact)
         }) {
             self.upsert_subagent(fact);
@@ -2424,32 +2372,10 @@ mod tests {
 
         terminal.continued = true;
         terminal.background = true;
-        let report: SubagentReport = serde_json::from_value(serde_json::json!({
-            "role": "explore",
-            "summary": "Found auth callers",
-            "payload": {
-                "kind": "investigation",
-                "data": {
-                    "findings": [{
-                        "claim": "Authentication reaches the router",
-                        "evidence": [{
-                            "path": "src/auth.rs",
-                            "symbol": "route_auth",
-                            "detail": "The caller forwards validated state"
-                        }],
-                        "confidence": "high"
-                    }],
-                    "uncertainties": [],
-                    "recommended_next_steps": []
-                }
-            }
-        }))
-        .expect("typed report");
         let completion =
             mimir_types::PromptCommandSubagentCompletion::from_run(terminal, "Found auth callers")
                 .with_changed_files(["src/auth.rs".to_string()], 2)
-                .with_result_truncated(true)
-                .with_report(report.clone());
+                .with_result_truncated(true);
         let command = crate::RunInput::subagent_completion_follow_up([completion])
             .prompt_command("completion", mimir_memory::PromptCommandStatus::Completed);
         let model_messages = entries.iter().map(ProjectedSessionEntry::message).collect();
@@ -2494,7 +2420,9 @@ mod tests {
         assert_eq!(facts.subagents[1].omitted_changed_files, 2);
 
         assert!(facts.subagents[1].continued);
-        assert_eq!(facts.subagents[1].report.as_ref(), Some(&report));
+        let serialized = serde_json::to_value(&facts.subagents[1]).expect("plain completion");
+        assert_eq!(serialized["result_preview"], "Found auth callers");
+        assert!(serialized.get("report").is_none());
 
         let rendered = facts.render(SessionCompactionTrigger::Automatic);
         assert!(rendered.contains("## SUBAGENTS"));

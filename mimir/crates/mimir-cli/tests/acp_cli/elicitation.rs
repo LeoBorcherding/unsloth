@@ -322,10 +322,7 @@ fn elicitation_capability_is_root_only() {
     ));
     let child = provider.request();
     assert!(!has_question_tool(&child.body));
-    child.respond(&tool_completion("report", "report_subagent_result", json!({
-        "role":"explore", "summary":"Child checked.",
-        "payload":{"kind":"investigation","data":{"findings":[{"claim":"No question needed", "evidence":[{"path":"Cargo.toml","symbol":"workspace","detail":"Read-only fixture"}],"confidence":"high"}]}}
-    })));
+    child.respond(&text_completion("Child checked. No question needed."));
     let root = provider.request();
     assert!(has_question_tool(&root.body));
     root.respond(&text_completion("Root finished."));

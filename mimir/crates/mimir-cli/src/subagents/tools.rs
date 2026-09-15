@@ -443,7 +443,7 @@ impl Tool for AgentTool {
         );
         explicit_contract(
             self,
-            "Launch or continue a Mimir subagent.",
+            "Launch or continue a Mimir subagent. Its final answer is the retained result; request the evidence and verification you need in the brief, not a JSON reporting envelope.",
             &capability,
             &[
                 r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Summarize cross-crate authentication flow while I implement the independent audit-log change","verification":["Return a compact map with concrete files and symbols"]},"description":"Map auth flow"}"#,
@@ -832,14 +832,7 @@ fn outcome_result(
     match outcome {
         Ok(outcome) => {
             let completed = outcome.snapshot.status == SubagentStatus::Completed;
-            let review_label = outcome
-                .report
-                .as_ref()
-                .and_then(mimir_types::SubagentReport::review_label);
-            let summary = review_label.as_ref().map_or_else(
-                || outcome.snapshot.description.clone(),
-                |label| format!("{} · {label}", outcome.snapshot.description),
-            );
+            let summary = outcome.snapshot.description.clone();
             let presentation = presentation
                 .with_summary(summary)
                 .with_subagent(outcome.snapshot.presentation());
@@ -850,16 +843,12 @@ fn outcome_result(
                     .unwrap_or_else(|| "No additional error detail was returned.".to_string());
                 content.push_str(&format!("\n\n{error}"));
             }
-            let report = outcome.report;
             let usage = outcome.usage;
-            let result = render_latest_result(outcome.result.unwrap_or_default(), report.as_ref());
+            let result = outcome.result.unwrap_or_default();
             if !result.is_empty() {
                 content.push_str(&format!("\n\n{result}"));
             }
             let mut metadata = serde_json::Map::new();
-            if let Some(report) = report {
-                metadata.insert("subagent_report".to_string(), serde_json::json!(report));
-            }
             if include_usage {
                 metadata.insert(
                     mimir_types::SUBAGENT_USAGE_METADATA_KEY.to_string(),
@@ -879,17 +868,6 @@ fn outcome_result(
             }
         }
         Err(error) => contract_error(error).with_presentation(presentation),
-    }
-}
-fn render_latest_result(result: String, report: Option<&mimir_types::SubagentReport>) -> String {
-    let Some(report) = report else {
-        return result;
-    };
-    let rendered = report.render_xml();
-    if result.trim().is_empty() || result.trim() == report.summary.trim() {
-        rendered
-    } else {
-        format!("{result}\n\n{rendered}")
     }
 }
 
@@ -1575,34 +1553,9 @@ mod tests {
     }
 
     #[test]
-    fn completed_builtin_result_preserves_the_latest_typed_report() {
-        let mut outcome = test_outcome(
-            SubagentStatus::Completed,
-            Some("Confirmed the runtime edge"),
-            None,
-        );
-        let report: mimir_types::SubagentReport = serde_json::from_value(json!({
-            "role": "explore",
-            "summary": "Confirmed the runtime edge",
-            "payload": {
-                "kind": "investigation",
-                "data": {
-                    "findings": [{
-                        "claim": "Queued continuations retain their handle",
-                        "evidence": [{
-                            "path": "crates/mimir-cli/src/subagents/runs.rs",
-                            "symbol": "continue_handle",
-                            "detail": "The retained child is reused"
-                        }],
-                        "confidence": "high"
-                    }],
-                    "uncertainties": [],
-                    "recommended_next_steps": []
-                }
-            }
-        }))
-        .expect("typed report");
-        outcome.report = Some(report.clone());
+    fn builtin_result_preserves_plain_text_findings() {
+        let findings = "Confirmed the runtime edge\n\nQueued continuations retain their handle.\nEvidence: crates/mimir-cli/src/subagents/runs.rs, continue_handle reuses the retained child.";
+        let mut outcome = test_outcome(SubagentStatus::Completed, Some(findings), None);
 
         for status in [SubagentStatus::Completed, SubagentStatus::Failed] {
             outcome.snapshot.status = status;
@@ -1616,15 +1569,9 @@ mod tests {
                 "Subagent agent-opaque attempt 1 is {} (terminal).",
                 status.label()
             )));
-            assert!(result.content.ends_with(&report.render_xml()));
+            assert!(result.content.ends_with(findings));
             assert!(result.content.contains("continue_handle"));
-            assert_eq!(
-                result
-                    .metadata
-                    .as_ref()
-                    .and_then(|value| value.get("subagent_report")),
-                Some(&serde_json::to_value(&report).expect("report value"))
-            );
+            assert!(result.metadata.is_none());
             assert!(
                 result
                     .metadata
@@ -1637,38 +1584,16 @@ mod tests {
     }
 
     #[test]
-    fn foreground_review_presentation_includes_verdict_and_severity() {
-        let mut outcome = test_outcome(SubagentStatus::Completed, Some("review complete"), None);
-        outcome.report = Some(
-            serde_json::from_value(json!({
-                "role": "review",
-                "summary": "one defect",
-                "payload": {
-                    "kind": "review",
-                    "data": {
-                        "verdict": "changes_requested",
-                        "findings": [{
-                            "severity": "high",
-                            "title": "Broken continuation",
-                            "path": "crates/mimir-cli/src/subagents/runs.rs",
-                            "line_or_symbol": "continue_handle",
-                            "impact": "Continuation fails",
-                            "recommendation": "Preserve the handle"
-                        }]
-                    }
-                }
-            }))
-            .expect("review report"),
-        );
-
+    fn foreground_review_preserves_findings_without_changing_presentation() {
+        let findings = "Changes requested: high severity.\nBroken continuation in crates/mimir-cli/src/subagents/runs.rs::continue_handle.\nImpact: continuation fails. Recommendation: preserve the handle.";
+        let outcome = test_outcome(SubagentStatus::Completed, Some(findings), None);
         let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), true);
+        assert!(result.content.ends_with(findings));
         let summary = result
             .presentation
             .and_then(|presentation| presentation.summary)
             .expect("presentation summary");
-
-        assert!(summary.contains("changes requested"));
-        assert!(summary.contains("highest high"));
+        assert_eq!(summary, "Map runtime contracts");
     }
 
     fn test_outcome(
@@ -1708,8 +1633,6 @@ mod tests {
             result: result.map(ToOwned::to_owned),
             error: error.map(ToOwned::to_owned),
             changed_files: Vec::new(),
-
-            report: None,
         }
     }
 }

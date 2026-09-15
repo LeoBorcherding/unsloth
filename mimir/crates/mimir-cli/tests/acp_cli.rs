@@ -1709,12 +1709,9 @@ fn concurrent_guest_display_is_transient_and_does_not_finalize_parent_card() {
         }
     }
     assert_eq!(displays, 1);
-    child.respond(&tool_completion("child-report", "report_subagent_result", json!({
-        "role":"explore", "summary":"inspection complete",
-        "payload":{"kind":"investigation", "data":{"findings":[{
-            "claim":"Workspace inspected", "evidence":[{"path":"Cargo.toml", "symbol":"workspace", "detail":"Manifest inspected"}], "confidence":"high"
-        }]}}
-    })));
+    child.respond(&text_completion(
+        "inspection complete. Cargo.toml workspace inspected.",
+    ));
     assert_eq!(
         tool_finished(&acp, &card)["params"]["update"]["status"],
         "completed"
@@ -2081,27 +2078,8 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
             .contains("CHILD_PRIVATE_TRANSCRIPT_SENTINEL")
     );
 
-    child.respond(&tool_completion(
-        "call-report",
-        "report_subagent_result",
-        json!({
-            "role": "explore",
-            "summary": "child inspection complete",
-            "payload": {
-                "kind": "investigation",
-                "data": {
-                    "findings": [{
-                        "claim": "The project was inspected successfully.",
-                        "evidence": [{
-                            "path": "Cargo.toml",
-                            "symbol": "workspace",
-                            "detail": "The workspace manifest is present."
-                        }],
-                        "confidence": "high"
-                    }]
-                }
-            }
-        }),
+    child.respond(&text_completion(
+        "child inspection complete. Cargo.toml: the workspace manifest is present.",
     ));
 
     let finished = tool_finished(&acp, invocation_id);

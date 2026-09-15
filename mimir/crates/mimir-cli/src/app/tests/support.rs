@@ -404,7 +404,6 @@ pub(super) fn attach_recording_agent_with_memory(
         false,
         None,
         false,
-        false,
     );
     let agent = mimir_agent::Agent::builder()
         .provider(RecordingProvider { request })
