@@ -1029,11 +1029,19 @@ mod tests {
             SessionDisplayItem::Compaction(SessionCompactionDisplay {
                 trigger: SessionCompactionTrigger::Automatic,
                 checkpoint_id: "automatic-secret-id".to_string(),
+
+                messages: Vec::new(),
+
+                measurement: None,
             }),
             SessionDisplayItem::BranchSummary("visible branch facts".to_string()),
             SessionDisplayItem::Compaction(SessionCompactionDisplay {
                 trigger: SessionCompactionTrigger::Manual,
                 checkpoint_id: "manual-secret-id".to_string(),
+
+                messages: Vec::new(),
+
+                measurement: None,
             }),
         ];
 

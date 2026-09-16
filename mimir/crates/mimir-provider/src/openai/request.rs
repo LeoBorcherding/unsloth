@@ -579,6 +579,18 @@ mod tests {
         );
     }
     #[test]
+    fn ollama_flash_models_serialize_max_reasoning_effort() {
+        let map = ThinkingLevelMap::from_effort_values(["low", "high", "max"]);
+        for model in ["glm-5.3-flash", "deepseek-v4.1-flash"] {
+            let mut request = CompletionRequest::new(model);
+            request.options.reasoning_effort = Some(ReasoningEffort::Max);
+            let body = build_body(&request, model, false, Some(&map), false);
+            assert_eq!(body["model"], model);
+            assert_eq!(body["reasoning_effort"], "max");
+        }
+    }
+
+    #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"

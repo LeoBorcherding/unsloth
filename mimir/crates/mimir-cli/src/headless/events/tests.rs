@@ -734,6 +734,8 @@ fn event_records_include_checkpoint_lifecycle_fields() {
     let record = event_record(
         &SessionEvent::Context(ContextEvent::CheckpointMeasurement(
             mimir_agent::events::HistoryCheckpointMeasurement {
+                checkpoint_id: "checkpoint-1".to_string(),
+                basis: mimir_memory::SessionCompactionMeasurementBasis::AssembledRequest,
                 trigger: mimir_memory::SessionCompactionTrigger::Automatic,
                 cause: "assembled request pressure".to_string(),
                 before_request_tokens: 120_000,

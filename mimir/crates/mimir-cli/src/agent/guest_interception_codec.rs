@@ -46,12 +46,22 @@ pub(crate) fn apply_model_request(
     mut request: CompletionRequest,
     effective: wit::ModelRequest,
 ) -> Result<CompletionRequest, String> {
-    request.model = effective.model;
-    request.messages = effective
+    let original_model = request.model.clone();
+    let original_messages = request.messages.clone();
+    let effective_model = effective.model;
+    let mut effective_messages = effective
         .messages
         .into_iter()
         .map(message_from_wit)
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    restore_unchanged_anchor_provenance(
+        &original_model,
+        &original_messages,
+        &effective_model,
+        &mut effective_messages,
+    );
+    request.model = effective_model;
+    request.messages = effective_messages;
     request.instructions.stable = effective.stable_instructions;
     request.instructions.request_local = effective.request_local_instructions;
     request.tools = effective
@@ -64,6 +74,55 @@ pub(crate) fn apply_model_request(
     request.stop_sequences = effective.stop_sequences;
     request.options = provider_options_from_wit(effective.options);
     Ok(request)
+}
+
+fn restore_unchanged_anchor_provenance(
+    original_model: &str,
+    original_messages: &[Message],
+    effective_model: &str,
+    effective_messages: &mut [Message],
+) {
+    if original_model != effective_model || original_messages.len() != effective_messages.len() {
+        return;
+    }
+
+    let mut expected = original_messages.to_vec();
+    for message in &mut expected {
+        clear_anchor_provenance(message);
+    }
+    if expected != effective_messages {
+        return;
+    }
+
+    for (effective, original) in effective_messages.iter_mut().zip(original_messages) {
+        let (Message::Assistant(effective), Message::Assistant(original)) = (effective, original)
+        else {
+            continue;
+        };
+        let (Some(effective), Some(original)) = (
+            effective.request_token_anchor.as_mut(),
+            original.request_token_anchor.as_ref(),
+        ) else {
+            continue;
+        };
+        effective.provider_id.clone_from(&original.provider_id);
+        effective.model_id.clone_from(&original.model_id);
+        effective
+            .local_accounting
+            .clone_from(&original.local_accounting);
+    }
+}
+
+fn clear_anchor_provenance(message: &mut Message) {
+    let Message::Assistant(message) = message else {
+        return;
+    };
+    let Some(anchor) = &mut message.request_token_anchor else {
+        return;
+    };
+    anchor.provider_id = None;
+    anchor.model_id = None;
+    anchor.local_accounting = None;
 }
 
 pub(crate) fn stream_event_to_wit(event: &StreamEvent) -> Result<wit::ModelStreamEvent, String> {
@@ -607,7 +666,7 @@ pub(crate) fn message_to_wit(message: &Message) -> Result<wit::Message, String> 
             request_token_anchor: message
                 .request_token_anchor
                 .as_ref()
-                .map(request_token_anchor_to_wit),
+                .map(|anchor| request_token_anchor_to_wit(anchor)),
             stop_reason: message.stop_reason.as_ref().map(stop_reason_to_wit),
             provider_data: json_to_wit(&message.provider_data)?,
         }),
@@ -639,7 +698,8 @@ pub(crate) fn message_from_wit(message: wit::Message) -> Result<Message, String>
             usage: message.usage.map(usage_from_wit).transpose()?,
             request_token_anchor: message
                 .request_token_anchor
-                .map(request_token_anchor_from_wit),
+                .map(request_token_anchor_from_wit)
+                .map(Box::new),
             stop_reason: message.stop_reason.map(stop_reason_from_wit),
             provider_data: json_from_wit(message.provider_data)?,
         }),
@@ -883,6 +943,9 @@ fn request_token_anchor_to_wit(anchor: &RequestTokenAnchor) -> wit::RequestToken
 
 fn request_token_anchor_from_wit(anchor: wit::RequestTokenAnchor) -> RequestTokenAnchor {
     RequestTokenAnchor {
+        provider_id: None,
+        model_id: None,
+        local_accounting: None,
         confirmed_prompt_tokens: anchor.confirmed_prompt_tokens,
         local_prompt_tokens: anchor.local_prompt_tokens,
         local_messages_tokens: anchor.local_messages_tokens,
@@ -1148,6 +1211,84 @@ mod tests {
         assert!(json_from_wit(aliased).is_err());
     }
 
+    fn anchored_request() -> CompletionRequest {
+        let mut request = CompletionRequest::new("provider/model");
+        request.messages = vec![Message::Assistant(AssistantMessage {
+            content: MessageContent::Text("answer".to_string()),
+            model: Some("model".to_string()),
+            usage: None,
+            request_token_anchor: Some(Box::new(RequestTokenAnchor {
+                provider_id: Some("provider".to_string()),
+                model_id: Some("model".to_string()),
+                local_accounting: Some("mimir_chars4_images8192_v1".to_string()),
+                confirmed_prompt_tokens: 10,
+                local_prompt_tokens: 100,
+                local_messages_tokens: 80,
+            })),
+            stop_reason: Some(StopReason::EndTurn),
+            provider_data: Value::Null,
+        })];
+        request
+    }
+
+    fn first_anchor(request: &CompletionRequest) -> &RequestTokenAnchor {
+        let Message::Assistant(message) = &request.messages[0] else {
+            panic!("fixture begins with assistant message");
+        };
+        message
+            .request_token_anchor
+            .as_ref()
+            .expect("anchor exists")
+    }
+
+    #[test]
+    fn noop_model_request_roundtrip_preserves_host_anchor_provenance() {
+        let request = anchored_request();
+        let projected = model_request_to_wit(&request).expect("request projects");
+
+        let effective = apply_model_request(request.clone(), projected).expect("request applies");
+
+        assert_eq!(effective.model, request.model);
+        assert_eq!(effective.messages, request.messages);
+        assert_eq!(
+            first_anchor(&effective).provider_id.as_deref(),
+            Some("provider")
+        );
+    }
+
+    #[test]
+    fn changed_model_or_messages_invalidate_host_anchor_provenance() {
+        let request = anchored_request();
+
+        let mut changed_model = model_request_to_wit(&request).expect("request projects");
+        changed_model.model = "provider/other".to_string();
+        let changed_model =
+            apply_model_request(request.clone(), changed_model).expect("request applies");
+        assert_eq!(first_anchor(&changed_model).provider_id, None);
+        assert_eq!(first_anchor(&changed_model).model_id, None);
+        assert_eq!(first_anchor(&changed_model).local_accounting, None);
+
+        let mut changed_messages = model_request_to_wit(&request).expect("request projects");
+        changed_messages
+            .messages
+            .push(message_to_wit(&Message::user("guest addition")).expect("message projects"));
+        let changed_messages =
+            apply_model_request(request.clone(), changed_messages).expect("request applies");
+        assert_eq!(first_anchor(&changed_messages).provider_id, None);
+
+        let mut changed_anchor = model_request_to_wit(&request).expect("request projects");
+        let wit::Message::Assistant(message) = &mut changed_anchor.messages[0] else {
+            panic!("fixture begins with assistant message");
+        };
+        message
+            .request_token_anchor
+            .as_mut()
+            .expect("anchor exists")
+            .confirmed_prompt_tokens += 1;
+        let changed_anchor = apply_model_request(request, changed_anchor).expect("request applies");
+        assert_eq!(first_anchor(&changed_anchor).provider_id, None);
+    }
+
     #[test]
     fn canonical_messages_round_trip_all_content_and_provider_metadata() {
         let metadata = ProviderMetadata {
@@ -1212,11 +1353,14 @@ mod tests {
                     total_tokens: 15,
                     provider_usage: json!({"usage": [1, 2]}),
                 }),
-                request_token_anchor: Some(RequestTokenAnchor {
+                request_token_anchor: Some(Box::new(RequestTokenAnchor {
+                    provider_id: None,
+                    model_id: None,
+                    local_accounting: None,
                     confirmed_prompt_tokens: 8,
                     local_prompt_tokens: 9,
                     local_messages_tokens: 10,
-                }),
+                })),
                 stop_reason: Some(StopReason::ToolUse),
                 provider_data: json!({"response": "opaque"}),
             }),

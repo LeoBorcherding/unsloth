@@ -34,7 +34,7 @@ fn update_status_output_uses_active_item_summary() {
             .map(line_text)
             .any(|line| line.contains("Inspect Python package"))
     );
-    assert_eq!(rendered[1], "  └ ◐ in progress");
+    assert_eq!(rendered[1], "  └ ◐ Inspecting the Python package");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
@@ -72,7 +72,7 @@ fn update_status_completed_output_is_compact() {
             .map(line_text)
             .any(|line| line.contains("Summarize findings"))
     );
-    assert_eq!(rendered[1], "  └ ✓ completed");
+    assert_eq!(rendered[1], "  └ ✓ Summarize findings");
 }
 
 #[test]

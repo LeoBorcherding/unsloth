@@ -55,6 +55,8 @@ impl SummaryRuntime {
             context_window: Some(provider.context_window(model)),
             max_output_tokens,
             capabilities: provider.capabilities(model),
+            thinking_level_map: None,
+            thinking_toggle: false,
             cache_hints: provider.cache_hint_policy(),
         };
         let catalog = ModelProviderCatalog::new();

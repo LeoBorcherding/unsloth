@@ -29,7 +29,8 @@ pub use schema::{
     PlanLifecycleStatus, PlanNoticeKind, PluginDisplaySnapshot, PluginSnapshotAnchor,
     PluginSnapshotEmphasis, PluginSnapshotLine, PluginSnapshotSpan, PluginSnapshotTone,
     PromptCommandImage, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
-    SessionBranchSummaryRef, SessionCompaction, SessionCompactionRef, SessionCompactionTrigger,
+    SessionBranchSummaryRef, SessionCompaction, SessionCompactionMeasurement,
+    SessionCompactionMeasurementBasis, SessionCompactionRef, SessionCompactionTrigger,
     SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin,
     SessionHeader, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
 };

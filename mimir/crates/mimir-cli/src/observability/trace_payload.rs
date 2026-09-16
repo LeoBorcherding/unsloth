@@ -834,6 +834,8 @@ mod tests {
     fn history_checkpoint_payload_preserves_typed_lifecycle_fields() {
         let event = SessionEvent::Context(ContextEvent::CheckpointMeasurement(
             mimir_agent::events::HistoryCheckpointMeasurement {
+                checkpoint_id: "checkpoint-1".to_string(),
+                basis: mimir_memory::SessionCompactionMeasurementBasis::AssembledRequest,
                 trigger: mimir_memory::SessionCompactionTrigger::Automatic,
                 cause: "provider context overflow".to_string(),
                 before_request_tokens: 90_000,

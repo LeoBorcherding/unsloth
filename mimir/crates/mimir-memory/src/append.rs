@@ -3,11 +3,11 @@
 use mimir_types::SessionBranchState;
 
 use crate::session_tree::{
-    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionEntry,
-    SessionFileContextRecord, SessionLeafTarget, SessionPlanLifecycle, SessionPromptCommand,
-    SessionRevision, SessionRunLifecycle, SessionTranscript, validate_branch_state,
-    validate_branch_summary, validate_compaction, validate_file_context, validate_plan_lifecycle,
-    validate_prompt_command, validate_run_lifecycle,
+    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionMeasurement,
+    SessionEntry, SessionFileContextRecord, SessionLeafTarget, SessionPlanLifecycle,
+    SessionPromptCommand, SessionRevision, SessionRunLifecycle, SessionTranscript,
+    validate_branch_state, validate_branch_summary, validate_compaction, validate_file_context,
+    validate_plan_lifecycle, validate_prompt_command, validate_run_lifecycle,
 };
 use mimir_types::{GoalChange, Message, MimirError, Result, SelectedMode};
 use std::{
@@ -36,6 +36,9 @@ pub enum SessionAppendItem {
     ToolFinished(mimir_types::ToolResultMessage),
     /// Append a context compaction.
     Compaction(SessionCompaction),
+
+    /// Append token counts measured for an applied checkpoint.
+    CompactionMeasurement(SessionCompactionMeasurement),
     /// Append a file-context observation.
     FileContext(SessionFileContextRecord),
     /// Append a branch summary.
@@ -137,6 +140,8 @@ where
     };
     let active_target = SessionLeafTarget::from_owned(parent_id.clone());
     let mut compaction_boundaries = session.compaction_boundary_ids(&active_target)?;
+
+    let mut compaction_ids = session.compaction_ids(&active_target)?;
     let mut appended_branch_ids = HashSet::with_capacity(items.len());
     let mut entries = Vec::with_capacity(items.len());
 
@@ -147,10 +152,14 @@ where
             session,
             &appended_branch_ids,
             &compaction_boundaries,
+            &compaction_ids,
             &entry,
         )?;
         if entry.can_start_compaction_boundary() {
             compaction_boundaries.insert(id.clone());
+        }
+        if entry.compaction().is_some() {
+            compaction_ids.insert(id.clone());
         }
         appended_branch_ids.insert(id.clone());
         parent_id = Some(id);
@@ -166,6 +175,8 @@ pub(crate) trait SessionAppendContext {
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String>;
 
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>>;
+
+    fn compaction_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>>;
 
     fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()>;
 }
@@ -187,6 +198,14 @@ impl SessionAppendContext for SessionTranscript {
             .collect())
     }
 
+    fn compaction_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
+        Ok(Self::active_path_entries(self, target)?
+            .into_iter()
+            .filter(|entry| entry.compaction().is_some())
+            .map(|entry| entry.id().to_string())
+            .collect())
+    }
+
     fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()> {
         Self::active_path_entries(self, target).map(|_| ())
     }
@@ -204,6 +223,10 @@ fn append_item_entry(
         }
         SessionAppendItem::Compaction(compaction) => {
             SessionEntry::new_compaction(id, parent_id, timestamp, compaction.clone())
+        }
+
+        SessionAppendItem::CompactionMeasurement(measurement) => {
+            SessionEntry::new_compaction_measurement(id, parent_id, timestamp, measurement.clone())
         }
         SessionAppendItem::FileContext(context) => {
             SessionEntry::new_file_context(id, parent_id, timestamp, context.clone())
@@ -246,6 +269,8 @@ fn validate_append_entry<S>(
     session: &S,
     appended_branch_ids: &HashSet<String>,
     compaction_boundaries: &HashSet<String>,
+
+    compaction_ids: &HashSet<String>,
     entry: &SessionEntry,
 ) -> Result<()>
 where
@@ -253,6 +278,19 @@ where
 {
     if let Some(compaction) = entry.compaction() {
         validate_append_compaction(entry.id(), compaction_boundaries, compaction)?;
+    }
+
+    if let Some(measurement) = entry.compaction_measurement() {
+        let checkpoint_id = measurement.checkpoint_id.as_str();
+        if checkpoint_id.is_empty()
+            || checkpoint_id.trim() != checkpoint_id
+            || !compaction_ids.contains(checkpoint_id)
+        {
+            return Err(MimirError::Config(format!(
+                "Checkpoint measurement '{}' does not reference a canonical compaction ID on the active path",
+                measurement.checkpoint_id
+            )));
+        }
     }
     if let Some(context) = entry.file_context() {
         validate_file_context(entry.id(), context)?;

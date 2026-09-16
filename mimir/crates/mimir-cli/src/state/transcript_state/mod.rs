@@ -213,7 +213,7 @@ impl TranscriptState {
             .filter_map(|(index, turn)| {
                 turn.parts
                     .iter()
-                    .any(|part| matches!(part, TurnPart::Thinking(_)))
+                    .any(|part| matches!(part, TurnPart::Thinking(_) | TurnPart::Checkpoint(_)))
                     .then_some(index)
             })
             .collect::<Vec<_>>();
@@ -231,8 +231,10 @@ impl TranscriptState {
         self.progressing.thinking_expanded = expanded;
         for &index in &changed_turns {
             for part in &mut self.turns[index].parts {
-                if let TurnPart::Thinking(thinking) = part {
-                    thinking.set_expanded(expanded);
+                match part {
+                    TurnPart::Thinking(thinking) => thinking.set_expanded(expanded),
+                    TurnPart::Checkpoint(notice) => notice.expanded = expanded,
+                    _ => {}
                 }
             }
         }
@@ -1111,7 +1113,7 @@ impl TranscriptState {
                 .rev()
                 .find_map(|(index, turn)| {
                     turn.parts.iter_mut().find_map(|part| match part {
-                        TurnPart::Checkpoint(existing) if existing.is_active() => {
+                        TurnPart::Checkpoint(existing) if existing.same_checkpoint(&notice) => {
                             Some((index, existing))
                         }
                         _ => None,
@@ -1119,7 +1121,7 @@ impl TranscriptState {
                 })
         {
             if *existing != notice {
-                *existing = notice;
+                existing.merge_from(notice);
                 self.mark_turn_render_changed(turn_index);
                 self.mark_transcript_changed();
             }

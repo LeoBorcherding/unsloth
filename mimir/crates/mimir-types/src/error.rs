@@ -298,7 +298,9 @@ fn provider_message_status(message: &str) -> Option<u16> {
 }
 
 fn classify_http_failure_disposition(status: u16, body: &str) -> ProviderFailureDisposition {
-    if is_context_overflow_text(body) {
+    let retryable_status = is_retryable_provider_status(status);
+    if is_structured_context_overflow(body) || (!retryable_status && is_context_overflow_text(body))
+    {
         return ProviderFailureDisposition::ContextOverflow;
     }
     if is_quota_text(body) {
@@ -359,6 +361,29 @@ fn classify_message_failure_disposition(
 fn lower_contains_any(text: &str, needles: &[&str]) -> bool {
     let lower = text.to_ascii_lowercase();
     needles.iter().any(|needle| lower.contains(needle))
+}
+
+fn is_structured_context_overflow(text: &str) -> bool {
+    fn contains_code(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(fields) => fields.iter().any(|(key, value)| {
+                ((key == "code" || key == "type")
+                    && value.as_str().is_some_and(is_context_overflow_code))
+                    || contains_code(value)
+            }),
+            serde_json::Value::Array(values) => values.iter().any(contains_code),
+            _ => false,
+        }
+    }
+
+    serde_json::from_str(text).is_ok_and(|value| contains_code(&value))
+}
+
+fn is_context_overflow_code(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "context_length_exceeded" | "request_too_large" | "model_context_window_exceeded"
+    )
 }
 
 fn is_context_overflow_text(text: &str) -> bool {
@@ -657,5 +682,38 @@ mod diagnostic_tests {
             ProviderFailure::fatal("private", None).diagnostic,
             FailureDiagnostic::ProviderStream
         );
+    }
+    #[test]
+    fn retryable_http_statuses_ignore_echoed_context_language() {
+        for status in [500, 502, 503] {
+            for body in [
+                "upstream unavailable while loading context window metadata",
+                "echoed prompt: request_too_large is an error code",
+            ] {
+                let failure = classify_provider_http_failure(status, body, None);
+                assert!(failure.is_retryable(), "status={status}, body={body}");
+                assert!(
+                    !failure.is_context_overflow(),
+                    "status={status}, body={body}"
+                );
+                assert_eq!(
+                    failure.diagnostic,
+                    FailureDiagnostic::ProviderHttp { status }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn structured_bad_request_code_is_context_overflow() {
+        let failure = classify_provider_http_failure(
+            400,
+            r#"{"error":{"code":"context_length_exceeded","message":"too long"}}"#,
+            None,
+        );
+
+        assert!(failure.is_context_overflow());
+        assert!(!failure.is_retryable());
+        assert_eq!(failure.diagnostic, FailureDiagnostic::ContextOverflow);
     }
 }

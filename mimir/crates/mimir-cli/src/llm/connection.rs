@@ -144,10 +144,28 @@ impl Connection {
         }
     }
 
+    #[cfg(test)]
     pub fn resolved(&self) -> Option<&ResolvedModel> {
         match &self.model {
             ConnectionModel::Native { resolved, .. } => Some(resolved),
             ConnectionModel::Contributed { .. } => None,
+        }
+    }
+
+    pub fn thinking_level_map(&self) -> Option<&mimir_provider::registry::ThinkingLevelMap> {
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => resolved.model.thinking_level_map.as_ref(),
+            ConnectionModel::Contributed { descriptor, .. } => {
+                descriptor.model.thinking_level_map.as_ref()
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn thinking_toggle(&self) -> bool {
+        match &self.model {
+            ConnectionModel::Native { resolved, .. } => resolved.model.thinking_toggle,
+            ConnectionModel::Contributed { descriptor, .. } => descriptor.model.thinking_toggle,
         }
     }
 
@@ -210,6 +228,8 @@ impl Connection {
             context_window: resolved.context_window(),
             max_output_tokens: resolved.max_output_tokens(),
             capabilities: resolved.capabilities(),
+            thinking_level_map: resolved.model.thinking_level_map.clone(),
+            thinking_toggle: resolved.model.thinking_toggle,
             cache_hints: resolved.cache_hints,
         };
         let provider = Arc::from(ProviderRegistry::build_provider(resolved));
@@ -427,6 +447,8 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
             context_window: resolved.context_window(),
             max_output_tokens: resolved.max_output_tokens(),
             capabilities,
+            thinking_level_map: resolved.model.thinking_level_map.clone(),
+            thinking_toggle: resolved.model.thinking_toggle,
             cache_hints: resolved.cache_hints,
         };
         providers.entry(row.provider_id).or_default().push((
@@ -1269,6 +1291,8 @@ mod tests {
             context_window: Some(4_096),
             max_output_tokens: Some(128),
             capabilities: mimir_provider::ProviderCapabilities::default(),
+            thinking_level_map: None,
+            thinking_toggle: false,
             cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         })));
         let catalog = ModelProviderCatalog::new();
@@ -1291,6 +1315,8 @@ mod tests {
                 vision: true,
                 ..Default::default()
             },
+            thinking_level_map: None,
+            thinking_toggle: false,
             cache_hints: mimir_provider::ProviderCacheHintPolicy::openai_responses(),
         };
         registration.refresh().await.unwrap();
@@ -1339,6 +1365,8 @@ mod tests {
                         tool_use: true,
                         ..Default::default()
                     },
+                    thinking_level_map: None,
+                    thinking_toggle: false,
                     cache_hints: mimir_provider::ProviderCacheHintPolicy::sticky_session(),
                 }])
             }

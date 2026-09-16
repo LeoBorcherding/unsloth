@@ -539,6 +539,8 @@ mod tests {
         ] {
             let event = SessionEvent::Context(ContextEvent::Checkpoint(
                 mimir_agent::events::HistoryCheckpointEvent {
+                    checkpoint_id: (phase == HistoryCheckpointPhase::Applied)
+                        .then(|| "checkpoint-1".to_string()),
                     trigger: mimir_memory::SessionCompactionTrigger::Manual,
                     phase,
                     reason: Some("private compression detail".into()),

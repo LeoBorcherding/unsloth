@@ -1383,7 +1383,7 @@ impl SessionHost {
         &self,
         agent: &mimir_agent::Agent,
         target: mimir_memory::SessionLeafTarget,
-    ) -> Result<mimir_memory::SessionProjectionSnapshot> {
+    ) -> Result<Arc<mimir_memory::SessionProjectionSnapshot>> {
         let target = if target == mimir_memory::SessionLeafTarget::Default {
             self.memory
                 .active_leaf_target(&self.session_config.id)
@@ -1396,7 +1396,7 @@ impl SessionHost {
             .project_session(&self.session_config.id, target)
             .await?;
         agent.restore_session_projection(&projection);
-        Ok((*projection).clone())
+        Ok(projection)
     }
 
     /// Persists ready Plan-mode completion notices and stops remaining children.

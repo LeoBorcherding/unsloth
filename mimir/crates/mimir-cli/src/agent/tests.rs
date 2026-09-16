@@ -17,7 +17,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::config::ConfigStore;
 
-use crate::llm::connection::connection_for_saved_model;
+use crate::llm::connection::{connection_for_saved_model, prepare_session_catalog};
 use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 
@@ -191,6 +191,86 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
         options.thinking_budget,
         ThinkingEffort::High.thinking_budget_tokens()
     );
+}
+
+#[tokio::test]
+async fn session_catalog_roundtrip_preserves_native_max_reasoning_metadata() {
+    let mut session = SessionConfig::with_id(".", "reasoning-roundtrip");
+    const MODELS: [(&str, u64, bool); 2] = [
+        ("glm-5.3-flash", 372_000, false),
+        ("deepseek-v4.1-flash", 256_000, true),
+    ];
+    let mut provider = custom_provider(
+        "ollama-cloud",
+        "Ollama Cloud",
+        "http://127.0.0.1:9/v1",
+        "glm-5.3-flash",
+        1_000_000,
+    );
+    provider.auth = AuthRequirement::Optional;
+    let template = provider.models[0].clone();
+    provider.models.clear();
+    for (model_id, context_window, thinking_toggle) in MODELS {
+        let mut model = template.clone();
+        model.id = model_id.to_string();
+        // Effective per-model context limits and reasoning controls must survive together.
+        model.context_window = Some(context_window);
+        model.capabilities.thinking = true;
+        model.thinking_level_map = Some(
+            mimir_provider::registry::ThinkingLevelMap::from_effort_values(["low", "high", "max"]),
+        );
+        model.thinking_toggle = thinking_toggle;
+        provider.models.push(model);
+    }
+    session
+        .custom_providers
+        .insert(provider.id.clone(), provider);
+    let credentials = HashMap::<String, ProviderCredential>::new();
+    let _registrations = prepare_session_catalog(
+        &mut session,
+        mimir_provider::catalog::ModelProviderCatalog::new(),
+        &credentials,
+    )
+    .await
+    .expect("native models should register in the session catalog");
+    let catalog_ids = session
+        .model_catalog
+        .0
+        .models()
+        .into_iter()
+        .map(|model| model.id)
+        .collect::<Vec<_>>();
+    assert!(
+        catalog_ids
+            .iter()
+            .any(|id| id == "ollama-cloud/glm-5.3-flash"),
+        "prepared catalog models: {catalog_ids:?}"
+    );
+
+    for (model_id, context_window, thinking_toggle) in MODELS {
+        let provider_id = "ollama-cloud";
+        let connection = connection_for_saved_model(provider_id, model_id, &session, &credentials)
+            .expect("catalog model should resolve");
+        assert!(
+            connection.resolved().is_none(),
+            "catalog resolution must exercise metadata roundtrip"
+        );
+        assert_eq!(connection.context_window(), context_window);
+        assert_eq!(connection.thinking_toggle(), thinking_toggle);
+        assert!(connection.thinking_level_map().is_some_and(|map| {
+            map.supports_effort(mimir_provider::registry::ReasoningEffort::Max)
+        }));
+        let options = reasoning_options_for_connection(
+            &connection,
+            connection.capabilities(),
+            Some(ThinkingEffort::Max),
+        );
+        assert_eq!(
+            options.reasoning_effort,
+            Some(mimir_provider::registry::ReasoningEffort::Max),
+            "{provider_id}/{model_id} should preserve native max reasoning support",
+        );
+    }
 }
 
 #[tokio::test]

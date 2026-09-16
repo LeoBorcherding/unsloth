@@ -944,16 +944,16 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
 
     let turns = turns_from_transcript(&transcript).expect("transcript should render");
 
-    assert_eq!(turns.len(), 2);
+    assert_eq!(turns.len(), 3);
     assert_eq!(turns[0].role, TurnRole::User);
     assert_eq!(turns[0].text_content(), "old request");
     assert_eq!(turns[1].role, TurnRole::Assistant);
     assert_eq!(turns[1].text_content(), "kept answer");
     assert!(
-        turns
-            .iter()
-            .flat_map(|turn| &turn.parts)
-            .all(|part| !matches!(part, TurnPart::Checkpoint(_)))
+        matches!(turns[2].parts.as_slice(), [TurnPart::Checkpoint(notice)]
+        if notice.checkpoint_id.as_deref() == Some("compact")
+            && notice.phase == mimir_agent::HistoryCheckpointPhase::Applied
+            && notice.messages[0].display_text() == "History processor:\nlatest summary")
     );
 }
 

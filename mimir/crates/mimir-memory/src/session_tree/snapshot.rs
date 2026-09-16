@@ -36,6 +36,7 @@ pub struct SessionProjectionSnapshot {
     pub generation: u64,
     pub active_leaf: SessionLeafTarget,
     pub projected_entries: Vec<ProjectedSessionEntry>,
+    pub latest_compaction: Option<super::ProjectedCompaction>,
     pub model_messages: Vec<Message>,
     pub display_items: Vec<SessionDisplayEntry>,
     pub selected_mode: Option<SelectedMode>,
@@ -88,11 +89,15 @@ pub enum SessionDisplayItem {
     PluginSnapshot(super::PluginDisplaySnapshot),
 }
 
-/// Summary-free metadata for a visible compaction checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+/// Persisted detail for a visible compaction checkpoint.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SessionCompactionDisplay {
     pub trigger: SessionCompactionTrigger,
     pub checkpoint_id: String,
+    /// Exact model messages persisted by this checkpoint.
+    pub messages: Vec<Message>,
+
+    pub measurement: Option<super::SessionCompactionMeasurement>,
 }
 
 /// Resolved tree selection for navigation and fork operations.
@@ -200,12 +205,9 @@ impl SessionProjectionSnapshot {
             .iter()
             .map(ProjectedSessionEntry::message)
             .collect::<Vec<_>>();
-        let raw_messages = active_path
-            .iter()
-            .filter_map(|entry| entry.message())
-            .cloned()
-            .collect::<Vec<_>>();
-        let transcript_counts = SessionTranscriptCounts::from_messages(&raw_messages);
+        let transcript_counts = SessionTranscriptCounts::from_messages(
+            active_path.iter().filter_map(|entry| entry.message()),
+        );
         let display_items = display_items_from_path(active_path);
         let selected_mode = active_selected_mode_from_path(active_path);
         let branch_state = active_branch_state_from_path(active_path);
@@ -230,6 +232,7 @@ impl SessionProjectionSnapshot {
             generation,
             active_leaf,
             projected_entries,
+            latest_compaction: super::projection::latest_compaction(active_path),
             model_messages,
             display_items,
             selected_mode,
@@ -441,27 +444,33 @@ pub(crate) fn session_usage(entries: &[SessionEntry]) -> Usage {
 }
 
 impl SessionTranscriptCounts {
-    fn from_messages(messages: &[Message]) -> Self {
-        Self {
-            assistant_turns: messages
-                .iter()
-                .filter(|message| message.role() == mimir_types::Role::Assistant)
-                .count(),
-            tool_results: messages
-                .iter()
-                .filter(|message| message.role() == mimir_types::Role::ToolResult)
-                .count(),
+    fn from_messages<'a>(messages: impl Iterator<Item = &'a Message>) -> Self {
+        let mut counts = Self::default();
+        for message in messages {
+            match message.role() {
+                mimir_types::Role::Assistant => counts.assistant_turns += 1,
+                mimir_types::Role::ToolResult => counts.tool_results += 1,
+                mimir_types::Role::User | mimir_types::Role::System => {}
+            }
         }
+        counts
     }
 }
 
 pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Vec<SessionDisplayEntry> {
+    let measurements = path
+        .iter()
+        .filter_map(|entry| entry.compaction_measurement())
+        .map(|measurement| (measurement.checkpoint_id.as_str(), measurement))
+        .collect::<std::collections::HashMap<_, _>>();
     path.iter()
         .filter_map(|entry| {
             let item = if let Some(compaction) = entry.compaction() {
                 SessionDisplayItem::Compaction(SessionCompactionDisplay {
                     trigger: compaction.trigger,
                     checkpoint_id: entry.id().to_string(),
+                    messages: compaction.messages.to_vec(),
+                    measurement: measurements.get(entry.id()).map(|value| (*value).clone()),
                 })
             } else {
                 display_item_from_entry(entry)?

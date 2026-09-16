@@ -162,6 +162,8 @@ impl MimirAgentBuilder {
             mimir_provider::catalog::ModelDescriptor {
                 context_window: Some(provider.context_window(model_id)),
                 capabilities: provider.capabilities(model_id),
+                thinking_level_map: None,
+                thinking_toggle: false,
                 cache_hints: provider.cache_hint_policy(),
                 id: model_id.to_string(),
                 name: None,
@@ -544,12 +546,8 @@ pub(crate) fn reasoning_options_for_connection(
     let Some(requested_effort) = requested_effort else {
         return mimir_provider::ProviderOptions::default();
     };
-    let thinking_effort = requested_effort.clamp_for_model(
-        capabilities.thinking,
-        connection
-            .resolved()
-            .and_then(|resolved| resolved.model.thinking_level_map.as_ref()),
-    );
+    let thinking_effort =
+        requested_effort.clamp_for_model(capabilities.thinking, connection.thinking_level_map());
     mimir_provider::ProviderOptions {
         thinking_budget: thinking_effort.thinking_budget_tokens(),
         reasoning_effort: capabilities

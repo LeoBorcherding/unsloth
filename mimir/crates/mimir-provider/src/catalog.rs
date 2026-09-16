@@ -31,6 +31,10 @@ pub struct ModelDescriptor {
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u32>,
     pub capabilities: ProviderCapabilities,
+    /// Provider-specific labels for supported reasoning levels.
+    pub thinking_level_map: Option<crate::registry::ThinkingLevelMap>,
+    /// Whether requests use a boolean thinking toggle in addition to effort labels.
+    pub thinking_toggle: bool,
     /// Automatic request cache hints safe for this model's exact provider generation.
     pub cache_hints: ProviderCacheHintPolicy,
 }
@@ -90,6 +94,8 @@ impl NativeProviderFactory {
                 let descriptor = ModelDescriptor {
                     context_window: Some(provider.context_window(&id)),
                     capabilities: provider.capabilities(&id),
+                    thinking_level_map: None,
+                    thinking_toggle: false,
                     id,
                     name: None,
                     max_output_tokens: None,
@@ -785,6 +791,8 @@ mod tests {
                 streaming: true,
                 ..ProviderCapabilities::default()
             },
+            thinking_level_map: None,
+            thinking_toggle: false,
             cache_hints: ProviderCacheHintPolicy::disabled(),
         }
     }

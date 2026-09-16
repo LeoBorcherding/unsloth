@@ -258,10 +258,6 @@ impl AppState {
         if !self.checkpoint.apply(event) {
             return;
         }
-        if event.trigger == mimir_memory::SessionCompactionTrigger::Automatic {
-            self.view.dirty = true;
-            return;
-        }
 
         let notice = HistoryCheckpointNotice::from_event(event);
         self.transcript.upsert_history_checkpoint(notice.clone());
@@ -272,6 +268,19 @@ impl AppState {
             notice.phase_label()
         ));
         self.view.dirty = true;
+    }
+
+    pub fn apply_history_checkpoint_measurement(
+        &mut self,
+        measurement: &mimir_agent::events::HistoryCheckpointMeasurement,
+    ) {
+        if !self.checkpoint.apply_measurement(measurement) {
+            return;
+        }
+        if let Some(notice) = self.checkpoint.latest().cloned() {
+            self.transcript.upsert_history_checkpoint(notice);
+            self.view.dirty = true;
+        }
     }
 
     pub fn commit_assistant(&mut self) -> bool {
@@ -419,10 +428,7 @@ impl AppState {
             projection.transcript_counts.tool_results,
         );
         self.checkpoint.restore(projection);
-        if let Some(notice) = self.checkpoint.latest().cloned()
-            && notice.trigger != mimir_memory::SessionCompactionTrigger::Automatic
-            && (!history_replaced || notice.phase != mimir_agent::HistoryCheckpointPhase::Applied)
-        {
+        if let Some(notice) = self.checkpoint.latest().cloned() {
             self.transcript.upsert_history_checkpoint(notice);
         }
     }

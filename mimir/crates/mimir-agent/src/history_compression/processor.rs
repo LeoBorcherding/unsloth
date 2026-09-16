@@ -5,7 +5,8 @@ use std::{sync::Arc, time::Duration};
 use futures::{StreamExt, TryStreamExt, stream};
 use mimir_memory::{
     CompletedRun, JsonlSessionStore, ProjectedSessionEntry, RunLifecycleStatus, SessionAppendItem,
-    SessionCompaction, SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevision,
+    SessionCompaction, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
+    SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevision,
     SessionRevisionAppendOutcome,
 };
 
@@ -685,28 +686,91 @@ impl HistoryProcessor {
         .await
     }
 
-    /// Emits accurate request-token diagnostics after an active checkpoint rebuild.
-    pub(crate) fn emit_active_measurement(
+    /// Persists and emits token counts measured after a checkpoint rebuild.
+    pub(crate) async fn record_measurement(
         agent: &Agent,
         event_tx: &crate::SessionEventEmitter,
+        projection: &Arc<SessionProjectionSnapshot>,
+        basis: SessionCompactionMeasurementBasis,
         cause: &str,
-        before_request_tokens: u64,
-        after_request_tokens: u64,
-        execution: &ExecutionController,
-    ) {
-        emit(
-            agent,
-            event_tx,
-            &SessionEvent::Context(ContextEvent::CheckpointMeasurement(
-                HistoryCheckpointMeasurement {
-                    trigger: SessionCompactionTrigger::Automatic,
-                    cause: cause.to_string(),
-                    before_request_tokens,
-                    after_request_tokens,
-                    execution: execution.snapshot(),
-                },
-            )),
-        );
+        request_tokens: (u64, u64),
+        execution: Option<&ExecutionController>,
+    ) -> Result<Arc<SessionProjectionSnapshot>> {
+        let (before_request_tokens, after_request_tokens) = request_tokens;
+        let checkpoint = projection.latest_compaction.as_ref().ok_or_else(|| {
+            MimirError::Config(
+                "Applied checkpoint projection has no checkpoint identity".to_string(),
+            )
+        })?;
+        let checkpoint_id = checkpoint.entry_id.clone();
+        let trigger = checkpoint.compaction.trigger;
+        let measurement = SessionCompactionMeasurement {
+            checkpoint_id: checkpoint_id.clone(),
+            basis,
+            before_tokens: before_request_tokens,
+            after_tokens: after_request_tokens,
+        };
+        let memory = memory(agent)?;
+        let outcome = match memory
+            .append_entries_if_revision(
+                agent.session_id(),
+                &projection.revision(),
+                &[SessionAppendItem::CompactionMeasurement(measurement)],
+            )
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::warn!(
+                    target: "mimir_agent",
+                    session_id = agent.session_id(),
+                    checkpoint_id,
+                    error = %error,
+                    "failed to persist checkpoint token measurement"
+                );
+                return Ok(Arc::clone(projection));
+            }
+        };
+        if matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }) {
+            tracing::warn!(
+                target: "mimir_agent",
+                session_id = agent.session_id(),
+                checkpoint_id,
+                "session changed before checkpoint token measurement could be persisted"
+            );
+            return Ok(Arc::clone(projection));
+        }
+        let refreshed_projection = match load_snapshot(memory, agent.session_id()).await {
+            Ok(projection) => projection,
+            Err(error) => {
+                tracing::warn!(
+                    target: "mimir_agent",
+                    session_id = agent.session_id(),
+                    checkpoint_id,
+                    error = %error,
+                    "checkpoint token measurement persisted but refreshed projection could not be loaded"
+                );
+                Arc::clone(projection)
+            }
+        };
+        if let Some(execution) = execution {
+            emit(
+                agent,
+                event_tx,
+                &SessionEvent::Context(ContextEvent::CheckpointMeasurement(
+                    HistoryCheckpointMeasurement {
+                        checkpoint_id,
+                        basis,
+                        trigger,
+                        cause: cause.to_string(),
+                        before_request_tokens,
+                        after_request_tokens,
+                        execution: execution.snapshot(),
+                    },
+                )),
+            );
+        }
+        Ok(refreshed_projection)
     }
 
     /// Immediately compresses completed work while the agent is idle.
@@ -718,6 +782,8 @@ impl HistoryProcessor {
         let cancellation =
             CompressionCancellation::new(cancel, cancel, &agent.runtime.cancel_token);
         cancellation.check()?;
+        let before = load_snapshot(memory(agent)?, agent.session_id()).await?;
+        let before_tokens = projected_prompt_tokens(&before);
         let Some(prepared) = self
             .prepared_checkpoint(agent, SessionCompactionTrigger::Manual, &cancellation)
             .await?
@@ -725,16 +791,51 @@ impl HistoryProcessor {
             return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
         };
         let event_tx = agent.event_emitter().new_activity();
-        self.apply(
+        let outcome = self
+            .apply(
+                agent,
+                &event_tx,
+                prepared,
+                SessionCompactionTrigger::Manual,
+                &cancellation,
+                None,
+                None,
+            )
+            .await?;
+        let crate::HistoryCompressionOutcome::Applied {
+            projection,
+            used_prompt_tokens,
+        } = outcome
+        else {
+            return Ok(outcome);
+        };
+        let projection = Self::record_measurement(
             agent,
             &event_tx,
-            prepared,
-            SessionCompactionTrigger::Manual,
-            &cancellation,
-            None,
+            &projection,
+            SessionCompactionMeasurementBasis::ProjectedMessages,
+            "manual projected messages",
+            (before_tokens, used_prompt_tokens),
             None,
         )
-        .await
+        .await?;
+
+        let usage = projected_prompt_usage(&projection);
+        let context_window =
+            agent.model_context_window(agent.model.model.as_deref().unwrap_or_default());
+        emit(
+            agent,
+            &event_tx,
+            &SessionEvent::Context(ContextEvent::Projection {
+                projection: Arc::clone(&projection),
+                usage,
+                context_window,
+            }),
+        );
+        Ok(crate::HistoryCompressionOutcome::Applied {
+            used_prompt_tokens: projected_prompt_tokens(&projection),
+            projection,
+        })
     }
 
     async fn prepared_checkpoint(
@@ -909,14 +1010,24 @@ fn finish_applied_checkpoint(
     diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
     projection: Arc<SessionProjectionSnapshot>,
 ) -> crate::HistoryCompressionOutcome {
-    emit_checkpoint_with_diagnostics(
+    let duration_ms = diagnostics.map(|diagnostics| {
+        u64::try_from(diagnostics.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    });
+    let checkpoint_id = projection
+        .latest_compaction
+        .as_ref()
+        .map(|checkpoint| checkpoint.entry_id.clone());
+    emit(
         agent,
         event_tx,
-        trigger,
-        HistoryCheckpointPhase::Applied,
-        None,
-        diagnostics,
-        true,
+        &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+            checkpoint_id,
+            trigger,
+            phase: HistoryCheckpointPhase::Applied,
+            reason: None,
+            duration_ms,
+            execution: diagnostics.map(|value| value.execution.snapshot()),
+        })),
     );
     let usage = projected_prompt_usage(&projection);
     let context_window =
@@ -952,12 +1063,10 @@ fn checkpoint_eligible(
     trigger: SessionCompactionTrigger,
 ) -> Option<CompletedRun> {
     let completed_run = snapshot.latest_completed_run.clone()?;
-    let latest_checkpoint = snapshot.projected_entries.iter().rev().find_map(|entry| {
-        let ProjectedSessionEntry::Compaction(compaction) = entry else {
-            return None;
-        };
-        Some(&compaction.compaction)
-    });
+    let latest_checkpoint = snapshot
+        .latest_compaction
+        .as_ref()
+        .map(|entry| &entry.compaction);
     match latest_checkpoint {
         Some(checkpoint)
             if checkpoint.source_boundary == completed_run.source_boundary
@@ -2088,6 +2197,7 @@ fn emit_checkpoint_with_diagnostics(
         agent,
         event_tx,
         &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+            checkpoint_id: None,
             trigger,
             phase,
             reason,
@@ -2109,6 +2219,7 @@ fn emit_checkpoint_now(
         u64::try_from(diagnostics.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     });
     let event = SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+        checkpoint_id: None,
         trigger,
         phase,
         reason,
@@ -2272,6 +2383,126 @@ mod tests {
         CompressionCancellation::new(&token, &token, &token)
     }
 
+    async fn measurement_test_projection(
+        memory: &JsonlSessionStore,
+        session_id: &str,
+    ) -> Arc<SessionProjectionSnapshot> {
+        let root = memory
+            .append_entries(
+                session_id,
+                mimir_memory::SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::user("old request"))],
+            )
+            .await
+            .unwrap()
+            .entry_ids
+            .into_iter()
+            .next()
+            .unwrap();
+        let revision = memory.session_revision(session_id).await.unwrap();
+        memory
+            .append_entries(
+                session_id,
+                mimir_memory::SessionAppendParent::Active,
+                &[SessionAppendItem::Compaction(SessionCompaction {
+                    trigger: SessionCompactionTrigger::Automatic,
+                    source_revision: revision,
+                    source_boundary: root,
+                    usage: Usage::default(),
+                    messages: vec![Message::user("checkpoint summary")],
+                })],
+            )
+            .await
+            .unwrap();
+        memory
+            .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn stale_measurement_append_preserves_applied_checkpoint() {
+        let memory = Arc::new(JsonlSessionStore::temporary());
+        let projection = measurement_test_projection(&memory, "measurement-stale").await;
+        memory
+            .append_entries(
+                "measurement-stale",
+                mimir_memory::SessionAppendParent::Active,
+                &[SessionAppendItem::Message(Message::assistant("advanced"))],
+            )
+            .await
+            .unwrap();
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .shared_memory(Arc::clone(&memory))
+            .session_id("measurement-stale")
+            .build()
+            .unwrap();
+
+        let returned = HistoryProcessor::record_measurement(
+            &agent,
+            &agent.event_emitter(),
+            &projection,
+            SessionCompactionMeasurementBasis::AssembledRequest,
+            "test",
+            (100, 10),
+            None,
+        )
+        .await
+        .expect("stale diagnostic append must not fail successful compression");
+
+        assert!(Arc::ptr_eq(&returned, &projection));
+        let current = memory
+            .project_session(
+                "measurement-stale",
+                mimir_memory::SessionLeafTarget::Default,
+            )
+            .await
+            .unwrap();
+        assert!(
+            current
+                .display_items
+                .iter()
+                .filter_map(|entry| match &entry.item {
+                    mimir_memory::SessionDisplayItem::Compaction(value) => Some(value),
+                    _ => None,
+                })
+                .all(|value| value.measurement.is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn measurement_io_failure_preserves_applied_checkpoint() {
+        let healthy = JsonlSessionStore::temporary();
+        let projection = measurement_test_projection(&healthy, "measurement-io").await;
+        let temp = tempfile::tempdir().unwrap();
+        let blocked = temp.path().join("not-a-directory");
+        std::fs::write(&blocked, b"block session root creation").unwrap();
+        let broken = JsonlSessionStore::with_cwd(blocked.join("sessions"), "/workspace/app");
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let agent = Agent::builder()
+            .provider(provider)
+            .memory(broken)
+            .session_id("measurement-io")
+            .build()
+            .unwrap();
+
+        let returned = HistoryProcessor::record_measurement(
+            &agent,
+            &agent.event_emitter(),
+            &projection,
+            SessionCompactionMeasurementBasis::AssembledRequest,
+            "test",
+            (100, 10),
+            None,
+        )
+        .await
+        .expect("measurement I/O failure must not fail successful compression");
+
+        assert!(Arc::ptr_eq(&returned, &projection));
+    }
+
     #[test]
     fn checkpoint_issue_updates_keep_the_origin_and_latest_user_decisions() {
         let mut facts = CheckpointFacts::default();
@@ -2380,6 +2611,7 @@ mod tests {
             generation: 1,
             active_leaf: mimir_memory::SessionLeafTarget::Entry("launch-1".to_string()),
             projected_entries: entries,
+            latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
@@ -2471,6 +2703,7 @@ mod tests {
             generation: 1,
             active_leaf: mimir_memory::SessionLeafTarget::Entry("retrieval-1".to_string()),
             projected_entries: entries,
+            latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
@@ -2593,6 +2826,7 @@ mod tests {
             &agent,
             &event_tx,
             &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+                checkpoint_id: None,
                 trigger: SessionCompactionTrigger::Automatic,
                 phase: HistoryCheckpointPhase::Running,
                 reason: None,
@@ -3286,27 +3520,15 @@ mod tests {
             }
             .render(SessionCompactionTrigger::Automatic),
         );
-        let compaction = SessionCompaction {
-            trigger: SessionCompactionTrigger::Automatic,
-            source_revision: mimir_memory::SessionRevision::new(
-                1,
-                mimir_memory::SessionRevisionLeaf::entry("source"),
-            ),
-            source_boundary: "source".to_string(),
-            usage: Usage::default(),
-            messages: vec![summary.clone(), Message::assistant("raw observation")],
-        };
         let entries = vec![
-            ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
+            ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
                 entry_id: "checkpoint".to_string(),
                 message: summary,
-                compaction: compaction.clone(),
-            })),
-            ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
+            }),
+            ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
                 entry_id: "checkpoint".to_string(),
                 message: Message::assistant("raw observation"),
-                compaction,
-            })),
+            }),
             ProjectedSessionEntry::Message(mimir_memory::ProjectedMessage {
                 entry_id: "incoming".to_string(),
                 message: Message::user("incoming task"),
@@ -3499,6 +3721,7 @@ mod tests {
                     .map_or_else(|| "root".to_string(), |entry| entry.entry_id().to_string()),
             ),
             projected_entries: entries,
+            latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
@@ -3551,24 +3774,13 @@ mod tests {
         let checkpoint_messages = std::iter::once(checkpoint_message)
             .chain(prepared.observation_messages)
             .collect::<Vec<_>>();
-        let compaction = SessionCompaction {
-            trigger: SessionCompactionTrigger::Automatic,
-            source_revision: mimir_memory::SessionRevision::new(
-                1,
-                mimir_memory::SessionRevisionLeaf::entry("result-1"),
-            ),
-            source_boundary: "result-1".to_string(),
-            usage: prepared.usage,
-            messages: checkpoint_messages.clone(),
-        };
         checkpoint_messages
             .into_iter()
             .map(|message| {
-                ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
+                ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
                     entry_id: "checkpoint-1".to_string(),
                     message,
-                    compaction: compaction.clone(),
-                }))
+                })
             })
             .collect()
     }
@@ -3976,6 +4188,7 @@ mod tests {
             generation: 1,
             active_leaf: SessionLeafTarget::Entry("result-4".to_string()),
             projected_entries: entries,
+            latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
             selected_mode: None,
@@ -4041,16 +4254,6 @@ mod tests {
             SessionCompactionTrigger::Automatic,
             CheckpointKind::ActiveRun,
         ));
-        let compaction = SessionCompaction {
-            trigger: SessionCompactionTrigger::Automatic,
-            source_revision: mimir_memory::SessionRevision::new(
-                1,
-                mimir_memory::SessionRevisionLeaf::entry("result-2"),
-            ),
-            source_boundary: "result-2".to_string(),
-            usage: mimir_types::Usage::default(),
-            messages: Vec::new(),
-        };
         let messages = vec![
             summary,
             Message::user("active task"),
@@ -4062,11 +4265,10 @@ mod tests {
         let entries = messages
             .into_iter()
             .map(|message| {
-                ProjectedSessionEntry::Compaction(Box::new(mimir_memory::ProjectedCompaction {
+                ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
                     entry_id: "checkpoint-1".to_string(),
                     message,
-                    compaction: compaction.clone(),
-                }))
+                })
             })
             .collect::<Vec<_>>();
 

@@ -144,6 +144,8 @@ impl ModeRouter {
             context_window: Some(provider.context_window(&model)),
             max_output_tokens: Some(ROUTER_MAX_TOKENS),
             capabilities: provider.capabilities(&model),
+            thinking_level_map: None,
+            thinking_toggle: false,
             cache_hints: provider.cache_hint_policy(),
         };
         let catalog = mimir_provider::catalog::ModelProviderCatalog::new();

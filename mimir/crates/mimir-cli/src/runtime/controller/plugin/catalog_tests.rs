@@ -53,6 +53,8 @@ fn contributed_model(
             thinking,
             ..Default::default()
         },
+        thinking_level_map: None,
+        thinking_toggle: false,
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
     }
 }

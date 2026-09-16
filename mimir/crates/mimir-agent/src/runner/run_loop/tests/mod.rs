@@ -3,6 +3,7 @@ use crate::runner::{
     context_events::record_model_turn,
     guidance::GuidanceQueue,
     model_turn::{
+        fit_request_output_budget_or_error, local_context_overflow_error,
         process_active_checkpoint, request_input_tokens, request_needs_checkpoint,
         stream_model_turn,
     },

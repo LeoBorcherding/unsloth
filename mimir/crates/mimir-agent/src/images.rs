@@ -567,6 +567,123 @@ mod tests {
         assert!(matches!(blocks[0], ContentBlock::ModelContext { .. }));
     }
 
+    fn noisy_png(path: &Path, width: u32, height: u32, mut seed: u32) {
+        let pixels = ImageBuffer::from_fn(width, height, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let [red, green, blue, _] = seed.to_le_bytes();
+            Rgba([red, green, blue, 255])
+        });
+        DynamicImage::ImageRgba8(pixels)
+            .save_with_format(path, ImageFormat::Png)
+            .expect("noise image should be written");
+    }
+
+    fn replay_image_bytes(messages: &[Message]) -> usize {
+        messages
+            .iter()
+            .map(|message| {
+                let blocks = match message {
+                    Message::User(user) => match &user.content {
+                        MessageContent::Blocks(blocks) => Some(blocks.as_slice()),
+                        MessageContent::Text(_) => None,
+                    },
+                    Message::ToolResult(result) => match &result.content {
+                        ToolResultContent::Blocks(blocks) => Some(blocks.as_slice()),
+                        ToolResultContent::Text(_) => None,
+                    },
+                    _ => None,
+                };
+                blocks
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| match block {
+                        ContentBlock::Image { source } => source.data.as_ref().map(String::len),
+                        _ => None,
+                    })
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn repeated_turns_bound_aggregate_images_without_mutating_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = agent(temp.path());
+        let mut history = Vec::new();
+        for index in 1..=7 {
+            let path = temp.path().join(format!("noise-{index}.png"));
+            noisy_png(&path, 512, 512, index);
+            let blocks = vec![ContentBlock::Image {
+                source: ImageSource::local_path(path.to_string_lossy().into_owned(), None),
+            }];
+            if index % 2 == 0 {
+                let mut message =
+                    Message::tool_result(format!("image-{index}"), "view_image", "", false);
+                let Message::ToolResult(result) = &mut message else {
+                    unreachable!()
+                };
+                result.content = ToolResultContent::Blocks(blocks);
+                history.push(message);
+            } else {
+                history.push(Message::user_blocks(blocks));
+            }
+        }
+        let original = history.clone();
+        let total_source_bytes: usize = (1..=7)
+            .map(|index| {
+                usize::try_from(
+                    std::fs::metadata(temp.path().join(format!("noise-{index}.png")))
+                        .unwrap()
+                        .len(),
+                )
+                .unwrap()
+            })
+            .sum();
+        assert!(total_source_bytes > MAX_REQUEST_IMAGE_BASE64_BYTES);
+        for turn in 0..3 {
+            // Replay the same history both in-memory and through its persisted representation.
+            let mut request = if turn == 0 {
+                history.clone()
+            } else {
+                serde_json::from_slice(&serde_json::to_vec(&history).unwrap()).unwrap()
+            };
+            prepare_message_images(&runtime, &mut request).unwrap();
+            let bytes = replay_image_bytes(&request);
+            assert!(bytes > 0 && bytes <= MAX_REQUEST_IMAGE_BASE64_BYTES);
+            assert!(
+                request
+                    .first()
+                    .unwrap()
+                    .model_text()
+                    .contains(OMITTED_IMAGE_CONTEXT)
+            );
+            assert!(replay_image_bytes(&request[request.len() - 1..]) > 0);
+            assert_eq!(
+                history, original,
+                "request omission must not discard durable images"
+            );
+        }
+    }
+
+    #[test]
+    fn source_larger_than_four_mib_is_encoded_within_request_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("over-four-mib.png");
+        noisy_png(&path, 1280, 1200, 1);
+        let original = std::fs::read(&path).unwrap();
+        assert!(original.len() > 4 * 1024 * 1024);
+        let prepared = prepare_image(
+            &agent(temp.path()),
+            &ImageSource::local_path(path.to_string_lossy().into_owned(), None),
+        )
+        .unwrap();
+        assert!(prepared.source.data.as_ref().unwrap().len() <= MAX_REQUEST_IMAGE_BASE64_BYTES);
+        assert!(prepared.metadata.bytes <= MAX_MODEL_IMAGE_BYTES);
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
     #[test]
     fn large_image_is_downscaled() {
         let temp = tempfile::tempdir().expect("tempdir should be created");

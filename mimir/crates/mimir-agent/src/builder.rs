@@ -487,6 +487,8 @@ impl AgentBuilder {
                 context_window: Some(provider.context_window(&execution_model)),
                 max_output_tokens: None,
                 capabilities: provider.capabilities(&execution_model),
+                thinking_level_map: None,
+                thinking_toggle: false,
                 cache_hints: provider.cache_hint_policy(),
             };
             let catalog = mimir_provider::catalog::ModelProviderCatalog::new();

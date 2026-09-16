@@ -217,7 +217,7 @@ impl App {
             let broker = attachment.controller.attach_tui().await?;
             let projection = match restored {
                 Some(projection) => projection,
-                None => Arc::new(attachment.controller.projection().await?),
+                None => attachment.controller.projection().await?,
             };
             if let Some(goal) = attachment.controller.presentation().goal.clone() {
                 crate::goal::persist_changes(

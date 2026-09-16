@@ -1288,7 +1288,7 @@ impl SessionController {
 
     pub(crate) async fn projection(
         &self,
-    ) -> Result<mimir_memory::SessionProjectionSnapshot, String> {
+    ) -> Result<Arc<mimir_memory::SessionProjectionSnapshot>, String> {
         self.flush_cancelled_requests().await?;
         let target = self
             .memory
@@ -1301,11 +1301,10 @@ impl SessionController {
     pub(crate) async fn projection_at(
         &self,
         target: mimir_memory::SessionLeafTarget,
-    ) -> Result<mimir_memory::SessionProjectionSnapshot, String> {
+    ) -> Result<Arc<mimir_memory::SessionProjectionSnapshot>, String> {
         self.memory
             .project_session(&self.session_id, target)
             .await
-            .map(|projection| projection.as_ref().clone())
             .map_err(|error| format!("failed to project session replay: {error}"))
     }
 

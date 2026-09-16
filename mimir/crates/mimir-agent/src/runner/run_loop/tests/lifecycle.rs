@@ -338,6 +338,8 @@ async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
             context_window: Some(TEST_CONTEXT_WINDOW),
             max_output_tokens: None,
             capabilities,
+            thinking_level_map: None,
+            thinking_toggle: false,
             cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         })
         .collect::<Vec<_>>();

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use mimir_provider::{CompletionResponse, CompletionStream, StreamAccumulator};
 use mimir_types::{MimirError, RequestTokenAnchor, Result};
 use tokio::sync::mpsc;
@@ -34,6 +36,8 @@ pub(super) fn request_input_tokens(
     crate::context_analyzer::reconcile_prompt_tokens(
         &request_bundle.request.messages,
         analysis.total_tokens,
+        &request_bundle.model_selection.provider_id,
+        &request_bundle.model_selection.model.id,
     )
     .used_prompt_tokens
 }
@@ -70,6 +74,31 @@ fn fit_request_output_budget(
 
     request_bundle.request.max_tokens = request_bundle.request.max_tokens.min(available);
     true
+}
+
+pub(super) fn local_context_overflow_error(input_tokens: u64, context_window: u64) -> MimirError {
+    let used = input_tokens.saturating_add(CONTEXT_SAFETY_TOKENS);
+    MimirError::ContextOverflow {
+        used,
+        limit: context_window,
+        breakdown: mimir_types::ContextTokenBreakdown {
+            total_tokens: used,
+            output_reserve_tokens: CONTEXT_SAFETY_TOKENS,
+            ..mimir_types::ContextTokenBreakdown::default()
+        },
+    }
+}
+
+pub(super) fn fit_request_output_budget_or_error(
+    request_bundle: &mut request::CompletionRequestBundle,
+    input_tokens: u64,
+    context_window: u64,
+) -> Result<()> {
+    if fit_request_output_budget(request_bundle, input_tokens, context_window) {
+        Ok(())
+    } else {
+        Err(local_context_overflow_error(input_tokens, context_window))
+    }
 }
 
 #[expect(
@@ -128,16 +157,13 @@ async fn activate_request_frame(
         .model
         .context_window
         .unwrap_or_default();
-    if !fit_request_output_budget(request_bundle, analysis.total_tokens, context_window) {
-        return Err(MimirError::Provider(
-            "Intercepted request exceeds the model context window".to_string(),
-        ));
-    }
     let prompt = crate::context_analyzer::reconcile_prompt_tokens(
         &request_bundle.request.messages,
         analysis.total_tokens,
+        &request_bundle.model_selection.provider_id,
+        &request_bundle.model_selection.model.id,
     );
-    *analysis = authoritative_request_analysis(prompt.used_prompt_tokens, analysis);
+    fit_request_output_budget_or_error(request_bundle, prompt.used_prompt_tokens, context_window)?;
     tool_state
         .context_ledger
         .replace_with(std::mem::take(&mut context_outcome.ledger));
@@ -158,27 +184,21 @@ async fn activate_request_frame(
         &request_bundle.model,
     )
     .await;
+    let mut request_event_analysis = analysis.clone();
+    request_event_analysis.total_tokens = prompt.used_prompt_tokens;
+
     emit_model_request_start(
         agent,
         event_tx,
         turn,
         request_bundle.message_count,
-        analysis,
+        &request_event_analysis,
         guidance_names.clone(),
         acceptance_pack_ids(&guidance_names),
         &request_bundle.request,
     )
     .await;
     Ok(())
-}
-
-fn authoritative_request_analysis(
-    used_prompt_tokens: u64,
-    analysis: &ContextAnalysis,
-) -> ContextAnalysis {
-    let mut adjusted = analysis.clone();
-    adjusted.total_tokens = used_prompt_tokens;
-    adjusted
 }
 
 fn context_overflow_without_checkpoint(error: &MimirError) -> MimirError {
@@ -270,8 +290,12 @@ async fn checkpoint_and_rebuild_after_overflow(
         .await?;
         return Err(error);
     }
-    let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. });
-
+    let checkpoint_projection = match &outcome {
+        crate::HistoryCompressionOutcome::Applied { projection, .. } => {
+            Some(Arc::clone(projection))
+        }
+        _ => None,
+    };
     let (mut request_bundle, mut analysis, mut context_outcome) =
         context_frame::build_analyzed_request(
             agent,
@@ -287,15 +311,17 @@ async fn checkpoint_and_rebuild_after_overflow(
         .unwrap_or_default();
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
 
-    if checkpoint_applied {
-        crate::history_compression::HistoryProcessor::emit_active_measurement(
+    if let Some(projection) = checkpoint_projection {
+        crate::history_compression::HistoryProcessor::record_measurement(
             agent,
             event_tx,
+            &projection,
+            mimir_memory::SessionCompactionMeasurementBasis::AssembledRequest,
             "provider context overflow",
-            before_request_tokens,
-            input_tokens,
-            execution,
-        );
+            (before_request_tokens, input_tokens),
+            Some(execution),
+        )
+        .await?;
     }
     if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
         let error = context_overflow_without_checkpoint(error);
@@ -432,15 +458,7 @@ fn assembled_overflow_error(input_tokens: u64, context_window: u64, reason: &str
     clippy::too_many_arguments,
     reason = "checkpoint outcomes rebuild one cohesive request frame"
 )]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
-)]
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "the context helper borrows the selected mode alongside the rest of the request snapshot"
-)]
-fn apply_assembled_checkpoint_outcome(
+async fn apply_assembled_checkpoint_outcome(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     selection: &SelectedMode,
@@ -454,7 +472,7 @@ fn apply_assembled_checkpoint_outcome(
     context_window: &mut u64,
 ) -> Result<()> {
     match outcome {
-        crate::HistoryCompressionOutcome::Applied { .. } => {
+        crate::HistoryCompressionOutcome::Applied { projection, .. } => {
             let prompt_context = request_bundle.prompt_context.clone();
 
             (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
@@ -469,14 +487,19 @@ fn apply_assembled_checkpoint_outcome(
                 .model
                 .context_window
                 .unwrap_or_default();
-            crate::history_compression::HistoryProcessor::emit_active_measurement(
+            crate::history_compression::HistoryProcessor::record_measurement(
                 agent,
                 event_tx,
+                &projection,
+                mimir_memory::SessionCompactionMeasurementBasis::AssembledRequest,
                 "assembled request pressure",
-                before_checkpoint_tokens,
-                request_input_tokens(request_bundle, analysis),
-                execution,
-            );
+                (
+                    before_checkpoint_tokens,
+                    request_input_tokens(request_bundle, analysis),
+                ),
+                Some(execution),
+            )
+            .await?;
         }
         crate::HistoryCompressionOutcome::TimeUnavailable => {
             let prompt_context = request_bundle.prompt_context.clone();
@@ -563,7 +586,8 @@ async fn prepare_model_turn(
             &mut analysis,
             &mut context_outcome,
             &mut context_window,
-        )?;
+        )
+        .await?;
     }
     fit_assembled_request(
         agent,
@@ -1153,11 +1177,7 @@ async fn rebuild_retry_request(
         .context_window
         .unwrap_or_default();
     let input_tokens = request_input_tokens(&rebuilt, &rebuilt_analysis);
-    if !fit_request_output_budget(&mut rebuilt, input_tokens, context_window) {
-        return Err(MimirError::Provider(
-            "Retry request exceeds the model context window".to_string(),
-        ));
-    }
+    fit_request_output_budget_or_error(&mut rebuilt, input_tokens, context_window)?;
     activate_request_frame(
         agent,
         event_tx,
@@ -1191,7 +1211,10 @@ fn attach_request_token_anchor(
         return;
     }
     if let mimir_types::Message::Assistant(message) = &mut response.message {
-        message.request_token_anchor = Some(RequestTokenAnchor {
+        message.request_token_anchor = Some(Box::new(RequestTokenAnchor {
+            provider_id: Some(request_bundle.model_selection.provider_id.clone()),
+            model_id: Some(request_bundle.model_selection.model.id.clone()),
+            local_accounting: Some(crate::context_analyzer::LOCAL_TOKEN_ACCOUNTING.to_string()),
             confirmed_prompt_tokens: response.usage.input_tokens,
             local_prompt_tokens: analysis.total_tokens,
             local_messages_tokens: crate::context_analyzer::analyze_context(
@@ -1200,7 +1223,7 @@ fn attach_request_token_anchor(
                 &request_bundle.request.messages,
             )
             .total_tokens,
-        });
+        }));
     }
 }
 

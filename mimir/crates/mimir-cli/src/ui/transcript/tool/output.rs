@@ -198,30 +198,30 @@ fn status_update_text(tool: &ToolCall) -> Option<String> {
     }
 
     let items = tool.input.status_items.as_deref()?;
-    if items
+    if let Some(item) = items
         .iter()
-        .any(|item| item.status == StatusItemStatus::InProgress)
+        .find(|item| item.status == StatusItemStatus::InProgress)
     {
-        return Some("◐ in progress".to_string());
+        return Some(format!("◐ {}", item.active_form));
     }
-    if items
+    if let Some(item) = items
         .iter()
-        .any(|item| item.status == StatusItemStatus::Pending)
+        .find(|item| item.status == StatusItemStatus::Pending)
     {
-        return Some("○ pending".to_string());
+        return Some(format!("○ {}", item.step));
     }
-    if items
+    if let Some(item) = items
         .iter()
-        .any(|item| item.status == StatusItemStatus::Failed)
+        .find(|item| item.status == StatusItemStatus::Failed)
     {
-        return Some("! failed".to_string());
+        return Some(format!("! {}", item.step));
     }
 
-    if items
+    if let Some(item) = items
         .iter()
-        .all(|item| item.status == StatusItemStatus::Cancelled)
+        .find(|item| item.status == StatusItemStatus::Cancelled)
     {
-        return Some("⊘ cancelled".to_string());
+        return Some(format!("⊘ {}", item.step));
     }
-    (!items.is_empty()).then(|| "✓ completed".to_string())
+    items.last().map(|item| format!("✓ {}", item.step))
 }

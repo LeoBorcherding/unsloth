@@ -265,9 +265,8 @@ impl App {
         }
         match result {
             Ok(mimir_agent::HistoryCompressionOutcome::Applied { .. }) => {
-                // ContextEvent::Projection owns the live projection. Completion
-                // only settles the compression-specific presentation state.
-                self.state.set_status("The context has been compressed!");
+                // Projection and checkpoint events own the visible completion notice.
+                self.state.set_status("Ready");
             }
             Ok(mimir_agent::HistoryCompressionOutcome::NoCompletedHistory) => {
                 self.state
@@ -643,9 +642,7 @@ impl App {
         };
         current.next_for_model(
             connection.model_supports_thinking(),
-            connection
-                .resolved()
-                .and_then(|resolved| resolved.model.thinking_level_map.as_ref()),
+            connection.thinking_level_map(),
         )
     }
 
@@ -655,9 +652,7 @@ impl App {
         };
         effort.clamp_for_model(
             connection.model_supports_thinking(),
-            connection
-                .resolved()
-                .and_then(|resolved| resolved.model.thinking_level_map.as_ref()),
+            connection.thinking_level_map(),
         )
     }
 

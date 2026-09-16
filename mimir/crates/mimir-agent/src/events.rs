@@ -14,6 +14,10 @@ use crate::{
 
 // ─── Session events ──────────────────────────────────────────────────────────
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "variant sizes depend on workspace feature unification; retain the inline authoritative tool completion event contract"
+)]
 #[derive(Debug, Clone, serde::Serialize)]
 pub enum SessionEvent {
     Stream(StreamEvent),
@@ -277,6 +281,8 @@ pub enum HistoryCheckpointPhase {
 /// Visible lifecycle event for structural history compression.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct HistoryCheckpointEvent {
+    /// Persisted checkpoint entry once application has succeeded.
+    pub checkpoint_id: Option<String>,
     pub trigger: mimir_memory::SessionCompactionTrigger,
     pub phase: HistoryCheckpointPhase,
     pub reason: Option<String>,
@@ -289,6 +295,8 @@ pub struct HistoryCheckpointEvent {
 /// Request-token measurement for a completed active checkpoint rebuild.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct HistoryCheckpointMeasurement {
+    pub checkpoint_id: String,
+    pub basis: mimir_memory::SessionCompactionMeasurementBasis,
     pub trigger: mimir_memory::SessionCompactionTrigger,
     pub cause: String,
     pub before_request_tokens: u64,

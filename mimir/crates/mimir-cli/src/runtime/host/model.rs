@@ -402,6 +402,8 @@ fn native_model_descriptor(
         context_window: model.context_window,
         max_output_tokens: model.max_output_tokens,
         capabilities: model.capabilities,
+        thinking_level_map: model.thinking_level_map.clone(),
+        thinking_toggle: model.thinking_toggle,
         cache_hints,
     }
 }
@@ -699,6 +701,8 @@ fn provider_model_from_wit(
             system_prompt: model.capabilities.system_prompt,
             caching: model.capabilities.caching,
         },
+        thinking_level_map: None,
+        thinking_toggle: false,
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
     }
 }

@@ -968,14 +968,9 @@ fn transcript_item_from_display_item(
         SessionDisplayItem::PlanLifecycle(lifecycle) => {
             plan_ready_item_from_lifecycle(session_id, lifecycle, plan_root)
         }
-        SessionDisplayItem::Compaction(compaction)
-            if compaction.trigger != mimir_memory::SessionCompactionTrigger::Automatic =>
-        {
-            Some(TranscriptItem::Checkpoint(
-                HistoryCheckpointNotice::from_compaction(compaction),
-            ))
-        }
-        SessionDisplayItem::Compaction(_) => None,
+        SessionDisplayItem::Compaction(compaction) => Some(TranscriptItem::Checkpoint(
+            HistoryCheckpointNotice::from_compaction(compaction),
+        )),
         SessionDisplayItem::BranchSummary(summary) => {
             Some(TranscriptItem::BranchSummary(summary.clone()))
         }

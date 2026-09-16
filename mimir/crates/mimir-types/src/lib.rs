@@ -328,11 +328,14 @@ mod tests {
         let message = Message::assistant_with_metadata(
             MessageContent::Text("answer".to_string()),
             MessageMetadata {
-                request_token_anchor: Some(RequestTokenAnchor {
+                request_token_anchor: Some(Box::new(RequestTokenAnchor {
+                    provider_id: Some("provider".to_string()),
+                    model_id: Some("model".to_string()),
+                    local_accounting: Some("accounting-v1".to_string()),
                     confirmed_prompt_tokens: 120_000,
                     local_prompt_tokens: 118_000,
                     local_messages_tokens: 80_000,
-                }),
+                })),
                 ..MessageMetadata::default()
             },
         );
@@ -340,6 +343,16 @@ mod tests {
         let encoded = serde_json::to_value(&message).expect("anchor should serialize");
         let decoded: Message = serde_json::from_value(encoded).expect("anchor should deserialize");
         assert_eq!(decoded.metadata(), message.metadata());
+
+        let historical: RequestTokenAnchor = serde_json::from_value(serde_json::json!({
+            "confirmedPromptTokens": 10,
+            "localPromptTokens": 20,
+            "localMessagesTokens": 15
+        }))
+        .expect("historical anchor should remain readable as unidentified");
+        assert_eq!(historical.provider_id, None);
+        assert_eq!(historical.model_id, None);
+        assert_eq!(historical.local_accounting, None);
     }
 
     #[test]

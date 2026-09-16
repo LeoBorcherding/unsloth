@@ -1234,6 +1234,14 @@ impl SessionAppendContext for CachedSession {
             .collect())
     }
 
+    fn compaction_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
+        Ok(Self::active_path_entries(self, target)?
+            .into_iter()
+            .filter(|entry| entry.compaction().is_some())
+            .map(|entry| entry.id().to_string())
+            .collect())
+    }
+
     fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()> {
         Self::active_path_entries(self, target).map(|_| ())
     }
@@ -1328,6 +1336,8 @@ enum SessionSummaryEntryKind {
     ToolActivity,
     Message,
     Compaction,
+
+    CompactionMeasurement,
     BranchSummary,
     FileContext,
     BranchState,
@@ -1499,6 +1509,13 @@ impl SessionSummaryParser {
                 kind: SessionSummaryEntryKind::Compaction,
                 projection: Some(SessionSummaryProjection::Compaction),
             }),
+
+            SessionEntryPayload::CompactionMeasurement(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::CompactionMeasurement,
+            ),
             SessionEntryPayload::BranchState(_) => self.push_non_projected(
                 id,
                 parent_id,
@@ -1756,6 +1773,14 @@ impl SessionAppendContext for SessionSummaryAppendContext<'_> {
         Ok(summary_path_for_target(self.entries, target)?
             .into_iter()
             .filter(|entry| summary_entry_can_start_compaction_boundary(entry))
+            .map(|entry| entry.id.clone())
+            .collect())
+    }
+
+    fn compaction_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
+        Ok(summary_path_for_target(self.entries, target)?
+            .into_iter()
+            .filter(|entry| entry.kind == SessionSummaryEntryKind::Compaction)
             .map(|entry| entry.id.clone())
             .collect())
     }

@@ -84,6 +84,8 @@ fn descriptor(cache_hints: ProviderCacheHintPolicy, max_output_tokens: u32) -> M
             ..ProviderCapabilities::default()
         },
         cache_hints,
+        thinking_level_map: None,
+        thinking_toggle: false,
     }
 }
 

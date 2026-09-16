@@ -55,6 +55,8 @@ impl ProviderFactory for ControlledFactory {
                 streaming: true,
                 ..ProviderCapabilities::default()
             },
+            thinking_level_map: None,
+            thinking_toggle: false,
             cache_hints: self.cache_hints,
         }])
     }

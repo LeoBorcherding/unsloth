@@ -24,6 +24,8 @@ pub(super) fn validate_canonical_transcript(transcript: &SessionTranscript) -> R
 pub(crate) struct CanonicalEntryValidator {
     seen: HashSet<String>,
     seen_compaction_boundaries: HashSet<String>,
+
+    seen_compactions: HashSet<String>,
     seen_branch_entries: HashSet<String>,
     parent_by_id: HashMap<String, Option<String>>,
 }
@@ -57,6 +59,26 @@ impl CanonicalEntryValidator {
                 &self.seen,
                 &self.parent_by_id,
             )?;
+        }
+
+        if entry.compaction().is_some() {
+            self.seen_compactions.insert(id.to_string());
+        }
+        if let Some(measurement) = entry.compaction_measurement() {
+            let checkpoint_id = measurement.checkpoint_id.as_str();
+            if checkpoint_id.is_empty()
+                || checkpoint_id.trim() != checkpoint_id
+                || !self.seen_compactions.contains(checkpoint_id)
+                || !is_ancestor(
+                    checkpoint_id,
+                    entry.parent_id().map(str::trim),
+                    &self.parent_by_id,
+                )
+            {
+                return Err(MimirError::Config(format!(
+                    "Checkpoint measurement entry '{id}' does not reference a canonical compaction ID on its branch"
+                )));
+            }
         }
         if let Some(context) = entry.file_context() {
             validate_file_context(id, context)?;

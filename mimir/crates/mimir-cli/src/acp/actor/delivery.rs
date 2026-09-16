@@ -385,10 +385,10 @@ fn metadata_delta(
 }
 
 struct Prepared {
-    initial: Option<mimir_memory::SessionProjectionSnapshot>,
+    initial: Option<Arc<mimir_memory::SessionProjectionSnapshot>>,
     state: crate::runtime::controller::RequestObservation,
     batch: crate::runtime::controller::updates::UpdateBatch,
-    projection: mimir_memory::SessionProjectionSnapshot,
+    projection: Arc<mimir_memory::SessionProjectionSnapshot>,
     bindings: Vec<crate::acp::terminal::TerminalBinding>,
     finished_terminals: Vec<String>,
 }
@@ -636,7 +636,7 @@ pub(super) async fn attach(
 async fn projection_at(
     client: &SessionClient,
     target: mimir_memory::SessionLeafTarget,
-) -> agent_client_protocol::Result<mimir_memory::SessionProjectionSnapshot> {
+) -> agent_client_protocol::Result<std::sync::Arc<mimir_memory::SessionProjectionSnapshot>> {
     #[cfg(test)]
     if let Some((entered, release)) = &client.projection_gate {
         entered.cancel();

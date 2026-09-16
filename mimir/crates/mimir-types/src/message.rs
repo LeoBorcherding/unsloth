@@ -415,7 +415,7 @@ impl ImageSource {
 
 #[expect(
     clippy::large_enum_variant,
-    reason = "messages are pervasive persisted wire values; boxing one role would impose broad API churn for a size-only lint"
+    reason = "tool-result messages retain structured display and recovery data; boxing the optional token anchor keeps assistant growth off the enum"
 )]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "role", rename_all = "camelCase")]
@@ -437,6 +437,12 @@ pub struct UserMessage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestTokenAnchor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_accounting: Option<String>,
     pub confirmed_prompt_tokens: u64,
     pub local_prompt_tokens: u64,
     pub local_messages_tokens: u64,
@@ -451,7 +457,7 @@ pub struct AssistantMessage {
     pub usage: Option<Usage>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_token_anchor: Option<RequestTokenAnchor>,
+    pub request_token_anchor: Option<Box<RequestTokenAnchor>>,
     #[serde(rename = "stopReason", skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
     #[serde(
@@ -545,7 +551,7 @@ pub struct MessageMetadata {
     pub usage: Option<Usage>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_token_anchor: Option<RequestTokenAnchor>,
+    pub request_token_anchor: Option<Box<RequestTokenAnchor>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
     /// Provider-specific metadata (cache tokens, provider message IDs, etc.).

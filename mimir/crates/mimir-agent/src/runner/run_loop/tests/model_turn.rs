@@ -1,4 +1,16 @@
 #[test]
+fn local_request_overflow_has_typed_context_diagnostic() {
+    let error = local_context_overflow_error(100_000, 100_000);
+
+    assert!(matches!(error, MimirError::ContextOverflow { .. }));
+    assert!(error.is_context_limit());
+    assert_eq!(
+        mimir_types::FailureDiagnostic::from(&error),
+        mimir_types::FailureDiagnostic::ContextOverflow
+    );
+}
+
+#[test]
 fn max_tokens_uses_the_shared_retry_policy_for_goals() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([]))
@@ -113,11 +125,13 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         )
         .await
         .expect("automatic projection should load");
-    assert!(projection.projected_entries.iter().any(|entry| {
-        matches!(entry, mimir_memory::ProjectedSessionEntry::Compaction(compaction)
-            if compaction.compaction.trigger
-                == mimir_memory::SessionCompactionTrigger::Automatic)
-    }));
+    assert_eq!(
+        projection
+            .latest_compaction
+            .as_ref()
+            .map(|checkpoint| checkpoint.compaction.trigger),
+        Some(mimir_memory::SessionCompactionTrigger::Automatic)
+    );
 
     let transcript = memory
         .load_transcript("automatic-request-projection")
@@ -135,6 +149,89 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
     assert_eq!(agent.usage().input_tokens, 232_000);
     assert_eq!(agent.usage().output_tokens, 10);
 }
+#[tokio::test]
+async fn provider_calibration_prevents_early_compaction_and_preserves_raw_anchor() {
+    let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .model("model")
+            .build()
+            .expect("agent should build"),
+    );
+    let first_task = format!("{}RAW_ANCHOR_MARKER", "raw history ".repeat(32_000));
+
+    let first_events = collect_stream_events(Arc::clone(&agent), &first_task).await;
+    assert!(matches!(
+        first_events.last(),
+        Some(SessionEvent::Run(RunEvent::Complete(_)))
+    ));
+    let anchor = agent
+        .messages()
+        .into_iter()
+        .rev()
+        .find_map(|message| match message {
+            Message::Assistant(assistant) => assistant.request_token_anchor,
+            Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
+        })
+        .expect("first response should retain provider calibration");
+    assert_eq!(anchor.confirmed_prompt_tokens, 10);
+
+    assert_eq!(anchor.provider_id.as_deref(), Some("capture"));
+    assert_eq!(anchor.model_id.as_deref(), Some("model"));
+    assert_eq!(
+        anchor.local_accounting.as_deref(),
+        Some(crate::context_analyzer::LOCAL_TOKEN_ACCOUNTING)
+    );
+    assert!(
+        anchor.local_prompt_tokens > 90_000,
+        "anchor must retain the raw local request estimate: {anchor:?}"
+    );
+
+    let second_task = format!("{}SECOND_TURN_MARKER", "tail ".repeat(28_000));
+    let second_events = collect_stream_events(Arc::clone(&agent), &second_task).await;
+    assert!(matches!(
+        second_events.last(),
+        Some(SessionEvent::Run(RunEvent::Complete(_)))
+    ));
+
+    let request_tokens = second_events.iter().find_map(|event| match event {
+        SessionEvent::Turn(TurnEvent::ModelRequestStarted { token_estimate, .. }) => {
+            Some(*token_estimate)
+        }
+        _ => None,
+    });
+    assert!(
+        request_tokens.is_some_and(|tokens| tokens < 50_000),
+        "emitted request usage must stay provider-calibrated: {request_tokens:?}"
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let second_context = requests[1]
+        .messages
+        .iter()
+        .map(Message::model_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(second_context.contains("RAW_ANCHOR_MARKER"));
+    assert!(second_context.contains("SECOND_TURN_MARKER"));
+    assert!(!second_context.contains("History processor:"));
+    let second_anchor = agent
+        .messages()
+        .into_iter()
+        .rev()
+        .find_map(|message| match message {
+            Message::Assistant(assistant) => assistant.request_token_anchor,
+            Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
+        })
+        .expect("second response should retain provider calibration");
+    assert_eq!(second_anchor.confirmed_prompt_tokens, 10);
+    assert!(
+        second_anchor.local_prompt_tokens > 120_000,
+        "later anchors must remain raw rather than persisting reconciliation: {second_anchor:?}"
+    );
+}
+
 #[tokio::test]
 async fn accepted_plan_intent_is_request_local_system_text() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
@@ -334,18 +431,23 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
                     total_tokens: 200_000,
                     ..Usage::default()
                 }),
-                request_token_anchor: Some(mimir_types::RequestTokenAnchor {
+                request_token_anchor: Some(Box::new(mimir_types::RequestTokenAnchor {
+                    provider_id: Some("provider".to_string()),
+                    model_id: Some("model".to_string()),
+                    local_accounting: Some(
+                        crate::context_analyzer::LOCAL_TOKEN_ACCOUNTING.to_string(),
+                    ),
                     confirmed_prompt_tokens: 200_000,
                     local_prompt_tokens: 1,
                     local_messages_tokens: 1,
-                }),
+                })),
 
                 ..MessageMetadata::default()
             },
         ),
         Message::tool_result("call", "shell", "trailing output ".repeat(100), false),
     ];
-    let bundle = request::CompletionRequestBundle {
+    let mut bundle = request::CompletionRequestBundle {
         message_count: request.messages.len(),
         model: "model".to_string(),
 
@@ -361,6 +463,8 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
                 context_window: None,
                 max_output_tokens: None,
                 capabilities: mimir_provider::ProviderCapabilities::default(),
+                thinking_level_map: None,
+                thinking_toggle: false,
                 cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
             },
         },
@@ -388,6 +492,13 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
         &analysis,
         ninety_percent_window
     ));
+    bundle.model_selection.model.id = "switched-model".to_string();
+    let switched = request_input_tokens(&bundle, &analysis);
+    assert_eq!(switched, analysis.total_tokens);
+
+    let error = fit_request_output_budget_or_error(&mut bundle, switched, switched)
+        .expect_err("retry preflight overflow must be typed locally");
+    assert!(matches!(error, MimirError::ContextOverflow { .. }));
 }
 
 #[tokio::test]

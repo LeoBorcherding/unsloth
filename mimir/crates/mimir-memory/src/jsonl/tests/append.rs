@@ -1,8 +1,9 @@
 use super::super::*;
 use super::support::*;
 use crate::{
-    SessionCompaction, SessionCompactionTrigger, SessionDisplayItem, SessionRevisionLeaf,
-    new_session_id, sanitize_session_cwd,
+    SessionCompaction, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
+    SessionCompactionTrigger, SessionDisplayItem, SessionRevisionLeaf, new_session_id,
+    sanitize_session_cwd,
 };
 use mimir_types::SelectedMode;
 
@@ -766,6 +767,125 @@ async fn applied_compaction_round_trips_identically_hot_and_cold() {
     assert!(!raw.contains("compression_intent"));
     assert!(!raw.contains("tokensBefore"));
     assert!(!raw.contains("details"));
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps hot/cold replay, duplicate measurement, and invalid append assertions together for both checkpoint bases"
+)]
+#[tokio::test]
+async fn checkpoint_measurements_survive_cold_replay_without_duplicate_notices() {
+    let temp = tempfile::tempdir().unwrap();
+    for (session_id, trigger, basis) in [
+        (
+            "automatic",
+            SessionCompactionTrigger::Automatic,
+            SessionCompactionMeasurementBasis::AssembledRequest,
+        ),
+        (
+            "manual",
+            SessionCompactionTrigger::Manual,
+            SessionCompactionMeasurementBasis::ProjectedMessages,
+        ),
+    ] {
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let root =
+            write_test_message_entry(&memory, session_id, Message::user("old request"), None)
+                .await
+                .unwrap();
+        let revision = memory.session_revision(session_id).await.unwrap();
+        let checkpoint_id = write_test_compaction_entry(
+            &memory,
+            session_id,
+            SessionCompaction {
+                trigger,
+                source_revision: revision,
+                source_boundary: root.clone(),
+                usage: mimir_types::Usage::default(),
+                messages: vec![Message::user("exact checkpoint summary")],
+            },
+            Some(&root),
+        )
+        .await
+        .unwrap();
+        let measurement = SessionCompactionMeasurement {
+            checkpoint_id: checkpoint_id.clone(),
+            basis,
+            before_tokens: 232_000,
+            after_tokens: 12_000,
+        };
+
+        let revision_before_invalid = memory.session_revision(session_id).await.unwrap();
+        let raw_before_invalid = tokio::fs::read(memory.session_path(session_id))
+            .await
+            .unwrap();
+        for malformed_checkpoint_id in [format!(" {checkpoint_id}"), format!("{checkpoint_id} ")] {
+            let error = memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::CompactionMeasurement(
+                        SessionCompactionMeasurement {
+                            checkpoint_id: malformed_checkpoint_id,
+                            ..measurement.clone()
+                        },
+                    )],
+                )
+                .await
+                .expect_err("noncanonical checkpoint ID must be rejected");
+            assert!(error.to_string().contains("canonical compaction ID"));
+            assert_eq!(
+                memory.session_revision(session_id).await.unwrap(),
+                revision_before_invalid
+            );
+            assert_eq!(
+                tokio::fs::read(memory.session_path(session_id))
+                    .await
+                    .unwrap(),
+                raw_before_invalid
+            );
+        }
+
+        for _ in 0..2 {
+            memory
+                .append_entries(
+                    session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::CompactionMeasurement(
+                        measurement.clone(),
+                    )],
+                )
+                .await
+                .unwrap();
+        }
+
+        for projection in [
+            memory
+                .project_session(session_id, SessionLeafTarget::Default)
+                .await
+                .unwrap(),
+            JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+                .project_session(session_id, SessionLeafTarget::Default)
+                .await
+                .unwrap(),
+        ] {
+            let notices = projection
+                .display_items
+                .iter()
+                .filter_map(|entry| match &entry.item {
+                    SessionDisplayItem::Compaction(display) => Some(display),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(notices.len(), 1, "{session_id}");
+            assert_eq!(notices[0].checkpoint_id, checkpoint_id);
+            assert_eq!(
+                notices[0].messages[0].display_text(),
+                "exact checkpoint summary"
+            );
+            assert_eq!(notices[0].measurement.as_ref(), Some(&measurement));
+        }
+    }
 }
 #[tokio::test]
 async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {

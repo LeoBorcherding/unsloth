@@ -434,6 +434,129 @@ fn replace_history_transcript_restores_compaction_entries() {
 }
 
 #[test]
+fn lifecycle_and_persisted_projection_share_one_checkpoint_notice() {
+    let mut state = AppState::new();
+    for phase in [
+        mimir_agent::HistoryCheckpointPhase::Running,
+        mimir_agent::HistoryCheckpointPhase::Applied,
+    ] {
+        state.apply_history_checkpoint(&mimir_agent::HistoryCheckpointEvent {
+            checkpoint_id: (phase == mimir_agent::HistoryCheckpointPhase::Applied)
+                .then(|| "compact".to_string()),
+            trigger: mimir_memory::SessionCompactionTrigger::Manual,
+            phase,
+            reason: None,
+            duration_ms: None,
+            execution: None,
+        });
+    }
+    let transcript = SessionTranscript {
+        entries: vec![
+            SessionEntry::new_message(
+                "old".to_string(),
+                None,
+                "2026-06-02T08:23:49.000Z".to_string(),
+                Message::user("old request"),
+            ),
+            SessionEntry::new_compaction(
+                "compact".to_string(),
+                Some("old".to_string()),
+                "2026-06-02T08:23:51.000Z".to_string(),
+                SessionCompaction {
+                    trigger: mimir_memory::SessionCompactionTrigger::Manual,
+                    source_revision: mimir_memory::SessionRevision::new(
+                        1,
+                        mimir_memory::SessionRevisionLeaf::entry("old"),
+                    ),
+                    source_boundary: "run-boundary".to_string(),
+                    usage: mimir_types::Usage::default(),
+                    messages: vec![Message::user("exact persisted summary")],
+                },
+            ),
+        ],
+        ..SessionTranscript::default()
+    };
+    let projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
+        "session-a".to_string(),
+        1,
+        &transcript,
+        &mimir_memory::SessionLeafTarget::Default,
+    )
+    .expect("projection should build");
+
+    state.apply_live_history_projection(&projection);
+
+    let notices = state
+        .transcript
+        .turns
+        .iter()
+        .flat_map(|turn| &turn.parts)
+        .filter_map(|part| match part {
+            TurnPart::Checkpoint(notice) => Some(notice),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].checkpoint_id.as_deref(), Some("compact"));
+    assert_eq!(
+        notices[0].messages[0].display_text(),
+        "exact persisted summary"
+    );
+
+    let mut reversed = AppState::new();
+    reversed.apply_live_history_projection(&projection);
+    reversed.apply_history_checkpoint(&mimir_agent::HistoryCheckpointEvent {
+        checkpoint_id: Some("compact".to_string()),
+        trigger: mimir_memory::SessionCompactionTrigger::Manual,
+        phase: mimir_agent::HistoryCheckpointPhase::Applied,
+        reason: None,
+        duration_ms: None,
+        execution: None,
+    });
+    assert_eq!(
+        reversed
+            .transcript
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .filter(|part| matches!(part, TurnPart::Checkpoint(_)))
+            .count(),
+        1
+    );
+
+    for (phase, checkpoint_id) in [
+        (mimir_agent::HistoryCheckpointPhase::Running, None),
+        (
+            mimir_agent::HistoryCheckpointPhase::Applied,
+            Some("compact-2".to_string()),
+        ),
+    ] {
+        reversed.apply_history_checkpoint(&mimir_agent::HistoryCheckpointEvent {
+            checkpoint_id,
+            trigger: mimir_memory::SessionCompactionTrigger::Manual,
+            phase,
+            reason: None,
+            duration_ms: None,
+            execution: None,
+        });
+    }
+    let ids = reversed
+        .transcript
+        .turns
+        .iter()
+        .flat_map(|turn| &turn.parts)
+        .filter_map(|part| match part {
+            TurnPart::Checkpoint(notice) => notice.checkpoint_id.as_deref(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["compact", "compact-2"]);
+    assert!(reversed.transcript.turns.iter().flat_map(|turn| &turn.parts).all(|part| {
+        !matches!(part, TurnPart::Checkpoint(notice) if notice.phase != mimir_agent::HistoryCheckpointPhase::Applied)
+    }), "starting a new checkpoint must not revert the previous checkpoint to running");
+}
+
+#[test]
 fn replace_history_rebuilds_cumulative_usage_from_assistant_metadata() {
     let mut state = AppState::new();
     state.stats.update_cumulative_usage(CumulativeUsage {
@@ -519,13 +642,14 @@ fn replace_history_restores_status_snapshot() {
 }
 
 #[test]
-fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
+fn live_automatic_checkpoint_lifecycle_updates_one_transcript_notice() {
     let mut state = AppState::new();
     for phase in [
         mimir_agent::HistoryCheckpointPhase::Running,
         mimir_agent::HistoryCheckpointPhase::Skipped,
     ] {
         state.apply_history_checkpoint(&mimir_agent::HistoryCheckpointEvent {
+            checkpoint_id: None,
             trigger: mimir_memory::SessionCompactionTrigger::Automatic,
             phase,
             reason: (phase == mimir_agent::HistoryCheckpointPhase::Skipped)
@@ -536,7 +660,12 @@ fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
         });
     }
 
-    assert!(state.transcript.turns.is_empty());
+    assert_eq!(state.transcript.turns.len(), 1);
+    assert!(matches!(
+        state.transcript.turns[0].parts[0],
+        TurnPart::Checkpoint(ref notice)
+            if notice.phase == mimir_agent::HistoryCheckpointPhase::Skipped
+    ));
     assert_eq!(
         state.checkpoint.latest().map(|notice| notice.phase),
         Some(mimir_agent::HistoryCheckpointPhase::Skipped)

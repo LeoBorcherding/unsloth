@@ -46,7 +46,7 @@ impl SessionController {
     pub(crate) async fn child_projection(
         &self,
         child_id: &str,
-    ) -> Result<mimir_memory::SessionProjectionSnapshot, String> {
+    ) -> Result<Arc<mimir_memory::SessionProjectionSnapshot>, String> {
         if self.is_retiring() || self.subagents().snapshot(child_id).is_none() {
             return Err("unknown child in this session".into());
         }
@@ -62,7 +62,6 @@ impl SessionController {
         memory
             .project_session(child_id, target)
             .await
-            .map(|projection| projection.as_ref().clone())
             .map_err(|_| "child transcript is unavailable".to_string())
     }
 

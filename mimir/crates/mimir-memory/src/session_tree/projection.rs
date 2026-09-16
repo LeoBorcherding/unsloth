@@ -16,7 +16,7 @@ pub struct ProjectedMessage {
 pub enum ProjectedSessionEntry {
     Message(ProjectedMessage),
     BranchSummary(ProjectedMessage),
-    Compaction(Box<ProjectedCompaction>),
+    Compaction(ProjectedMessage),
 }
 
 impl ProjectedSessionEntry {
@@ -39,12 +39,29 @@ impl ProjectedSessionEntry {
     }
 }
 
-/// One model observation emitted by an applied compaction.
+/// The latest applied checkpoint, retained once per projection rather than per message.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ProjectedCompaction {
     pub entry_id: String,
-    pub message: Message,
     pub compaction: SessionCompaction,
+}
+
+pub(crate) fn latest_compaction(path: &[&SessionEntry]) -> Option<ProjectedCompaction> {
+    let entry = path
+        .iter()
+        .rev()
+        .find(|entry| entry.compaction().is_some())?;
+    let persisted = entry.compaction()?;
+    Some(ProjectedCompaction {
+        entry_id: entry.id().to_string(),
+        compaction: SessionCompaction {
+            trigger: persisted.trigger,
+            source_revision: persisted.source_revision.clone(),
+            source_boundary: persisted.source_boundary.to_string(),
+            usage: persisted.usage.clone(),
+            messages: persisted.messages.to_vec(),
+        },
+    })
 }
 
 pub(crate) fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEntry> {
@@ -64,19 +81,11 @@ pub(crate) fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEnt
     let persisted = compaction_entry
         .compaction()
         .expect("latest compaction search only returns compaction entries");
-    let compaction = SessionCompaction {
-        trigger: persisted.trigger,
-        source_revision: persisted.source_revision.clone(),
-        source_boundary: persisted.source_boundary.to_string(),
-        usage: persisted.usage.clone(),
-        messages: persisted.messages.to_vec(),
-    };
     for message in persisted.messages {
-        projected.push(ProjectedSessionEntry::Compaction(Box::new(ProjectedCompaction {
+        projected.push(ProjectedSessionEntry::Compaction(ProjectedMessage {
             entry_id: compaction_entry.id().to_string(),
             message: message.clone(),
-            compaction: compaction.clone(),
-        })));
+        }));
     }
     for entry in &path[compaction_index + 1..] {
         push_projected_message(&mut projected, entry);

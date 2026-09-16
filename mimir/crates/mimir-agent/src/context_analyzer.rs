@@ -11,6 +11,9 @@ const APPROX_CHARS_PER_TOKEN: u64 = 4;
 // pressure useful without coupling the core analyzer to provider or model naming conventions.
 const CONSERVATIVE_IMAGE_TOKENS: u64 = 8_192;
 
+/// Identity of the local estimator used by persisted request-token anchors.
+pub const LOCAL_TOKEN_ACCOUNTING: &str = "mimir_chars4_images8192_v1";
+
 // ─── Context analysis ────────────────────────────────────────────────────────
 
 /// Token count breakdown of the current context.
@@ -32,33 +35,53 @@ pub struct PromptTokenUsage {
     pub provider_confirmed: bool,
 }
 
-/// Reconciles a fully assembled local prompt with the latest provider-confirmed request boundary.
+/// Reconciles a fully assembled local prompt with a matching provider-confirmed boundary.
 #[must_use]
-pub fn reconcile_prompt_tokens(messages: &[Message], local_prompt_tokens: u64) -> PromptTokenUsage {
-    reconcile_prompt_tokens_from_anchor(messages, local_prompt_tokens, |anchor| {
-        anchor.local_prompt_tokens
-    })
+pub fn reconcile_prompt_tokens(
+    messages: &[Message],
+    local_prompt_tokens: u64,
+    provider_id: &str,
+    model_id: &str,
+) -> PromptTokenUsage {
+    reconcile_prompt_tokens_from_anchor(
+        messages,
+        local_prompt_tokens,
+        |anchor| anchor.local_prompt_tokens,
+        |anchor| {
+            anchor.provider_id.as_deref() == Some(provider_id)
+                && anchor.model_id.as_deref() == Some(model_id)
+                && anchor.local_accounting.as_deref() == Some(LOCAL_TOKEN_ACCOUNTING)
+        },
+    )
 }
 
-/// Reconciles a persisted message projection when request-level system and tool overhead is absent.
+/// Reconciles a persisted message projection when its anchor has known local provenance.
 #[must_use]
 pub fn reconcile_projected_prompt_tokens(messages: &[Message]) -> PromptTokenUsage {
     let local_messages_tokens = analyze_context(None, None, messages).total_tokens;
-    reconcile_prompt_tokens_from_anchor(messages, local_messages_tokens, |anchor| {
-        anchor.local_messages_tokens
-    })
+    reconcile_prompt_tokens_from_anchor(
+        messages,
+        local_messages_tokens,
+        |anchor| anchor.local_messages_tokens,
+        |anchor| {
+            anchor.provider_id.is_some()
+                && anchor.model_id.is_some()
+                && anchor.local_accounting.as_deref() == Some(LOCAL_TOKEN_ACCOUNTING)
+        },
+    )
 }
 
 fn reconcile_prompt_tokens_from_anchor(
     messages: &[Message],
     local_tokens: u64,
     anchor_tokens: impl FnOnce(&RequestTokenAnchor) -> u64,
+    accepts_anchor: impl FnOnce(&RequestTokenAnchor) -> bool,
 ) -> PromptTokenUsage {
     let anchor = messages.iter().rev().find_map(|message| match message {
         Message::Assistant(assistant) => assistant.request_token_anchor.as_ref(),
         Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
     });
-    let Some(anchor) = anchor else {
+    let Some(anchor) = anchor.filter(|anchor| accepts_anchor(anchor)) else {
         return PromptTokenUsage {
             used_prompt_tokens: local_tokens,
             confirmed_prompt_tokens: 0,
@@ -238,17 +261,24 @@ mod tests {
         let Message::Assistant(assistant) = &mut messages[1] else {
             unreachable!("fixture contains an assistant message");
         };
-        assistant.request_token_anchor = Some(RequestTokenAnchor {
+        assistant.request_token_anchor = Some(Box::new(RequestTokenAnchor {
+            provider_id: Some("provider-a".to_string()),
+            model_id: Some("model-a".to_string()),
+            local_accounting: Some(LOCAL_TOKEN_ACCOUNTING.to_string()),
             confirmed_prompt_tokens: 116_000,
             local_prompt_tokens,
             local_messages_tokens: anchored_messages,
-        });
+        }));
         messages.push(Message::user("next task with a locally estimated tail"));
 
         let current_messages = analyze_context(None, None, &messages).total_tokens;
         let message_delta = current_messages.saturating_sub(anchored_messages);
-        let full =
-            reconcile_prompt_tokens(&messages, local_prompt_tokens.saturating_add(message_delta));
+        let full = reconcile_prompt_tokens(
+            &messages,
+            local_prompt_tokens.saturating_add(message_delta),
+            "provider-a",
+            "model-a",
+        );
         let projected = reconcile_projected_prompt_tokens(&messages);
 
         assert_eq!(full.used_prompt_tokens, 116_000 + message_delta);
@@ -268,13 +298,16 @@ mod tests {
         let Message::Assistant(assistant) = &mut messages[1] else {
             unreachable!("fixture ends with an assistant message");
         };
-        assistant.request_token_anchor = Some(RequestTokenAnchor {
+        assistant.request_token_anchor = Some(Box::new(RequestTokenAnchor {
+            provider_id: Some("provider-a".to_string()),
+            model_id: Some("model-a".to_string()),
+            local_accounting: Some(LOCAL_TOKEN_ACCOUNTING.to_string()),
             confirmed_prompt_tokens: 6_000,
             local_prompt_tokens: 8_000,
             local_messages_tokens,
-        });
+        }));
 
-        let usage = reconcile_prompt_tokens(&messages, 8_000);
+        let usage = reconcile_prompt_tokens(&messages, 8_000, "provider-a", "model-a");
 
         assert_eq!(usage.used_prompt_tokens, 6_000);
         assert_eq!(usage.confirmed_prompt_tokens, 6_000);
@@ -290,11 +323,14 @@ mod tests {
         else {
             unreachable!("sample ends with an assistant message");
         };
-        anchor_message.request_token_anchor = Some(RequestTokenAnchor {
+        anchor_message.request_token_anchor = Some(Box::new(RequestTokenAnchor {
+            provider_id: Some("provider-a".to_string()),
+            model_id: Some("model-a".to_string()),
+            local_accounting: Some(LOCAL_TOKEN_ACCOUNTING.to_string()),
             confirmed_prompt_tokens: 90_000,
             local_prompt_tokens: anchored_messages + 5_000,
             local_messages_tokens: anchored_messages,
-        });
+        }));
 
         messages.extend([
             Message::assistant_blocks(vec![ContentBlock::Thinking {
@@ -312,7 +348,8 @@ mod tests {
         let current_messages = analyze_context(None, None, &messages).total_tokens;
         let tail = current_messages - anchored_messages;
 
-        let usage = reconcile_prompt_tokens(&messages, current_messages + 6_500);
+        let usage =
+            reconcile_prompt_tokens(&messages, current_messages + 6_500, "provider-a", "model-a");
         assert_eq!(usage.used_prompt_tokens, 90_000 + tail + 1_500);
         assert_eq!(
             usage.estimated_tail_tokens,
@@ -331,11 +368,50 @@ mod tests {
 
     #[test]
     fn missing_provider_usage_uses_the_complete_local_prompt() {
-        let usage = reconcile_prompt_tokens(&[Message::assistant("history")], 12_345);
+        let usage = reconcile_prompt_tokens(
+            &[Message::assistant("history")],
+            12_345,
+            "provider-a",
+            "model-a",
+        );
 
         assert_eq!(usage.used_prompt_tokens, 12_345);
         assert_eq!(usage.confirmed_prompt_tokens, 0);
         assert_eq!(usage.estimated_tail_tokens, 12_345);
+        assert!(!usage.provider_confirmed);
+    }
+    #[test]
+    fn mismatched_or_unidentified_anchor_uses_raw_local_estimate() {
+        let mut messages = vec![Message::user("task"), Message::assistant("answer")];
+        let local_tokens = analyze_context(None, None, &messages).total_tokens;
+        let Message::Assistant(assistant) = &mut messages[1] else {
+            unreachable!("fixture ends with an assistant message");
+        };
+        assistant.request_token_anchor = Some(Box::new(RequestTokenAnchor {
+            provider_id: Some("provider-a".to_string()),
+            model_id: Some("model-a".to_string()),
+            local_accounting: Some(LOCAL_TOKEN_ACCOUNTING.to_string()),
+            confirmed_prompt_tokens: 10,
+            local_prompt_tokens: 100_000,
+            local_messages_tokens: 100_000,
+        }));
+
+        for (provider_id, model_id) in [("provider-b", "model-a"), ("provider-a", "model-b")] {
+            let usage = reconcile_prompt_tokens(&messages, local_tokens, provider_id, model_id);
+            assert_eq!(usage.used_prompt_tokens, local_tokens);
+            assert!(!usage.provider_confirmed);
+        }
+
+        let Message::Assistant(assistant) = &mut messages[1] else {
+            unreachable!("fixture ends with an assistant message");
+        };
+        assistant
+            .request_token_anchor
+            .as_mut()
+            .expect("anchor exists")
+            .local_accounting = None;
+        let usage = reconcile_prompt_tokens(&messages, local_tokens, "provider-a", "model-a");
+        assert_eq!(usage.used_prompt_tokens, local_tokens);
         assert!(!usage.provider_confirmed);
     }
 

@@ -110,6 +110,8 @@ pub(crate) enum SessionEntryPayload {
     ToolStarted(mimir_types::ToolInvocationStart),
     ToolFinished(mimir_types::ToolResultMessage),
     Compaction(SessionCompaction),
+
+    CompactionMeasurement(SessionCompactionMeasurement),
     FileContext(SessionFileContextRecord),
     BranchSummary(SessionBranchSummary),
     BranchState(SessionBranchState),
@@ -131,6 +133,8 @@ enum SessionEntryKind {
     ToolStarted,
     ToolFinished,
     Compaction,
+
+    CompactionMeasurement,
     FileContext,
     BranchSummary,
     BranchState,
@@ -185,6 +189,11 @@ impl Serialize for SessionEntry {
             SessionEntryPayload::Compaction(value) => {
                 (SessionEntryKind::Compaction, serde_json::to_value(value))
             }
+
+            SessionEntryPayload::CompactionMeasurement(value) => (
+                SessionEntryKind::CompactionMeasurement,
+                serde_json::to_value(value),
+            ),
             SessionEntryPayload::FileContext(value) => {
                 (SessionEntryKind::FileContext, serde_json::to_value(value))
             }
@@ -248,6 +257,10 @@ impl<'de> Deserialize<'de> for SessionEntry {
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::Compaction => SessionEntryPayload::Compaction(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+
+            SessionEntryKind::CompactionMeasurement => SessionEntryPayload::CompactionMeasurement(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::FileContext => SessionEntryPayload::FileContext(
@@ -368,6 +381,22 @@ impl SessionEntry {
             parent_id,
             timestamp,
             payload: SessionEntryPayload::Compaction(compaction),
+        }
+    }
+
+    /// Creates a token measurement associated with a persisted compaction.
+    #[must_use]
+    pub fn new_compaction_measurement(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        measurement: SessionCompactionMeasurement,
+    ) -> Self {
+        Self {
+            id,
+            parent_id,
+            timestamp,
+            payload: SessionEntryPayload::CompactionMeasurement(measurement),
         }
     }
     /// Creates a file-context entry.
@@ -566,6 +595,15 @@ impl SessionEntry {
         }
     }
 
+    /// Returns this entry's checkpoint token measurement when present.
+    #[must_use]
+    pub fn compaction_measurement(&self) -> Option<&SessionCompactionMeasurement> {
+        match &self.payload {
+            SessionEntryPayload::CompactionMeasurement(measurement) => Some(measurement),
+            _ => None,
+        }
+    }
+
     /// Returns this entry's file context when present.
     #[must_use]
     pub fn file_context(&self) -> Option<&SessionFileContextRecord> {
@@ -712,6 +750,27 @@ pub struct SessionCompaction {
     pub source_boundary: String,
     pub usage: mimir_types::Usage,
     pub messages: Vec<Message>,
+}
+
+/// Token-count basis for one persisted checkpoint measurement.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCompactionMeasurementBasis {
+    /// Full assembled provider request, including prompt and tool definitions.
+    AssembledRequest,
+    /// Projected model-message estimate used by idle manual compression.
+    ProjectedMessages,
+}
+
+/// Token measurement recorded after a checkpoint has been applied.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompactionMeasurement {
+    pub checkpoint_id: String,
+    pub basis: SessionCompactionMeasurementBasis,
+    pub before_tokens: u64,
+    pub after_tokens: u64,
 }
 
 /// A persisted observation about one file in session context.

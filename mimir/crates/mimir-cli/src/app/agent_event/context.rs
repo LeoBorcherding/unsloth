@@ -1,6 +1,6 @@
 use mimir_agent::{
     HistoryCheckpointEvent,
-    events::{ContextSnapshot, TreeNavigationOutcome},
+    events::{ContextSnapshot, HistoryCheckpointMeasurement, TreeNavigationOutcome},
 };
 use mimir_memory::SessionProjectionSnapshot;
 
@@ -14,6 +14,13 @@ impl App {
 
     pub(super) fn handle_history_checkpoint(&mut self, checkpoint: &HistoryCheckpointEvent) {
         self.state.apply_history_checkpoint(checkpoint);
+    }
+
+    pub(super) fn handle_history_checkpoint_measurement(
+        &mut self,
+        measurement: &HistoryCheckpointMeasurement,
+    ) {
+        self.state.apply_history_checkpoint_measurement(measurement);
     }
 
     pub(super) fn handle_context_projection(

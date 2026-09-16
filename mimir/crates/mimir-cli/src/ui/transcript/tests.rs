@@ -662,9 +662,16 @@ fn finished(
 }
 fn compaction_outcome() -> crate::state::HistoryCheckpointNotice {
     crate::state::HistoryCheckpointNotice {
+        checkpoint_id: Some("checkpoint-1".to_string()),
         trigger: SessionCompactionTrigger::Manual,
         phase: HistoryCheckpointPhase::Applied,
         reason: None,
+        messages: vec![mimir_types::Message::user("persisted checkpoint")],
+        before_request_tokens: None,
+        after_request_tokens: None,
+
+        measurement_basis: None,
+        expanded: false,
     }
 }
 
@@ -3088,7 +3095,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
 
     let compaction_index = normal
         .iter()
-        .position(|line| line.contains("◆︎ The context has been compressed!"))
+        .position(|line| line.contains("◆︎ Manual context has been compressed"))
         .expect("compaction notice should render");
     assert!(compaction_index > 0);
     assert!(normal[compaction_index - 1].trim().is_empty());
@@ -3123,6 +3130,10 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
         .map(line_text)
         .collect::<Vec<_>>();
     assert!(full.iter().any(|line| line.contains("new answer")));
+    assert!(
+        full.iter()
+            .any(|line| line.contains("persisted checkpoint"))
+    );
     assert!(full.iter().all(|line| {
         !line.contains("History processor:") && !line.contains("Preserved repository findings")
     }));
@@ -3142,12 +3153,19 @@ async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
     });
 
     let normal = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
-    assert!(normal.contains("◆︎ The context has been compressed!"));
+    assert!(normal.contains("◆︎ Manual context has been compressed"));
+    assert!(!normal.contains("persisted checkpoint"));
+    app.state.transcript.toggle_thinking_expansion();
+    assert!(
+        rendered_text(&all_viewport_lines(&app, 100, &mut cache)).contains("persisted checkpoint")
+    );
+    app.state.transcript.toggle_thinking_expansion();
 
     app.state.open_latest_assistant_transcript();
     let expanded = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
 
     assert!(!expanded.contains("old answer"));
+    assert!(expanded.contains("persisted checkpoint"));
     assert!(!expanded.contains("History processor:"));
     assert!(!expanded.contains("Preserved repository findings"));
 }

@@ -101,7 +101,6 @@ impl App {
             | EventOutcome::ModelRequestStarted(_)
             | EventOutcome::CacheDecision(_)
             | EventOutcome::TokenWarning
-            | EventOutcome::HistoryCheckpointMeasurement(_)
             | EventOutcome::Lifecycle(
                 LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
             ) => {}
@@ -149,6 +148,10 @@ impl App {
             EventOutcome::ContextSnapshot(snapshot) => self.handle_context_snapshot(snapshot),
             EventOutcome::HistoryCheckpoint(checkpoint) => {
                 self.handle_history_checkpoint(checkpoint);
+            }
+
+            EventOutcome::HistoryCheckpointMeasurement(measurement) => {
+                self.handle_history_checkpoint_measurement(measurement);
             }
             EventOutcome::ContextProjection {
                 projection,
@@ -911,6 +914,8 @@ mod tests {
     async fn checkpoint_events_update_one_typed_notice_and_clear_active_state() {
         let mut app = app();
         let event = |phase| HistoryCheckpointEvent {
+            checkpoint_id: (phase == HistoryCheckpointPhase::Applied)
+                .then(|| "checkpoint-1".to_string()),
             trigger: mimir_memory::SessionCompactionTrigger::Manual,
             phase,
             reason: None,

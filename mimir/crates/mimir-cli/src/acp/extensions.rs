@@ -296,6 +296,10 @@ mod tests {
                 0 => SessionDisplayItem::Compaction(mimir_memory::SessionCompactionDisplay {
                     trigger: mimir_memory::SessionCompactionTrigger::Manual,
                     checkpoint_id: format!("checkpoint-{index}"),
+
+                    messages: Vec::new(),
+
+                    measurement: None,
                 }),
                 1 => SessionDisplayItem::PluginSnapshot(mimir_memory::PluginDisplaySnapshot {
                     plugin_id: "fixture".into(),

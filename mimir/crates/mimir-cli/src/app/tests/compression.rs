@@ -60,7 +60,7 @@ async fn manual_compression_runs_immediately_while_idle() {
     assert!(app.state.stats.context_usage.used_prompt_tokens > 0);
 
     assert!(app.pending_compression.is_none());
-    assert_eq!(app.state.view.status, "The context has been compressed!");
+    assert_eq!(app.state.view.status, "Ready");
     assert!(app.state.transcript.turns.iter().any(|turn| matches!(
         turn.parts.as_slice(),
         [TurnPart::Checkpoint(notice)]

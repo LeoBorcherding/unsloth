@@ -782,6 +782,18 @@ fn compaction_projects_embedded_messages_then_incoming_messages() {
         .expect("compaction should remain visible");
     assert_eq!(notice.trigger, SessionCompactionTrigger::Automatic);
     assert_eq!(notice.checkpoint_id, "compact-1");
+
+    assert_eq!(
+        notice
+            .messages
+            .iter()
+            .map(Message::display_text)
+            .collect::<Vec<_>>(),
+        [
+            "History processor:\nprivate model checkpoint",
+            "kept request"
+        ]
+    );
 }
 
 #[test]
@@ -967,6 +979,49 @@ fn compaction_with_multiple_observations_projects_in_order() {
 }
 
 #[test]
+fn compaction_projection_payload_grows_linearly() {
+    fn projected_bytes(count: usize) -> usize {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("old prompt")),
+            SessionEntry::new_compaction(
+                "compact-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:02:00.000Z".to_string(),
+                SessionCompaction {
+                    trigger: SessionCompactionTrigger::Manual,
+                    source_revision: SessionRevision::new(1, SessionRevisionLeaf::entry("01")),
+                    source_boundary: "01".to_string(),
+                    usage: mimir_types::Usage::default(),
+                    messages: (0..count)
+                        .map(|_| Message::user("x".repeat(4096)))
+                        .collect(),
+                },
+            ),
+        ]);
+        let projection = SessionProjectionSnapshot::from_transcript(
+            "session-a",
+            1,
+            &transcript,
+            &SessionLeafTarget::Default,
+        )
+        .unwrap();
+        assert_eq!(projection.model_messages.len(), count);
+        serde_json::to_vec(&projection).unwrap().len()
+    }
+
+    let small = projected_bytes(32);
+    let large = projected_bytes(165);
+    assert!(
+        large < small * 6,
+        "projection must grow linearly: {small} -> {large}"
+    );
+    assert!(
+        large < 165 * 4096 * 6,
+        "checkpoint payload must not be repeated per message: {large}"
+    );
+}
+
+#[test]
 fn strict_v8_round_trips_minimal_applied_compaction() {
     let entry = SessionEntry::new_compaction(
         "compact-1".to_string(),
@@ -998,6 +1053,38 @@ fn strict_v8_round_trips_minimal_applied_compaction() {
         .expect("compaction payload should be an object")
         .remove("usage");
     assert!(serde_json::from_value::<SessionEntry>(missing_usage).is_err());
+}
+#[test]
+fn canonical_transcript_rejects_noncanonical_measurement_checkpoint_ids() {
+    for checkpoint_id in [" compact-1", "compact-1 "] {
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("root")),
+            SessionEntry::new_compaction(
+                "compact-1".to_string(),
+                Some("01".to_string()),
+                "2026-06-24T12:02:00.000Z".to_string(),
+                SessionCompaction {
+                    trigger: SessionCompactionTrigger::Manual,
+                    source_revision: SessionRevision::new(1, SessionRevisionLeaf::entry("01")),
+                    source_boundary: "01".to_string(),
+                    usage: mimir_types::Usage::default(),
+                    messages: vec![Message::user("compressed history")],
+                },
+            ),
+            SessionEntry::new_compaction_measurement(
+                "measurement-1".to_string(),
+                Some("compact-1".to_string()),
+                "2026-06-24T12:02:01.000Z".to_string(),
+                SessionCompactionMeasurement {
+                    checkpoint_id: checkpoint_id.to_string(),
+                    basis: SessionCompactionMeasurementBasis::AssembledRequest,
+                    before_tokens: 100,
+                    after_tokens: 10,
+                },
+            ),
+        ]);
+        assert!(validate_canonical_transcript(&transcript).is_err());
+    }
 }
 
 #[test]
