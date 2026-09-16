@@ -36,7 +36,6 @@ pub struct ToolRuntimeState {
     ask_user_request: Arc<parking_lot::Mutex<Option<AskUserPending>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
-    read_file_hashes: Arc<dashmap::DashMap<String, String>>,
     runtime_observations: Arc<parking_lot::Mutex<RuntimeObservations>>,
     workspace: Arc<parking_lot::Mutex<mimir_types::WorkspaceRuntimeState>>,
 }
@@ -363,7 +362,7 @@ impl ToolRuntimeState {
         &self,
         path: &std::path::Path,
         lines: &[String],
-    ) -> Result<Vec<String>, line_anchors::AnchorStateError> {
+    ) -> Result<Arc<[String]>, line_anchors::AnchorStateError> {
         self.line_anchor_state.reconcile(path, lines)
     }
 
@@ -371,39 +370,6 @@ impl ToolRuntimeState {
     #[must_use]
     pub fn has_line_anchor_state(&self, path: &std::path::Path) -> bool {
         self.line_anchor_state.has_document(path)
-    }
-
-    /// Records the latest full-content hash observed by `read_file`.
-    pub fn record_read_file_hash(
-        &self,
-        path: &Path,
-        include_anchors: bool,
-        hash: impl Into<String>,
-    ) {
-        self.read_file_hashes.insert(
-            Self::read_file_cache_key(path, include_anchors),
-            hash.into(),
-        );
-    }
-
-    /// Returns the previous `read_file` hash for this path and mode.
-    #[must_use]
-    pub fn read_file_hash(&self, path: &Path, include_anchors: bool) -> Option<String> {
-        let key = Self::read_file_cache_key(path, include_anchors);
-        self.read_file_hashes.get(&key).map(|hash| hash.clone())
-    }
-
-    /// Clears read suppression after compaction while retaining bounded session anchors.
-    pub fn clear_read_hashes(&self) {
-        self.read_file_hashes.clear();
-    }
-
-    /// Returns the session/path/mode cache key for `read_file` hash state.
-    #[must_use]
-    pub fn read_file_cache_key(path: &Path, include_anchors: bool) -> String {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let mode = if include_anchors { "anchored" } else { "plain" };
-        format!("{}#{mode}", path.display())
     }
 
     /// Records the latest file content that was visible to or written by tools.

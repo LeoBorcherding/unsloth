@@ -586,3 +586,97 @@ async fn retrieval_web_and_unknown_outputs_use_typed_lossy_provenance() {
     );
     assert!(unknown_projection.raw_artifact.is_some());
 }
+
+fn without_anchor_labels(content: &str) -> String {
+    content
+        .lines()
+        .map(|line| {
+            line.split_once('§')
+                .filter(|(word, _)| mimir_tools::line_anchors::is_anchor_word(word))
+                .map_or(line, |(_, text)| text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn oversized_excerpt_projection_is_anchor_word_independent() {
+    // Elision budgets and cuts must be measured on anchor-stripped canonical
+    // text: fresh random anchor words change raw line lengths between record
+    // and replay, and raw char-offset cuts otherwise land on different lines.
+    let canonical_lines: Vec<String> = (0..800)
+        .map(|line| format!("web row {line}: {}", "detail ".repeat(12)))
+        .collect();
+    let render = |words: &[&str]| -> String {
+        canonical_lines
+            .iter()
+            .zip(words.iter().cycle())
+            .map(|(line, word)| format!("{word}§{line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let raw_one = render(&["Oak", "Iron"]);
+    let raw_two = render(&["Thundercloud", "Butterflied"]);
+    assert_ne!(without_anchor_labels(&raw_one), raw_one);
+    assert_eq!(
+        without_anchor_labels(&raw_one),
+        without_anchor_labels(&raw_two)
+    );
+
+    let agent = test_agent_without_artifacts();
+    let one = project_tool_output(
+        &agent,
+        "unrecognized_output",
+        &serde_json::json!({}),
+        &ToolResult::success(raw_one),
+        Duration::ZERO,
+    )
+    .await;
+    let two = project_tool_output(
+        &agent,
+        "unrecognized_output",
+        &serde_json::json!({}),
+        &ToolResult::success(raw_two),
+        Duration::ZERO,
+    )
+    .await;
+
+    assert!(one.model_text.contains("Oak§web row 0:"));
+    assert!(two.model_text.contains("Thundercloud§web row 0:"));
+    assert_eq!(
+        without_anchor_labels(&one.model_text),
+        without_anchor_labels(&two.model_text)
+    );
+    assert!(one.model_text.contains("rows omitted"));
+    assert_eq!(one.reductions[0].kind, OutputReductionKind::GenericExcerpt);
+}
+
+#[tokio::test]
+async fn oversized_excerpt_preserves_complete_anchor_rows() {
+    let rows = (0..900)
+        .map(|index| format!("Beacon§line {index}: {}", "界 detail ".repeat(12)))
+        .collect::<Vec<_>>();
+    let raw = format!("--- src/sample.rs ---\n{}", rows.join("\n"));
+    let projection = project_tool_output(
+        &test_agent_without_artifacts(),
+        mimir_tools::tool_names::GREP,
+        &serde_json::json!({}),
+        &ToolResult::success(raw),
+        Duration::ZERO,
+    )
+    .await;
+    assert!(projection.model_text.contains(&rows[0]));
+    assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
+    let visible = projection
+        .model_text
+        .lines()
+        .filter(|line| mimir_tools::line_anchors::parse_raw_anchor(line).is_ok())
+        .collect::<Vec<_>>();
+    assert!(!visible.is_empty());
+    assert!(
+        visible
+            .iter()
+            .all(|line| rows.iter().any(|row| row == line))
+    );
+    assert!(projection.model_text.contains("omitted"));
+}

@@ -5,10 +5,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Agent;
 
-use super::context::ContextLedger;
 pub(super) struct ToolExecutionState {
     pub(super) tool_ctx: ToolContext,
-    pub(super) context_ledger: ContextLedger,
 
     pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
 
@@ -19,11 +17,6 @@ pub(super) struct ToolExecutionState {
 
 impl ToolExecutionState {
     pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
-        let working_dir = agent.runtime.tools.working_dir.clone();
-        let messages = agent.conversation.messages.lock();
-        let context_ledger = ContextLedger::from_messages(&messages, &working_dir);
-        drop(messages);
-
         Self {
             tool_ctx: {
                 let extensions = agent.runtime.tool_extensions.fork();
@@ -34,7 +27,6 @@ impl ToolExecutionState {
                 extensions.insert(agent.prompt_context.snapshot());
                 agent.runtime.tools.context(cancel_token, extensions)
             },
-            context_ledger,
 
             tool_snapshot: agent.tools.snapshot(),
 

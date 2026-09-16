@@ -12,8 +12,6 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-const MAX_FULL_FILE_READ_BYTES: u64 = 50 * 1024;
-
 pub struct ReadFileTool;
 
 #[async_trait]
@@ -65,7 +63,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files; directory paths are invalid. Reads over 50 KiB require bounded line ranges; use include_anchors=true to obtain exact edit_file anchors. Unchanged full-file rereads may return a hash notice, reset by compaction.",
+            "Read regular text files; directory paths are invalid. Large results are returned in bounded pages; use start_line and end_line for the next page. Use include_anchors=true to obtain exact edit_file anchors.",
         )
     }
 
@@ -95,9 +93,15 @@ impl Tool for ReadFileTool {
         }
 
         let mut sections = Vec::with_capacity(input.paths.len());
+        let mut remaining_chars = anchored_document::MAX_PREVIEW_CHARS;
         let mut entries = Vec::with_capacity(input.paths.len());
-        for requested_path in &input.paths {
-            let read = match read_one_file(requested_path, &input, ctx).await {
+        for (index, requested_path) in input.paths.iter().enumerate() {
+            if remaining_chars < 512 {
+                sections.push(format!("Output budget reached after {index} of {} paths; read the remaining paths separately.", input.paths.len()));
+                break;
+            }
+            let read = match read_one_file(requested_path, &input, ctx, &mut remaining_chars).await
+            {
                 Ok(read) => read,
                 Err(result) => return *result,
             };
@@ -140,14 +144,10 @@ async fn read_one_file(
     requested_path: &str,
     input: &ReadFileInput,
     ctx: &ToolContext,
+    remaining_chars: &mut usize,
 ) -> Result<ReadFileOutput, Box<ToolResult>> {
     let path = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
     validate_regular_file(requested_path, &path, ctx).await?;
-
-    let full_file_read = input.start_line.is_none() && input.end_line.is_none();
-    if full_file_read {
-        reject_large_full_file(requested_path, &path, ctx).await?;
-    }
 
     let raw = tokio::fs::read_to_string(&path).await.map_err(|error| {
         Box::new(ToolResult::error(crate::path_guidance::path_io_error(
@@ -166,26 +166,8 @@ async fn read_one_file(
     } else {
         split.lines.len()
     };
-    let (start_index, end_index) = selected_bounds(total_lines, input.start_line, input.end_line);
-    let visible_lines = &split.lines[start_index..end_index];
-    if let Some(message) =
-        large_open_ended_selection_error(requested_path, input, visible_lines, split.newline)
-    {
-        return Err(Box::new(contract_error(message)));
-    }
-
-    ctx.tool_runtime
-        .record_file_context(&path, &raw, FileContextSource::ReadTool);
-    if let Some(last_hash) = unchanged_full_read_hash(input, ctx, &path, full_file_read, &file_hash)
-    {
-        let display_path = canonical_display_path(&path);
-        let section = render_unchanged_file_section(&display_path, &last_hash);
-        return Ok(ReadFileOutput {
-            section,
-            entry: None,
-        });
-    }
-
+    let (start_index, requested_end_index) =
+        selected_bounds(total_lines, input.start_line, input.end_line);
     let anchors = if input.include_anchors {
         Some(
             reconcile_read_anchors(ctx, &path, &split.lines)
@@ -194,33 +176,46 @@ async fn read_one_file(
     } else {
         None
     };
-    let lines_returned = visible_lines.len();
-    let rendered = match anchors.as_deref() {
-        Some(anchors) => {
-            anchored_document::anchored_range(&split.lines, anchors, start_index, end_index)
-        }
-        None => line_anchors::join_file_text(visible_lines, split.newline),
-    };
+
+    let body_budget = (*remaining_chars)
+        .saturating_sub(anchored_document::PREVIEW_METADATA_RESERVE)
+        .min(anchored_document::MAX_PREVIEW_CHARS);
+    let preview = anchored_document::bounded_source_preview(
+        &split.lines,
+        anchors.as_deref(),
+        start_index,
+        requested_end_index,
+        anchored_document::MAX_PREVIEW_LINES,
+        body_budget,
+        false,
+    );
+    let lines_returned = preview.lines_returned;
     let actual_start_line =
         (lines_returned > 0).then(|| usize_to_u64(start_index.saturating_add(1)));
-    let actual_end_line = (lines_returned > 0).then(|| usize_to_u64(end_index));
+    let actual_end_line = (lines_returned > 0).then(|| usize_to_u64(preview.end_index));
     let display_path = canonical_display_path(&path);
-    let section = render_file_section(
+    let mut section = render_file_section(
         &display_path,
         actual_start_line,
         actual_end_line,
         total_lines,
         &file_hash,
-        &rendered,
+        &preview.text,
     );
-    if full_file_read {
-        ctx.tool_runtime
-            .record_read_file_hash(&path, input.include_anchors, file_hash.clone());
-    }
+    preview.append_continuation(
+        &mut section,
+        requested_path,
+        requested_end_index,
+        input.include_anchors,
+    );
+    *remaining_chars = remaining_chars.saturating_sub(section.len().saturating_add(2));
+
+    ctx.tool_runtime
+        .record_file_context(&path, &raw, FileContextSource::ReadTool);
     let entry = FileReadEntry {
         path: display_path,
         include_anchors: input.include_anchors,
-        file_hash: file_hash.clone(),
+        file_hash,
         start_line: actual_start_line,
         end_line: actual_end_line,
         total_lines: usize_to_u64(total_lines),
@@ -272,62 +267,6 @@ async fn validate_regular_file(
     Ok(())
 }
 
-async fn reject_large_full_file(
-    requested_path: &str,
-    path: &Path,
-    ctx: &ToolContext,
-) -> Result<(), Box<ToolResult>> {
-    let metadata = tokio::fs::metadata(path).await.map_err(|error| {
-        Box::new(ToolResult::error(crate::path_guidance::path_io_error(
-            "Failed to inspect file",
-            &error,
-            "paths",
-            requested_path,
-            path,
-            &ctx.working_dir,
-        )))
-    })?;
-    if metadata.len() <= MAX_FULL_FILE_READ_BYTES {
-        return Ok(());
-    }
-
-    Err(Box::new(contract_error(format!(
-        "Full-file read rejected for {requested_path}: file is {} bytes, above the {} byte limit. Recovery: rerun read_file with start_line and/or end_line for the range you need.",
-        metadata.len(),
-        MAX_FULL_FILE_READ_BYTES
-    ))))
-}
-
-fn large_open_ended_selection_error(
-    requested_path: &str,
-    input: &ReadFileInput,
-    visible_lines: &[String],
-    newline: line_anchors::NewlineStyle,
-) -> Option<String> {
-    if input.end_line.is_some() {
-        return None;
-    }
-
-    let selected_bytes = selected_text_bytes(visible_lines, newline);
-    if selected_bytes <= MAX_FULL_FILE_READ_BYTES {
-        return None;
-    }
-
-    Some(format!(
-        "Open-ended read rejected for {requested_path}: selected range is {selected_bytes} bytes, above the {MAX_FULL_FILE_READ_BYTES} byte limit. Recovery: rerun read_file with both start_line and end_line for the smaller range you need."
-    ))
-}
-
-fn selected_text_bytes(lines: &[String], newline: line_anchors::NewlineStyle) -> u64 {
-    let line_bytes = lines
-        .iter()
-        .map(|line| usize_to_u64(line.len()))
-        .fold(0_u64, u64::saturating_add);
-    let separator_bytes = usize_to_u64(lines.len().saturating_sub(1))
-        .saturating_mul(usize_to_u64(newline.as_str().len()));
-    line_bytes.saturating_add(separator_bytes)
-}
-
 fn selected_bounds(
     total_lines: usize,
     start_line: Option<usize>,
@@ -342,33 +281,11 @@ fn selected_bounds(
     }
 }
 
-fn unchanged_full_read_hash(
-    input: &ReadFileInput,
-    ctx: &ToolContext,
-    path: &Path,
-    full_file_read: bool,
-    file_hash: &str,
-) -> Option<String> {
-    if !full_file_read {
-        return None;
-    }
-    let last_hash = ctx
-        .tool_runtime
-        .read_file_hash(path, input.include_anchors)?;
-    if last_hash != file_hash {
-        return None;
-    }
-    if input.include_anchors && !ctx.tool_runtime.has_line_anchor_state(path) {
-        return None;
-    }
-    Some(last_hash)
-}
-
 fn reconcile_read_anchors(
     ctx: &ToolContext,
     path: &Path,
     lines: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<std::sync::Arc<[String]>, String> {
     anchored_document::reconcile(ctx, path, lines)
         .map_err(|error| anchor_unavailable_message(path, error))
 }
@@ -406,12 +323,6 @@ fn render_file_section(
     }
     section.push_str(content);
     section
-}
-
-fn render_unchanged_file_section(path: &str, hash: &str) -> String {
-    format!(
-        "--- {path} ---\nUnchanged (Hash: {hash})"
-    )
 }
 
 fn canonical_display_path(path: &Path) -> String {
@@ -506,7 +417,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unchanged_full_read_suppresses_after_prior_full_read() {
+    async fn explicit_ranges_are_capped_and_paginated() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("range.txt");
+        std::fs::write(
+            &path,
+            (1..=500)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({"paths":["range.txt"],"start_line":10,"end_line":400}),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("[Lines: 10-249 of 500]"));
+        assert!(result.content.contains(
+            r#"Next read: read_file({"paths":["range.txt"],"start_line":250,"end_line":400,"include_anchors":false})"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn large_full_reads_paginate_with_exact_continuation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("large.txt");
+        std::fs::write(
+            &path,
+            (1..=500)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = ReadFileTool
+            .execute(serde_json::json!({"paths":["large.txt"]}), &ctx)
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("[Lines: 1-240 of 500]"));
+        assert!(result.content.contains(
+            r#"Next read: read_file({"paths":["large.txt"],"start_line":241,"end_line":480,"include_anchors":false})"#
+        ));
+        assert!(!result.content.contains("line 241"));
+    }
+
+    #[tokio::test]
+    async fn repeated_full_reads_return_current_content() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\n")
             .expect("fixture file should be written");
@@ -515,20 +480,16 @@ mod tests {
         let first = ReadFileTool
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
-        assert!(!first.is_error);
-        let suppressed = ReadFileTool
+        let repeated = ReadFileTool
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
 
-        assert!(!suppressed.is_error);
-        assert!(
-            suppressed
-                .content
-                .contains("Unchanged")
-        );
+        assert!(!first.is_error);
+        assert!(!repeated.is_error);
+        assert!(repeated.content.contains("alpha\nbeta\n"));
         assert!(matches!(
-            suppressed.output_profile,
-            ToolOutputProfile::Generic
+            repeated.output_profile,
+            ToolOutputProfile::FileRead(_)
         ));
     }
 
@@ -634,7 +595,7 @@ mod tests {
                 .content
                 .contains("Unchanged")
         );
-        assert!(plain_reread.content.contains("Unchanged"));
+        assert!(plain_reread.content.contains("alpha\n"));
     }
 
     #[tokio::test]
@@ -676,7 +637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mixed_multi_file_read_suppresses_only_unchanged_files() {
+    async fn mixed_multi_file_read_returns_all_files() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let a = temp.path().join("a.txt");
         let b = temp.path().join("b.txt");
@@ -695,13 +656,14 @@ mod tests {
             .await;
 
         assert!(!mixed.is_error);
-        assert!(mixed.content.contains("Unchanged"));
+        assert!(mixed.content.contains("alpha"));
         assert!(mixed.content.contains("beta changed"));
         let ToolOutputProfile::FileRead(profile) = mixed.output_profile else {
             panic!("mixed read should keep a file-read profile for shown content");
         };
-        assert_eq!(profile.files.len(), 1);
-        assert_eq!(profile.files[0].path, canonical_display_path(&b));
+        assert_eq!(profile.files.len(), 2);
+        assert_eq!(profile.files[0].path, canonical_display_path(&a));
+        assert_eq!(profile.files[1].path, canonical_display_path(&b));
     }
 
     #[tokio::test]
@@ -804,49 +766,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_file_over_limit_fails() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("large.txt"), "x".repeat(50 * 1024 + 1))
-            .expect("fixture file should be written");
+    async fn large_full_file_is_bounded_instead_of_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("large.txt");
+        std::fs::write(
+            &path,
+            (1..=500)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
             .execute(serde_json::json!({ "paths": ["large.txt"] }), &ctx)
             .await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("Full-file read rejected"));
-        assert!(result.content.contains("start_line"));
-        assert!(result.content.contains("end_line"));
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("[Lines: 1-240 of 500]"));
+        assert!(result.content.contains("Next read:"));
     }
 
     #[tokio::test]
-    async fn open_ended_range_over_limit_fails_without_recording_context() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
+    async fn open_ended_ranges_are_paginated_without_rejection() {
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("large.txt");
         std::fs::write(
             &path,
-            (1..=8_000)
-                .map(|index| format!("line {index} {}", "x".repeat(20)))
+            (1..=500)
+                .map(|i| format!("line {i}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
-        .expect("fixture file should be written");
+        .unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
             .execute(
-                serde_json::json!({ "paths": ["large.txt"], "start_line": 1 }),
+                serde_json::json!({"paths":["large.txt"],"start_line":1}),
                 &ctx,
             )
             .await;
 
-        assert!(result.is_error);
-        assert_eq!(result.retry_policy, ToolRetryPolicy::ContractRejected);
-        assert!(result.content.contains("Open-ended read rejected"));
-        assert!(result.content.contains("both start_line and end_line"));
-        assert!(ctx.tool_runtime.drain_file_context_records().is_empty());
-        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("[Lines: 1-240 of 500]"));
+        assert!(result.content.contains("Next read:"));
+        assert!(!ctx.tool_runtime.drain_file_context_records().is_empty());
     }
 
     #[tokio::test]

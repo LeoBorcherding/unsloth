@@ -3,7 +3,7 @@
 use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
     ToolContext, ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolPreviewPolicy,
-    ToolResult, ToolRetryPolicy, tool_primitives::fs as pfs,
+    ToolResult, ToolRetryPolicy, anchored_document, line_anchors, tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -101,7 +101,34 @@ impl Tool for WriteFileTool {
                     &content,
                     FileContextSource::MimirEdited,
                 );
-                ToolResult::success(format!("{action} file: {}", path.display()))
+                let display_path = path.display().to_string();
+                let split = line_anchors::split_file_text(&content);
+                let preview = anchored_document::reconcile(ctx, &path, &split.lines)
+                    .ok()
+                    .map(|anchors| {
+                        anchored_document::bounded_source_preview(
+                            &split.lines,
+                            Some(anchors.as_ref()),
+                            0,
+                            split.lines.len(),
+                            anchored_document::MAX_PREVIEW_LINES,
+                            anchored_document::MAX_PREVIEW_CHARS
+                                .saturating_sub(anchored_document::PREVIEW_METADATA_RESERVE),
+                            false,
+                        )
+                    });
+                let auto_read = match preview {
+                    Some(preview) if preview.lines_returned > 0 => {
+                        let mut text = format!("\n\n{}\n[Lines: 1-{} of {}]\n```text\n{}\n```", input.path, preview.end_index, split.lines.len(), preview.text);
+                        preview.append_continuation(&mut text, &input.path, split.lines.len(), true);
+                        text
+                    }
+                    Some(_) => "\n\nNo source rows fit the preview; read a bounded range with include_anchors=true if needed."
+                        .to_string(),
+                    None => "\n\nAnchored preview is unavailable for this file; use read_file for inspection."
+                        .to_string(),
+                };
+                ToolResult::success(format!("{action} file: {display_path}{auto_read}"))
                     .with_output_profile(ToolOutputProfile::FileChange(FileChangeProfile::single(
                         FileChangeFile::from_text_diff(
                             &input.path,
@@ -213,7 +240,7 @@ mod tests {
             );
         }
         assert!(
-            !ctx.tool_runtime
+            ctx.tool_runtime
                 .has_line_anchor_state(&temp.path().join("sample.txt"))
         );
         let result = WriteFileTool
@@ -221,6 +248,35 @@ mod tests {
             .await;
         assert!(!result.is_error);
         assert_eq!(std::fs::read(temp.path().join("empty.txt")).unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn successful_write_returns_anchored_preview_for_followup_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+
+        let result = WriteFileTool
+            .execute(
+                serde_json::json!({"path":"sample.txt", "content":"alpha\nbeta\n"}),
+                &ctx,
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("§alpha"));
+        let anchor = result
+            .content
+            .lines()
+            .find(|line| line.ends_with("§beta"))
+            .unwrap();
+        let edited = crate::anchor_edit::EditFileTool
+            .execute(serde_json::json!({"files":[{"path":"sample.txt","edits":[{"edit_type":"replace","anchor":anchor,"text":"BETA"}]}]}), &ctx)
+            .await;
+        assert!(!edited.is_error, "{}", edited.content);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("sample.txt")).unwrap(),
+            "alpha\nBETA\n"
+        );
     }
 
     #[tokio::test]

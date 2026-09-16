@@ -194,7 +194,7 @@ fn existing_plan_prompt(path: &str) -> String {
 The active saved plan is `{path}`. This exact path is the only writable artifact in [PLAN].
 - Follow the request context: related review feedback refines this plan; a clearly new or unrelated planning task creates a fresh plan. A saved/stopped or accepted plan is reused only when the user explicitly requests revision. Do not infer refinement merely because a saved file exists.
 - For a new task, leave this file unchanged and submit a complete structured `name`, `proposal`, and `delivery_plan`. For related refinement, preserve valid decisions while applying requested changes.
-- Before `edit_file`, read `{path}` with `include_anchors=true` unless current anchors for the exact lines are already visible. Copy the current full `Anchor§line` values; reread when anchors are stale, missing, or no longer visible.
+- Use visible current full `Anchor§line` values for `{path}`, including fresh edit/error previews. Read the affected range with `include_anchors=true` only when usable anchors are missing or no longer visible.
 - Edit only `{path}`. The runtime rejects other paths and mixed-path edit batches.
 - For refinement, after editing—or after verifying that the saved plan already satisfies the feedback—call `submit` with an empty object: `{{}}`. Do not pass `name`, `proposal`, or `delivery_plan`; the runtime reads the active file.
 - For a side question that does not change requirements, design, or delivery stages, call `intermediate_answer` and leave the saved plan pending review."

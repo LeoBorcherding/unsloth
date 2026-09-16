@@ -3,13 +3,14 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use crate::tool_primitives::search as psearch;
 use crate::{
-    PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext, ToolDisplayKind,
-    ToolOutputProfile, ToolPresentation, ToolPresentationOverride, ToolResult, ToolResultState,
-    ToolUseScope, anchored_document, line_anchors,
+    FileContextSource, PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext,
+    ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolPresentationOverride, ToolResult,
+    ToolResultState, ToolUseScope, anchored_document, line_anchors,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -159,10 +160,27 @@ impl Tool for GrepTool {
                         .context_lines
                         .unwrap_or_default()
                         .min(MAX_GREP_CONTEXT_LINES);
-                    let body =
+                    let rendered =
                         grep_output(&shown_matches, ctx, context_lines, input.include_anchors)
                             .await;
-                    let output = grep_result_output(
+                    let shown = rendered.matches.len();
+                    let continuation =
+                        (shown > 0 && skip.saturating_add(shown) < total).then(|| {
+                            let mut arguments = serde_json::json!({
+                                "pattern": input.pattern,
+                                "path": requested_path,
+                                "limit": limit,
+                                "skip": skip.saturating_add(shown),
+                                "case_sensitive": case_sensitive,
+                                "context_lines": context_lines,
+                                "include_anchors": input.include_anchors,
+                            });
+                            if let Some(glob) = &input.glob {
+                                arguments["glob"] = serde_json::json!(glob);
+                            }
+                            arguments
+                        });
+                    let mut output = grep_result_output(
                         &input.pattern,
                         requested_path,
                         input.glob.as_deref(),
@@ -170,26 +188,35 @@ impl Tool for GrepTool {
                         skip,
                         total,
                         shown_matches.len(),
-                        &body,
+                        shown,
+                        &rendered.body,
                     );
+                    let mut guidance = format!(
+                        "Search completed for pattern `{}` in `{}` with {} total matches and {} shown.",
+                        input.pattern,
+                        search_path.display(),
+                        total,
+                        shown
+                    );
+                    if let Some(arguments) = continuation {
+                        output.push_str(&format!(
+                            "\nNext search: search_contents_by_grep({arguments})"
+                        ));
+                        guidance.push_str(&format!(
+                            " Continue with search_contents_by_grep({arguments})."
+                        ));
+                    }
                     ToolResult::success(output)
                         .with_output_profile(grep_output_profile(
                             &input.pattern,
                             requested_path,
                             &ctx.working_dir,
                             total,
-                            &shown_matches,
+                            &rendered.matches,
                         ))
-                        .with_model_guidance(format!(
-                            "Search completed for pattern `{}` in `{}` with {} total matches and {} shown.",
-                            input.pattern,
-                            search_path.display(),
-                            total,
-                            shown_matches.len()
-                        ))
+                        .with_model_guidance(guidance)
                         .with_presentation(
-                            ToolPresentationOverride::default()
-                                .with_summary(input.pattern),
+                            ToolPresentationOverride::default().with_summary(input.pattern),
                         )
                 }
             }
@@ -203,8 +230,9 @@ impl Tool for GrepTool {
 }
 
 struct GrepFileContext {
+    raw: String,
     lines: Vec<String>,
-    anchors: Option<Vec<String>>,
+    anchors: Option<Arc<[String]>>,
 }
 
 #[expect(
@@ -218,10 +246,12 @@ fn grep_result_output(
     case_sensitive: bool,
     skip: usize,
     total: usize,
+    selected: usize,
     shown: usize,
     body: &str,
 ) -> String {
     let remaining = total.saturating_sub(skip.saturating_add(shown));
+    let output_budget_truncated = shown < selected;
     let mut output = String::new();
     output.push_str("Search Results\n");
     output.push_str(&format!("Pattern: {pattern}\n"));
@@ -245,12 +275,27 @@ fn grep_result_output(
     }
 
     if remaining > 0 {
+        let reason = if output_budget_truncated {
+            "output budget"
+        } else {
+            "limit"
+        };
         output.push_str(&format!(
-            "\nHidden by limit: {remaining}. Refine pattern/path/glob or increase skip.\n"
+            "\nHidden by {reason}: {remaining}. Refine pattern/path/glob or use the continuation arguments in model guidance.\n"
         ));
     }
 
     output.trim_end().to_string()
+}
+
+struct GrepOutput {
+    body: String,
+    matches: Vec<psearch::SearchMatch>,
+}
+
+struct ContextRender {
+    body: String,
+    shown_end: usize,
 }
 
 async fn grep_output(
@@ -258,16 +303,20 @@ async fn grep_output(
     ctx: &ToolContext,
     context_lines: usize,
     include_anchors: bool,
-) -> String {
+) -> GrepOutput {
+    let mut remaining_chars = anchored_document::MAX_PREVIEW_CHARS;
     if context_lines == 0 && !include_anchors {
-        return raw_grep_output(matches);
+        return raw_grep_output(matches, remaining_chars);
     }
 
     let mut files = HashMap::<PathBuf, Option<GrepFileContext>>::new();
     let mut sections = Vec::new();
+    let mut rendered_matches = Vec::new();
     let mut index = 0;
     while let Some(search_match) = matches.get(index) {
-        index += 1;
+        if remaining_chars == 0 {
+            break;
+        }
         let resolved = resolve_match_path(&search_match.file, &ctx.working_dir);
         let file_context = match files.entry(resolved.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -276,49 +325,119 @@ async fn grep_output(
                 entry.insert(loaded)
             }
         };
-        if let Some(file_context) = file_context.as_ref() {
-            let start_line = search_match
-                .line_number
-                .saturating_sub(context_lines)
-                .max(1);
-            let mut end_line = search_match
-                .line_number
-                .saturating_add(context_lines)
-                .min(file_context.lines.len());
-            while let Some(next) = matches.get(index) {
-                if next.file != search_match.file
-                    || next.line_number.saturating_sub(context_lines).max(1)
-                        > end_line.saturating_add(1)
-                {
-                    break;
-                }
-                end_line = end_line.max(
-                    next.line_number
-                        .saturating_add(context_lines)
-                        .min(file_context.lines.len()),
-                );
-                index += 1;
+        let Some(file_context) = file_context.as_ref() else {
+            let Some(line) = bounded_raw_grep_line(search_match, remaining_chars) else {
+                break;
+            };
+            remaining_chars = remaining_chars.saturating_sub(line.len() + 1);
+            sections.push(line);
+            rendered_matches.push(search_match.clone());
+            index += 1;
+            continue;
+        };
+
+        let start_line = search_match
+            .line_number
+            .saturating_sub(context_lines)
+            .max(1);
+        let mut end_line = search_match
+            .line_number
+            .saturating_add(context_lines)
+            .min(file_context.lines.len());
+        let mut candidate_end = index + 1;
+        while let Some(next) = matches.get(candidate_end) {
+            if next.file != search_match.file
+                || next.line_number.saturating_sub(context_lines).max(1)
+                    > end_line.saturating_add(1)
+            {
+                break;
             }
-            sections.push(render_context_range(
+            end_line = end_line.max(
+                next.line_number
+                    .saturating_add(context_lines)
+                    .min(file_context.lines.len()),
+            );
+            candidate_end += 1;
+        }
+
+        let mut section = render_context_range(
+            file_context,
+            &resolved,
+            &ctx.working_dir,
+            ctx,
+            start_line,
+            end_line,
+            remaining_chars,
+        );
+        let mut rendered_count = matches[index..candidate_end]
+            .iter()
+            .take_while(|candidate| candidate.line_number <= section.shown_end)
+            .count();
+
+        if rendered_count == 0 {
+            // Context before a match can consume the page. Render the match
+            // itself so pagination always makes progress.
+            section = render_context_range(
                 file_context,
                 &resolved,
                 &ctx.working_dir,
-                start_line,
-                end_line,
-            ));
-        } else {
-            sections.push(raw_grep_line(search_match));
+                ctx,
+                search_match.line_number,
+                search_match.line_number,
+                remaining_chars,
+            );
+            rendered_count = usize::from(section.shown_end >= search_match.line_number);
         }
+        if rendered_count == 0 {
+            break;
+        }
+
+        remaining_chars = remaining_chars.saturating_sub(section.body.len() + 1);
+        sections.push(section.body);
+        rendered_matches.extend(matches[index..index + rendered_count].iter().cloned());
+        index += rendered_count;
     }
-    sections.join("\n")
+
+    GrepOutput {
+        body: sections.join("\n"),
+        matches: rendered_matches,
+    }
 }
 
-fn raw_grep_output(matches: &[psearch::SearchMatch]) -> String {
-    matches
-        .iter()
-        .map(raw_grep_line)
-        .collect::<Vec<_>>()
-        .join("\n")
+fn raw_grep_output(matches: &[psearch::SearchMatch], max_chars: usize) -> GrepOutput {
+    let mut used_chars: usize = 0;
+    let mut lines = Vec::new();
+    let mut rendered_matches = Vec::new();
+    for search_match in matches {
+        let separator = usize::from(!lines.is_empty());
+        let Some(line) = bounded_raw_grep_line(search_match, max_chars.saturating_sub(used_chars))
+        else {
+            break;
+        };
+        if used_chars.saturating_add(separator + line.len()) > max_chars {
+            break;
+        }
+        used_chars = used_chars.saturating_add(separator + line.len());
+        lines.push(line);
+        rendered_matches.push(search_match.clone());
+    }
+    GrepOutput {
+        body: lines.join("\n"),
+        matches: rendered_matches,
+    }
+}
+
+fn bounded_raw_grep_line(search_match: &psearch::SearchMatch, max_chars: usize) -> Option<String> {
+    let line = raw_grep_line(search_match);
+    if line.len() <= max_chars {
+        return Some(line);
+    }
+    let marker = format!(
+        "{}:{}: [line too long for bounded preview; inspection only]",
+        search_match.file.display(),
+        search_match.line_number
+    );
+    (marker.len() <= max_chars).then_some(marker)
 }
 
 fn raw_grep_line(search_match: &psearch::SearchMatch) -> String {
@@ -341,6 +460,7 @@ async fn load_grep_file_context(
         .then(|| anchored_document::reconcile(ctx, path, &split.lines).ok())
         .flatten();
     Some(GrepFileContext {
+        raw,
         lines: split.lines,
         anchors,
     })
@@ -350,31 +470,38 @@ fn render_context_range(
     file_context: &GrepFileContext,
     resolved: &Path,
     working_dir: &Path,
+    ctx: &ToolContext,
     start_line: usize,
     end_line: usize,
-) -> String {
+    max_chars: usize,
+) -> ContextRender {
     let total_lines = file_context.lines.len();
     let start_index = start_line.saturating_sub(1);
-    let lines = &file_context.lines[start_index..end_line];
-    let body = file_context.anchors.as_ref().map_or_else(
-        || numbered_lines(start_line, lines),
-        |anchors| {
-            anchored_document::anchored_range(&file_context.lines, anchors, start_index, end_line)
-        },
+    let preview = anchored_document::bounded_source_preview(
+        &file_context.lines,
+        file_context.anchors.as_deref(),
+        start_index,
+        end_line,
+        anchored_document::MAX_PREVIEW_LINES,
+        max_chars.saturating_sub(128),
+        true,
     );
-    format!(
-        "--- {} ---\n[Lines: {start_line}-{end_line} of {total_lines}]\n{body}",
-        display_path_hint(resolved, working_dir)
-    )
-}
-
-fn numbered_lines(start_line: usize, lines: &[String]) -> String {
-    lines
-        .iter()
-        .enumerate()
-        .map(|(offset, line)| format!("{}:{line}", start_line.saturating_add(offset)))
-        .collect::<Vec<_>>()
-        .join("\n")
+    if preview.lines_returned > 0 {
+        ctx.tool_runtime.record_file_context(
+            resolved,
+            &file_context.raw,
+            FileContextSource::ReadTool,
+        );
+    }
+    let shown_end = start_index.saturating_add(preview.lines_returned);
+    ContextRender {
+        body: format!(
+            "--- {} ---\n[Lines: {start_line}-{shown_end} of {total_lines}]\n{body}",
+            display_path_hint(resolved, working_dir),
+            body = preview.text,
+        ),
+        shown_end,
+    }
 }
 
 fn resolve_match_path(path: &Path, working_dir: &Path) -> PathBuf {
@@ -557,6 +684,60 @@ mod tests {
         assert!(result.content.contains("1:before"));
         assert!(result.content.contains("2:fn needle() {}"));
         assert!(result.content.contains("3:after"));
+    }
+
+    #[tokio::test]
+    async fn merged_context_reports_rendered_progress_and_exact_continuation() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut lines = vec!["x".repeat(1_800); 13];
+        lines[5] = "needle first".to_string();
+        lines[11] = "needle second".to_string();
+        std::fs::write(temp.path().join("lib.rs"), lines.join("\n")).unwrap();
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({
+                    "pattern":"needle", "path":"lib.rs", "glob":"*.rs", "limit":2,
+                    "skip":0, "case_sensitive":false, "context_lines":5, "include_anchors":false
+                }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("Results 1/2"), "{}", result.content);
+        assert!(result.content.contains("needle first"));
+        assert!(!result.content.contains("needle second"));
+        assert_eq!(result.details()["output_profile"]["shown"], 1);
+        assert!(
+            result
+                .model_guidance
+                .as_deref()
+                .is_some_and(|guidance| guidance.contains(
+                    "Continue with search_contents_by_grep({\"case_sensitive\":false,\"context_lines\":5,\"glob\":\"*.rs\",\"include_anchors\":false,\"limit\":2,\"path\":\"lib.rs\",\"pattern\":\"needle\",\"skip\":1})"
+                )),
+            "guidance: {:?}",
+            result.model_guidance
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_match_renders_a_marker_instead_of_an_empty_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let oversized = format!("needle {}", "x".repeat(20_000));
+        std::fs::write(temp.path().join("lib.rs"), oversized).unwrap();
+
+        let result = GrepTool
+            .execute(
+                serde_json::json!({ "pattern":"needle", "path":"lib.rs", "limit":1 }),
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("Results 1/1"));
+        assert!(result.content.contains("line too long for bounded preview"));
+        assert_eq!(result.details()["output_profile"]["shown"], 1);
     }
 
     #[tokio::test]

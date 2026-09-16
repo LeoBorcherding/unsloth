@@ -113,7 +113,6 @@ async fn activate_request_frame(
     execution: &ExecutionController,
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
-    context_outcome: &mut super::context::ContextFrameOutcome,
     guidance_names: Vec<String>,
 ) -> Result<()> {
     let advertised_tools = request_bundle.request.tools.clone();
@@ -146,10 +145,6 @@ async fn activate_request_frame(
         .map_err(MimirError::Provider)?;
 
     request::finalize_effective_model_request(agent, request_bundle);
-    context_outcome.ledger.replace_from_messages(
-        &request_bundle.request.messages,
-        &agent.runtime.tools.working_dir,
-    );
     *analysis = super::context_events::request_context_analysis(&request_bundle.request);
 
     let context_window = request_bundle
@@ -164,10 +159,6 @@ async fn activate_request_frame(
         &request_bundle.model_selection.model.id,
     );
     fit_request_output_budget_or_error(request_bundle, prompt.used_prompt_tokens, context_window)?;
-    tool_state
-        .context_ledger
-        .replace_with(std::mem::take(&mut context_outcome.ledger));
-
     tool_state.tool_snapshot = request_bundle.tool_snapshot.clone();
 
     tool_state
@@ -296,14 +287,13 @@ async fn checkpoint_and_rebuild_after_overflow(
         }
         _ => None,
     };
-    let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(
-            agent,
-            request_guidance,
-            *selection,
-            Some(prompt_context),
-            execution,
-        )?;
+    let (mut request_bundle, mut analysis) = context_frame::build_analyzed_request(
+        agent,
+        request_guidance,
+        *selection,
+        Some(prompt_context),
+        execution,
+    )?;
     let context_window = request_bundle
         .model_selection
         .model
@@ -344,7 +334,6 @@ async fn checkpoint_and_rebuild_after_overflow(
         execution,
         &mut request_bundle,
         &mut analysis,
-        &mut context_outcome,
         guidance_names.to_owned(),
     )
     .await?;
@@ -356,7 +345,6 @@ struct ModelTurnState {
     guidance_names: Vec<String>,
     request_bundle: request::CompletionRequestBundle,
     analysis: ContextAnalysis,
-    context_outcome: super::context::ContextFrameOutcome,
     retry_count: u32,
     stream_attempt_retried: bool,
     overflow_checkpoint_attempted: bool,
@@ -395,16 +383,11 @@ async fn fit_assembled_request(
     event_tx: &crate::SessionEventEmitter,
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
-    context_outcome: &mut super::context::ContextFrameOutcome,
     context_window: u64,
 ) -> Result<()> {
     loop {
         let input_tokens = request_input_tokens(request_bundle, analysis);
         if fit_request_output_budget(request_bundle, input_tokens, context_window) {
-            context_outcome.ledger.replace_from_messages(
-                &request_bundle.request.messages,
-                &agent.runtime.tools.working_dir,
-            );
             return Ok(());
         }
 
@@ -468,14 +451,13 @@ async fn apply_assembled_checkpoint_outcome(
     request_guidance: &mut [RequestGuidance],
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
-    context_outcome: &mut super::context::ContextFrameOutcome,
     context_window: &mut u64,
 ) -> Result<()> {
     match outcome {
         crate::HistoryCompressionOutcome::Applied { projection, .. } => {
             let prompt_context = request_bundle.prompt_context.clone();
 
-            (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
+            (*request_bundle, *analysis) = context_frame::build_analyzed_request(
                 agent,
                 request_guidance,
                 *selection,
@@ -504,7 +486,7 @@ async fn apply_assembled_checkpoint_outcome(
         crate::HistoryCompressionOutcome::TimeUnavailable => {
             let prompt_context = request_bundle.prompt_context.clone();
 
-            (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
+            (*request_bundle, *analysis) = context_frame::build_analyzed_request(
                 agent,
                 request_guidance,
                 *selection,
@@ -539,14 +521,13 @@ async fn prepare_model_turn(
 ) -> Result<ModelTurnPreparation> {
     let (mut request_guidance, guidance_names) = prepare_request_guidance(agent, guidance);
     let prompt_context = tool_state.prompt_context_for_request(agent);
-    let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(
-            agent,
-            &request_guidance,
-            *selection,
-            Some(&prompt_context),
-            execution,
-        )?;
+    let (mut request_bundle, mut analysis) = context_frame::build_analyzed_request(
+        agent,
+        &request_guidance,
+        *selection,
+        Some(&prompt_context),
+        execution,
+    )?;
     if let Some(completion) =
         initial_cancellation(agent, run_cancel, graceful_cancel, &request_bundle.model)?
     {
@@ -584,7 +565,6 @@ async fn prepare_model_turn(
             &mut request_guidance,
             &mut request_bundle,
             &mut analysis,
-            &mut context_outcome,
             &mut context_window,
         )
         .await?;
@@ -594,7 +574,6 @@ async fn prepare_model_turn(
         event_tx,
         &mut request_bundle,
         &mut analysis,
-        &mut context_outcome,
         context_window,
     )
     .await?;
@@ -606,7 +585,6 @@ async fn prepare_model_turn(
         execution,
         &mut request_bundle,
         &mut analysis,
-        &mut context_outcome,
         guidance_names.clone(),
     )
     .await?;
@@ -615,7 +593,6 @@ async fn prepare_model_turn(
         guidance_names,
         request_bundle,
         analysis,
-        context_outcome,
         retry_count: 0,
         stream_attempt_retried: false,
         overflow_checkpoint_attempted: false,
@@ -1163,14 +1140,13 @@ async fn rebuild_retry_request(
     execution: &ExecutionController,
     state: &mut ModelTurnState,
 ) -> Result<()> {
-    let (mut rebuilt, mut rebuilt_analysis, mut rebuilt_outcome) =
-        context_frame::build_analyzed_request(
-            agent,
-            &state.request_guidance,
-            *selection,
-            Some(&state.request_bundle.prompt_context),
-            execution,
-        )?;
+    let (mut rebuilt, mut rebuilt_analysis) = context_frame::build_analyzed_request(
+        agent,
+        &state.request_guidance,
+        *selection,
+        Some(&state.request_bundle.prompt_context),
+        execution,
+    )?;
     let context_window = rebuilt
         .model_selection
         .model
@@ -1186,13 +1162,11 @@ async fn rebuild_retry_request(
         execution,
         &mut rebuilt,
         &mut rebuilt_analysis,
-        &mut rebuilt_outcome,
         state.guidance_names.clone(),
     )
     .await?;
     state.request_bundle = rebuilt;
     state.analysis = rebuilt_analysis;
-    state.context_outcome = rebuilt_outcome;
     Ok(())
 }
 

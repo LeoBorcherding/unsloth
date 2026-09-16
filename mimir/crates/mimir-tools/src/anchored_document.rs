@@ -1,6 +1,12 @@
-use std::path::Path;
+//! Shared bounded source previews and pagination guidance.
+
+use std::{path::Path, sync::Arc};
 
 use crate::{ToolContext, line_anchors};
+
+pub(crate) const MAX_PREVIEW_CHARS: usize = 16 * 1024;
+pub(crate) const MAX_PREVIEW_LINES: usize = 240;
+pub(crate) const PREVIEW_METADATA_RESERVE: usize = 256;
 
 #[derive(Debug, Clone)]
 pub(crate) struct UpdatedRange {
@@ -11,27 +17,131 @@ pub(crate) struct UpdatedRange {
 pub(crate) enum UpdatedContext {
     Empty,
     Snippets(String),
-    Omitted(String),
+}
+
+#[derive(Debug)]
+pub(crate) struct SourcePreview {
+    pub(crate) text: String,
+    pub(crate) lines_returned: usize,
+    pub(crate) end_index: usize,
+    pub(crate) truncated: bool,
+}
+
+impl SourcePreview {
+    pub(crate) fn append_continuation(
+        &self,
+        output: &mut String,
+        path: &str,
+        requested_end: usize,
+        include_anchors: bool,
+    ) {
+        use std::fmt::Write as _;
+
+        if self.end_index >= requested_end {
+            return;
+        }
+        let next_start = self.end_index.saturating_add(1);
+        let next_end = self
+            .end_index
+            .saturating_add(MAX_PREVIEW_LINES)
+            .min(requested_end);
+        let paths = serde_json::json!([path]);
+        let _ = writeln!(
+            output,
+            "\nMore lines are available. Next read: read_file({{\"paths\":{paths},\"start_line\":{next_start},\"end_line\":{next_end},\"include_anchors\":{include_anchors}}})"
+        );
+    }
 }
 
 pub(crate) fn reconcile(
     ctx: &ToolContext,
     path: &Path,
     lines: &[String],
-) -> Result<Vec<String>, line_anchors::AnchorStateError> {
+) -> Result<Arc<[String]>, line_anchors::AnchorStateError> {
     ctx.tool_runtime.reconcile_line_anchors(path, lines)
 }
 
-pub(crate) fn anchored_range(
-    all_lines: &[String],
-    anchors: &[String],
+/// Render complete source rows within both the line and character budgets.
+///
+/// A row that cannot fit is represented by an unanchored inspection marker. It
+/// is never clipped into something that could be mistaken for an editable
+/// `Anchor§line`.
+pub(crate) fn bounded_source_preview(
+    lines: &[String],
+    anchors: Option<&[String]>,
     start_index: usize,
     end_index: usize,
-) -> String {
-    line_anchors::format_lines(
-        &all_lines[start_index..end_index],
-        &anchors[start_index..end_index],
-    )
+    max_lines: usize,
+    max_chars: usize,
+    number_lines: bool,
+) -> SourcePreview {
+    let start_index = start_index.min(lines.len());
+    let end_index = end_index.min(lines.len()).max(start_index);
+    let requested_end_index = end_index;
+    let mut rendered = Vec::new();
+    let mut used_chars: usize = 0;
+    let mut truncated = false;
+
+    for (index, line) in lines.iter().enumerate().take(end_index).skip(start_index) {
+        if rendered.len() >= max_lines {
+            truncated = true;
+            break;
+        }
+        let full = anchors.and_then(|values| values.get(index)).map_or_else(
+            || {
+                if number_lines {
+                    format!("{}:{line}", index + 1)
+                } else {
+                    line.clone()
+                }
+            },
+            |anchor| line_anchors::format_line(anchor, line),
+        );
+        let row_len = full.len() + usize::from(!rendered.is_empty());
+        if used_chars.saturating_add(row_len) <= max_chars {
+            used_chars = used_chars.saturating_add(row_len);
+            rendered.push(full);
+            continue;
+        }
+
+        if !rendered.is_empty() {
+            // The next page has a fresh budget. Do not consume an unseen row
+            // merely because the preceding rows filled this page.
+            truncated = true;
+            break;
+        }
+
+        let marker = if anchors.is_some() {
+            format!(
+                "[line {} omitted: too long for an editable anchor; inspection only]",
+                index + 1
+            )
+        } else if number_lines {
+            format!(
+                "{}: [line too long for bounded preview; inspection only]",
+                index + 1
+            )
+        } else {
+            format!(
+                "[line {} too long for bounded preview; inspection only]",
+                index + 1
+            )
+        };
+        let marker_len = marker.len() + usize::from(!rendered.is_empty());
+        if used_chars.saturating_add(marker_len) <= max_chars {
+            rendered.push(marker);
+        }
+        truncated = true;
+        break;
+    }
+
+    let end_index = start_index.saturating_add(rendered.len()).min(end_index);
+    SourcePreview {
+        text: rendered.join("\n"),
+        lines_returned: rendered.len(),
+        end_index,
+        truncated: truncated || end_index < requested_end_index,
+    }
 }
 
 pub(crate) fn resolve_anchor(
@@ -98,24 +208,48 @@ pub(crate) fn updated_context(
         merged.push((start, end));
     }
 
-    let total_lines = merged
-        .iter()
-        .map(|(start, end)| end - start + 1)
-        .sum::<usize>();
-    if total_lines > max_context_lines {
-        let ranges = merged
-            .iter()
-            .map(|(start, end)| format!("{}-{}", start + 1, end + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return UpdatedContext::Omitted(format!(
-            "Updated anchored context exceeds {max_context_lines} lines. Affected line ranges: {ranges}. Reread the needed range with read_file(include_anchors=true), using start_line and end_line to keep reads bounded."
-        ));
+    let mut remaining_lines = max_context_lines.min(MAX_PREVIEW_LINES);
+    let mut remaining_chars = MAX_PREVIEW_CHARS.saturating_sub(128);
+    let mut chunks = Vec::new();
+    let mut partial = false;
+    for (start, end) in merged {
+        if remaining_lines == 0 || remaining_chars == 0 {
+            partial = true;
+            break;
+        }
+        let preview = bounded_source_preview(
+            lines,
+            Some(anchors),
+            start,
+            end + 1,
+            remaining_lines.saturating_sub(2).max(1),
+            remaining_chars,
+            false,
+        );
+        if preview.lines_returned == 0 {
+            partial = true;
+            break;
+        }
+        remaining_lines = remaining_lines.saturating_sub(preview.lines_returned);
+        remaining_chars = remaining_chars.saturating_sub(preview.text.len() + 1);
+        partial |= preview.truncated || preview.end_index < end + 1;
+        if preview.end_index < end + 1 {
+            chunks.push(format!("[Remaining source range: read_file start_line={}, end_line={}, include_anchors=true]", preview.end_index + 1, end + 1));
+        }
+        chunks.push(preview.text);
     }
 
-    let chunks = merged
-        .into_iter()
-        .map(|(start, end)| anchored_range(lines, anchors, start, end + 1))
-        .collect::<Vec<_>>();
-    UpdatedContext::Snippets(chunks.join("\n...\n"))
+    if chunks.is_empty() {
+        return UpdatedContext::Empty;
+    }
+    let mut output = chunks.join("\n...\n");
+    if partial {
+        output.push_str(
+            "\n...\n[Updated context is partial; read the remaining affected range if needed.]",
+        );
+    }
+    UpdatedContext::Snippets(output)
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use mimir_tools::{FileChangeProfile, FileReadEntry, FileReadProfile, ToolOutputProfile};
-use mimir_types::{ContentBlock, ToolResultContent};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -38,25 +37,6 @@ pub(in crate::runner) struct VisibleSourceSpan {
     pub content_fingerprint: String,
 }
 
-pub(super) fn tool_result_content_text(content: &ToolResultContent) -> String {
-    match content {
-        ToolResultContent::Text(text) => text.clone(),
-        ToolResultContent::Blocks(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text, .. }
-                | ContentBlock::DisplayText { text }
-                | ContentBlock::ModelContext { text } => Some(text.as_str()),
-                ContentBlock::Image { .. }
-                | ContentBlock::ToolCall { .. }
-                | ContentBlock::Thinking { .. }
-                | ContentBlock::RedactedThinking { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join(""),
-    }
-}
-
 pub(super) fn write_context_visibility(
     details: &mut serde_json::Value,
     visibility: ContextVisibility,
@@ -64,6 +44,7 @@ pub(super) fn write_context_visibility(
     write_detail(details, CONTEXT_VISIBILITY_DETAILS_KEY, visibility);
 }
 
+#[cfg(test)]
 pub(in crate::runner) fn context_visibility_from_details(
     details: &serde_json::Value,
 ) -> Option<ContextVisibility> {
@@ -169,39 +150,6 @@ fn hidden_context_visibility(visible_content: &str) -> ContextVisibility {
         content_fingerprint: None,
         visible_fingerprint: Some(sha256_hex(visible_content.as_bytes())),
     }
-}
-
-pub(in crate::runner) fn visible_anchor_words_by_path(
-    content: &str,
-) -> HashMap<String, HashSet<String>> {
-    let mut anchors = HashMap::<String, HashSet<String>>::new();
-    let mut current_path = None::<String>;
-    for line in content.lines() {
-        if let Some(path) = file_section_path(line) {
-            current_path = Some(path.to_string());
-            continue;
-        }
-        let Some(path) = current_path.as_ref() else {
-            continue;
-        };
-        let Ok(parsed) = mimir_tools::line_anchors::parse_raw_anchor(line) else {
-            continue;
-        };
-        anchors.entry(path.clone()).or_default().insert(parsed.word);
-    }
-    anchors
-}
-
-pub(super) fn file_section_path(line: &str) -> Option<&str> {
-    line.strip_prefix("--- ")?.strip_suffix(" ---")
-}
-
-pub(super) fn unsectioned_anchor_words(content: &str) -> HashSet<String> {
-    content
-        .lines()
-        .filter_map(|line| mimir_tools::line_anchors::parse_raw_anchor(line).ok())
-        .map(|parsed| parsed.word)
-        .collect()
 }
 
 pub(in crate::runner) fn visible_anchor_words_for_file_change(

@@ -970,7 +970,6 @@ impl HistoryProcessor {
                 .clone_from(&projection.model_messages);
             agent.restore_status_state(&projection.model_messages);
             crate::runner::history::restore_session_projection(agent, &projection).await?;
-            agent.runtime.tools.tool_runtime.clear_read_hashes();
 
             if let Some(sequence) = represented_observation_sequence {
                 agent

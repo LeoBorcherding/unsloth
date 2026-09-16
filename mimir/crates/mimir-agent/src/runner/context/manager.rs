@@ -6,7 +6,7 @@ use crate::{
 };
 
 use super::super::{context_events::request_context_analysis, request, tool_output};
-use super::{ledger::ContextLedger, repair};
+use super::repair;
 
 pub(in crate::runner) struct ContextManager<'a> {
     agent: &'a Agent,
@@ -15,12 +15,6 @@ pub(in crate::runner) struct ContextManager<'a> {
 pub(in crate::runner) struct ContextRequestFrame {
     pub(in crate::runner) request_bundle: request::CompletionRequestBundle,
     pub(in crate::runner) analysis: ContextAnalysis,
-    pub(in crate::runner) outcome: ContextFrameOutcome,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(in crate::runner) struct ContextFrameOutcome {
-    pub(in crate::runner) ledger: ContextLedger,
 }
 
 impl<'a> ContextManager<'a> {
@@ -37,8 +31,7 @@ impl<'a> ContextManager<'a> {
         execution: &ExecutionController,
     ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
-        let (mut messages, outcome) =
-            Self::frame_messages(transcript_messages, &self.agent.runtime.tools.working_dir);
+        let mut messages = Self::frame_messages(transcript_messages);
 
         tool_output::hydrate_artifact_recovery_paths_from_filesystem(
             &mut messages,
@@ -60,19 +53,11 @@ impl<'a> ContextManager<'a> {
         Ok(ContextRequestFrame {
             request_bundle,
             analysis,
-            outcome,
         })
     }
 
-    pub(super) fn frame_messages(
-        mut messages: Vec<Message>,
-        working_dir: &std::path::Path,
-    ) -> (Vec<Message>, ContextFrameOutcome) {
-        let repair = repair::ensure_tool_results_follow_tool_use(&mut messages);
-        let mut ledger = ContextLedger::from_messages(&messages, working_dir);
-        if repair.repaired {
-            ledger = ContextLedger::default();
-        }
-        (messages, ContextFrameOutcome { ledger })
+    pub(super) fn frame_messages(mut messages: Vec<Message>) -> Vec<Message> {
+        repair::ensure_tool_results_follow_tool_use(&mut messages);
+        messages
     }
 }

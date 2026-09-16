@@ -6,12 +6,9 @@ use mimir_memory::{
     SessionAppendItem, SessionAppendParent, SessionFileContextRecord, SessionFileContextSource,
     SessionProjectionSnapshot,
 };
-use mimir_tools::{FileContextRecord, FileContextSource, ToolOutputProfile};
+use mimir_tools::{FileContextRecord, FileContextSource};
 use mimir_types::{ContentBlock, Message, MessageContent, MimirError, Result};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 pub(super) async fn load_session_history(
     agent: &Agent,
@@ -63,33 +60,9 @@ async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String,
     crate::conversation::normalize_cancelled_tool_call_artifacts(&mut history);
     let count = history.len();
     agent.restore_status_state(&history);
-    restore_read_file_hashes(agent, &history);
     agent.conversation.messages.lock().extend(history);
     restore_persisted_mode_selection(agent).await?;
     Ok(Some((session_id.clone(), count)))
-}
-
-fn restore_read_file_hashes(agent: &Agent, messages: &[Message]) {
-    for result in messages.iter().filter_map(Message::as_tool_result) {
-        if result.tool_name != mimir_tools::tool_names::READ_FILE || result.is_error {
-            continue;
-        }
-        let Some(ToolOutputProfile::FileRead(profile)) =
-            ToolOutputProfile::from_details(&result.details)
-        else {
-            continue;
-        };
-        for file in profile.files {
-            if file.requested_start_line.is_some() || file.requested_end_line.is_some() {
-                continue;
-            }
-            agent.runtime.tools.tool_runtime.record_read_file_hash(
-                Path::new(&file.path),
-                file.include_anchors,
-                file.file_hash,
-            );
-        }
-    }
 }
 
 pub(super) fn emit_session_saved(agent: &Agent, event_tx: &crate::SessionEventEmitter) {

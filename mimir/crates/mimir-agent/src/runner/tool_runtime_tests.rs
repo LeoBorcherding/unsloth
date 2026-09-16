@@ -5,9 +5,7 @@ use super::{
         ToolBatchMetadata, ToolExecutionResult, run_tools_parallel, run_tools_parallel_pinned,
     },
     tool_policy::ToolInvocationOrigin,
-    tool_result_guards::{
-        annotate_tool_error_counts, record_visible_anchor_observation, tool_outcome_guidance,
-    },
+    tool_result_guards::{annotate_tool_error_counts, tool_outcome_guidance},
     tool_state::ToolExecutionState,
 };
 
@@ -71,28 +69,6 @@ mod tests {
         let mut state = ToolExecutionState::new(agent, CancellationToken::new());
         state.tool_ctx.session_mode = agent.mode();
         state
-    }
-    fn observe_anchor_words(state: &mut ToolExecutionState, path: &str, visible_content: &str) {
-        let result = ToolResult::success(visible_content).with_output_profile(
-            mimir_tools::ToolOutputProfile::Retrieval(mimir_tools::RetrievalProfile {
-                subject: "test anchors".to_string(),
-                total: Some(1),
-                shown: Some(1),
-                anchors: vec![mimir_tools::RetrievalAnchor {
-                    label: Some(format!("{path}:1")),
-                    read_path: Some(path.to_string()),
-                    start_line: Some(1),
-                    end_line: Some(1),
-                }],
-            }),
-        );
-        record_visible_anchor_observation(
-            state,
-            "observe-anchors",
-            mimir_tools::tool_names::GREP,
-            &result,
-            visible_content,
-        );
     }
 
     fn tool_batch_metadata(
@@ -1430,88 +1406,21 @@ mod tests {
     }
 
     #[test]
-    fn repeated_edit_file_contract_errors_get_targeted_recovery_guidance() {
+    fn edit_contract_errors_do_not_add_generic_retry_guidance() {
         let agent = Agent::builder()
             .provider(mimir_test_support::NoopProvider::new())
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
-        let first_input = json!({ "files": "[{\"path\":\"src/lib.rs\"}]" });
-        let second_input = json!({ "files": "[{\"path\":\"src/main.rs\"}]" });
-
-        let mut first = ToolResult::error("Invalid input: invalid type: string")
+        let mut result = ToolResult::error("invalid edit_file arguments")
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
         annotate_tool_error_counts(
             &mut state,
             mimir_tools::tool_names::EDIT_FILE,
-            &first_input,
-            &mut first,
+            &json!({"files": []}),
+            &mut result,
         );
-        let first_guidance = first.model_guidance.as_deref().expect("guidance");
-        assert!(first_guidance.contains("native JSON array"));
-        assert!(first_guidance.contains("do not delete or recreate"));
-
-        let mut second = ToolResult::error("Invalid input: invalid type: string")
-            .with_retry_policy(ToolRetryPolicy::ContractRejected);
-        annotate_tool_error_counts(
-            &mut state,
-            mimir_tools::tool_names::EDIT_FILE,
-            &second_input,
-            &mut second,
-        );
-
-        let guidance = second
-            .model_guidance
-            .as_deref()
-            .expect("guidance should be present");
-        assert!(guidance.contains("2 failure(s)"));
-        assert!(guidance.contains("native JSON array"));
-    }
-
-    #[test]
-    fn repeated_edit_file_multiline_anchor_errors_recommend_rewrite_or_smaller_edits() {
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .build()
-            .expect("agent should build");
-        let mut state = tool_state(&agent);
-        let input = json!({
-            "files": [{
-                "path": "src/lib.rs",
-                "edits": [{
-                    "edit_type": "replace",
-                    "anchor": "Beacon§old line\nextra",
-                    "end_anchor": "Beacon§old line",
-                    "text": "new line"
-                }]
-            }]
-        });
-
-        let mut first = ToolResult::error("anchor contains a newline")
-            .with_retry_policy(ToolRetryPolicy::ContractRejected);
-        annotate_tool_error_counts(
-            &mut state,
-            mimir_tools::tool_names::EDIT_FILE,
-            &input,
-            &mut first,
-        );
-
-        let mut second = ToolResult::error("anchor contains a newline")
-            .with_retry_policy(ToolRetryPolicy::ContractRejected);
-        annotate_tool_error_counts(
-            &mut state,
-            mimir_tools::tool_names::EDIT_FILE,
-            &input,
-            &mut second,
-        );
-
-        let guidance = second
-            .model_guidance
-            .as_deref()
-            .expect("guidance should be present");
-        assert!(guidance.contains("anchor/schema failure"));
-        assert!(guidance.contains("write_file"));
-        assert!(guidance.contains("smaller anchored edits"));
+        assert!(result.model_guidance.is_none());
     }
 
     #[tokio::test]
@@ -1530,7 +1439,7 @@ mod tests {
             .session_id("range-reread")
             .build()
             .expect("agent should build");
-        let mut state = tool_state(&agent);
+        let state = tool_state(&agent);
         let split = mimir_tools::line_anchors::split_file_text("fn first() {}\nfn second() {}\n");
         let anchors = state
             .tool_ctx
@@ -1538,24 +1447,13 @@ mod tests {
             .reconcile_line_anchors(&file, &split.lines)
             .expect("anchors should reconcile");
         let first_anchor = mimir_tools::line_anchors::format_line(&anchors[0], "fn first() {}");
-        let second_anchor = mimir_tools::line_anchors::format_line(&anchors[1], "fn second() {}");
-        observe_anchor_words(
-            &mut state,
-            "src/lib.rs",
-            &format!("--- src/lib.rs ---\n[Lines: 1-1 of 2]\n{first_anchor}"),
-        );
-        observe_anchor_words(
-            &mut state,
-            "src/lib.rs",
-            &format!("--- src/lib.rs ---\n[Lines: 2-2 of 2]\n{second_anchor}"),
-        );
-        assert!(
-            !state
-                .context_ledger
-                .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
-                .is_some_and(|words| words.contains(&anchors[0])),
-            "the removed guard's lossy ledger reproduced the reported anchor disappearance"
-        );
+        for line in [1, 2] {
+            let read = mimir_tools::file_read::ReadFileTool.execute(
+                json!({"paths":["src/lib.rs"], "start_line":line, "end_line":line, "include_anchors":true}),
+                &state.tool_ctx,
+            ).await;
+            assert!(!read.is_error, "{}", read.content);
+        }
 
         let mut results = run_tools_parallel(
             &agent,
@@ -1588,297 +1486,6 @@ mod tests {
             std::fs::read_to_string(&file).expect("file should be readable"),
             "fn changed() {}\nfn second() {}\n"
         );
-    }
-
-    #[tokio::test]
-    async fn edit_file_rejects_anchor_not_in_reconciled_file() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "one\ntwo\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .tool(mimir_tools::anchor_edit::EditFileTool)
-            .working_dir(temp.path())
-            .build()
-            .expect("agent should build");
-        let mut state = tool_state(&agent);
-        observe_anchor_words(
-            &mut state,
-            "src/lib.rs",
-            "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nApple§two",
-        );
-        let mut results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &[(
-                "edit-1".to_string(),
-                mimir_tools::tool_names::EDIT_FILE.to_string(),
-                json!({
-                    "files": [{
-                        "path": "src/lib.rs",
-                        "edits": [{
-                            "edit_type": "replace",
-                            "anchor": "Apple§two",
-                            "end_anchor": "Apple§two",
-                            "text": "changed"
-                        }]
-                    }]
-                }),
-            )],
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-        let result = results.pop().expect("edit result").result;
-
-        assert!(result.is_error);
-        assert!(result.content.contains("not found in the file"));
-        assert_eq!(
-            std::fs::read_to_string(&file).expect("file should remain readable"),
-            "one\ntwo\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn same_batch_read_file_does_not_supply_edit_file_anchor_values() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "old\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .tool(mimir_tools::file_read::ReadFileTool)
-            .tool(mimir_tools::anchor_edit::EditFileTool)
-            .working_dir(temp.path())
-            .build()
-            .expect("agent should build");
-        let mut state = tool_state(&agent);
-        observe_anchor_words(
-            &mut state,
-            "src/lib.rs",
-            "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nApple§old",
-        );
-        let blocks = vec![
-            (
-                "read-1".to_string(),
-                mimir_tools::tool_names::READ_FILE.to_string(),
-                json!({
-                    "paths": ["src/lib.rs"],
-                    "include_anchors": true
-                }),
-            ),
-            (
-                "edit-1".to_string(),
-                mimir_tools::tool_names::EDIT_FILE.to_string(),
-                json!({
-                    "files": [{
-                        "path": "src/lib.rs",
-                        "edits": [{
-                            "edit_type": "replace",
-                            "anchor": "Apple§old",
-                            "end_anchor": "Apple§old",
-                            "text": "new"
-                        }]
-                    }]
-                }),
-            ),
-        ];
-
-        let results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-        let edit = results
-            .iter()
-            .find(|result| result.tool_name == mimir_tools::tool_names::EDIT_FILE)
-            .expect("edit result should exist");
-
-        assert!(edit.result.is_error);
-        assert!(edit.result.content.contains("not found in the file"));
-        assert_eq!(
-            std::fs::read_to_string(&file).expect("file should remain readable"),
-            "old\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_read_authorizes_only_anchor_words_actually_shown() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        std::fs::write(src.join("lib.rs"), "first\nsecond\n").expect("fixture should be written");
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .tool(mimir_tools::file_read::ReadFileTool)
-            .working_dir(temp.path())
-            .build()
-            .expect("agent should build");
-        let mut state = tool_state(&agent);
-        let mut results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &[(
-                "read-1".to_string(),
-                mimir_tools::tool_names::READ_FILE.to_string(),
-                json!({
-                    "paths": ["src/lib.rs"],
-                    "start_line": 1,
-                    "end_line": 1,
-                    "include_anchors": true
-                }),
-            )],
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-        let completed = results.pop().expect("read result");
-        let tool_id = completed.tool_id;
-        let tool_name = completed.tool_name;
-        let result = completed.result;
-        assert!(!result.is_error);
-        let visible_content = result.content.clone();
-        let shown_word = visible_content
-            .lines()
-            .find_map(|line| line.split_once('§').map(|(word, _)| word.to_string()))
-            .expect("anchored line should be shown");
-
-        record_visible_anchor_observation(
-            &mut state,
-            &tool_id,
-            &tool_name,
-            &result,
-            &visible_content,
-        );
-
-        let allowed = state
-            .context_ledger
-            .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
-            .expect("shown read anchor should be authorized");
-        assert_eq!(allowed.len(), 1);
-        assert!(allowed.contains(&shown_word));
-    }
-
-    #[tokio::test]
-    async fn successful_edit_file_refreshes_visible_anchor_words() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "old\n").expect("fixture should be written");
-
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .tool(mimir_tools::anchor_edit::EditFileTool)
-            .working_dir(temp.path())
-            .build()
-            .expect("agent should build");
-        let mut state = tool_state(&agent);
-        let split = mimir_tools::line_anchors::split_file_text("old\n");
-        let anchors = state
-            .tool_ctx
-            .tool_runtime
-            .reconcile_line_anchors(&file, &split.lines)
-            .expect("anchors should reconcile");
-        observe_anchor_words(
-            &mut state,
-            "src/lib.rs",
-            &format!(
-                "--- src/lib.rs ---\n[Lines: 1-1 of 1]\n{}",
-                mimir_tools::line_anchors::format_line(&anchors[0], "old")
-            ),
-        );
-        let blocks = vec![(
-            "tool-1".to_string(),
-            mimir_tools::tool_names::EDIT_FILE.to_string(),
-            json!({
-                "files": [{
-                    "path": "src/lib.rs",
-                    "edits": [{
-                        "edit_type": "replace",
-                        "anchor": mimir_tools::line_anchors::format_line(&anchors[0], "old"),
-                        "end_anchor": mimir_tools::line_anchors::format_line(&anchors[0], "old"),
-                        "text": "new"
-                    }]
-                }]
-            }),
-        )];
-
-        let mut results = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &blocks,
-            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
-        )
-        .await;
-        let completed = results.pop().expect("edit result");
-        let tool_name = completed.tool_name;
-        let result = completed.result;
-        assert!(!result.is_error);
-
-        let visible_content = result.content.clone();
-        record_visible_anchor_observation(
-            &mut state,
-            "tool-1",
-            &tool_name,
-            &result,
-            &visible_content,
-        );
-
-        let refreshed = state
-            .context_ledger
-            .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
-            .expect("edit output should refresh visible anchors");
-        assert!(!refreshed.is_empty());
-        assert!(!refreshed.contains(&anchors[0]));
-    }
-
-    #[tokio::test]
-    async fn anchored_grep_output_records_visible_anchor_words() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "fn needle() {}\n").expect("fixture should be written");
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .working_dir(temp.path())
-            .build()
-            .expect("agent should build");
-        let mut state = tool_state(&agent);
-        let visible_content = "--- src/lib.rs ---\n[Lines: 1-1 of 1]\nAnchor§fn needle() {}";
-        let result = ToolResult::success(visible_content).with_output_profile(
-            mimir_tools::ToolOutputProfile::Retrieval(mimir_tools::RetrievalProfile {
-                subject: "pattern=\"needle\"; path=\"src\"".to_string(),
-                total: Some(1),
-                shown: Some(1),
-                anchors: vec![mimir_tools::RetrievalAnchor {
-                    label: Some("src/lib.rs:1".to_string()),
-                    read_path: Some("src/lib.rs".to_string()),
-                    start_line: Some(1),
-                    end_line: Some(1),
-                }],
-            }),
-        );
-
-        record_visible_anchor_observation(
-            &mut state,
-            "grep-1",
-            mimir_tools::tool_names::GREP,
-            &result,
-            visible_content,
-        );
-
-        let anchor_words = state
-            .context_ledger
-            .allowed_anchor_words("src/lib.rs", &state.tool_ctx.working_dir)
-            .expect("grep anchors should be visible to edit guard");
-        assert!(anchor_words.contains("Anchor"));
     }
 
     #[tokio::test]

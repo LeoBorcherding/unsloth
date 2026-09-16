@@ -2,12 +2,7 @@ use std::collections::HashMap;
 
 use mimir_types::{ContentBlock, Message};
 
-pub(super) struct RepairOutcome {
-    pub(super) repaired: bool,
-}
-
-pub(super) fn ensure_tool_results_follow_tool_use(messages: &mut Vec<Message>) -> RepairOutcome {
-    let mut repaired = false;
+pub(super) fn ensure_tool_results_follow_tool_use(messages: &mut Vec<Message>) {
     let original = std::mem::take(messages);
     let mut repaired_messages = Vec::with_capacity(original.len());
     let mut original = original.into_iter().peekable();
@@ -15,9 +10,7 @@ pub(super) fn ensure_tool_results_follow_tool_use(messages: &mut Vec<Message>) -
     while let Some(message) = original.next() {
         let tool_calls = assistant_tool_calls(&message);
         if tool_calls.is_empty() {
-            if matches!(message, Message::ToolResult(_)) {
-                repaired = true;
-            } else {
+            if !matches!(message, Message::ToolResult(_)) {
                 repaired_messages.push(message);
             }
             continue;
@@ -41,7 +34,6 @@ pub(super) fn ensure_tool_results_follow_tool_use(messages: &mut Vec<Message>) -
             if let Some(result) = by_id.remove(&tool_call_id) {
                 repaired_messages.push(Message::ToolResult(result));
             } else {
-                repaired = true;
                 repaired_messages.push(Message::tool_result(
                     tool_call_id,
                     tool_name,
@@ -50,13 +42,9 @@ pub(super) fn ensure_tool_results_follow_tool_use(messages: &mut Vec<Message>) -
                 ));
             }
         }
-        if !by_id.is_empty() {
-            repaired = true;
-        }
     }
 
     *messages = repaired_messages;
-    RepairOutcome { repaired }
 }
 fn assistant_tool_calls(message: &Message) -> Vec<(String, String)> {
     message

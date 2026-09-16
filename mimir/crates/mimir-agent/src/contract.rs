@@ -93,7 +93,7 @@ impl RequestGuidance {
 
 fn file_context_changed_guidance(paths: &[String]) -> String {
     let mut text = String::from(
-        "[FILE_STATE_ALERT]\nCached file context for the following file(s) is stale because the files changed outside Mimir or became unreadable after Mimir last observed them. Before modifying any listed file, call read_file with include_anchors=true for the affected range, then use anchors from the current output.",
+        "[FILE_STATE_ALERT]\nCached file context changed outside Mimir or became unreadable. Refresh the affected source range with read_file with include_anchors=true, or use fresh anchored grep/edit-error context. Do not repeat an edit against changed content.",
     );
     for path in paths {
         let _ = write!(text, "\n- {path}");
@@ -533,8 +533,8 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     }
     if has_read && has_edit {
         text.push_str(
-            "\n- Before edit_file, read the affected range with include_anchors=true unless exact current anchors for those lines are already visible.\n\
-             - Copy current full Anchor§line values exactly. Never invent anchor words or reuse stale anchors; reread when anchors are missing, stale, or no longer visible.",
+            "\n- Use exact current anchors (Anchor§line) from read, grep, write/edit previews, or fresh error context. Read the affected range with include_anchors=true only when usable anchors are missing.\n\
+             - Copy current full Anchor§line values exactly. Never invent anchor words or reuse stale anchors. Later reads and compression do not themselves change anchor identity; refresh source context when the relevant rows are no longer visible.",
         );
     }
     if has_plan_submit {

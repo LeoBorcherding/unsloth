@@ -529,14 +529,20 @@ fn replace_tool_result_text(
 }
 
 fn generic_excerpt(content: &str, target: usize) -> String {
-    let total_chars = content.chars().count();
-    if total_chars <= target {
+    if content.chars().count() <= target {
         return content.to_string();
     }
     if target == 0 {
         return String::new();
     }
+    if content.lines().any(|line| {
+        line.split_once('§')
+            .is_some_and(|(word, _)| mimir_tools::line_anchors::is_anchor_word(word))
+    }) {
+        return anchored_excerpt(content, target);
+    }
 
+    let total_chars = content.chars().count();
     let maximum_marker = format!("\n\n[... {total_chars} chars omitted ...]\n\n");
     let marker_budget = maximum_marker.chars().count();
     if marker_budget >= target {
@@ -556,6 +562,37 @@ fn generic_excerpt(content: &str, target: usize) -> String {
     );
     debug_assert!(excerpt.chars().count() <= target);
     excerpt
+}
+
+fn anchored_excerpt(content: &str, target: usize) -> String {
+    const NOTICE: &str = "[Remaining output rows omitted. Read the needed source range with include_anchors=true for more anchors; an output artifact is not a fresh source read.]";
+    if target <= NOTICE.len() {
+        return NOTICE.chars().take(target).collect();
+    }
+    let mut remaining = target - NOTICE.len() - 1;
+    let mut output = String::new();
+    for line in content.lines() {
+        // Reserve a stable label allowance so replay selects the same source
+        // rows despite random anchor lengths. Keep actual labels in the result.
+        let cost = line
+            .split_once('§')
+            .filter(|(word, _)| mimir_tools::line_anchors::is_anchor_word(word))
+            .map_or_else(
+                || line.chars().count(),
+                |(word, text)| word.len().max(64) + 1 + text.chars().count(),
+            )
+            .saturating_add(1);
+        if cost > remaining {
+            break;
+        }
+        output.push_str(line);
+        output.push('\n');
+        remaining -= cost;
+    }
+    // A prefix retains each row's file header. A detached tail could falsely
+    // associate another file's anchors with the last header in the head.
+    output.push_str(NOTICE);
+    output
 }
 
 fn byte_index_after_chars(content: &str, chars: usize) -> usize {

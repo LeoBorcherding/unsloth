@@ -116,10 +116,6 @@ pub(super) async fn record_tool_results(
         tool_calls.push(finished);
     }
 
-    state
-        .context_ledger
-        .ingest_visible_tool_result_round(&result_blocks, &state.tool_ctx.working_dir);
-
     history::append_messages_and_pending_file_contexts(agent, result_blocks).await?;
     for event in completion_events {
         emit_completed_tool_event(agent, event_tx, event).await;
