@@ -15,6 +15,10 @@ pub(crate) mod updates;
 pub(crate) use presentation::SessionPresentation;
 
 #[cfg(test)]
+#[path = "controller/native_provider_vcr_tests.rs"]
+mod native_provider_vcr_tests;
+
+#[cfg(test)]
 #[path = "controller/reload_tests.rs"]
 mod reload_tests;
 

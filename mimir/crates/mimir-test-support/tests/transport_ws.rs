@@ -404,3 +404,85 @@ async fn records_and_replays_websocket_continuation_and_rejected_handshake() {
     };
     assert!(error.to_string().contains("close or disconnect boundary"));
 }
+
+/// Connect a fresh socket whose only conversation identity is a per-connection
+/// session id, mirroring ChatGPT sequential sockets on one logical dialogue.
+async fn run_session_dialogue(endpoint: &str, session: &str, replay: bool) {
+    let mut request = format!("{}/ws", endpoint.replacen("http://", "ws://", 1))
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("session-id", HeaderValue::from_str(session).unwrap());
+    request
+        .headers_mut()
+        .insert("thread-id", HeaderValue::from_str(session).unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            r#"{"input":"one","call_id":"call_abcdefghijklmnopqrstuvwxyz1"}"#.into(),
+        ))
+        .await
+        .unwrap();
+    let first = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    if replay {
+        assert!(first.contains("<provider-id:"), "{first}");
+    } else {
+        assert!(
+            first.contains("resp_abcdefghijklmnopqrstuvwxyz1"),
+            "{first}"
+        );
+    }
+    // Continue with whatever id the server returned so the dialogue also works
+    // against restored per-lane replay tokens.
+    let response_id = serde_json::from_str::<serde_json::Value>(&first).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    socket
+        .send(Message::Text(
+            format!(r#"{{"previous_response_id":"{response_id}","input":"two"}}"#).into(),
+        ))
+        .await
+        .unwrap();
+    let second = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(second.contains("two"), "{second}");
+    assert!(socket.next().await.unwrap().unwrap().is_close());
+}
+
+#[tokio::test]
+async fn replays_identical_openings_of_sequential_sockets_in_recorded_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let tape = directory.path().join("identical-openings.json");
+    let upstream = WsUpstream::start().await;
+    let recorder = RecordingServer::start(&upstream.endpoint, &tape, TransportOptions::default())
+        .await
+        .unwrap();
+    run_session_dialogue(&recorder.endpoint(), "session-one", false).await;
+    run_session_dialogue(&recorder.endpoint(), "session-two", false).await;
+    recorder.finish().await.unwrap();
+    upstream.stop().await;
+
+    let cassette: serde_json::Value =
+        serde_json::from_slice(&tokio::fs::read(&tape).await.unwrap()).unwrap();
+    let lanes = cassette["interactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|interaction| interaction["lane"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lanes,
+        ["lane-1", "lane-2"],
+        "distinct sessions record distinct lanes"
+    );
+
+    // Fresh replay session ids match both recorded openings identically; the
+    // replayer must bind them deterministically in recorded order.
+    let replay = ReplayServer::start(&tape, TransportOptions::default())
+        .await
+        .unwrap();
+    run_session_dialogue(&replay.endpoint(), "fresh-one", true).await;
+    run_session_dialogue(&replay.endpoint(), "fresh-two", true).await;
+    replay.finish().await.unwrap();
+}

@@ -360,8 +360,10 @@ fn process_adapter(ctx: &ToolContext) -> Option<ShellProcessAdapterHandle> {
         .map(|adapter| std::sync::Arc::clone(adapter.as_ref()))
 }
 
-
-fn create_retained_log(runtime_session_id: &str, process_session_id: u32) -> std::io::Result<PathBuf> {
+fn create_retained_log(
+    runtime_session_id: &str,
+    process_session_id: u32,
+) -> std::io::Result<PathBuf> {
     let path = retained_log_path(runtime_session_id, process_session_id);
     OpenOptions::new()
         .create_new(true)
@@ -369,7 +371,6 @@ fn create_retained_log(runtime_session_id: &str, process_session_id: u32) -> std
         .open(&path)?;
     Ok(path)
 }
-
 
 fn prepare_frontend_command(
     input: &ShellInput,

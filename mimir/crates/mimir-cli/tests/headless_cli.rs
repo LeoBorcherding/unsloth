@@ -315,7 +315,29 @@ fn ctrl_c_stops_runtime_services_without_repolling_the_interrupt() {
 
 #[test]
 fn plugin_command_tool_events_do_not_require_model_completion() {
-    let output = run_mimir_with_setup(
+    let sandbox = ProcessSandbox::empty();
+    let root = sandbox.project();
+    let agent_dir = sandbox.agent_dir();
+    let package = agent_dir.join("plugins/example.tools");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(root.join("note.txt"), "native tool result").unwrap();
+    fs::write(
+        agent_dir.join("settings.json"),
+        r#"{"defaultProvider":"offline","defaultModel":"offline"}"#,
+    )
+    .unwrap();
+    fs::write(agent_dir.join("models.json"), serde_json::json!({"providers":{"offline":{
+        "name":"Offline", "baseUrl":"http://127.0.0.1:1/v1", "api":"openai-chat-completions", "auth":"none",
+        "models":{"offline":{"name":"Offline", "input":["text"],"limit":{"context":8192}}}
+    }}}).to_string()).unwrap();
+    fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.tools\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/session_control_guest.wasm"),
+    )
+    .unwrap();
+
+    let output = sandbox.run(
         &[
             "run",
             "--output",
@@ -323,26 +345,6 @@ fn plugin_command_tool_events_do_not_require_model_completion() {
             "/session-probe {\"action\":\"tools\",\"name\":null,\"tool\":\"read_file\",\"input\":{\"paths\":[\"note.txt\"]}}",
         ],
         None,
-        |root, agent_dir| {
-            let package = agent_dir.join("plugins/example.tools");
-            fs::create_dir_all(&package).unwrap();
-            fs::write(root.join("note.txt"), "native tool result").unwrap();
-            fs::write(
-                agent_dir.join("settings.json"),
-                r#"{"defaultProvider":"offline","defaultModel":"offline"}"#,
-            )
-            .unwrap();
-            fs::write(agent_dir.join("models.json"), serde_json::json!({"providers":{"offline":{
-                "name":"Offline", "baseUrl":"http://127.0.0.1:1/v1", "api":"openai-chat-completions", "auth":"none",
-                "models":{"offline":{"name":"Offline", "input":["text"],"limit":{"context":8192}}}
-            }}}).to_string()).unwrap();
-            fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.tools\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
-            fs::write(
-                package.join("plugin.wasm"),
-                include_bytes!("../../mimir-plugin/src/session_control_guest.wasm"),
-            )
-            .unwrap();
-        },
     );
     assert!(
         output.status.success(),
@@ -377,4 +379,67 @@ fn plugin_command_tool_events_do_not_require_model_completion() {
             .iter()
             .all(|record| record["event"] != "run_start" && record["event"] != "run_finished")
     );
+    process::assert_durable_session_invariants(&sandbox);
+}
+
+mod durable_session_regressions {
+    use super::*;
+
+    fn records(invocations: &[&str]) -> Vec<serde_json::Value> {
+        let mut records = vec![serde_json::json!({"type": "session"})];
+        for (index, invocation) in invocations.iter().enumerate() {
+            let id = format!("call-{index}");
+            records.push(serde_json::json!({"type": "message", "payload": {
+                "role": "assistant", "content": [{"type": "toolCall", "id": id, "name": "shell"}]
+            }}));
+            records.push(serde_json::json!({"type": "message", "payload": {
+                "role": "toolResult", "toolCallId": id, "toolName": "shell", "invocation_id": invocation
+            }}));
+        }
+        records
+    }
+
+    fn validate(records: &[serde_json::Value]) {
+        let durable = records
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        process::assert_durable_session_file(Path::new("regression.jsonl"), &durable);
+    }
+
+    #[test]
+    fn repeated_tool_names_and_shared_fork_history_are_valid() {
+        let records = records(&["invocation-one", "invocation-two"]);
+        validate(&records);
+        validate(&records);
+    }
+
+    #[test]
+    fn duplicate_calls_results_and_invocations_are_rejected() {
+        let valid = records(&["invocation-one", "invocation-two"]);
+        for duplicate_index in [1, 2] {
+            let mut invalid = valid.clone();
+            invalid.push(invalid[duplicate_index].clone());
+            assert!(std::panic::catch_unwind(|| validate(&invalid)).is_err());
+        }
+        let invalid = records(&["same-invocation", "same-invocation"]);
+        assert!(std::panic::catch_unwind(|| validate(&invalid)).is_err());
+    }
+
+    #[test]
+    fn orphan_results_missing_results_and_malformed_records_are_rejected() {
+        let valid = records(&["invocation-one"]);
+        for missing_index in [1, 2] {
+            let mut invalid = valid.clone();
+            invalid.remove(missing_index);
+            assert!(std::panic::catch_unwind(|| validate(&invalid)).is_err());
+        }
+        assert!(
+            std::panic::catch_unwind(|| {
+                process::assert_durable_session_file(Path::new("regression.jsonl"), "not json");
+            })
+            .is_err()
+        );
+    }
 }

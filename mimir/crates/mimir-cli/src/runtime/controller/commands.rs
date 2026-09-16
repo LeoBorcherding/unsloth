@@ -676,12 +676,21 @@ impl FrontendRequest {
         output: &tokio::sync::mpsc::UnboundedSender<super::SessionUpdate>,
     ) -> Result<CommandCompletion, String> {
         let invocation_id = command.invocation_id().to_string();
-        let run = self.controller.execute_observed_command(
-            command,
-            &self.token,
-            self.input.execution_window().cloned(),
-            self.observer.as_ref(),
-        );
+        let run = async {
+            let completion = self
+                .controller
+                .execute_observed_command(
+                    command,
+                    &self.token,
+                    self.input.execution_window().cloned(),
+                    self.observer.as_ref(),
+                )
+                .await;
+            // Tool finalization queues observations. Settle their delivery before
+            // the frontend drops its command-scoped subscription or shows display.
+            self.controller.observation_broker.drain().await;
+            completion
+        };
         tokio::pin!(run);
         let mut forwarding = UpdateForwarder {
             updates,

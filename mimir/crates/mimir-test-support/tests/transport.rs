@@ -61,7 +61,7 @@ impl HttpUpstream {
                                             }
                                             response
                                         }
-                                        _ => response(StatusCode::NOT_FOUND, "text/plain", full_body("missing")),
+                                        _ => response(StatusCode::IM_A_TEAPOT, "text/plain", full_body("upstream")),
                                     };
                                     Ok::<_, Infallible>(response)
                                 }
@@ -256,6 +256,59 @@ async fn unsanitizable_binary_body_refuses_candidate_export() {
     assert!(recorder.finish().await.is_err());
     assert!(!tape.exists());
     upstream.stop().await;
+}
+
+#[tokio::test]
+async fn head_probe_outside_mount_is_ignored_but_advertised_endpoint_is_strict() {
+    let directory = tempfile::tempdir().unwrap();
+    let tape = directory.path().join("head.json");
+    let upstream = HttpUpstream::start().await;
+    let recorder = RecordingServer::start(&upstream.endpoint, &tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let endpoint = recorder.endpoint();
+    let mut listener_root = reqwest::Url::parse(&endpoint).unwrap();
+    listener_root.set_path("/");
+
+    assert_eq!(
+        client
+            .head(listener_root.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client.head(&endpoint).send().await.unwrap().status(),
+        StatusCode::IM_A_TEAPOT
+    );
+    recorder.finish().await.unwrap();
+    upstream.stop().await;
+
+    let cassette: serde_json::Value =
+        serde_json::from_slice(&tokio::fs::read(&tape).await.unwrap()).unwrap();
+    let interactions = cassette["interactions"].as_array().unwrap();
+    assert_eq!(interactions.len(), 1);
+    assert_eq!(interactions[0]["request"]["method"], "HEAD");
+    assert_eq!(interactions[0]["request"]["endpoint"], "/");
+
+    let replay = ReplayServer::start(&tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let endpoint = replay.endpoint();
+    let mut listener_root = reqwest::Url::parse(&endpoint).unwrap();
+    listener_root.set_path("/");
+    assert_eq!(
+        client.head(listener_root).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client.head(endpoint).send().await.unwrap().status(),
+        StatusCode::IM_A_TEAPOT
+    );
+    replay.finish().await.unwrap();
 }
 
 #[tokio::test]
@@ -590,6 +643,58 @@ async fn explicit_replacement_is_manifested_and_strictly_replayed() {
         Err(error) => error,
     };
     assert!(error.to_string().contains("normalization rules differ"));
+}
+
+#[tokio::test]
+async fn json_requests_match_structurally_but_preserve_arrays_and_values() {
+    let directory = tempfile::tempdir().unwrap();
+    let tape = directory.path().join("json-structure.json");
+    let upstream = HttpUpstream::start().await;
+    let recorder = RecordingServer::start(&upstream.endpoint, &tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let request_body = r#"{
+        "model":"fixture",
+        "arguments":{"query":"rust","limit":2},
+        "items":["first","second"],
+        "source":"let answer = 42;"
+    }"#;
+    let response = request(&client, &recorder.endpoint(), "/echo", "root", request_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    recorder.finish().await.unwrap();
+    upstream.stop().await;
+
+    let replay = ReplayServer::start(&tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let reordered = r#"{"source":"let answer = 42;","items":["first","second"],"arguments":{"limit":2,"query":"rust"},"model":"fixture"}"#;
+    let response = request(&client, &replay.endpoint(), "/echo", "root", reordered)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    replay.finish().await.unwrap();
+
+    for changed in [
+        r#"{"model":"fixture","arguments":{"query":"rust","limit":3},"items":["first","second"],"source":"let answer = 42;"}"#,
+        r#"{"model":"fixture","arguments":{"query":"rust","limit":2},"items":["second","first"],"source":"let answer = 42;"}"#,
+        r#"{"model":"fixture","arguments":{"query":"rust","limit":2},"items":["first","second"],"source":"let answer = 43;"}"#,
+    ] {
+        let replay = ReplayServer::start(&tape, TransportOptions::default())
+            .await
+            .unwrap();
+        let response = request(&client, &replay.endpoint(), "/echo", "root", changed)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let error = replay.finish().await.unwrap_err().to_string();
+        assert!(error.contains("request mismatch"), "{error}");
+    }
 }
 
 #[tokio::test]

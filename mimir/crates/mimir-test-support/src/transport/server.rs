@@ -43,6 +43,8 @@ use super::{Result, TransportError};
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type HttpBody = UnsyncBoxBody<Bytes, BoxError>;
 
+const TRANSPORT_MOUNT: &str = "/__mimir_transport";
+
 fn ensure_tls_crypto_provider() -> Result<()> {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -453,7 +455,7 @@ impl Server {
     }
 
     fn endpoint(&self) -> String {
-        format!("http://{}", self.address)
+        format!("http://{}{TRANSPORT_MOUNT}", self.address)
     }
 
     async fn stop(self) -> Result<Arc<State>> {
@@ -465,7 +467,15 @@ impl Server {
 }
 
 impl State {
-    async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Response<HttpBody> {
+    async fn handle(self: Arc<Self>, mut request: Request<Incoming>) -> Response<HttpBody> {
+        let Some(uri) = unmount_transport_uri(request.uri()) else {
+            return response_with(
+                StatusCode::NOT_FOUND,
+                http::HeaderMap::new(),
+                full_body(Bytes::new()),
+            );
+        };
+        *request.uri_mut() = uri;
         let is_websocket = is_websocket_upgrade(&request);
         let result = if is_websocket {
             self.clone().handle_websocket(request).await
@@ -853,14 +863,22 @@ impl State {
                 .original_content_encoding
                 .as_deref(),
         )?;
+        let identity = format!("{}#{}", interaction.lane, interaction.sequence);
         let outcome = interaction.response.outcome;
+        if outcome == Outcome::Complete && encoded.iter().all(Vec::is_empty) {
+            // Recorded-empty bodies (for example a HEAD reachability probe)
+            // have nothing to stream; hyper never reads such bodies, so a
+            // channel body would falsely report a dropped response.
+            return Ok(response_with(status, headers, full_body(Bytes::new())));
+        }
         let (sender, receiver) = mpsc::channel::<std::result::Result<Bytes, BoxError>>(1);
         let state = Arc::clone(self);
         self.tasks.spawn(async move {
             for chunk in encoded {
                 if sender.send(Ok(Bytes::from(chunk))).await.is_err() {
-                    state
-                        .record_error("replay response was dropped before its recorded end".into());
+                    state.record_error(format!(
+                        "replay response {identity} was dropped before its recorded end"
+                    ));
                     return;
                 }
                 tokio::task::yield_now().await;
@@ -1111,10 +1129,6 @@ impl State {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "strict lane eligibility, trial normalization, and diagnostics form one matching transaction"
-    )]
     fn claim_request(
         &self,
         method: &http::Method,
@@ -1203,12 +1217,14 @@ impl State {
             }
         }
         if matches.len() > 1 {
-            return Err(TransportError::Verification(format!(
-                "ambiguous opening request matched {} conversation lanes",
-                matches.len()
-            )));
+            // Sequential sockets of one logical conversation can open with
+            // byte-identical requests after redaction (fresh per-connection wire
+            // IDs scrub to the same per-lane tokens). Bind deterministically to
+            // the earliest recorded interaction; consuming it makes the next
+            // identical opening bind the following lane uniquely.
+            matches.sort_by_key(|(index, _)| *index);
         }
-        let Some((index, trial)) = matches.pop() else {
+        let Some((index, trial)) = matches.into_iter().next() else {
             let actual = diagnostic.map_or_else(
                 || format!("{} {}", method, uri.path()),
                 |request| serde_json::to_string_pretty(&request).unwrap_or_default(),
@@ -1387,6 +1403,20 @@ impl State {
             Err(TransportError::Verification(errors.join("\n")))
         }
     }
+}
+fn unmount_transport_uri(uri: &http::Uri) -> Option<http::Uri> {
+    let suffix = uri.path().strip_prefix(TRANSPORT_MOUNT)?;
+    if !suffix.is_empty() && !suffix.starts_with('/') {
+        return None;
+    }
+    let logical_path = if suffix.is_empty() { "/" } else { suffix };
+    let path_and_query = uri.query().map_or_else(
+        || logical_path.to_string(),
+        |query| format!("{logical_path}?{query}"),
+    );
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(path_and_query.parse().ok()?);
+    http::Uri::from_parts(parts).ok()
 }
 
 #[expect(

@@ -6,6 +6,67 @@ use crate::runtime::controller::InputDelivery;
 use std::time::Duration;
 
 #[tokio::test]
+async fn command_completion_forwards_its_pending_tool_observations_before_display() {
+    use super::super::SessionUpdate;
+    use mimir_agent::{
+        SessionEventEmitter,
+        events::{SessionEvent, ToolEvent},
+    };
+
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
+    let invocation = Arc::new(std::sync::Mutex::new(None));
+    let command_invocation = invocation.clone();
+    let emitter = SessionEventEmitter::activity(
+        controller.observation_broker.clone(),
+        controller.session_id.clone(),
+        "example.completion".into(),
+    );
+    let _registration = controller
+        .commands
+        .add(
+            CommandOwner::guest("example.completion", "activation"),
+            CommandDescriptor::new("complete", "complete tool", CommandArgument::None, 0),
+            move |_| {
+                let emitter = emitter
+                    .clone()
+                    .with_command_invocation(command_invocation.lock().unwrap().clone());
+                async move {
+                    emitter.emit(SessionEvent::Tool(ToolEvent::CompletionStatus {
+                        id: "final-tool".into(),
+                        is_error: false,
+                    }));
+                    Ok(CommandOutcome::Display("done".into()))
+                }
+            },
+        )
+        .unwrap();
+    let request = controller
+        .prepare_frontend_input(RunInput::new("/complete"))
+        .unwrap();
+    *invocation.lock().unwrap() = Some(request.command.as_ref().unwrap().invocation_id().into());
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    // No scheduling delay: the command returns with its final observation queued.
+    let completed = request.drive(sender).await.unwrap();
+    assert_eq!(
+        completed.outcome.unwrap().stop_reason,
+        mimir_types::StopReason::EndTurn
+    );
+    let first = receiver
+        .try_recv()
+        .expect("tool observation before command display");
+    assert!(
+        matches!(first,
+            SessionUpdate::Event { event, .. }
+            if matches!(event.as_ref(), SessionEvent::Tool(ToolEvent::CompletionStatus { id, is_error: false }) if id == "final-tool")
+        ),
+        "the command must settle its queued observation before returning display"
+    );
+    assert!(matches!(receiver.try_recv().unwrap(), SessionUpdate::Display(text) if text == "done"));
+    assert!(receiver.try_recv().is_err());
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn concurrent_commands_receive_only_their_tagged_tool_observations() {
     use super::super::SessionUpdate;
     use mimir_agent::{

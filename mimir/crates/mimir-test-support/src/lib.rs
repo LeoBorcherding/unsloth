@@ -6,6 +6,7 @@
 #![warn(clippy::pedantic)]
 
 mod capturing;
+pub mod native_vcr;
 mod noop;
 mod pending;
 pub mod transport;

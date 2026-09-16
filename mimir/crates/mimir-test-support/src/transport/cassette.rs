@@ -249,14 +249,6 @@ struct LaneValues {
     by_value: Vec<HashMap<String, String>>,
     identities: HashMap<String, String>,
     secrets: HashSet<String>,
-    documents: HashMap<String, AnchorDocument>,
-    next_document: usize,
-}
-
-#[derive(Clone, Debug)]
-struct AnchorDocument {
-    index: usize,
-    by_value: HashMap<String, String>,
 }
 
 impl Normalizer {
@@ -308,31 +300,39 @@ impl Normalizer {
     }
 
     pub fn scrub_request(&mut self, lane: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        let text = String::from_utf8(self.scrub(lane, bytes)?)
-            .map_err(|error| TransportError::UnsafeRecording(error.to_string()))?;
-        let text =
-            rewrite_json_string_literals(&text, |value| self.normalize_host_output(lane, value));
-        Ok(
-            rewrite_json_string_literals(&text, |value| self.normalize_edit_arguments(lane, value))
-                .into_bytes(),
-        )
+        let text = checked_utf8(bytes)?;
+        self.learn_request_identities(lane, &text);
+        let scrubbed = self.scrub_text(lane, text);
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&scrubbed) else {
+            return Ok(scrubbed.into_bytes());
+        };
+        sort_all_objects(&mut value);
+        serde_json::to_vec(&value)
+            .map_err(|error| TransportError::UnsafeRecording(error.to_string()))
+    }
+
+    /// Learns wire identity fields from a JSON request body so per-run routing
+    /// values (e.g. the ChatGPT `prompt_cache_key`) tokenize per lane exactly like
+    /// identity headers do.
+    fn learn_request_identities(&mut self, lane: &str, text: &str) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        for key in ["prompt_cache_key", "session_id", "conversation_id"] {
+            if let Some(id) = value.get(key).and_then(serde_json::Value::as_str)
+                && !id.trim().is_empty()
+            {
+                self.identity(lane, id);
+            }
+        }
     }
 
     pub fn scrub_response(&mut self, lane: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        let text = String::from_utf8(self.scrub(lane, bytes)?)
-            .map_err(|error| TransportError::UnsafeRecording(error.to_string()))?;
-        Ok(
-            rewrite_json_string_literals(&text, |value| self.normalize_edit_arguments(lane, value))
-                .into_bytes(),
-        )
+        self.scrub(lane, bytes)
     }
 
     pub fn restore_response(&mut self, lane: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         let text = checked_utf8(bytes)?;
-        let text = rewrite_json_string_literals(&text, |value| {
-            self.restore_edit_arguments(lane, value)
-                .or_else(|| self.restore_host_output(lane, value))
-        });
         Ok(self.restore_text(lane, text).into_bytes())
     }
 
@@ -391,158 +391,6 @@ impl Normalizer {
         }
         text
     }
-
-    fn normalize_host_output(&mut self, lane: &str, value: &str) -> Option<String> {
-        let spans = document_spans(value);
-        if spans.is_empty() {
-            return None;
-        }
-        let mut rewritten = String::with_capacity(value.len());
-        let mut cursor = 0;
-        let lane_values = self.lanes.entry(lane.to_string()).or_default();
-        for span in spans {
-            rewritten.push_str(&value[cursor..span.body_start]);
-            let document = lane_values.document_mut(&span.path);
-            rewritten.push_str(&normalize_anchor_lines(
-                &value[span.body_start..span.end],
-                document,
-            ));
-            cursor = span.end;
-        }
-        rewritten.push_str(&value[cursor..]);
-        (rewritten != value).then_some(rewritten)
-    }
-
-    fn restore_host_output(&self, lane: &str, value: &str) -> Option<String> {
-        let spans = document_spans(value);
-        if spans.is_empty() {
-            return None;
-        }
-        let lane_values = self.lanes.get(lane)?;
-        let anchor = Regex::new(r"(?m)^<tool-anchor:\d+:\d+>§[^\r\n]*")
-            .expect("static normalized anchored-line regex");
-        let mut rewritten = value.to_string();
-        let mut changed = false;
-        for span in spans.into_iter().rev() {
-            let Some(document) = lane_values.document_for_path(&span.path) else {
-                continue;
-            };
-            let body = &rewritten[span.body_start..span.end];
-            let restored = anchor
-                .replace_all(body, |captures: &regex::Captures<'_>| {
-                    let value = captures.get(0).expect("whole anchor match").as_str();
-                    document.restore(value).unwrap_or_else(|| value.to_string())
-                })
-                .into_owned();
-            if restored != body {
-                rewritten.replace_range(span.body_start..span.end, &restored);
-                changed = true;
-            }
-        }
-        changed.then_some(rewritten)
-    }
-
-    fn normalize_edit_arguments(&self, lane: &str, value: &str) -> Option<String> {
-        self.rewrite_edit_arguments(lane, value, false)
-    }
-
-    fn restore_edit_arguments(&self, lane: &str, value: &str) -> Option<String> {
-        self.rewrite_edit_arguments(lane, value, true)
-    }
-
-    fn rewrite_edit_arguments(&self, lane: &str, value: &str, restore: bool) -> Option<String> {
-        let parsed: serde_json::Value = serde_json::from_str(value).ok()?;
-        let files = parsed.get("files")?.as_array()?;
-        if files.is_empty() {
-            return None;
-        }
-        let ranges = edit_file_object_ranges(value)?;
-        if ranges.len() != files.len() {
-            return None;
-        }
-        let lane_values = self.lanes.get(lane)?;
-        let mut rewritten = value.to_string();
-        let mut changed = false;
-        for (range, file) in ranges.into_iter().zip(files).rev() {
-            let path = file.get("path")?.as_str()?;
-            file.get("edits")?.as_array()?;
-            let Some(document) = lane_values.document_for_path(path) else {
-                continue;
-            };
-            let replacement = rewrite_anchor_fields(&rewritten[range.clone()], document, restore);
-            if replacement != rewritten[range.clone()] {
-                rewritten.replace_range(range, &replacement);
-                changed = true;
-            }
-        }
-        changed.then_some(rewritten)
-    }
-}
-
-impl LaneValues {
-    fn document_mut(&mut self, path: &str) -> &mut AnchorDocument {
-        if !self.documents.contains_key(path) {
-            self.next_document += 1;
-            self.documents.insert(
-                path.to_string(),
-                AnchorDocument {
-                    index: self.next_document,
-                    by_value: HashMap::new(),
-                },
-            );
-        }
-        self.documents
-            .get_mut(path)
-            .expect("document was inserted above")
-    }
-
-    fn document_for_path(&self, path: &str) -> Option<&AnchorDocument> {
-        if let Some(document) = self.documents.get(path) {
-            return Some(document);
-        }
-        let suffix = format!("/{}", path.trim_start_matches("./"));
-        let mut matches = self
-            .documents
-            .iter()
-            .filter(|(candidate, _)| candidate.ends_with(&suffix));
-        let (_, document) = matches.next()?;
-        matches.next().is_none().then_some(document)
-    }
-}
-
-impl AnchorDocument {
-    fn learn(&mut self, value: &str) -> String {
-        if let Some(token) = self.by_value.get(value) {
-            return token.clone();
-        }
-        let content = value
-            .split_once('§')
-            .expect("anchored line contains the delimiter")
-            .1;
-        let token = format!(
-            "<tool-anchor:{}:{}>§{content}",
-            self.index,
-            self.by_value.len() + 1
-        );
-        self.by_value.insert(value.to_string(), token.clone());
-        token
-    }
-
-    fn normalize(&self, value: &str) -> Option<String> {
-        self.by_value.get(value).cloned()
-    }
-
-    fn restore(&self, token: &str) -> Option<String> {
-        self.by_value
-            .iter()
-            .find_map(|(value, candidate)| (candidate == token).then(|| value.clone()))
-    }
-}
-
-struct DocumentSpan {
-    path: String,
-    body_start: usize,
-    end: usize,
 }
 
 fn checked_utf8(bytes: &[u8]) -> Result<String> {
@@ -553,161 +401,23 @@ fn checked_utf8(bytes: &[u8]) -> Result<String> {
     })
 }
 
-fn document_spans(value: &str) -> Vec<DocumentSpan> {
-    let header = Regex::new(
-        r"(?m)^--- (?P<path>[^\r\n]+) ---\r?\n\[File Hash: [^\r\n]+\]\r?\n(?:\[Lines:[^\r\n]*\]\r?\n)?",
-    )
-    .expect("static anchored-document header regex");
-    let matches = header.captures_iter(value).collect::<Vec<_>>();
-    matches
-        .iter()
-        .enumerate()
-        .map(|(index, captures)| DocumentSpan {
-            path: captures["path"].to_string(),
-            body_start: captures.get(0).expect("whole header match").end(),
-            end: matches
-                .get(index + 1)
-                .and_then(|next| next.get(0))
-                .map_or(value.len(), |next| next.start()),
-        })
-        .collect()
-}
-
-fn normalize_anchor_lines(value: &str, document: &mut AnchorDocument) -> String {
-    let anchor = Regex::new(r"(?m)^[A-Z][A-Za-z]*§[^\r\n]*").expect("static anchored-line regex");
-    anchor
-        .replace_all(value, |captures: &regex::Captures<'_>| {
-            document.learn(captures.get(0).expect("whole anchor match").as_str())
-        })
-        .into_owned()
-}
-
-fn rewrite_json_string_literals(
-    text: &str,
-    mut rewrite: impl FnMut(&str) -> Option<String>,
-) -> String {
-    let bytes = text.as_bytes();
-    let mut output = String::with_capacity(text.len());
-    let mut cursor = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'"' {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        let Some(end) = json_string_end(bytes, start) else {
-            break;
-        };
-        let literal = &text[start..end];
-        if let Ok(value) = serde_json::from_str::<String>(literal)
-            && let Some(rewritten) = rewrite(&value)
-            && rewritten != value
-        {
-            output.push_str(&text[cursor..start]);
-            output.push_str(
-                &serde_json::to_string(&rewritten)
-                    .expect("rewritten JSON string should always serialize"),
-            );
-            cursor = end;
-        }
-        index = end;
-    }
-    output.push_str(&text[cursor..]);
-    output
-}
-
-fn json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut index = start + 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => index += 2,
-            b'"' => return Some(index + 1),
-            _ => index += 1,
-        }
-    }
-    None
-}
-
-fn edit_file_object_ranges(value: &str) -> Option<Vec<std::ops::Range<usize>>> {
-    let files = Regex::new(r#""files"\s*:\s*\["#)
-        .expect("static edit-file arguments regex")
-        .find(value)?;
-    let array_start = files.end() - 1;
-    let bytes = value.as_bytes();
-    let mut ranges = Vec::new();
-    let mut index = array_start + 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => index = json_string_end(bytes, index)?,
-            b'{' => {
-                let start = index;
-                let end = json_container_end(bytes, start)?;
-                ranges.push(start..end);
-                index = end;
+fn sort_all_objects(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let mut entries = std::mem::take(object).into_iter().collect::<Vec<_>>();
+            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+            for (key, mut value) in entries {
+                sort_all_objects(&mut value);
+                object.insert(key, value);
             }
-            b']' => break,
-            _ => index += 1,
         }
-    }
-    Some(ranges)
-}
-
-fn json_container_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut index = start;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => index = json_string_end(bytes, index)?,
-            b'{' | b'[' => {
-                depth += 1;
-                index += 1;
+        serde_json::Value::Array(items) => {
+            for item in items {
+                sort_all_objects(item);
             }
-            b'}' | b']' => {
-                depth = depth.checked_sub(1)?;
-                index += 1;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => index += 1,
         }
+        _ => {}
     }
-    None
-}
-
-fn rewrite_anchor_fields(value: &str, document: &AnchorDocument, restore: bool) -> String {
-    let field =
-        Regex::new(r#"(?P<prefix>"(?:anchor|end_anchor)"\s*:\s*)(?P<value>"(?:\\.|[^"\\])*")"#)
-            .expect("static edit-file anchor-field regex");
-    field
-        .replace_all(value, |captures: &regex::Captures<'_>| {
-            let encoded = captures
-                .name("value")
-                .expect("anchor value capture")
-                .as_str();
-            let Ok(decoded) = serde_json::from_str::<String>(encoded) else {
-                return captures[0].to_string();
-            };
-            let replacement = if restore {
-                document.restore(&decoded)
-            } else {
-                document.normalize(&decoded)
-            };
-            let Some(replacement) = replacement else {
-                return captures[0].to_string();
-            };
-            format!(
-                "{}{}",
-                captures
-                    .name("prefix")
-                    .expect("anchor prefix capture")
-                    .as_str(),
-                serde_json::to_string(&replacement)
-                    .expect("normalized anchor string should always serialize")
-            )
-        })
-        .into_owned()
 }
 
 fn restore_tokens(text: &mut String, name: &str, values: &mut HashMap<String, String>) {
@@ -1152,6 +862,33 @@ mod tests {
     }
 
     #[test]
+    fn scrub_request_learns_body_identity_fields_per_lane() {
+        let mut normalizer =
+            Normalizer::new(&TransportOptions::default().normalization_rules).unwrap();
+        let body = r#"{"model":"m","prompt_cache_key":"mimir-run-abc123","store":false,"input":"raw text"}"#;
+        let scrubbed =
+            String::from_utf8(normalizer.scrub_request("lane-a", body.as_bytes()).unwrap())
+                .unwrap();
+        assert!(scrubbed.contains("<wire-id:1>"), "{scrubbed}");
+        assert!(!scrubbed.contains("mimir-run-abc123".trim_end_matches("abc123")));
+
+        // The same value in a different lane gets its own token namespace.
+        let other = String::from_utf8(normalizer.scrub_request("lane-b", body.as_bytes()).unwrap())
+            .unwrap();
+        assert!(other.contains("<wire-id:1>"), "{other}");
+
+        // Nested occurrences must not be learned as identities.
+        let nested = r#"{"messages":[{"content":"session_id inside text"}]}"#;
+        let unchanged = String::from_utf8(
+            normalizer
+                .scrub_request("lane-a", nested.as_bytes())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(unchanged.contains("session_id inside text"), "{unchanged}");
+    }
+
+    #[test]
     fn explicit_replacement_does_not_consume_bijective_counters() {
         let rules = vec![
             NormalizationRule::replace("clock", r"tick-\d+", "<clock>"),
@@ -1229,119 +966,133 @@ mod tests {
     }
 
     #[test]
-    fn anchors_are_document_scoped_and_restore_in_edit_arguments() {
-        let options = TransportOptions::default();
-        let mut recording = Normalizer::new(&options.normalization_rules).unwrap();
-        let recorded_output = concat!(
-            "Beacon§schema example outside a document\n",
-            "--- /tmp/mimir-recording-a/repository/src/left.rs ---\n",
-            "[File Hash: left]\n",
-            "[Lines: 1-2]\n",
-            "Beacon§same word, left file\n",
-            "Cedar§left tail\n",
-            "--- /tmp/mimir-recording-a/repository/src/right.rs ---\n",
-            "[File Hash: right]\n",
-            "[Lines: 1-1]\n",
-            "Beacon§same word, right file\n",
+    fn runtime_artifact_recovery_hint_values_normalize_between_runs() {
+        // Recovery hints embed per-run values: the content-addressed digest
+        // and byte size of the stored artifact, the dash-encoded sandbox
+        // directory, and the stamped session directory. Recording and replay
+        // must scrub those to identical text without discarding the hint.
+        let mut options = TransportOptions::default();
+        options.normalization_rules.extend([
+            NormalizationRule::new(
+                "uuid",
+                r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+            ),
+            NormalizationRule::new("sandbox-root", r"/tmp/\.tmp[A-Za-z0-9]+"),
+            NormalizationRule::replace(
+                "artifact-digest",
+                r"tool-output/[0-9a-f]{2}/[0-9a-f]{64}|\b[0-9a-f]{64}\b",
+                "<artifact-digest>",
+            ),
+            NormalizationRule::replace(
+                "artifact-bytes",
+                r"`, \d+ bytes\)",
+                "`, <artifact-size> bytes)",
+            ),
+            NormalizationRule::new("sandbox-session-dir", r"--tmp-\.tmp[A-Za-z0-9]+"),
+            NormalizationRule::new(
+                "session-stamp",
+                r"sessions/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            ),
+        ]);
+        let hint = |digest: &str, bytes: usize, tmp: &str, stamp: &str, uuid: &str| {
+            let bucket = &digest[..2];
+            format!(
+                "Full raw tool output artifact: `artifacts/tool-output/{bucket}/{digest}.txt` (sha256 `{digest}`, {bytes} bytes). Recovery: use `read_file` with the absolute path `/tmp/{tmp}/.mimir/agent/sessions/--tmp-{tmp}-repository--/artifacts/sessions/{stamp}_{uuid}/artifacts/tool-output/{bucket}/{digest}.txt` and a bounded line range."
+            )
+        };
+        let recorded_hint = hint(
+            "156e50acf1f3dccb2507a690f0b24d17d7d8119c1dc04f8711a0d35b22d59ad5",
+            39_240,
+            ".tmpVyTHbG",
+            "2026-09-15T23-36-08-883Z",
+            "6a96e1ed-e057-471d-a5de-9f81c72b3d40",
         );
-        let recorded_output = recording
-            .scrub_request("lane", &wire_string(recorded_output))
+        let replayed_hint = hint(
+            "df55a22ebfabd78dc3c85497b533dc9197ce18336d8284ed1b329ffe10ee3f5d",
+            39_230,
+            ".tmpZyawoy",
+            "2026-09-16T03-00-14-013Z",
+            "76abe6d4-dc9d-4822-8488-2a738e29e21a",
+        );
+        assert_ne!(recorded_hint, replayed_hint);
+
+        let mut recording = Normalizer::new(&options.normalization_rules).unwrap();
+        let recorded = recording
+            .scrub_request("lane", &wire_string(&recorded_hint))
             .unwrap();
-        let recorded_text = wire_value(&recorded_output);
-        assert!(recorded_text.contains("Beacon§schema example outside a document"));
+        let recorded_text = wire_value(&recorded);
         assert!(
-            recorded_text.contains("<tool-anchor:1:1>§same word, left file"),
+            recorded_text.contains("<artifact-digest>.txt"),
             "{recorded_text:?}"
         );
-        assert!(recorded_text.contains("<tool-anchor:2:1>§same word, right file"));
+        assert!(
+            recorded_text.contains("sha256 `<artifact-digest>`"),
+            "{recorded_text:?}"
+        );
+        assert!(
+            recorded_text.contains("<artifact-size> bytes"),
+            "{recorded_text:?}"
+        );
+        assert!(
+            recorded_text.contains(
+                "`artifacts/<artifact-digest>.txt` (sha256 `<artifact-digest>`, <artifact-size> bytes)",
+            ),
+            "{recorded_text:?}"
+        );
+        assert!(
+            recorded_text.contains("absolute path `<sandbox-root:1>/.mimir"),
+            "{recorded_text:?}"
+        );
+        assert!(
+            recorded_text.contains("sessions/<sandbox-session-dir:1>-repository--/artifacts/"),
+            "{recorded_text:?}"
+        );
+        assert!(
+            recorded_text.contains("<session-stamp:1>/artifacts/"),
+            "{recorded_text:?}"
+        );
 
-        let recorded_arguments = serde_json::json!({
-            "files": [
-                {
-                    "path": "/tmp/mimir-recording-a/repository/src/left.rs",
-                    "edits": [{
-                        "edit_type": "replace",
-                        "anchor": "Beacon§same word, left file",
-                        "end_anchor": "Cedar§left tail",
-                        "text": "left"
-                    }]
-                },
-                {
-                    "path": "/tmp/mimir-recording-a/repository/src/right.rs",
-                    "edits": [{
-                        "edit_type": "replace",
-                        "anchor": "Beacon§same word, right file",
-                        "end_anchor": "Beacon§same word, right file",
-                        "text": "right"
-                    }]
-                }
-            ]
-        })
-        .to_string();
-        let normalized_arguments = recording
-            .scrub_response("lane", &wire_string(&recorded_arguments))
-            .unwrap();
-        let normalized_arguments_text = wire_value(&normalized_arguments);
-        assert!(normalized_arguments_text.contains("<tool-anchor:1:1>§same word, left file"));
-        assert!(normalized_arguments_text.contains("<tool-anchor:2:1>§same word, right file"));
-
-        let actual_output = recorded_text
-            .replace("/tmp/mimir-recording-a", "/tmp/mimir-replay-z")
-            .replace("<sandbox-root:1>", "/tmp/mimir-replay-z")
-            .replace("<tool-anchor:1:1>", "Aspen")
-            .replace("<tool-anchor:1:2>", "Birch")
-            .replace("<tool-anchor:2:1>", "Aspen");
         let mut replay = Normalizer::new(&options.normalization_rules).unwrap();
-        let actual_normalized = replay
-            .scrub_request("lane", &wire_string(&actual_output))
+        let actual = replay
+            .scrub_request("lane", &wire_string(&replayed_hint))
             .unwrap();
-        assert_eq!(actual_normalized, recorded_output);
-
-        let restored = replay
-            .restore_response("lane", &normalized_arguments)
-            .unwrap();
-        let restored = wire_value(&restored);
-        assert!(restored.contains("/tmp/mimir-replay-z/repository/src/left.rs"));
-        assert!(restored.contains("\"anchor\":\"Aspen§same word, left file\""));
-        assert!(restored.contains("\"end_anchor\":\"Birch§left tail\""));
-        assert!(restored.contains("\"anchor\":\"Aspen§same word, right file\""));
+        assert_eq!(actual, recorded);
     }
 
     #[test]
-    fn changed_or_reordered_anchored_source_does_not_match() {
-        let options = TransportOptions::default();
-        let recorded = concat!(
-            "--- /tmp/mimir-recording-a/repository/src/lib.rs ---\n",
-            "[File Hash: one]\n",
-            "[Lines: 1-2]\n",
-            "Beacon§first\n",
-            "Cedar§second\n",
-        );
-        let mut recording = Normalizer::new(&options.normalization_rules).unwrap();
-        let expected = recording
-            .scrub_request("lane", &wire_string(recorded))
-            .unwrap();
+    fn reconciled_prompt_token_estimate_normalizes_between_runs() {
+        // The reconciled-prompt token estimate is computed on pre-normalized
+        // request text, so fresh anchor-word lengths shift the estimate and
+        // its derived percent slightly per run; the context budget stays.
+        let context = |tokens: usize, budget: usize| {
+            let percent = tokens * 100 / budget;
+            format!("- Context: reconciled prompt {tokens}/{budget} tokens ({percent}%)")
+        };
+        let recorded_context = context(17_580, 272_000);
+        let replayed_context = context(17_595, 272_000);
+        assert_ne!(recorded_context, replayed_context);
 
-        for actual in [
-            concat!(
-                "--- /tmp/mimir-replay-z/repository/src/lib.rs ---\n",
-                "[File Hash: two]\n",
-                "[Lines: 1-2]\n",
-                "Aspen§changed\n",
-                "Birch§second\n",
-            ),
-            concat!(
-                "--- /tmp/mimir-replay-z/repository/src/lib.rs ---\n",
-                "[File Hash: two]\n",
-                "[Lines: 1-2]\n",
-                "Aspen§second\n",
-                "Birch§first\n",
-            ),
-        ] {
-            let mut replay = Normalizer::new(&options.normalization_rules).unwrap();
-            let actual = replay.scrub_request("lane", &wire_string(actual)).unwrap();
-            assert_ne!(actual, expected);
-        }
+        let mut options = TransportOptions::default();
+        options.normalization_rules.push(NormalizationRule::replace(
+            "reconciled-prompt-estimate",
+            r"(?P<pre>- Context: reconciled prompt )\d+(?P<slash>/)(?P<budget>\d+ tokens \()\d+(?P<pct>%\))",
+            "${pre}<prompt-tokens>${slash}${budget}<prompt-percent>${pct}",
+        ));
+        let mut recording = Normalizer::new(&options.normalization_rules).unwrap();
+        let recorded = recording
+            .scrub_request("lane", &wire_string(&recorded_context))
+            .unwrap();
+        let recorded_text = wire_value(&recorded);
+        assert_eq!(
+            recorded_text,
+            "- Context: reconciled prompt <prompt-tokens>/272000 tokens (<prompt-percent>%)"
+        );
+
+        let mut replay = Normalizer::new(&options.normalization_rules).unwrap();
+        let actual = replay
+            .scrub_request("lane", &wire_string(&replayed_context))
+            .unwrap();
+        assert_eq!(actual, recorded);
     }
 
     #[test]

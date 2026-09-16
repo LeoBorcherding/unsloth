@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -31,7 +31,6 @@ pub struct ProcessSandbox {
     agent: PathBuf,
     home: PathBuf,
     binary: PathBuf,
-    live_auth: Option<PathBuf>,
 }
 
 impl ProcessSandbox {
@@ -44,7 +43,6 @@ impl ProcessSandbox {
         Self {
             home: root_path,
             binary: PathBuf::from(env!("CARGO_BIN_EXE_mimir")),
-            live_auth: None,
             root,
             project,
             agent,
@@ -103,66 +101,10 @@ impl ProcessSandbox {
         Self {
             home: root_path,
             binary: PathBuf::from(env!("CARGO_BIN_EXE_mimir")),
-            live_auth: None,
             root,
             project,
             agent,
         }
-    }
-
-    /// Build a credential-free replay sandbox from the frozen source revision.
-    pub fn replay_scenario(base_url: &str, provider: &str, model: &str, effort: &str) -> Self {
-        let (root, project, agent) = scenario_base();
-        write_scenario_settings(&agent, provider, model, effort);
-        write_scenario_catalog(&agent, base_url, provider, model, "none");
-        Self {
-            home: root.path().to_path_buf(),
-            binary: std::env::var_os("MIMIR_SCENARIO_BINARY")
-                .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mimir")), PathBuf::from),
-            live_auth: None,
-            root,
-            project,
-            agent,
-        }
-    }
-
-    /// Reuse the generated scenario configuration; mount live credentials read-only,
-    /// never copy them into the disposable home or failure evidence.
-    pub fn recording_scenario(base_url: &str, provider: &str, model: &str, effort: &str) -> Self {
-        let mut sandbox = Self::replay_scenario(base_url, provider, model, effort);
-        write_scenario_catalog(&sandbox.agent, base_url, provider, model, "required");
-        sandbox.live_auth = Some(required_env_path("MIMIR_RECORD_AUTH_FILE"));
-        sandbox
-    }
-
-    fn launch(&self) -> (PathBuf, Vec<std::ffi::OsString>) {
-        let Some(auth) = &self.live_auth else {
-            return (self.binary.clone(), Vec::new());
-        };
-        let mut args = [
-            "--die-with-parent",
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev-bind",
-            "/dev",
-            "/dev",
-            "--tmpfs",
-            "/tmp",
-            "--bind",
-        ]
-        .map(std::ffi::OsString::from)
-        .to_vec();
-        args.extend([
-            self.root.path().into(),
-            self.root.path().into(),
-            "--ro-bind".into(),
-            auth.as_os_str().into(),
-            self.agent.join("auth.json").into_os_string(),
-            "--".into(),
-            self.binary.as_os_str().into(),
-        ]);
-        (PathBuf::from("bwrap"), args)
     }
 
     pub fn root(&self) -> &Path {
@@ -183,9 +125,7 @@ impl ProcessSandbox {
     }
 
     pub fn command(&self) -> Command {
-        let (program, args) = self.launch();
-        let mut command = Command::new(program);
-        command.args(args);
+        let mut command = Command::new(&self.binary);
         self.configure_command(&mut command);
         command
     }
@@ -230,9 +170,7 @@ impl ProcessSandbox {
     }
 
     fn pty_command(&self, args: &[&str]) -> CommandBuilder {
-        let (program, prefix) = self.launch();
-        let mut command = CommandBuilder::new(program);
-        command.args(prefix);
+        let mut command = CommandBuilder::new(&self.binary);
 
         command.env_clear();
         command.args(args);
@@ -278,105 +216,15 @@ fn tool_environment() -> Vec<(&'static str, std::ffi::OsString)> {
         .collect()
 }
 
-const SCENARIO_REVISION: &str = "4b04d50b9609b4f1a7939643bc2c39722052e057";
-
-fn scenario_base() -> (tempfile::TempDir, PathBuf, PathBuf) {
-    let root = tempfile::tempdir().expect("create scenario sandbox");
-    let project = root.path().join("repository");
-    let agent = root.path().join("agent");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("workspace root");
-    let cloned = Command::new("git")
-        .args(["clone", "--quiet", "--shared", "--no-checkout"])
-        .arg(source)
-        .arg(&project)
-        .status()
-        .expect("clone frozen scenario repository");
-    assert!(cloned.success(), "clone frozen scenario repository failed");
-    let checked_out = Command::new("git")
-        .args(["checkout", "--quiet", "--detach", SCENARIO_REVISION])
-        .current_dir(&project)
-        .status()
-        .expect("check out frozen scenario revision");
-    assert!(
-        checked_out.success(),
-        "approved baseline revision {SCENARIO_REVISION} is unavailable"
-    );
-    fs::create_dir_all(&agent).expect("create scenario agent directory");
-    (root, project, agent)
-}
-
-fn required_env_path(name: &str) -> PathBuf {
-    std::env::var_os(name)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| panic!("{name} is required for live recorded scenario capture"))
-}
-
-fn write_scenario_settings(agent: &Path, provider: &str, model: &str, effort: &str) {
-    let target = json!({
-        "provider": provider,
-        "model": model,
-        "thinkingEffort": effort,
-    });
-    fs::write(
-        agent.join("settings.json"),
-        serde_json::to_vec_pretty(&json!({
-            "defaultProvider": provider,
-            "defaultModel": model,
-            "model": {"thinkingEffort": effort},
-            "classifier": target.clone(),
-            "summaryModel": target,
-        }))
-        .expect("serialize scenario settings"),
-    )
-    .expect("write scenario settings");
-}
-
-fn write_scenario_catalog(
-    agent: &Path,
-    base_url: &str,
-    provider: &str,
-    model: &str,
-    auth: &str,
-) {
-    let context = if provider == "chatgpt" {
-        272_000
-    } else {
-        372_000
-    };
-    fs::write(
-        agent.join("models.json"),
-        serde_json::to_vec_pretty(&json!({
-            "providers": {provider: {
-                "baseUrl": base_url,
-                "name": provider,
-                "api": if provider == "chatgpt" { "chatgpt-responses" } else { "openai-chat-completions" },
-                "auth": auth,
-                "credential": if provider == "chatgpt" { "oauth" } else { "api_key" },
-                "models": {model: {
-                    "name": model,
-                    "limit": {"context": context},
-                    "input": ["text"],
-                    "toolCall": true,
-                    "reasoning": true,
-                    "reasoningOptions": [{"type": "effort", "values": ["low", "high", "max"]}]
-                }}
-            }}
-        }))
-        .expect("serialize scenario catalog"),
-    )
-    .expect("write scenario catalog");
-}
-
-/// Real ACP stdio process used by recorded scenarios.
+/// Real ACP stdio process used by CLI integration tests.
 pub struct AcpProcess {
     child: StdChild,
     stdin: Option<ChildStdin>,
     stdout: Receiver<String>,
     pending: VecDeque<Value>,
     stdout_task: Option<thread::JoinHandle<()>>,
+    stderr_task: Option<thread::JoinHandle<()>>,
+    stderr: Arc<Mutex<String>>,
 }
 
 impl AcpProcess {
@@ -391,10 +239,23 @@ impl AcpProcess {
             .expect("launch ACP process");
         let stdin = child.stdin.take().expect("ACP stdin");
         let stdout = child.stdout.take().expect("ACP stdout");
+        let stderr_pipe = child.stderr.take().expect("ACP stderr");
+        let stderr: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let stderr_sink = Arc::clone(&stderr);
         let (send, receive) = mpsc::channel();
         let stdout_task = thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 send.send(line.expect("read ACP stdout")).ok();
+            }
+        });
+        // Drain stderr continuously: an unread piped stderr blocks the child
+        // once the 64 KiB pipe buffer fills, silently stalling stdout mid-run.
+        let stderr_task = thread::spawn(move || {
+            for line in BufReader::new(stderr_pipe).lines() {
+                let Ok(line) = line else { break };
+                let mut buffer = stderr_sink.lock().expect("lock ACP stderr buffer");
+                buffer.push_str(&line);
+                buffer.push('\n');
             }
         });
         Self {
@@ -403,6 +264,8 @@ impl AcpProcess {
             stdout: receive,
             pending: VecDeque::new(),
             stdout_task: Some(stdout_task),
+            stderr_task: Some(stderr_task),
+            stderr,
         }
     }
 
@@ -428,7 +291,24 @@ impl AcpProcess {
         let line = self
             .stdout
             .recv_timeout(PROCESS_DEADLINE)
-            .unwrap_or_else(|error| panic!("ACP output deadline: {error}"));
+            .unwrap_or_else(|error| {
+                let stderr = self
+                    .stderr
+                    .lock()
+                    .map(|buffer| buffer.clone())
+                    .unwrap_or_default();
+                let pending = self
+                    .pending
+                    .iter()
+                    .map(serde_json::to_string)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap_or_default()
+                    .join("\n");
+                panic!(
+                    "ACP output deadline: {error}\ncollected ACP stderr:\n{stderr}\
+                     \nbuffered ACP frames:\n{pending}"
+                )
+            });
         serde_json::from_str(&line)
             .unwrap_or_else(|error| panic!("invalid ACP output {line:?}: {error}"))
     }
@@ -441,6 +321,9 @@ impl AcpProcess {
             // Pending frames were checked above; only fresh wire frames can
             // satisfy this wait. Recycling the queue would spin forever.
             let message = self.recv_wire();
+            if let Some(error) = message.get("error") {
+                panic!("unexpected JSON-RPC error while waiting for a matching ACP frame: {error}");
+            }
             if predicate(&message) {
                 return message;
             }
@@ -517,13 +400,12 @@ impl AcpProcess {
             .expect("ACP stdout task")
             .join()
             .expect("join ACP stdout task");
-        let mut stderr = String::new();
-        self.child
-            .stderr
+        self.stderr_task
             .take()
-            .expect("ACP stderr")
-            .read_to_string(&mut stderr)
-            .expect("read ACP stderr");
+            .expect("ACP stderr task")
+            .join()
+            .expect("join ACP stderr task");
+        let stderr = self.stderr.lock().expect("lock ACP stderr buffer").clone();
         assert!(status.success(), "ACP exited with {status}: {stderr}");
         stderr
     }
@@ -744,6 +626,190 @@ pub const DOWN: &[u8] = b"\x1b[B";
 pub const SHIFT_TAB: &[u8] = b"\x1b[Z";
 pub const CTRL_C: &[u8] = b"\x03";
 
+/// Check every canonical session written by a real frontend process.
+pub fn assert_durable_session_invariants(sandbox: &ProcessSandbox) {
+    let files = canonical_session_files(sandbox);
+    assert!(
+        !files.is_empty(),
+        "frontend produced no canonical durable session files"
+    );
+    for path in files {
+        let durable = fs::read_to_string(&path).expect("read canonical durable session");
+        assert!(
+            durable.len() <= 32 * 1024 * 1024,
+            "durable session {} exceeded the 32 MiB budget",
+            path.display()
+        );
+        assert_durable_session_file(&path, &durable);
+    }
+}
+
+/// Validate tool-call, result, and invocation identities within one session file.
+/// Forks are checked independently because their shared history intentionally
+/// repeats identities across files.
+pub fn assert_durable_session_file(path: &Path, durable: &str) {
+    let mut tool_calls = HashMap::<String, String>::new();
+    let mut results = HashMap::<String, (String, String)>::new();
+    let mut cancelled_run = false;
+    for line in durable.lines() {
+        let value: Value = serde_json::from_str(line).unwrap_or_else(|error| {
+            panic!(
+                "unparseable durable session line in {}: {line}: {error}",
+                path.display()
+            )
+        });
+        match value["type"].as_str() {
+            Some("message") => {
+                let payload = &value["payload"];
+                match payload["role"].as_str() {
+                    Some("assistant") => {
+                        let content = payload["content"].as_array().unwrap_or_else(|| {
+                            panic!("assistant content was not an array in {}", path.display())
+                        });
+                        for item in content {
+                            if item["type"] == "toolCall" {
+                                let id = item["id"]
+                                    .as_str()
+                                    .unwrap_or_else(|| {
+                                        panic!(
+                                            "durable toolCall without id in {}: {item}",
+                                            path.display()
+                                        )
+                                    })
+                                    .to_string();
+                                let name = item["name"]
+                                    .as_str()
+                                    .unwrap_or_else(|| {
+                                        panic!(
+                                            "durable toolCall {id} without name in {}",
+                                            path.display()
+                                        )
+                                    })
+                                    .to_string();
+                                assert!(
+                                    tool_calls.insert(id.clone(), name).is_none(),
+                                    "duplicate durable tool call {id} in {}",
+                                    path.display()
+                                );
+                            }
+                        }
+                    }
+                    Some("toolResult") => {
+                        let id = payload["toolCallId"]
+                            .as_str()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "durable toolResult without toolCallId in {}: {payload}",
+                                    path.display()
+                                )
+                            })
+                            .to_string();
+                        let name = payload["toolName"]
+                            .as_str()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "durable tool result {id} without toolName in {}",
+                                    path.display()
+                                )
+                            })
+                            .to_string();
+                        let invocation = payload["invocation_id"]
+                            .as_str()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "durable tool result {id} without invocation identity in {}",
+                                    path.display()
+                                )
+                            })
+                            .to_string();
+                        assert!(
+                            results.insert(id.clone(), (name, invocation)).is_none(),
+                            "duplicate durable tool result for {id} in {}",
+                            path.display()
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Some("run_lifecycle") => {
+                cancelled_run |= value["payload"]["status"].as_str() == Some("cancelled");
+            }
+            _ => {}
+        }
+    }
+
+    let mut invocations = HashSet::new();
+    for (_, invocation) in results.values() {
+        assert!(
+            invocations.insert(invocation.clone()),
+            "duplicate durable invocation identity {invocation} in {}",
+            path.display()
+        );
+    }
+    for (id, name) in &tool_calls {
+        match results.get(id) {
+            Some((result_name, _)) => assert_eq!(
+                result_name,
+                name,
+                "tool result name mismatch for {id} in {}",
+                path.display()
+            ),
+            None => assert!(
+                cancelled_run,
+                "durable tool call {id} ({name}) has no result in {}",
+                path.display()
+            ),
+        }
+    }
+    for id in results.keys() {
+        assert!(
+            tool_calls.contains_key(id),
+            "durable tool result {id} has no matching tool call in {}",
+            path.display()
+        );
+    }
+}
+
+fn canonical_session_files(sandbox: &ProcessSandbox) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for root in [
+        sandbox.project().join(".mimir/agent/sessions"),
+        sandbox.root().join(".mimir/agent/sessions"),
+        sandbox.agent_dir().join("sessions"),
+    ] {
+        collect_jsonl_files(&root, &mut files);
+    }
+    files.sort();
+    files.dedup();
+    files.retain(|path| {
+        !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".trace.jsonl"))
+            && fs::read_to_string(path).ok().is_some_and(|contents| {
+                contents.lines().next().is_some_and(|line| {
+                    serde_json::from_str::<Value>(line)
+                        .is_ok_and(|value| value["type"] == "session")
+                })
+            })
+    });
+    files
+}
+
+fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.expect("session directory entry").path();
+        if path.is_dir() {
+            collect_jsonl_files(&path, files);
+        } else if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
+            files.push(path);
+        }
+    }
+}
+
 pub fn jsonl_records(output: &[u8]) -> Vec<Value> {
     String::from_utf8_lossy(output)
         .lines()
@@ -773,30 +839,13 @@ mod tests {
     }
 
     #[test]
-    fn live_mount_is_read_only_without_copying_and_keeps_subprocess_io() {
+    fn sandbox_keeps_subprocess_io_available() {
         let mut sandbox = ProcessSandbox::empty();
-        fs::create_dir_all(sandbox.agent_dir()).unwrap();
-        let destination = sandbox.agent_dir().join("auth.json");
-        fs::write(&destination, "{}").unwrap();
-        let mut source = tempfile::NamedTempFile::new().unwrap();
-        source.write_all(b"synthetic-credential-fixture").unwrap();
-        sandbox.live_auth = Some(source.path().to_path_buf());
         sandbox.binary = PathBuf::from("/usr/bin/python3");
         let output = sandbox.run(
             &[
                 "-c",
-                r#"
-import os, pathlib, subprocess
-path = pathlib.Path(os.environ['MIMIR_CODING_AGENT_DIR']) / 'auth.json'
-assert path.read_text() == 'synthetic-credential-fixture'
-try:
-    path.write_text('must not write')
-except OSError:
-    pass
-else:
-    raise AssertionError('credential mount was writable')
-subprocess.run(['/bin/sh', '-c', 'printf subprocess-ok'], stdin=subprocess.DEVNULL, check=True)
-"#,
+                "import subprocess; subprocess.run(['/bin/sh', '-c', 'printf subprocess-ok'], stdin=subprocess.DEVNULL, check=True)",
             ],
             None,
         );
@@ -806,6 +855,5 @@ subprocess.run(['/bin/sh', '-c', 'printf subprocess-ok'], stdin=subprocess.DEVNU
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(output.stdout, b"subprocess-ok");
-        assert_eq!(fs::read_to_string(destination).unwrap(), "{}");
     }
 }

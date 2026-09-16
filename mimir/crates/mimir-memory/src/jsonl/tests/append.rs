@@ -41,7 +41,6 @@ fn assert_authored_invocations(
     }
 }
 
-
 #[tokio::test]
 async fn authored_invocations_and_rich_results_survive_cold_replay_with_reused_provider_ids() {
     use mimir_types::{
