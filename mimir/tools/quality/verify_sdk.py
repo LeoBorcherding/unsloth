@@ -155,8 +155,18 @@ def main() -> int:
     with tarfile.open(archive) as bundle:
         names = bundle.getnames()
         wit_files = [name for name in names if "/wit/" in name and name.endswith(".wit")]
-        if len(wit_files) != 28:
-            raise RuntimeError(f"SDK package contains {len(wit_files)} WIT files, expected 28")
+        wit_prefix = f"mimir-plugin-sdk-{SDK_VERSION}/wit/"
+        packaged_wit = sorted(
+            name[len(wit_prefix):] for name in wit_files if name.startswith(wit_prefix)
+        )
+        checkout_wit = sorted(
+            str(path.relative_to(ROOT / "crates/mimir-plugin-sdk/wit"))
+            for path in (ROOT / "crates/mimir-plugin-sdk/wit").rglob("*.wit")
+        )
+        if packaged_wit != checkout_wit:
+            raise RuntimeError(
+                f"SDK package WIT set {packaged_wit} does not match the checkout {checkout_wit}"
+            )
         bundle.extractall(WORK / "extracted")
     sdk = WORK / "extracted" / f"mimir-plugin-sdk-{SDK_VERSION}"
     fixture = WORK / "external-counter"

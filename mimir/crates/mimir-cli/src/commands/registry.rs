@@ -72,6 +72,19 @@ impl CommandArgument {
     }
 }
 
+/// Host-resolved activity policy, independent of command identity and delivery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CommandAvailability {
+    IdleOnly,
+    Any,
+}
+
+impl CommandAvailability {
+    fn allows(self, busy: bool) -> bool {
+        !busy || self == Self::Any
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CommandDescriptor {
     pub(crate) name: String,
@@ -79,6 +92,9 @@ pub(crate) struct CommandDescriptor {
     pub(crate) aliases: Vec<String>,
     pub(crate) argument: CommandArgument,
     pub(crate) order: i32,
+    pub(crate) availability: CommandAvailability,
+    // Native lifecycle actions may remain invocable without being suggested.
+    suggest_while_busy: bool,
 }
 
 impl CommandDescriptor {
@@ -94,7 +110,20 @@ impl CommandDescriptor {
             aliases: Vec::new(),
             argument,
             order,
+            availability: CommandAvailability::IdleOnly,
+            suggest_while_busy: true,
         }
+    }
+
+    pub(crate) fn availability(mut self, availability: CommandAvailability) -> Self {
+        self.availability = availability;
+        self
+    }
+
+    pub(crate) fn explicit_while_busy(mut self) -> Self {
+        self.availability = CommandAvailability::Any;
+        self.suggest_while_busy = false;
+        self
     }
 
     pub(crate) fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -209,27 +238,9 @@ struct CommandEntry {
     predecessor: Option<CommandGeneration>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum TuiAvailability {
-    Menu,
-    ExplicitOnly,
-    Unavailable,
-}
-
 impl CommandEntry {
-    fn tui_availability(&self, busy: bool) -> TuiAvailability {
-        if !busy {
-            return TuiAvailability::Menu;
-        }
-        if self.owner.namespace.is_none() {
-            match self.descriptor.name.as_str() {
-                "stats" => return TuiAvailability::Menu,
-                // Quit remains an explicit lifecycle action, not a busy-menu suggestion.
-                "quit" => return TuiAvailability::ExplicitOnly,
-                _ => {}
-            }
-        }
-        TuiAvailability::Unavailable
+    fn suggested_in_tui(&self, busy: bool) -> bool {
+        self.descriptor.availability.allows(busy) && (!busy || self.descriptor.suggest_while_busy)
     }
 
     fn is_accepting(&self) -> bool {
@@ -735,7 +746,7 @@ impl CommandSnapshot {
     ) -> impl Iterator<Item = (CommandGeneration, &CommandDescriptor)> {
         self.entries
             .iter()
-            .filter(move |(entry, _)| entry.tui_availability(busy) == TuiAvailability::Menu)
+            .filter(move |(entry, _)| entry.suggested_in_tui(busy))
             .map(|(entry, descriptor)| (entry.generation, descriptor))
     }
 
@@ -814,8 +825,8 @@ pub(crate) struct AcceptedCommand {
 }
 
 impl AcceptedCommand {
-    pub(crate) fn is_available_in_tui(&self, busy: bool) -> bool {
-        self.entry.tui_availability(busy) != TuiAvailability::Unavailable
+    pub(crate) fn is_available(&self, busy: bool) -> bool {
+        self.entry.descriptor.availability.allows(busy)
     }
 
     pub(crate) fn invocation_id(&self) -> &str {

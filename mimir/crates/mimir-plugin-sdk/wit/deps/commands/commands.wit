@@ -1,4 +1,4 @@
-package mimir:commands@2.0.0;
+package mimir:commands@3.0.0;
 
 /// Human Command identity is carried by the resource rather than a callback ID.
 interface command-handlers {
@@ -10,6 +10,16 @@ interface human-commands {
     use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     variant argument { none, optional(string) }
 
+
+    /// Host admission policy for an invocation. This does not grant permission or
+    /// change command delivery, registration ownership, or callback lifetime.
+    enum availability {
+        /// Reject invocation while the target session has active work.
+        idle-only,
+        /// Admit invocation while the target session has active work.
+        any,
+    }
+
     /// Names are local to the contributing plugin; the host applies the
     /// deterministic plugin namespace and owns generation identity. Commands
     /// and aliases are shown and accepted without the namespace when unambiguous.
@@ -19,6 +29,7 @@ interface human-commands {
         description: string,
         aliases: list<string>,
         argument: argument,
+        availability: availability,
         order: s32,
     }
 

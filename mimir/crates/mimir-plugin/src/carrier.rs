@@ -74,8 +74,8 @@ pub use provider::{
 };
 mod sessions;
 pub use commands::{
-    HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor, HumanCommandInvocation,
-    HumanCommandRegistration, HumanCommandsService,
+    HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandAvailability, HumanCommandDescriptor,
+    HumanCommandInvocation, HumanCommandRegistration, HumanCommandsService,
 };
 mod tool_invocation;
 mod tools;
@@ -333,7 +333,7 @@ optional_exports! {
     service: services::service_handler = "mimir:services/service-handler@2.0.0" {
         "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
     },
-    human_command: commands::human_command_handler = "mimir:commands/human-command-handler@2.0.0" {
+    human_command: commands::human_command_handler = "mimir:commands/human-command-handler@3.0.0" {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
@@ -369,8 +369,8 @@ optional_exports! {
 }
 const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@2.0.0";
 const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@2.0.0";
-const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@2.0.0";
-const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@2.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@3.0.0";
+const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@3.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
     pre.component().get_export_index(None, name).is_some()

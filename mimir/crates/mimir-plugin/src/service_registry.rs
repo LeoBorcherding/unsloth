@@ -99,7 +99,7 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:commands/human-commands@2.0.0",
+        "mimir:commands/human-commands@3.0.0",
         HostImport::HumanCommands,
         "src/human_command_guest.wasm",
     ),
@@ -154,12 +154,12 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
-        "mimir:tui/tui-broker@2.0.0",
+        "mimir:tui/tui-broker@3.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@2.0.0",
+        "mimir:tui/composer@3.0.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -169,7 +169,7 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "src/usage_query_guest.wasm",
     ),
     entry(
-        "mimir:commands/command-handlers@2.0.0",
+        "mimir:commands/command-handlers@3.0.0",
         HostImport::CommandHandlers,
         "src/human_command_guest.wasm",
     ),
@@ -531,7 +531,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["2.0.1", "2.1.0"] {
+        for version in ["3.0.1", "3.1.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance

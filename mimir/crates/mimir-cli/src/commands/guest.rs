@@ -1,12 +1,12 @@
 use mimir_plugin::{
     GuestHumanCommandCallback, HumanCommandArgument as GuestArgument,
-    HumanCommandDescriptor as GuestDescriptor, HumanCommandRegistration, HumanCommandsService,
-    human_command_handler,
+    HumanCommandAvailability as GuestAvailability, HumanCommandDescriptor as GuestDescriptor,
+    HumanCommandRegistration, HumanCommandsService, human_command_handler,
 };
 
 use super::{
-    CommandArgument, CommandDescriptor, CommandGeneration, CommandOutcome, CommandOwner,
-    HumanCommandRegistry,
+    CommandArgument, CommandAvailability, CommandDescriptor, CommandGeneration, CommandOutcome,
+    CommandOwner, HumanCommandRegistry,
 };
 
 /// Bridges guest descriptors and callbacks into the session's authoritative registry.
@@ -72,6 +72,10 @@ fn descriptor_from_guest(descriptor: GuestDescriptor) -> CommandDescriptor {
         descriptor.order,
     )
     .aliases(descriptor.aliases)
+    .availability(match descriptor.availability {
+        GuestAvailability::IdleOnly => CommandAvailability::IdleOnly,
+        GuestAvailability::Any => CommandAvailability::Any,
+    })
 }
 
 fn outcome_from_guest(outcome: human_command_handler::Outcome) -> Result<CommandOutcome, String> {
@@ -90,4 +94,28 @@ fn outcome_from_guest(outcome: human_command_handler::Outcome) -> Result<Command
             },
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_availability_is_preserved_in_host_descriptor() {
+        for (guest, expected) in [
+            (GuestAvailability::IdleOnly, CommandAvailability::IdleOnly),
+            (GuestAvailability::Any, CommandAvailability::Any),
+        ] {
+            let descriptor = descriptor_from_guest(GuestDescriptor {
+                name: "loop".into(),
+                description: "Repeat work".into(),
+                aliases: vec!["proactive".into()],
+                argument: GuestArgument::Optional("stop|status".into()),
+                order: 40,
+                availability: guest,
+            });
+            assert_eq!(descriptor.availability, expected);
+            assert_eq!(descriptor.aliases, ["proactive"]);
+        }
+    }
 }

@@ -26,6 +26,7 @@ impl Plugin for Probe {
             description: "Exercise MCP admission ownership".into(),
             aliases: vec![],
             argument: human_commands::Argument::Optional("JSON action".into()),
+            availability: human_commands::Availability::IdleOnly,
             order: 0,
         })?;
         Ok(Self { _command: command })

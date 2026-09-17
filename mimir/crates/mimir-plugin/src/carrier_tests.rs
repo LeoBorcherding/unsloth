@@ -474,7 +474,12 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             "tui-input-handler" => "tui",
             _ => "agent",
         };
-        let interface = format!("mimir:{package}/{interface}@2.0.0");
+        let version = if matches!(package, "commands" | "tui") {
+            "3.0.0"
+        } else {
+            "2.0.0"
+        };
+        let interface = format!("mimir:{package}/{interface}@{version}");
         cases.push((format!(r#"(instance (export "{interface}"))"#), function));
         cases.push((
             format!(

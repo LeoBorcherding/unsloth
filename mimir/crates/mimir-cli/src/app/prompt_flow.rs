@@ -294,9 +294,9 @@ impl App {
         command: AcceptedCommand,
         prompt: Option<SubmittedPrompt>,
     ) {
-        if !command.is_available_in_tui(self.tui_commands_busy()) {
+        if !command.is_available(self.tui_commands_busy()) {
             self.state.push_system(
-                "Only /stats is available while busy. Finish or cancel the active task first.",
+                "This command requires an idle session. Finish or cancel the active task first.",
             );
             self.state.set_status("Command rejected");
             return;

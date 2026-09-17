@@ -161,7 +161,10 @@ impl human_commands::HostRegistrationWithStore<GuestStore>
 pub const HUMAN_COMMANDS_SERVICE: ServiceKey<HumanCommandsService> =
     ServiceKey::new("mimir.human-commands");
 
-pub use human_commands::{Argument as HumanCommandArgument, Descriptor as HumanCommandDescriptor};
+pub use human_commands::{
+    Argument as HumanCommandArgument, Availability as HumanCommandAvailability,
+    Descriptor as HumanCommandDescriptor,
+};
 
 /// Host-assigned identity and authority for one accepted command callback.
 #[derive(Clone, Debug)]

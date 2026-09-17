@@ -110,12 +110,59 @@ fn frozen_artifact_hashes_do_not_drift() {
 }
 
 #[test]
-fn frozen_old_major_guests_are_rejected_without_adapters() {
+fn frozen_commands_guest_and_its_retired_commands_major_are_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let bytes = fixture("commands-only");
+    assert!(
+        bytes
+            .windows(b"mimir:commands/command-handlers@1.1.0".len())
+            .any(|window| window == b"mimir:commands/command-handlers@1.1.0"),
+        "frozen command fixture must retain its historical command contract"
+    );
+    let error = runtime
+        .compile(&package(temp.path(), "commands-only", &bytes))
+        .unwrap_err();
+    assert_eq!(error.stage, CarrierStage::Linking, "{error}");
+    assert!(
+        error.message.contains("unsupported Component import"),
+        "{error}"
+    );
+
+    // Isolate the command import from the fixture's independently retired Plugin
+    // Core import so the commands-major rejection remains explicit.
+    let old_commands = wat::parse_str(
+        r#"(component
+            (type $service (instance))
+            (import "mimir:commands/command-handlers@1.1.0"
+                (instance (type $service))))"#,
+    )
+    .unwrap();
+    let error = runtime
+        .compile(&package(temp.path(), "commands-major", &old_commands))
+        .unwrap_err();
+    assert_eq!(error.stage, CarrierStage::Linking, "{error}");
+    assert!(
+        error
+            .message
+            .contains("mimir:commands/command-handlers@1.1.0"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("supported compatible line: mimir:commands/command-handlers@3.0.0"),
+        "{error}"
+    );
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[test]
+fn other_frozen_old_major_guests_are_rejected_without_adapters() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();
     for name in [
         "activation-only",
-        "commands-only",
         "missing-lifecycle",
         "changed-callback-signature",
         "resource-identity",
@@ -177,7 +224,7 @@ fn current_major_structural_failures_reject_before_initialization() {
         let source =
             std::fs::read_to_string(format!("{FIXTURES}/source/negative/{name}.wat")).unwrap();
         let source = if name == "unsupported-callback" {
-            source.replace("human-command-handler@2.0.0", "human-command-handler@3.0.0")
+            source.replace("human-command-handler@2.0.0", "human-command-handler@4.0.0")
         } else {
             source
         };
@@ -185,6 +232,10 @@ fn current_major_structural_failures_reject_before_initialization() {
             .replace("@1.0.1", "@2.0.1")
             .replace("@1.1.0", "@2.1.0")
             .replace("@1.0.0", "@2.0.0");
+        let source = source.replace(
+            "mimir:commands/human-command-handler@2.1.0",
+            "mimir:commands/human-command-handler@3.1.0",
+        );
         let error = runtime
             .compile(&package(
                 temp.path(),

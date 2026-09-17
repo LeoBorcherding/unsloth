@@ -17,6 +17,7 @@ impl Plugin for Counter {
             description: "Count calls in this session".into(),
             aliases: Vec::new(),
             argument: human_commands::Argument::None,
+            availability: human_commands::Availability::IdleOnly,
             order: 0,
         })?;
         Ok(Self {

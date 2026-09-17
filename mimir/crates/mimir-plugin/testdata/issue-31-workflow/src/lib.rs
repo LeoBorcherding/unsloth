@@ -8,7 +8,7 @@ wit_bindgen::generate!({
         world fixture {
             include mimir:plugin/component@2.0.0;
             export mimir:agent/tool-execution-handler@2.0.0;
-            export mimir:commands/human-command-handler@2.0.0;
+            export mimir:commands/human-command-handler@3.0.0;
             export mimir:prompt/lazy-skill-handler@2.0.0;
         }
     "#,
@@ -232,6 +232,7 @@ impl exports::mimir::plugin_core::lifecycle::Guest for WorkspaceScout {
             description: "Start an evidence-backed workspace scouting turn".into(),
             aliases: vec!["ws".into()],
             argument: human_commands::Argument::Optional("query".into()),
+            availability: human_commands::Availability::IdleOnly,
             order: 30,
         })
         .expect("workspace-scout command should register");

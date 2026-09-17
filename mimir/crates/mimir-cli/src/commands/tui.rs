@@ -1,9 +1,9 @@
 use crate::state::{TextEditor, clamp_choice_index, next_choice_index, previous_choice_index};
 
 use super::{
-    AcceptedCommand, CommandArgument, CommandDescriptor, CommandGeneration, CommandOutcome,
-    CommandOwner, CommandRegistryError, CommandSnapshot, HumanCommandRegistry, SessionCommand,
-    core::parse_goal_command,
+    AcceptedCommand, CommandArgument, CommandAvailability, CommandDescriptor, CommandGeneration,
+    CommandOutcome, CommandOwner, CommandRegistryError, CommandSnapshot, HumanCommandRegistry,
+    SessionCommand, core::parse_goal_command,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,12 +168,9 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             [],
             |_| Ok(TuiCommand::Tree),
         ),
-        native_command(
-            "stats",
-            "View usage statistics",
-            CommandArgument::None,
-            6,
-            [],
+        (
+            CommandDescriptor::new("stats", "View usage statistics", CommandArgument::None, 6)
+                .availability(CommandAvailability::Any),
             |_| Ok(TuiCommand::Stats),
         ),
         native_command(
@@ -204,12 +201,10 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             [],
             |_| Ok(TuiCommand::Ps),
         ),
-        native_command(
-            "quit",
-            "Quit Mimir",
-            CommandArgument::None,
-            13,
-            ["exit"],
+        (
+            CommandDescriptor::new("quit", "Quit Mimir", CommandArgument::None, 13)
+                .aliases(["exit"])
+                .explicit_while_busy(),
             |_| Ok(TuiCommand::Quit),
         ),
     ]
@@ -445,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_palette_uses_native_identity_and_keeps_quit_explicit() {
+    fn busy_palette_uses_declared_availability_and_keeps_quit_explicit() {
         let registry = tui_registry();
         registry
             .add(
@@ -469,18 +464,12 @@ mod tests {
             ["stats"]
         );
         for text in ["/stats", "/quit", "/exit"] {
-            assert!(
-                snapshot
-                    .accept(text)
-                    .unwrap()
-                    .unwrap()
-                    .is_available_in_tui(true)
-            );
+            assert!(snapshot.accept(text).unwrap().unwrap().is_available(true));
         }
         for text in ["/test.commands:stats", "/test.commands:quit", "/ps"] {
             let command = snapshot.accept(text).unwrap().unwrap();
-            assert!(!command.is_available_in_tui(true));
-            assert!(command.is_available_in_tui(false));
+            assert!(!command.is_available(true));
+            assert!(command.is_available(false));
         }
     }
 

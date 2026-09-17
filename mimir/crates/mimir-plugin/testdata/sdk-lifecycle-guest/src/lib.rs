@@ -80,6 +80,7 @@ impl Plugin for Probe {
                 description: name.into(),
                 aliases: vec![],
                 argument: human_commands::Argument::Optional("kind".into()),
+                availability: human_commands::Availability::IdleOnly,
                 order: 0,
             })?;
             commands.push(registration);
@@ -89,6 +90,7 @@ impl Plugin for Probe {
             description: "Withdraw before publication".into(),
             aliases: vec![],
             argument: human_commands::Argument::None,
+            availability: human_commands::Availability::IdleOnly,
             order: 0,
         })?;
         temporary.close(context).await?;
@@ -144,6 +146,7 @@ impl Commands for Probe {
                     description: "replacement identity".into(),
                     aliases: vec![],
                     argument: human_commands::Argument::Optional("kind".into()),
+                    availability: human_commands::Availability::IdleOnly,
                     order: 0,
                 })?;
                 *self.replacement.borrow_mut() = Some(registration);

@@ -6,6 +6,62 @@ use crate::runtime::controller::InputDelivery;
 use std::time::Duration;
 
 #[tokio::test]
+async fn guest_availability_is_rechecked_before_callback_in_every_frontend() {
+    use crate::commands::CommandAvailability;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for frontend in [
+        crate::runtime::SessionFrontend::Tui,
+        crate::runtime::SessionFrontend::Acp,
+        crate::runtime::SessionFrontend::Headless,
+    ] {
+        for availability in [CommandAvailability::IdleOnly, CommandAvailability::Any] {
+            let (_temp, controller) = controller(frontend);
+            let called = Arc::new(AtomicBool::new(false));
+            let callback_called = called.clone();
+            let _registration = controller
+                .commands
+                .add(
+                    CommandOwner::guest("test.commands", "activation"),
+                    CommandDescriptor::new("loop", "loop control", CommandArgument::None, 0)
+                        .availability(availability),
+                    move |_| {
+                        callback_called.store(true, Ordering::SeqCst);
+                        async { Ok(CommandOutcome::Handled) }
+                    },
+                )
+                .unwrap();
+            // Acceptance from an idle snapshot must not bypass a later busy state.
+            let request = controller
+                .prepare_frontend_input(RunInput::new("/loop"))
+                .unwrap();
+            assert!(request.is_command());
+            let parent = controller.acquire_prompt().unwrap();
+            let parent_cancel = parent.cancellation_token();
+            let (sender, mut output) = tokio::sync::mpsc::unbounded_channel();
+            let result = request.run(sender).await;
+            match availability {
+                CommandAvailability::IdleOnly => {
+                    assert!(
+                        matches!(result, Err(super::super::PromptError::InvalidInput(error)) if error.contains("idle session"))
+                    );
+                    assert!(!called.load(Ordering::SeqCst));
+                }
+                CommandAvailability::Any => {
+                    assert!(result.unwrap().outcome.is_ok());
+                    assert!(called.load(Ordering::SeqCst));
+                }
+            }
+            assert!(!parent_cancel.is_cancelled());
+            assert!(controller.follow_ups.ids().is_empty());
+            assert!(output.try_recv().is_err());
+            drop(parent);
+            controller.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn command_completion_forwards_its_pending_tool_observations_before_display() {
     use super::super::SessionUpdate;
     use mimir_agent::{
@@ -84,7 +140,8 @@ async fn concurrent_commands_receive_only_their_tagged_tool_observations() {
         .commands
         .add(
             CommandOwner::guest("example.routing", "activation"),
-            CommandDescriptor::new("route", "route events", CommandArgument::None, 0),
+            CommandDescriptor::new("route", "route events", CommandArgument::None, 0)
+                .availability(crate::commands::CommandAvailability::Any),
             move |_| {
                 let entered = command_entered.clone();
                 let release = command_release.clone();
@@ -438,7 +495,8 @@ fn add(controller: &SessionController, name: &str, outcome: CommandOutcome) -> i
         .commands
         .add(
             CommandOwner::guest("test.commands", "activation"),
-            CommandDescriptor::new(name, name, CommandArgument::None, 0),
+            CommandDescriptor::new(name, name, CommandArgument::None, 0)
+                .availability(crate::commands::CommandAvailability::Any),
             move |_| {
                 let outcome = outcome.clone();
                 async move { Ok(outcome) }

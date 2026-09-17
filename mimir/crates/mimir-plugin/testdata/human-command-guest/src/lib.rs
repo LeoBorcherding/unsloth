@@ -7,7 +7,7 @@ wit_bindgen::generate!({
     inline: r#"package mimir:fixture;
         world fixture {
             include mimir:plugin/component@2.0.0;
-            export mimir:commands/human-command-handler@2.0.0;
+            export mimir:commands/human-command-handler@3.0.0;
         }
     "#,
     world: "fixture",
@@ -34,6 +34,8 @@ impl exports::mimir::plugin_core::lifecycle::Guest for HumanCommandGuest {
             description: "Display guest command input".into(),
             aliases: vec!["say".into()],
             argument: human_commands::Argument::Optional("text".into()),
+            // Display-only: admitted during active work by design and exercised that way.
+            availability: human_commands::Availability::Any,
             order: 20,
         })
         .expect("display command should register");
@@ -43,6 +45,7 @@ impl exports::mimir::plugin_core::lifecycle::Guest for HumanCommandGuest {
             description: "Submit guest command input as a prompt".into(),
             aliases: Vec::new(),
             argument: human_commands::Argument::Optional("text".into()),
+            availability: human_commands::Availability::IdleOnly,
             order: 21,
         })
         .expect("prompt command should register");
@@ -52,6 +55,7 @@ impl exports::mimir::plugin_core::lifecycle::Guest for HumanCommandGuest {
             description: "Display the mediated operation frontend".into(),
             aliases: Vec::new(),
             argument: human_commands::Argument::None,
+            availability: human_commands::Availability::IdleOnly,
             order: 22,
         })
         .expect("context command should register");
@@ -62,6 +66,7 @@ impl exports::mimir::plugin_core::lifecycle::Guest for HumanCommandGuest {
             description: "Display mediated command operation context".into(),
             aliases: Vec::new(),
             argument: human_commands::Argument::None,
+            availability: human_commands::Availability::IdleOnly,
             order: 23,
         })
         .expect("operation command should register");

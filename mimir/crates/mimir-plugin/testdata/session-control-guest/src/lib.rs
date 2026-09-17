@@ -83,6 +83,8 @@ impl Plugin for Probe {
             description: "Exercise owned session controls".into(),
             aliases: Vec::new(),
             argument: human_commands::Argument::Optional("JSON action".into()),
+            // Session control must remain usable while a model request is in flight.
+            availability: human_commands::Availability::Any,
             order: 0,
         })?;
         Ok(Self {

@@ -428,6 +428,16 @@ impl SessionController {
         window: Option<mimir_agent::ExecutionWindow>,
         observer: Option<&RequestObserver>,
     ) -> Result<CommandCompletion, String> {
+        // Native session controls retain their action-specific admission rules.
+        // Plugin availability is enforced here for every frontend, immediately
+        // before invoking the exact accepted command generation.
+        if !command.is_native() && !command.is_available(self.is_busy()) {
+            return Err(
+                "This command requires an idle session. Finish or cancel the active task first."
+                    .into(),
+            );
+        }
+
         let deadline = window.as_ref().map(mimir_agent::ExecutionWindow::deadline);
         let outcome = tokio::select! {
             biased;

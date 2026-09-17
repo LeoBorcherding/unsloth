@@ -33,6 +33,62 @@ async fn busy_command_menus_offer_only_native_stats() {
 }
 
 #[tokio::test]
+async fn busy_guest_command_is_listed_and_runs_without_interrupting_stream() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    let _registration = app
+        .controller()
+        .add_acp_test_command("loop", CommandOutcome::Display("loop command ran".into()));
+    app.submit_prompt(prompt_submission("keep working")).await;
+    wait_for_active_session_entry(&mut app).await;
+
+    for inline in [true, false] {
+        if inline {
+            app.open_command_menu();
+        } else {
+            app.open_commands();
+        }
+        let (Overlay::CommandMenu(menu) | Overlay::Commands(menu)) = &app.state.view.overlay else {
+            panic!("expected commands");
+        };
+        let names: Vec<_> = menu
+            .filtered_commands()
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+        assert!(names.iter().any(|name| name == "loop"));
+        assert!(!names.iter().any(|name| name == "model"));
+    }
+
+    app.state.view.overlay = Overlay::None;
+    app.submit_prompt(prompt_submission("/loop")).await;
+    finish_one_command(&mut app).await;
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.text_content().contains("loop command ran"))
+    );
+    assert!(app.controller().is_busy());
+    assert!(!app.controller().has_queued_inputs());
+
+    let snapshot = app.controller().command_snapshot().unwrap();
+    let (generation, _) = snapshot
+        .tui_menu_commands(true)
+        .find(|(_, descriptor)| descriptor.name == "loop")
+        .unwrap();
+    app.execute_accepted_command(snapshot.accept_generation(generation, "").unwrap(), None)
+        .await;
+    finish_one_command(&mut app).await;
+    assert!(app.controller().is_busy());
+    assert!(!app.controller().has_queued_inputs());
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
+}
+
+#[tokio::test]
 async fn command_bound_shortcut_cannot_bypass_busy_policy() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
