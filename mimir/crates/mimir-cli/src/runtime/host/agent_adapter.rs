@@ -14,6 +14,43 @@ pub(super) fn guest_agent_brief(
     .normalize()
 }
 
+/// Profile-contribution adapter shared by the session and process mounts.
+///
+/// Each scope owns an AgentProfileCatalog; contributions stay owned by the
+/// guest (plugin, activation) identity, stay hidden until the activation's
+/// publication gate settles, and retire with exactly the admitted generation.
+pub(super) fn guest_agent_profile_contribution(
+    catalog: mimir_agent::profiles::AgentProfileCatalog,
+) -> impl Fn(
+    String,
+    String,
+    mimir_plugin::GuestAgentProfile,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<mimir_plugin::AgentProfileRegistration, String>
++ Send
++ Sync
++ 'static {
+    move |plugin_id, activation, profile, publication| {
+        let owner = mimir_agent::profiles::AgentProfileOwner::guest(plugin_id, activation);
+        let descriptor = crate::subagents::runtime::guest_profile_descriptor(profile)?;
+        let contribution = catalog
+            .add_guest_batch(owner.clone(), vec![descriptor], publication)
+            .map_err(|error| error.to_string())?
+            .remove(0);
+        let generation = contribution.generation().clone();
+        let generation_label = generation.to_string();
+        let withdraw = catalog.clone();
+        Ok(mimir_plugin::AgentProfileRegistration::new(
+            generation_label,
+            move || async move {
+                withdraw
+                    .withdraw(&owner, &generation)
+                    .map_err(|error| error.to_string())
+            },
+        ))
+    }
+}
+
 pub(super) fn guest_agent_parent_context(
     brief: &mimir_types::SubagentBrief,
     mode: SessionMode,

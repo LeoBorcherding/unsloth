@@ -35,6 +35,7 @@ impl RuntimeHost {
             sessions: Arc::new(crate::runtime::session_registry::LiveSessions::default()),
 
             model_catalog: mimir_provider::catalog::ModelProviderCatalog::new(),
+            agent_profiles: mimir_agent::profiles::AgentProfileCatalog::new(),
             commands: crate::commands::HumanCommandRegistry::new(),
             process_plugins: Arc::new(tokio::sync::Mutex::new(None)),
 
@@ -97,6 +98,26 @@ impl RuntimeHost {
             .context
             .mount(Arc::new(super::attachments::SessionControlAttachment(
                 mimir_plugin::session_control::SessionControlService(Arc::new(self.clone())),
+            )))
+            .await?;
+        // Runtime-scoped plugins contribute Agent Runtime profiles into the
+        // process catalog, which sessions inherit when they open. Runs,
+        // observations, and interception only exist inside sessions.
+        let contribute_profile =
+            super::agent_adapter::guest_agent_profile_contribution(self.agent_profiles.clone());
+        plugins
+            .context
+            .mount(Arc::new(super::attachments::AgentRuntimeAttachment(
+                mimir_plugin::AgentRuntimeService::new(
+                    contribute_profile,
+                    |_, _| Err("agent runs are only available inside sessions".to_string()),
+                    mimir_plugin::SessionObservationService::new(|_, _, _| {
+                        Err("session observations are only available inside sessions".to_string())
+                    }),
+                    mimir_plugin::AgentInterceptionService::new(|_, _, _, _, _, _, _| {
+                        Err("agent interception is only available inside sessions".to_string())
+                    }),
+                ),
             )))
             .await?;
         warnings.extend(

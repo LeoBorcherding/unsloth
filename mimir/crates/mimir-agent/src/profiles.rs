@@ -577,6 +577,25 @@ impl AgentProfileCatalog {
         Ok(())
     }
 
+    /// Copies the source's published guest profiles into this catalog.
+    ///
+    /// Sessions inherit contributions that runtime-scoped plugins registered
+    /// in the process catalog; trusted owners (built-ins and file profiles)
+    /// are never inherited.
+    ///
+    /// # Errors
+    ///
+    /// Returns a catalog error for invalid profile data or conflicting names.
+    pub fn inherit_guest_profiles(&self, source: &Self) -> Result<(), AgentProfileCatalogError> {
+        for pinned in source.snapshot().profiles() {
+            if !pinned.owner().is_guest() {
+                continue;
+            }
+            self.add(pinned.owner().clone(), pinned.descriptor().clone())?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> AgentProfileSnapshot {
         let state = self
@@ -784,6 +803,34 @@ mod tests {
             requirements: AgentProfileRequirements::default(),
             role: None,
         }
+    }
+
+    #[test]
+    fn guest_profiles_inherit_into_a_fresh_catalog_without_trusted_owners() {
+        let process = AgentProfileCatalog::new();
+        let guest = AgentProfileOwner::guest("com.example.bridge", "activation-1");
+        process
+            .add_guest_batch(
+                guest,
+                vec![descriptor("bridge-agent", "instructions")],
+                Arc::new(AtomicBool::new(true)),
+            )
+            .unwrap();
+        let file = AgentProfileOwner::user_file("/home/u/.mimir/agent/agents/file.md");
+        process
+            .add(file, descriptor("file-agent", "instructions"))
+            .unwrap();
+
+        let session = AgentProfileCatalog::new();
+        session.inherit_guest_profiles(&process).unwrap();
+        assert!(session.snapshot().find("bridge-agent").is_some());
+        assert!(session.snapshot().find("file-agent").is_none());
+
+        // The same guest owner and name can only be inherited once.
+        assert!(matches!(
+            session.inherit_guest_profiles(&process),
+            Err(AgentProfileCatalogError::Collision { .. })
+        ));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use attachments::{
 };
 pub(crate) use plugin_reconcile::ReconcileOutcome;
 mod agent_adapter;
-use agent_adapter::guest_agent_run_service;
+use agent_adapter::{guest_agent_profile_contribution, guest_agent_run_service};
 mod mcp;
 use mcp::mcp_runtime_service;
 mod model;
@@ -69,6 +69,7 @@ pub(crate) struct RuntimeHost {
     pub(crate) sessions: Arc<super::session_registry::LiveSessions>,
 
     model_catalog: mimir_provider::catalog::ModelProviderCatalog,
+    agent_profiles: mimir_agent::profiles::AgentProfileCatalog,
 
     plugin_runtime: Result<Arc<PluginRuntime>, Arc<str>>,
     commands: crate::commands::HumanCommandRegistry,
@@ -527,6 +528,12 @@ impl SessionHost {
                 ));
             },
         );
+        if let Err(error) = subagents
+            .profiles()
+            .inherit_guest_profiles(&runtime.agent_profiles)
+        {
+            warnings.push(format!("process plugin profiles unavailable: {error}"));
+        }
         let delegation_store = match mimir_memory::DelegationStore::new(
             request.session_config.dir.join("delegations"),
             &request.session_config.id,
@@ -692,31 +699,7 @@ impl SessionHost {
             return Err(error.into());
         }
 
-        let agent_profiles = subagents.profiles();
-        let guest_profiles = agent_profiles.clone();
-        let contribute_profile =
-            move |plugin_id: String,
-                  activation: String,
-                  profile: mimir_plugin::GuestAgentProfile,
-                  publication: Arc<std::sync::atomic::AtomicBool>| {
-                let owner = mimir_agent::profiles::AgentProfileOwner::guest(plugin_id, activation);
-                let descriptor = crate::subagents::runtime::guest_profile_descriptor(profile)?;
-                let contribution = guest_profiles
-                    .add_guest_batch(owner.clone(), vec![descriptor], publication)
-                    .map_err(|error| error.to_string())?
-                    .remove(0);
-                let generation = contribution.generation().clone();
-                let generation_label = generation.to_string();
-                let catalog = guest_profiles.clone();
-                Ok(mimir_plugin::AgentProfileRegistration::new(
-                    generation_label,
-                    move || async move {
-                        catalog
-                            .withdraw(&owner, &generation)
-                            .map_err(|error| error.to_string())
-                    },
-                ))
-            };
+        let contribute_profile = guest_agent_profile_contribution(subagents.profiles());
 
         if let Err(error) = context
             .mount(Arc::new(AgentRuntimeAttachment(
