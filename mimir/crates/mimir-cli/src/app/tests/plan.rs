@@ -27,6 +27,49 @@ async fn finish_plan_decision(app: &mut App, status: mimir_memory::PlanLifecycle
 }
 
 #[tokio::test]
+async fn completed_plan_lifecycle_clears_the_current_plan_for_fresh_planning() {
+    let tmp = tempfile::tempdir().expect("tempdir should be created");
+    let session_config = SessionConfig::with_id(tmp.path(), "session-a");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    attach_noop_agent(&mut app);
+
+    let document = app
+        .plan_store
+        .save(
+            "session-a",
+            "session-a-completed-plan",
+            "# Requirements\nDo it\n# Testing\nRun tests",
+        )
+        .expect("saved plan should write");
+    restore_plan_for_document(
+        &mut app,
+        &document,
+        mimir_memory::PlanLifecycleStatus::Accepted,
+    )
+    .expect("accepted lifecycle should restore");
+    assert!(app.state.plan.has_document());
+
+    let completed = document.lifecycle(
+        mimir_memory::PlanLifecycleStatus::Completed,
+        mimir_memory::PlanNoticeKind::Submitted,
+        None,
+    );
+    app.apply_session_update(Ok((
+        None,
+        crate::runtime::controller::SessionUpdate::PlanChanged(completed),
+    )))
+    .await;
+
+    assert!(!app.state.plan.has_document());
+    assert!(app.state.plan.lifecycle().is_none());
+    assert!(!app.state.plan.review_is_pending());
+
+    app.toggle_plan_mode();
+    assert!(app.state.is_plan_mode());
+    assert!(!app.state.plan.review_is_pending());
+}
+
+#[tokio::test]
 async fn ctrl_p_without_submitted_plan_keeps_plan_draft_closed() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_str("draft prompt");
@@ -1576,13 +1619,14 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session.config.id.clone();
     app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::new(
+    let document = PlanDocument::new(
         session_id.clone(),
         "ship-feature".to_string(),
         "plan.md".into(),
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
-    )));
+    );
+    assert!(app.state.plan.set_document(document.clone()));
     set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
     app.state.begin_stream();
 
@@ -1593,6 +1637,20 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
         )))),
         None,
     );
+
+    // Run completion alone no longer retires the plan; the controller's
+    // durable lifecycle publication owns the retire.
+    assert!(app.state.plan.document().is_some());
+
+    app.apply_session_update(Ok((
+        None,
+        crate::runtime::controller::SessionUpdate::PlanChanged(document.lifecycle(
+            mimir_memory::PlanLifecycleStatus::Completed,
+            mimir_memory::PlanNoticeKind::Submitted,
+            None,
+        )),
+    )))
+    .await;
 
     let projection = memory
         .project_session(&session_id, mimir_memory::SessionLeafTarget::Default)

@@ -78,6 +78,19 @@ pub(crate) enum OverlayEffect {
     ResumeSession(SessionListItem),
 }
 
+/// Converts plain horizontal arrows into a caret move within an overlay editor.
+fn caret_edit(action: OverlayInputAction) -> Option<TextEdit> {
+    let key = match action {
+        OverlayInputAction::MoveLeft => TextEditKey::Left,
+        OverlayInputAction::MoveRight => TextEditKey::Right,
+        _ => return None,
+    };
+    Some(TextEdit::new(
+        key,
+        TextEditModifiers::new(false, false, false),
+    ))
+}
+
 impl Overlay {
     pub(crate) fn handle_input(&mut self, action: OverlayInputAction) -> OverlayEffect {
         match self {
@@ -312,6 +325,12 @@ fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> Overla
                 tree.apply_search_edit(edit);
                 OverlayEffect::None
             }
+            OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+                if let Some(edit) = caret_edit(action) {
+                    tree.search.apply_edit(edit);
+                }
+                OverlayEffect::None
+            }
             _ => OverlayEffect::None,
         },
         TreeMode::Actions => match action {
@@ -338,6 +357,12 @@ fn handle_tree_key(tree: &mut TreeOverlay, action: OverlayInputAction) -> Overla
             OverlayInputAction::Activate => commit_tree_navigation(tree),
             OverlayInputAction::EditText(edit) => {
                 tree.apply_custom_summary_edit(edit);
+                OverlayEffect::None
+            }
+            OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+                if let Some(edit) = caret_edit(action) {
+                    tree.custom_summary.apply_edit(edit);
+                }
                 OverlayEffect::None
             }
             _ => OverlayEffect::None,
@@ -480,10 +505,13 @@ fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> Ove
             model.apply_filter_edit(edit);
             OverlayEffect::None
         }
-        OverlayInputAction::MoveLeft
-        | OverlayInputAction::MoveRight
-        | OverlayInputAction::PageDown
-        | OverlayInputAction::PageUp => OverlayEffect::None,
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                model.apply_filter_edit(edit);
+            }
+            OverlayEffect::None
+        }
+        OverlayInputAction::PageDown | OverlayInputAction::PageUp => OverlayEffect::None,
     }
 }
 
@@ -507,6 +535,12 @@ fn handle_sessions_key(
         OverlayInputAction::EditText(edit) => {
             sessions.filter.apply_edit(edit);
             sessions.clamp_selection();
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                sessions.filter.apply_edit(edit);
+            }
             OverlayEffect::None
         }
         _ => OverlayEffect::None,
@@ -565,6 +599,12 @@ fn handle_login_provider_list(
             } else {
                 OverlayEffect::None
             }
+        }
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                login.provider_filter.apply_edit(edit);
+            }
+            OverlayEffect::None
         }
         _ => OverlayEffect::None,
     }
@@ -628,6 +668,12 @@ fn handle_login_oauth_browser_code(
             login.api_key.apply_edit(edit);
             OverlayEffect::None
         }
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                login.api_key.apply_edit(edit);
+            }
+            OverlayEffect::None
+        }
         _ => OverlayEffect::None,
     }
 }
@@ -641,6 +687,12 @@ fn handle_login_api_key(login: &mut LoginOverlay, action: OverlayInputAction) ->
         OverlayInputAction::Activate => OverlayEffect::SubmitLogin,
         OverlayInputAction::EditText(edit) => {
             login.api_key.apply_edit(edit);
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                login.api_key.apply_edit(edit);
+            }
             OverlayEffect::None
         }
         _ => OverlayEffect::None,
@@ -663,6 +715,12 @@ fn handle_login_custom_credentials(
         OverlayInputAction::Activate => OverlayEffect::SubmitLogin,
         OverlayInputAction::EditText(edit) => {
             login.active_editor_mut().apply_edit(edit);
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                login.active_editor_mut().apply_edit(edit);
+            }
             OverlayEffect::None
         }
         _ => OverlayEffect::None,
@@ -699,6 +757,12 @@ fn handle_login_model_picker(
         OverlayInputAction::EditText(edit) => {
             login.model_filter.apply_edit(edit);
             login.clamp_model_selection();
+            OverlayEffect::None
+        }
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                login.model_filter.apply_edit(edit);
+            }
             OverlayEffect::None
         }
         _ => OverlayEffect::None,
@@ -753,6 +817,247 @@ mod tests {
         assert_eq!(
             handle_stats_key(&mut stats, OverlayInputAction::Back),
             OverlayEffect::Back
+        );
+    }
+
+    #[test]
+    fn custom_credentials_horizontal_keys_move_the_active_field_caret() {
+        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
+        if let Overlay::Login(login) = &mut overlay {
+            login.open_custom_connection();
+        }
+        for character in "ollama".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+
+        let effect_left = overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveRight);
+
+        assert_eq!(effect_left, OverlayEffect::None);
+        let Overlay::Login(login) = overlay else {
+            panic!("expected login overlay");
+        };
+        assert_eq!(login.name.text(), "ollama");
+        assert_eq!(login.name.cursor_byte_offset(), Some("ollam".len()));
+        assert_eq!(login.active_field, crate::state::LoginField::Name);
+    }
+
+    #[test]
+    fn provider_api_key_horizontal_keys_move_the_caret() {
+        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
+        if let Overlay::Login(login) = &mut overlay {
+            login.open_provider_api_key();
+        }
+        for character in "sk-123".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+
+        let Overlay::Login(login) = overlay else {
+            panic!("expected login overlay");
+        };
+        assert_eq!(login.api_key.cursor_byte_offset(), Some("sk-12".len()));
+    }
+
+    #[test]
+    fn oauth_browser_code_horizontal_keys_move_the_caret() {
+        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
+        if let Overlay::Login(login) = &mut overlay {
+            login.stage = LoginStage::OAuthBrowserCode;
+        }
+        for character in "callback".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveRight);
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+
+        let Overlay::Login(login) = overlay else {
+            panic!("expected login overlay");
+        };
+        assert_eq!(login.api_key.cursor_byte_offset(), Some("callbac".len()));
+    }
+
+    #[test]
+    fn provider_list_horizontal_keys_move_the_filter_caret() {
+        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
+        for character in "open".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        let selected_before = {
+            let Overlay::Login(login) = &overlay else {
+                panic!("expected login overlay");
+            };
+            login.selected_provider
+        };
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+
+        let Overlay::Login(login) = overlay else {
+            panic!("expected login overlay");
+        };
+        assert_eq!(login.provider_filter.text(), "open");
+        assert_eq!(
+            login.provider_filter.cursor_byte_offset(),
+            Some("ope".len())
+        );
+        assert_eq!(login.selected_provider, selected_before);
+    }
+
+    #[test]
+    fn model_picker_horizontal_keys_move_the_filter_caret() {
+        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
+        if let Overlay::Login(login) = &mut overlay {
+            login.show_models(vec!["model-a".to_string(), "model-b".to_string()]);
+        }
+        for character in "model".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+
+        let Overlay::Login(login) = overlay else {
+            panic!("expected login overlay");
+        };
+        assert_eq!(login.model_filter.cursor_byte_offset(), Some("mode".len()));
+        assert_eq!(login.selected_model, 0);
+    }
+
+    #[test]
+    fn model_overlay_horizontal_keys_move_the_filter_caret() {
+        let choice = ModelChoice::new(
+            "provider-a".to_string(),
+            "Provider A".to_string(),
+            "model-a".to_string(),
+        );
+        let mut overlay = Overlay::Model(Box::new(ModelOverlay::new(
+            vec![choice],
+            std::collections::HashMap::new(),
+            None,
+            None,
+        )));
+        for character in "model".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        let selected_before = {
+            let Overlay::Model(model) = &overlay else {
+                panic!("expected model overlay");
+            };
+            model.selected
+        };
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveRight);
+
+        let Overlay::Model(model) = overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.filter.text(), "model");
+        assert_eq!(model.filter.cursor_byte_offset(), Some("mode".len()));
+        assert_eq!(model.selected, selected_before);
+    }
+
+    fn single_entry_transcript() -> SessionTranscript {
+        SessionTranscript {
+            header: None,
+            entries: vec![SessionEntry::new_message(
+                "entry".to_string(),
+                None,
+                "2026-06-24T12:00:00.000Z".to_string(),
+                Message::user("root prompt"),
+            )],
+            path: None,
+        }
+    }
+
+    #[test]
+    fn sessions_filter_horizontal_keys_move_the_caret() {
+        let now = chrono::Utc::now();
+        let session = SessionListItem {
+            id: "session-a".to_string(),
+            path: None,
+            cwd: None,
+            created_at: now,
+            updated_at: now,
+            title: "First".to_string(),
+            message_count: 1,
+            model: None,
+        };
+        let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay::new(vec![session])));
+        for character in "first".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+
+        let Overlay::Sessions(sessions) = overlay else {
+            panic!("expected sessions overlay");
+        };
+        assert_eq!(sessions.filter.text(), "first");
+        assert_eq!(sessions.filter.cursor_byte_offset(), Some("firs".len()));
+    }
+
+    #[test]
+    fn tree_search_horizontal_keys_move_the_caret() {
+        let transcript = single_entry_transcript();
+        let mut overlay = Overlay::Tree(Box::new(tree_from(
+            &transcript,
+            &SessionLeafTarget::Entry("entry".to_string()),
+        )));
+        overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char('/')));
+        for character in "root".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+
+        let Overlay::Tree(tree) = overlay else {
+            panic!("expected tree overlay");
+        };
+        assert_eq!(tree.mode, TreeMode::Search);
+        assert_eq!(tree.search.cursor_byte_offset(), Some("roo".len()));
+    }
+
+    #[test]
+    fn tree_custom_summary_horizontal_keys_move_the_caret() {
+        let transcript = single_entry_transcript();
+        let mut overlay = Overlay::Tree(Box::new(tree_from(
+            &transcript,
+            &SessionLeafTarget::Entry("entry".to_string()),
+        )));
+        {
+            let Overlay::Tree(tree) = &mut overlay else {
+                panic!("expected tree overlay");
+            };
+            tree.begin_custom_summary();
+        }
+        for character in "summary".chars() {
+            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                character,
+            )));
+        }
+        overlay.handle_input(OverlayInputAction::MoveLeft);
+
+        let Overlay::Tree(tree) = overlay else {
+            panic!("expected tree overlay");
+        };
+        assert_eq!(tree.mode, TreeMode::CustomSummary);
+        assert_eq!(
+            tree.custom_summary.cursor_byte_offset(),
+            Some("summar".len())
         );
     }
 

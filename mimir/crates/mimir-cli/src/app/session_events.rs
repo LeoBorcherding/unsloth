@@ -194,7 +194,7 @@ impl App {
                 self.finish_session_request(request_id.as_deref(), result);
             }
             SessionUpdate::PlanChanged(lifecycle) => {
-                self.apply_plan_decision_state(lifecycle);
+                self.apply_plan_lifecycle_state(lifecycle);
             }
             SessionUpdate::SubagentCompletion(completion) => {
                 self.state

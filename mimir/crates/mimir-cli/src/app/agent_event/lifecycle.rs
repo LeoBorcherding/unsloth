@@ -60,9 +60,6 @@ impl App {
             return;
         }
         let cancelled = output.stop_reason == mimir_types::StopReason::Cancelled;
-        if output.stop_reason == mimir_types::StopReason::EndTurn && !self.state.is_plan_mode() {
-            self.complete_implementing_plan();
-        }
 
         self.finish_agent_turn();
         if cancelled && self.active_agent_turn_interruption == AgentTurnInterruption::LiveSteering {

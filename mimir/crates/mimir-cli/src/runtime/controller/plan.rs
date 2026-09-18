@@ -1,10 +1,43 @@
 use std::sync::Arc;
 
+use mimir_agent::RunInput;
 use mimir_plugin::session_control::{Event, PlanDecision};
+use mimir_types::TaskIntent;
 
 use super::SessionController;
 
 impl SessionController {
+    /// Publishes the durable plan lifecycle transition after an implementing run settles.
+    ///
+    /// Plan decisions publish their own lifecycle entry; without this publication the
+    /// run-driven `Implementing` through `Completed` transitions stay durable-only and
+    /// frontends keep a stale actionable review for the finished plan.
+    pub(super) async fn publish_implementing_plan_lifecycle(&self, input: &RunInput) {
+        let TaskIntent::PlanImplement { artifact, .. } = input.task_intent() else {
+            return;
+        };
+        let Ok(projection) = self.projection().await else {
+            return;
+        };
+        let Some(lifecycle) = projection
+            .latest_plan_lifecycle
+            .as_ref()
+            .filter(|lifecycle| lifecycle.artifact.plan_id == artifact.plan_id)
+            .filter(|lifecycle| {
+                matches!(
+                    lifecycle.status,
+                    mimir_memory::PlanLifecycleStatus::Implementing
+                        | mimir_memory::PlanLifecycleStatus::Completed
+                        | mimir_memory::PlanLifecycleStatus::Abandoned
+                )
+            })
+            .cloned()
+        else {
+            return;
+        };
+        self.publish_update(super::SessionUpdate::PlanChanged(lifecycle));
+    }
+
     pub(crate) async fn decide_plan(
         self: &Arc<Self>,
         plan_id: &str,
@@ -149,6 +182,97 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(document.path).unwrap(),
             document.markdown
+        );
+        controller.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn implementing_run_publishes_durable_plan_completion() {
+        use mimir_memory::{
+            PlanLifecycleStatus, PlanNoticeKind, SessionAppendItem, SessionAppendParent,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "plan-completion");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let host = crate::runtime::SessionHost::for_test(config);
+        let document = host
+            .plan_store
+            .save(
+                "plan-completion",
+                "short-name",
+                "# Plan\nPreserve this file.",
+            )
+            .unwrap();
+        let mut lifecycle = document.lifecycle(
+            PlanLifecycleStatus::ReviewPending,
+            PlanNoticeKind::Submitted,
+            None,
+        );
+        lifecycle.artifact.plan_id = "durable-id".into();
+        host.memory
+            .append_entries(
+                "plan-completion",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::PlanLifecycle(lifecycle.clone())],
+            )
+            .await
+            .unwrap();
+        let memory = host.memory.clone();
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(temp.path().join("agent")),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let controller = Arc::new(SessionController::new(
+            runtime,
+            host,
+            Arc::new(std::sync::Mutex::new(
+                tokio_util::sync::CancellationToken::new(),
+            )),
+        ));
+        let tool_view = controller.host_for_test().tool_catalog.view();
+        let agent = mimir_agent::Agent::builder()
+            .provider(mimir_test_support::CapturingProvider::new([
+                mimir_types::StopReason::EndTurn,
+            ]))
+            .tool_catalog(tool_view)
+            .shared_memory(memory)
+            .session_id("plan-completion".to_string())
+            .observation_broker(
+                controller.host_for_test().observation_broker(),
+                "plan-completion".to_string(),
+                None,
+            )
+            .working_dir(temp.path().to_path_buf())
+            .build()
+            .unwrap();
+        controller.attach_test_agent(Arc::new(agent));
+        let mut updates = controller.subscribe();
+        controller
+            .decide_plan("durable-id", PlanDecision::Implement)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut published: Vec<PlanLifecycleStatus> = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let (_, update) = updates.recv().await.expect("update channel stays open");
+                match update {
+                    crate::runtime::controller::SessionUpdate::PlanChanged(lifecycle) => {
+                        published.push(lifecycle.status);
+                    }
+                    crate::runtime::controller::SessionUpdate::Finished(_) => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("implementation run should finish");
+        assert_eq!(
+            published.last(),
+            Some(&PlanLifecycleStatus::Completed),
+            "run-driven plan transitions must reach frontends: {published:?}"
         );
         controller.shutdown().await.unwrap();
     }

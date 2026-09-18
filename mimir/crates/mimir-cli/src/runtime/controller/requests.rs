@@ -549,6 +549,10 @@ impl PromptLease {
                 }
                 Err(error) => Err(PromptError::Failed(error)),
             };
+            // The durable plan lifecycle transition must reach frontends before
+            // this request's completion releases admission for successor work.
+            self.actor.publish_implementing_plan_lifecycle(&input).await;
+
             // Deliver accepted tool observations before the request's completion.
             self.actor
                 .observation_broker

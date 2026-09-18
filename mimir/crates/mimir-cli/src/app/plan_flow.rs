@@ -60,16 +60,39 @@ impl App {
         });
     }
 
-    pub(super) fn apply_plan_decision_state(
+    /// Applies a controller-published plan lifecycle update.
+    ///
+    /// `SessionUpdate::PlanChanged` is the sole owner of lifecycle state. A
+    /// terminal transition retires the tracked plan so the next Plan Mode entry
+    /// drafts a fresh plan instead of resurrecting the finished review.
+    pub(super) fn apply_plan_lifecycle_state(
         &mut self,
         lifecycle: mimir_memory::SessionPlanLifecycle,
     ) {
+        if self.tracked_plan_matches(&lifecycle)
+            && matches!(
+                lifecycle.status,
+                mimir_memory::PlanLifecycleStatus::Completed
+                    | mimir_memory::PlanLifecycleStatus::Abandoned
+            )
+        {
+            self.clear_current_plan();
+            self.state.request_redraw();
+            return;
+        }
         self.state.plan.set_lifecycle(lifecycle);
         self.state.plan.finish_planning();
         self.state.plan.close_view();
         self.state.set_input_mode(InputMode::Chat);
         self.sync_runtime_plan_artifact();
         self.state.request_redraw();
+    }
+
+    fn tracked_plan_matches(&self, lifecycle: &mimir_memory::SessionPlanLifecycle) -> bool {
+        self.state
+            .plan
+            .lifecycle()
+            .is_some_and(|current| current.artifact.plan_id == lifecycle.artifact.plan_id)
     }
 
     pub(super) fn reload_current_plan(&mut self) -> bool {
@@ -140,13 +163,6 @@ impl App {
             state.clear_plan_file();
         }
         self.plan_watcher.clear();
-    }
-
-    pub(super) fn complete_implementing_plan(&mut self) {
-        if self.state.plan.is_implementing() {
-            self.state.plan.finish_planning();
-            self.clear_current_plan();
-        }
     }
 
     pub(super) fn handle_assistant_completion(&mut self) {
