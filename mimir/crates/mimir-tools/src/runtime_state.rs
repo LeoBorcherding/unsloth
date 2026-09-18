@@ -366,6 +366,13 @@ impl ToolRuntimeState {
         self.line_anchor_state.reconcile(path, lines)
     }
 
+    /// Returns tracked paths other than `except` whose live anchors contain
+    /// `word`; used to diagnose edits that supply another file's anchor.
+    #[must_use]
+    pub fn line_anchor_owners(&self, word: &str, except: &std::path::Path) -> Vec<String> {
+        self.line_anchor_state.owners_of_word(word, except)
+    }
+
     /// Returns true when line anchors exist for the file.
     #[must_use]
     pub fn has_line_anchor_state(&self, path: &std::path::Path) -> bool {
