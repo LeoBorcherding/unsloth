@@ -50,6 +50,14 @@ pub(crate) fn path_io_error(
     )
 }
 
+/// Renders a path for model-facing messages: workspace-relative with
+/// forward slashes when it lives under the working directory, otherwise
+/// the full forward-slashed path.
+pub(crate) fn workspace_display(path: &Path, working_dir: &Path) -> String {
+    path.strip_prefix(working_dir)
+        .map_or_else(|_| slash_path(path), slash_path)
+}
+
 fn near_miss_path_suggestion(requested: &str, working_dir: &Path) -> Option<String> {
     let requested_path = Path::new(requested);
     let requested_name = requested_path.file_name()?.to_string_lossy();
@@ -91,9 +99,7 @@ fn near_miss_path_suggestion(requested: &str, working_dir: &Path) -> Option<Stri
                 continue;
             }
 
-            let display_path = path
-                .strip_prefix(working_dir)
-                .map_or_else(|_| slash_path(&path), slash_path);
+            let display_path = workspace_display(&path, working_dir);
             let suffix = common_suffix_len(&requested_components, &path_components(&path));
             let distance = levenshtein(&requested_display, &slash_path(&path))
                 .min(levenshtein(&requested_display, &display_path));

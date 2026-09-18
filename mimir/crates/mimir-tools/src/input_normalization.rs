@@ -2,7 +2,7 @@
 //!
 //! One normalizer owns every automatic input correction: stringified JSON
 //! containers, misplaced properties, unwrapped array items, singular names
-//! for required arrays, and numeric maximum violations. A repair is kept
+//! and single strings for required arrays, and numeric maximum violations. A repair is kept
 //! only when the fully repaired input validates against the pinned schema,
 //! so the strict schema remains the single contract and this module the
 //! single forgiver.
@@ -54,6 +54,8 @@ struct ValidationFacts {
     forbidden: Vec<(String, Vec<String>)>,
     maximums: Vec<(String, Value)>,
     decodes: Vec<(String, Value)>,
+
+    array_strings: Vec<String>,
 }
 
 /// Decodes stringified containers and repairs common structural slips.
@@ -97,6 +99,19 @@ pub(crate) fn normalize(
                 changed = true;
             }
         }
+
+        for path in facts.array_strings {
+            if let Some(value) = candidate.pointer_mut(&path)
+                && value.is_string()
+            {
+                *value = Value::Array(vec![value.clone()]);
+                repairs.push(format!(
+                    "\"{}\" wrapped a single string into a one-element array",
+                    describe_pointer(&path)
+                ));
+                changed = true;
+            }
+        }
         if !changed {
             return (original, Vec::new());
         }
@@ -134,12 +149,10 @@ fn is_index_token(token: &str) -> bool {
 
 fn collect_facts(error: &ValidationError<'_>, facts: &mut ValidationFacts) {
     match error.kind() {
-        ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
-            for branch in context {
-                for error in branch {
-                    collect_string_repairs(error, &mut facts.decodes);
-                }
-            }
+        ValidationErrorKind::AnyOf { .. }
+        | ValidationErrorKind::OneOfNotValid { .. }
+        | ValidationErrorKind::Type { .. } => {
+            collect_string_facts(error, facts);
         }
         ValidationErrorKind::Required { property } => {
             if let Some(name) = property.as_str() {
@@ -159,9 +172,6 @@ fn collect_facts(error: &ValidationError<'_>, facts: &mut ValidationFacts) {
             facts
                 .maximums
                 .push((error.instance_path().to_string(), limit.clone()));
-        }
-        ValidationErrorKind::Type { kind } => {
-            collect_string_repair(error, kind, &mut facts.decodes);
         }
         _ => {}
     }
@@ -408,19 +418,33 @@ fn is_array_of_strings(schema: &Value) -> bool {
             .is_some_and(|kind| kind == "string")
 }
 
-fn collect_string_repairs(error: &ValidationError<'_>, repairs: &mut Vec<(String, Value)>) {
+/// Collects string-shape repairs from one validation error, recursing
+/// through union branches: JSON-encoded containers decode in place, and a
+/// plain string where an array is required wraps into a one-element array.
+fn collect_string_facts(error: &ValidationError<'_>, facts: &mut ValidationFacts) {
     match error.kind() {
         ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
             for branch in context {
                 for error in branch {
-                    collect_string_repairs(error, repairs);
+                    collect_string_facts(error, facts);
                 }
             }
         }
         ValidationErrorKind::Type { kind } => {
-            collect_string_repair(error, kind, repairs);
+            collect_string_repair(error, kind, &mut facts.decodes);
+            if expects_array(kind) && error.instance().is_string() {
+                facts.array_strings.push(error.instance_path().to_string());
+            }
         }
         _ => {}
+    }
+}
+
+/// Returns true when the expected type set includes an array.
+fn expects_array(kind: &TypeKind) -> bool {
+    match kind {
+        TypeKind::Single(ty) => *ty == JsonType::Array,
+        TypeKind::Multiple(types) => types.contains(JsonType::Array),
     }
 }
 
@@ -632,6 +656,17 @@ mod tests {
         assert_eq!(
             repairs,
             vec!["\"path\" converted to required array \"paths\"".to_string()]
+        );
+    }
+
+    #[test]
+    fn wraps_a_single_string_value_into_the_required_array() {
+        let schema = read_shape_schema();
+        let (value, repairs) = run(&schema, json!({"paths": "sample.txt"}));
+        assert_eq!(value, json!({"paths": ["sample.txt"]}));
+        assert_eq!(
+            repairs,
+            vec!["\"paths\" wrapped a single string into a one-element array".to_string()]
         );
     }
 

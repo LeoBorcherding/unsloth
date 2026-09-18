@@ -727,8 +727,14 @@ fn schema_rejection_message(tool: &mimir_tools::PinnedTool, error: &str) -> Stri
         .contract()
         .examples
         .first()
-        .map(|example| example.chars().take(EXAMPLE_BUDGET).collect::<String>())
-    {
+        .map(|example| {
+            if example.chars().count() > EXAMPLE_BUDGET {
+                let truncated: String = example.chars().take(EXAMPLE_BUDGET - 3).collect();
+                format!("{truncated}...")
+            } else {
+                example.chars().take(EXAMPLE_BUDGET).collect::<String>()
+            }
+        }) {
         Some(example) => format!(
             "Tool input does not match its schema: {error}. Canonical input shape: {example}"
         ),
