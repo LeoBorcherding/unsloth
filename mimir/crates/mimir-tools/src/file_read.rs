@@ -36,7 +36,7 @@ impl Tool for ReadFileTool {
             "properties": {
                 "paths": {
                     "type": "array",
-                    "description": "Workspace-relative paths to regular text files preferred. Absolute paths are also accepted. Directory paths are not valid.",
+                    "description": "Workspace-relative paths to regular text files preferred. Absolute paths are also accepted. Directory paths are not valid. A single string is accepted and normalized to a one-element array.",
                     "items": { "type": "string" },
                     "minItems": 1
                 },

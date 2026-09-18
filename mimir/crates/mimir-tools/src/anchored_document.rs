@@ -159,7 +159,7 @@ pub(crate) fn resolve_anchor(
         .map_err(|error| format!("{label} is invalid: {error}"))?;
     let Some(index) = anchors.iter().position(|anchor| anchor == &parsed.word) else {
         return Err(format!(
-            "{label} \"{}\" not found in the file. Rerun read_file for the latest affected range with include_anchors=true.",
+            "{label} \"{}\" not found in the file.",
             parsed.word
         ));
     };

@@ -65,6 +65,8 @@ mod tests {
 
     struct TransportNormalizingTool(Arc<parking_lot::Mutex<Option<serde_json::Value>>>);
 
+    struct NestedShapeTool(Arc<parking_lot::Mutex<Option<serde_json::Value>>>);
+
     fn tool_state(agent: &Agent) -> ToolExecutionState {
         let mut state = ToolExecutionState::new(agent, CancellationToken::new());
         state.tool_ctx.session_mode = agent.mode();
@@ -279,6 +281,17 @@ mod tests {
             })
         }
 
+        fn contract(&self) -> mimir_tools::ToolContract {
+            mimir_tools::ToolContract {
+                name: "StrictSchema".to_string(),
+                summary: "Test tool with a strict schema.".to_string(),
+                usage: "Send one string value.".to_string(),
+                schema: self.input_schema(),
+                examples: vec![r#"{"value":"valid"}"#.to_string()],
+                recovery: "Send value as a string.".to_string(),
+            }
+        }
+
         async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
             self.0.fetch_add(1, Ordering::SeqCst);
             ToolResult::success("executed")
@@ -304,6 +317,48 @@ mod tests {
                 },
                 "required": ["operation"],
                 "additionalProperties": false
+            })
+        }
+
+        async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            *self.0.lock() = Some(input);
+            ToolResult::success("executed")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for NestedShapeTool {
+        fn name(&self) -> &'static str {
+            "NestedShape"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "files": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "path": { "type": "string" },
+                                "edits": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": { "kind": { "type": "string" } },
+                                        "required": ["kind"]
+                                    }
+                                }
+                            },
+                            "required": ["path", "edits"]
+                        }
+                    }
+                },
+                "required": ["files"]
             })
         }
 
@@ -1101,6 +1156,8 @@ mod tests {
         assert_eq!(record.input, json!({ "value": 7 }));
         assert!(record.is_error);
         assert!(record.result.contains("does not match its schema"));
+        assert!(record.result.contains("Canonical input shape"));
+        assert!(record.result.contains(r#"{"value":"valid"}"#));
         assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
         assert_eq!(executions.load(Ordering::SeqCst), 0);
     }
@@ -2765,6 +2822,8 @@ mod tests {
             .unwrap();
         assert!(rejected.is_error);
         assert!(rejected.result.contains("does not match its schema"));
+        assert!(rejected.result.contains("Canonical input shape"));
+        assert!(rejected.result.contains(r#"{"value":"valid"}"#));
         assert_eq!(executions.load(Ordering::SeqCst), 0);
 
         let accepted = agent
@@ -2796,6 +2855,40 @@ mod tests {
         assert!(!record.is_error, "{}", record.result);
         assert_eq!(record.input, expected);
         assert_eq!(*captured.lock(), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn structural_input_repairs_surface_one_notice_line() {
+        let captured = Arc::new(parking_lot::Mutex::new(None));
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(NestedShapeTool(Arc::clone(&captured)))
+            .build()
+            .expect("agent should build");
+
+        let record = agent
+            .execute_tool_once(
+                "NestedShape",
+                json!({ "files": [{ "edits": [{ "kind": "x" }] }], "path": "a" }),
+            )
+            .await
+            .expect("repaired tool call should complete");
+
+        let expected = json!({ "files": [{ "path": "a", "edits": [{ "kind": "x" }] }] });
+        assert!(!record.is_error, "{}", record.result);
+        assert_eq!(record.input, expected);
+        assert_eq!(*captured.lock(), Some(expected));
+        assert_eq!(
+            record.result.matches("Input normalized:").count(),
+            1,
+            "unexpected result: {}",
+            record.result
+        );
+        assert!(
+            record
+                .result
+                .contains("\"path\" moved from the request root into files[0]")
+        );
     }
 
     #[cfg(unix)]

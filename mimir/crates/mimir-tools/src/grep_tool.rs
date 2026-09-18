@@ -64,7 +64,7 @@ impl Tool for GrepTool {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": MAX_GREP_CONTEXT_LINES,
-                    "description": "Number of surrounding lines to show around each match"
+                    "description": "Number of surrounding lines to show around each match; values above the maximum are clamped"
                 },
                 "include_anchors": {
                     "type": "boolean",

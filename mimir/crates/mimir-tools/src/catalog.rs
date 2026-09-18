@@ -110,17 +110,30 @@ impl ToolDescriptor {
         &self.contract
     }
 
-    /// Decodes stringified containers only when the complete repaired input validates.
+    /// Decodes stringified containers and repairs common structural slips,
+    /// keeping only repairs that leave the input fully valid.
+    ///
+    /// Returns the effective input plus one short description per applied
+    /// repair; the list is empty when the input was already valid or when no
+    /// repair produced a fully valid input.
     #[must_use]
-    pub fn normalize_input(&self, input: serde_json::Value) -> serde_json::Value {
-        crate::input_normalization::normalize(&self.validator, input)
+    pub fn normalize_input(&self, input: serde_json::Value) -> (serde_json::Value, Vec<String>) {
+        crate::input_normalization::normalize(&self.validator, &self.contract.schema, input)
     }
 
     /// Validates one invocation input against this generation's exact schema.
     pub fn validate_input(&self, input: &serde_json::Value) -> Result<(), String> {
-        self.validator
-            .validate(input)
-            .map_err(|error| error.to_string())
+        self.validator.validate(input).map_err(|error| {
+            let pointer = error.instance_path().to_string();
+            if pointer.is_empty() {
+                error.to_string()
+            } else {
+                format!(
+                    "{error} (at {})",
+                    crate::input_normalization::describe_pointer(&pointer)
+                )
+            }
+        })
     }
 
     #[must_use]

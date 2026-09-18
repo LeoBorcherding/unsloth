@@ -162,6 +162,7 @@ pub(super) async fn run_tools_parallel_pinned(
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
                 tool_input: tool_input.clone(),
+                input_repairs: Vec::new(),
                 presentation: tool_presentation(snapshot, tool_name, tool_input),
                 tool,
                 tool_ctx,
@@ -274,6 +275,7 @@ impl ToolInvocationBroker {
             tool_id,
             tool_name: name,
             tool_input: input,
+            input_repairs: Vec::new(),
             tool_ctx: context,
             turn: metadata.turn,
             message_count: metadata.message_count,
@@ -398,6 +400,9 @@ pub(super) struct ToolRunRequest {
     pub(super) tool_id: String,
     pub(super) tool_name: String,
     pub(super) tool_input: serde_json::Value,
+    /// One short description per input repair applied by dispatch
+    /// normalization; consumed once by result finalization.
+    input_repairs: Vec<String>,
 
     tool: Option<mimir_tools::PinnedTool>,
     presentation: ToolPresentation,
@@ -465,7 +470,9 @@ async fn run_single_tool(
         .insert(ToolInvocationLineage(lineage));
     let tool = pinned.tool();
 
-    request.tool_input = pinned.descriptor().normalize_input(request.tool_input);
+    let (tool_input, input_repairs) = pinned.descriptor().normalize_input(request.tool_input);
+    request.tool_input = tool_input;
+    request.input_repairs = input_repairs;
     executed_input = request.tool_input.clone();
     request.presentation = tool.presentation(&executed_input);
 
@@ -711,6 +718,24 @@ pub(super) fn tool_presentation(
     )
 }
 
+/// Renders one schema rejection with the tool's first canonical input
+/// example so an unrepairable shape can be corrected in a single retry.
+fn schema_rejection_message(tool: &mimir_tools::PinnedTool, error: &str) -> String {
+    const EXAMPLE_BUDGET: usize = 400;
+    match tool
+        .descriptor()
+        .contract()
+        .examples
+        .first()
+        .map(|example| example.chars().take(EXAMPLE_BUDGET).collect::<String>())
+    {
+        Some(example) => format!(
+            "Tool input does not match its schema: {error}. Canonical input shape: {example}"
+        ),
+        None => format!("Tool input does not match its schema: {error}"),
+    }
+}
+
 fn invocation_guard_error(
     mode_selection: SelectedMode,
     origin: ToolInvocationOrigin,
@@ -721,7 +746,7 @@ fn invocation_guard_error(
 ) -> Option<ToolResult> {
     if let Err(error) = tool.descriptor().validate_input(input) {
         return Some(
-            ToolResult::error(format!("Tool input does not match its schema: {error}"))
+            ToolResult::error(schema_rejection_message(tool, &error))
                 .with_retry_policy(ToolRetryPolicy::ContractRejected),
         );
     }
@@ -851,6 +876,23 @@ async fn finish_tool_execution_observed(
     finish_tool_execution(request, executed_input, result, start)
 }
 
+/// Renders the bounded one-line notice for input repairs applied by
+/// dispatch normalization; `None` when the input needed no repair.
+fn input_repair_notice(repairs: &[String]) -> Option<String> {
+    const NOTICE_BUDGET: usize = 400;
+    if repairs.is_empty() {
+        return None;
+    }
+    let joined = repairs.join("; ");
+    let bounded = if joined.chars().count() > NOTICE_BUDGET {
+        let truncated: String = joined.chars().take(NOTICE_BUDGET - 3).collect();
+        format!("{truncated}...")
+    } else {
+        joined
+    };
+    Some(format!("Input normalized: {bounded}"))
+}
+
 fn finish_tool_execution(
     request: ToolRunRequest,
     executed_input: serde_json::Value,
@@ -867,6 +909,10 @@ fn finish_tool_execution(
         |overrides| overrides.resolve(admitted.clone()),
     );
     result.display_content = mimir_types::bounded_display_content(result.display_content);
+    if let Some(notice) = input_repair_notice(&request.input_repairs) {
+        result.content.push_str("\n\n");
+        result.content.push_str(&notice);
+    }
     let persistence_error = request
         .started
         .get()
