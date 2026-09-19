@@ -9,7 +9,7 @@ Natural EndTurn while the goal is active starts another work round. Continue fro
 
 Before finish_goal, verify the full objective and relevant user guidance against current behavior. Match checks to the requested outcome: exercise the real entry point and interactions when needed, inspect visual results when relevant, and use concrete sources for research. Reuse valid evidence; repeat checks when changes or unresolved concerns justify it. Do not narrow the objective to an easier passing subset or expand it with unrelated improvements.
 
-Call finish_goal alone with a concise outcome, concrete verification (commands, results, and artifact references), and an explicit deliverable. Select an existing assistant answer with existing_assistant and messages_back (0 is the message calling finish_goal, 1 the preceding assistant message), or supply final_answer text to hold until accepted. If you already answered, select that answer instead of repeating it. It records [GOAL_CHECKING]; a separate model reviews the selected answer and supplied evidence, not the workspace itself. End that work turn immediately. Acceptance retains the existing answer or publishes the held answer verbatim once, then ends the run without another model request or closing response. If [GOAL_STATE].checkFeedback is present, address that outstanding gap and verify the correction before proposing completion again. Acceptance requires evidence for the requested outcome, not stylistic perfection.
+Call finish_goal alone with a concise outcome, concrete verification (commands, results, and artifact references), and an explicit deliverable. The deliverable is the goal's single closing report for the user: what was delivered for the full objective, the key changes, the verification evidence, and how to run or use the result when applicable. Write it fresh as the assistant text of the turn that calls finish_goal and select it with existing_assistant and messages_back 0 (1 is the preceding assistant message), or supply final_answer text to hold until accepted. Reuse a recent answer only when it already covers the goal's final state. It records [GOAL_CHECKING]; a separate model reviews the selected answer and supplied evidence, not the workspace itself. End that work turn immediately. Acceptance retains the existing answer or publishes the held answer verbatim once, then ends the run without another model request or closing response. If [GOAL_STATE].checkFeedback is present, address that outstanding gap and verify the correction before proposing completion again. Acceptance requires evidence for the requested outcome, not stylistic perfection.
 
 Watch [EXECUTION_STATE]. Near the finalization reserve, prioritize integration, verification, a completion proposal, or an honest resumable handoff. Deadline expiry is never completion.";
 
@@ -34,6 +34,9 @@ mod tests {
             "does not justify delegation or mandatory independent review",
             "update_status",
             "finish_goal",
+            "closing report",
+            "how to run or use the result",
+            "messages_back 0",
         ] {
             assert!(GOAL_PROMPT.contains(required), "missing {required}");
         }
@@ -42,6 +45,7 @@ mod tests {
             "acceptance checklist",
             "round 3",
             "exact revision",
+            "instead of repeating it",
         ] {
             assert!(
                 !GOAL_PROMPT.contains(removed),

@@ -199,7 +199,7 @@ impl Tool for FinishGoalTool {
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Propose completion after verifying actual behavior. Call alone with evidence (commands, observed results, artifacts) and the exact deliverable for review. existing_assistant selects an already published answer: messages_back counts assistant messages backwards, 0 being the message calling this tool and 1 the preceding assistant message; all assistant messages count, including tool-only messages. Otherwise final_answer holds text for verbatim publication on acceptance. Select an existing answer rather than repeating it. Acceptance ends the run without another model request; retry returns a concrete gap.",
+            "Propose completion after verifying actual behavior. Call alone with evidence (commands, observed results, artifacts) and the exact deliverable for review: the goal's closing report telling the user what was delivered, the key changes, the verification evidence, and how to run or use the result. Write it as this turn's assistant text and select it with existing_assistant: messages_back counts assistant messages backwards, 0 being the message calling this tool and 1 the preceding assistant message; all assistant messages count, including tool-only messages. Otherwise final_answer holds text for verbatim publication on acceptance. Reuse a recent answer only when it already covers the goal's final state. Acceptance ends the run without another model request; retry returns a concrete gap.",
         )
     }
 
@@ -242,7 +242,7 @@ impl Tool for FinishGoalTool {
         ) {
             Ok(record) => ToolResult::success("Completion proposal recorded for verification.")
                 .with_model_guidance(
-                    "[GOAL_CHECKING] End this work turn now; do not call more tools or add a user-facing conclusion.",
+                    "[GOAL_CHECKING] End this work turn now; do not call more tools. The selected deliverable is published verbatim as the final answer on acceptance; there is no later closing response to fill gaps.",
                 )
                 .with_metadata(json!({"goalId": record.id.as_str(), "phase": record.phase})),
             Err(error) => rejected(error),
@@ -318,6 +318,7 @@ mod tests {
             .expect("model-only guidance");
         assert!(guidance.starts_with("[GOAL_CHECKING]"));
         assert!(guidance.contains("do not call more tools"));
+        assert!(guidance.contains("no later closing response"));
         let record = goal.controller.snapshot().unwrap();
         assert_eq!(record.phase, GoalPhase::Checking);
         assert!(record.proposal.is_some());

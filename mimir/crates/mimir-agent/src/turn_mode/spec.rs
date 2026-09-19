@@ -30,7 +30,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: false,
         session_default: false,
         workflow: chat_workflow,
-        response_rule: "Lead with the answer. Be direct, conversational, and concise; avoid preambles, restating the question, filler, and boilerplate. Prefer one or two short sentences; add detail only when asked or genuinely needed. Match the user's language and tone. Mention files, paths, or low-level details only when requested or necessary, using plain human terms. Do not describe project work that was not performed.",
+        response_rule: "Lead with the answer. Be direct, conversational, and concise; avoid preambles, restating the question, filler, and boilerplate. Prefer one or two short sentences — a word or short phrase is fine for a trivial question; add detail only when asked or genuinely needed. Match the user's language and tone. Mention files, paths, or low-level details only when requested or necessary, using plain human terms. Do not describe project work that was not performed.",
     },
     BuildModeSpec {
         mode: BuildSubmode::Investigate,
@@ -60,7 +60,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: true,
         session_default: false,
         workflow: run_verify_workflow,
-        response_rule: "Report command/check results with exit status and key output. Mention any changes made and remaining work.",
+        response_rule: "Report command/check results with exit status and the decisive output lines rather than full logs. Mention any changes made and remaining work, scaled to the task.",
     },
     BuildModeSpec {
         mode: BuildSubmode::Code,
@@ -70,7 +70,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: true,
         session_default: true,
         workflow: code_workflow,
-        response_rule: "Lead with the result. When applicable, cover the important changes and why, verification, then incomplete work or limitations; omit parts that do not apply. Keep the answer concise and avoid preambles, restating the request, filler, and boilerplate while preserving technical detail that the user requested or needs. Match the user's language and tone. If verification was not run, say so.",
+        response_rule: "Lead with the result. When applicable, cover the important changes and why, verification, then incomplete work or limitations; omit parts that do not apply. Scale the response to the work: a small or trivial change needs one to three sentences with no headers or bullets; only substantial work justifies a short structured recap with a few one-line bullets ordered by importance. Reference changed paths and cite decisive command results instead of pasting code or full output. Avoid preambles, restating the request, filler, and boilerplate while preserving technical detail that the user requested or needs. Match the user's language and tone. If verification was not run, say so.",
     },
 ];
 
@@ -211,12 +211,17 @@ mod tests {
         assert!(chat.contains("Match the user's language and tone"));
 
         assert!(chat.contains("Prefer one or two short sentences"));
+        assert!(chat.contains("a word or short phrase is fine for a trivial question"));
         assert!(chat.contains("using plain human terms"));
 
         let investigate = build_mode_spec(BuildSubmode::Investigate).response_rule;
         assert!(investigate.contains("evidence-backed answer"));
         assert!(investigate.contains("without unnecessary preamble"));
         assert!(investigate.contains("remaining uncertainty when materially useful"));
+
+        let run_verify = build_mode_spec(BuildSubmode::RunVerify).response_rule;
+        assert!(run_verify.contains("exit status"));
+        assert!(run_verify.contains("decisive output lines rather than full logs"));
 
         let code = build_mode_spec(BuildSubmode::Code).response_rule;
         assert!(code.contains("Lead with the result"));
@@ -226,5 +231,8 @@ mod tests {
 
         assert!(code.contains("incomplete work or limitations"));
         assert!(code.contains("omit parts that do not apply"));
+        assert!(code.contains("Scale the response to the work"));
+        assert!(code.contains("one-line bullets ordered by importance"));
+        assert!(code.contains("Reference changed paths and cite decisive command results"));
     }
 }

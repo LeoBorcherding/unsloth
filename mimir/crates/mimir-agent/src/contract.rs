@@ -655,7 +655,7 @@ fn response_format_block(selection: SelectedMode) -> String {
                 turn_mode_prompts::build_response_format,
             );
             format!(
-                "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response. Focus final answers on outcomes and key decisions; do not narrate the work chronologically or include internal or tool-by-tool chatter.\n{outcome}"
+                "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response. Focus final answers on outcomes and key decisions; do not narrate the work chronologically or include internal or tool-by-tool chatter. The final response must stand alone for a reader who has not seen the tool calls.\n{outcome}"
             )
         }
         SessionMode::Plan => PlanWorker::response_format().to_string(),
@@ -856,6 +856,9 @@ mod tests {
             assert!(prompt.contains("Focus final answers on outcomes and key decisions"));
             assert!(prompt.contains("do not narrate the work chronologically"));
             assert!(prompt.contains("internal or tool-by-tool chatter"));
+            assert!(prompt.contains(
+                "The final response must stand alone for a reader who has not seen the tool calls"
+            ));
         }
     }
 
