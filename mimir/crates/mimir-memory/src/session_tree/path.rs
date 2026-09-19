@@ -1,6 +1,10 @@
 //! Branch path indexing for tree-shaped session transcripts.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Borrow,
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
 
 use mimir_types::{MimirError, Result};
 
@@ -28,19 +32,22 @@ impl SessionPathEntry for SessionEntry {
 }
 
 /// Index for resolving entry ids without rebuilding maps at every call site.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SessionPathIndex {
-    by_id: HashMap<String, usize>,
+#[derive(Debug, Clone)]
+pub(crate) struct SessionPathIndex<K = String> {
+    by_id: HashMap<K, usize>,
 }
 
-impl SessionPathIndex {
-    pub(crate) fn new<E>(entries: &[E]) -> Result<Self>
+impl<K> SessionPathIndex<K>
+where
+    K: Borrow<str> + Eq + Hash,
+{
+    fn from_keys<E>(entries: &[E], keys: impl IntoIterator<Item = K>) -> Result<Self>
     where
         E: SessionPathEntry,
     {
         let mut by_id = HashMap::with_capacity(entries.len());
-        for (index, entry) in entries.iter().enumerate() {
-            if by_id.insert(entry.id().to_string(), index).is_some() {
+        for ((index, entry), key) in entries.iter().enumerate().zip(keys) {
+            if by_id.insert(key, index).is_some() {
                 return Err(MimirError::Config(format!(
                     "Session transcript contains duplicate entry id '{}'",
                     entry.id()
@@ -50,32 +57,11 @@ impl SessionPathIndex {
         Ok(Self { by_id })
     }
 
-    pub(crate) fn insert<E>(&mut self, entry: &E, index: usize)
-    where
-        E: SessionPathEntry,
-    {
-        self.by_id.insert(entry.id().to_string(), index);
-    }
-
     pub(crate) fn entry<'a, E>(&self, entries: &'a [E], id: &str) -> Option<&'a E>
     where
         E: SessionPathEntry,
     {
         self.by_id.get(id).and_then(|index| entries.get(*index))
-    }
-
-    pub(crate) fn resolved_entry_id<E>(entries: &[E], target: &SessionLeafTarget) -> Option<String>
-    where
-        E: SessionPathEntry,
-    {
-        match target {
-            SessionLeafTarget::Default => default_leaf_id(entries),
-            SessionLeafTarget::Root => None,
-            SessionLeafTarget::Entry(id) => {
-                let id = id.trim();
-                (!id.is_empty()).then(|| id.to_string())
-            }
-        }
     }
 
     pub(crate) fn active_path_entries<'a, E>(
@@ -86,7 +72,7 @@ impl SessionPathIndex {
     where
         E: SessionPathEntry,
     {
-        let Some(leaf_id) = Self::resolved_entry_id(entries, target) else {
+        let Some(leaf_id) = resolved_entry_id(entries, target) else {
             return Ok(Vec::new());
         };
 
@@ -129,6 +115,45 @@ impl SessionPathIndex {
     }
 }
 
+impl<'a> SessionPathIndex<&'a str> {
+    pub(crate) fn new<E>(entries: &'a [E]) -> Result<Self>
+    where
+        E: SessionPathEntry,
+    {
+        Self::from_keys(entries, entries.iter().map(SessionPathEntry::id))
+    }
+}
+
+impl SessionPathIndex {
+    pub(crate) fn new_owned<E>(entries: &[E]) -> Result<Self>
+    where
+        E: SessionPathEntry,
+    {
+        Self::from_keys(entries, entries.iter().map(|entry| entry.id().to_string()))
+    }
+
+    pub(crate) fn insert<E>(&mut self, entry: &E, index: usize)
+    where
+        E: SessionPathEntry,
+    {
+        self.by_id.insert(entry.id().to_string(), index);
+    }
+}
+
+pub(crate) fn resolved_entry_id<E>(entries: &[E], target: &SessionLeafTarget) -> Option<String>
+where
+    E: SessionPathEntry,
+{
+    match target {
+        SessionLeafTarget::Default => default_leaf_id(entries),
+        SessionLeafTarget::Root => None,
+        SessionLeafTarget::Entry(id) => {
+            let id = id.trim();
+            (!id.is_empty()).then(|| id.to_string())
+        }
+    }
+}
+
 pub(crate) fn default_leaf_id<E>(entries: &[E]) -> Option<String>
 where
     E: SessionPathEntry,
@@ -152,23 +177,24 @@ pub(crate) fn active_leaf_target(entries: &[SessionEntry]) -> SessionLeafTarget 
         return SessionLeafTarget::from_owned(default_leaf_id(entries));
     };
 
-    latest_descendant_after_active_leaf(entries, index, &target)
+    latest_descendant(entries, index.saturating_add(1), &target)
         .map(SessionLeafTarget::Entry)
         .unwrap_or(target)
 }
 
-fn latest_descendant_after_active_leaf(
-    entries: &[SessionEntry],
-    active_leaf_index: usize,
+pub(crate) fn latest_descendant<E>(
+    entries: &[E],
+    start_index: usize,
     target: &SessionLeafTarget,
-) -> Option<String> {
-    let mut active_ids = HashSet::new();
-    if let Some(id) = target.resolved_entry_id_from_entries(entries) {
-        active_ids.insert(id);
-    }
-
+) -> Option<String>
+where
+    E: SessionPathEntry,
+{
+    let mut active_ids = resolved_entry_id(entries, target)
+        .into_iter()
+        .collect::<HashSet<_>>();
     let mut latest = None;
-    for entry in entries.iter().skip(active_leaf_index.saturating_add(1)) {
+    for entry in entries.iter().skip(start_index) {
         if !entry.is_branch_entry() {
             continue;
         }
@@ -183,21 +209,4 @@ fn latest_descendant_after_active_leaf(
         }
     }
     latest
-}
-
-trait SessionLeafTargetExt {
-    fn resolved_entry_id_from_entries(&self, entries: &[SessionEntry]) -> Option<String>;
-}
-
-impl SessionLeafTargetExt for SessionLeafTarget {
-    fn resolved_entry_id_from_entries(&self, entries: &[SessionEntry]) -> Option<String> {
-        match self {
-            Self::Default => default_leaf_id(entries),
-            Self::Root => None,
-            Self::Entry(id) => {
-                let id = id.trim();
-                (!id.is_empty()).then(|| id.to_string())
-            }
-        }
-    }
 }

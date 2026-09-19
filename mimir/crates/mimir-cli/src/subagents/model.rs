@@ -8,7 +8,7 @@ use nucleo::{
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
-use super::definition::AgentDefinition;
+use mimir_agent::profiles::AgentProfileDescriptor;
 
 const SUGGESTION_LIMIT: usize = 5;
 
@@ -68,7 +68,7 @@ impl std::fmt::Display for ModelConfigurationWarning {
 
 /// The model outcome for a catalog definition; `None` means inherit.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DefinitionModelResolution {
+pub(crate) struct ProfileModelResolution {
     pub(crate) model: Option<ModelTarget>,
     pub(crate) warning: Option<ModelConfigurationWarning>,
 }
@@ -147,30 +147,30 @@ impl ModelResolver {
             .ok_or_else(|| self.not_found(query, preferred_provider))
     }
 
-    pub(crate) fn resolve_for_definition(
+    pub(crate) fn resolve_for_profile(
         &self,
-        definition: &AgentDefinition,
+        profile: &AgentProfileDescriptor,
         preferred_provider: Option<&str>,
-    ) -> DefinitionModelResolution {
-        let Some(requested_model) = definition.model.as_deref() else {
-            return DefinitionModelResolution {
+    ) -> ProfileModelResolution {
+        let Some(requested_model) = profile.model_class.as_deref() else {
+            return ProfileModelResolution {
                 model: None,
                 warning: None,
             };
         };
         match self.resolve(requested_model, preferred_provider) {
-            Ok(model) => DefinitionModelResolution {
+            Ok(model) => ProfileModelResolution {
                 model: Some(model),
                 warning: None,
             },
-            Err(error) => DefinitionModelResolution {
+            Err(error) => ProfileModelResolution {
                 model: None,
                 warning: Some(ModelConfigurationWarning {
-                    agent_name: definition.name.clone(),
+                    agent_name: profile.name.clone(),
                     requested_model: requested_model.to_string(),
                     message: format!(
                         "Subagent '{}' requested unavailable model '{}'. {error}",
-                        definition.name, requested_model
+                        profile.name, requested_model
                     ),
                 }),
             },
@@ -301,7 +301,10 @@ mod tests {
     use mimir_provider::registry::ApiFormat;
 
     use super::*;
-    use crate::subagents::definition::{AgentOrigin, ToolPolicy};
+    use mimir_agent::profiles::{
+        AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileRequirements,
+        AgentToolFilter,
+    };
 
     fn row(
         provider_id: &str,
@@ -428,22 +431,23 @@ mod tests {
 
     #[test]
     fn invalid_definition_model_is_reported() {
-        let definition = AgentDefinition {
+        let definition = AgentProfileDescriptor {
             name: "reviewer".to_string(),
             description: "Reviews code".to_string(),
             instructions: "Review it.".to_string(),
-            tools: ToolPolicy::all_except(std::iter::empty::<String>()),
-            mcp_servers: crate::subagents::definition::McpServerScope::None,
-            model: Some("missing-model".to_string()),
+            tools: AgentToolFilter::all_except(std::iter::empty::<String>()),
+            mcp_servers: AgentMcpScope::None,
+            model_class: Some("missing-model".to_string()),
             reasoning_level: None,
             timeout_seconds: None,
             skills: Vec::new(),
+            background: AgentBackgroundHint::Either,
+            isolation: AgentIsolation::SharedWorkspace,
+            requirements: AgentProfileRequirements::default(),
             role: None,
-
-            origin: AgentOrigin::User("reviewer.md".into()),
         };
 
-        let resolution = resolver().resolve_for_definition(&definition, None);
+        let resolution = resolver().resolve_for_profile(&definition, None);
 
         assert!(resolution.model.is_none());
         assert!(

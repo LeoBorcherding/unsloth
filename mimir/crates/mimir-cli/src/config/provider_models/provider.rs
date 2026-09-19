@@ -54,12 +54,9 @@ pub(super) fn parse_provider_spec(
         provider.get("models"),
         ModelParseContext {
             source,
-            provider_api_format: spec.api_format,
-            cache_hints: spec.cache_hints,
-            cache_hints_configured: spec.cache_hints_configured,
+            provider: &spec,
             preserve_native_transport: source == CatalogSource::ModelsDev && base.is_some(),
         },
-        &spec.models,
         catalog_fallbacks,
     )? {
         spec.models = models;

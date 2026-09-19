@@ -1572,7 +1572,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                 mode_selection: mimir_agent::turn_mode::code_task_selection(),
                 connection: connection.clone(),
                 effective_tools: vec!["GuestEcho".to_string()],
-                mcp_servers: crate::subagents::definition::McpServerScope::None,
+                mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,
                 definition_timeout: std::num::NonZeroU64::new(60),
@@ -2174,7 +2174,7 @@ fn staged_subagent_bindings_share_the_live_profile_catalog_until_cutover() {
     staged.set_types(vec![row("candidate")]);
     staged.set_catalog_warnings(vec!["candidate warning".to_string()]);
 
-    let definition = crate::subagents::definition::AgentDefinition::builtins()
+    let (_, definition) = crate::subagents::definition::builtins()
         .into_iter()
         .next()
         .expect("built-in profile");
@@ -2182,7 +2182,7 @@ fn staged_subagent_bindings_share_the_live_profile_catalog_until_cutover() {
         .profiles()
         .add(
             mimir_agent::profiles::AgentProfileOwner::built_in("shared-profile"),
-            crate::subagents::runtime::descriptor_from_definition(&definition),
+            definition.clone(),
         )
         .expect("staged binding should contribute to the sole live catalog");
 

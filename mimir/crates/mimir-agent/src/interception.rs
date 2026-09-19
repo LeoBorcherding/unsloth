@@ -218,16 +218,26 @@ impl From<InterceptionFailure> for ModelStreamError {
     }
 }
 
-struct ModelStreamNextState {
-    inner: Mutex<ModelStreamNextInner>,
+type ContinuationFuture<O, E> = Pin<Box<dyn Future<Output = Result<O, E>> + Send + 'static>>;
+type ContinuationFn<I, O, E> = dyn Fn(I) -> ContinuationFuture<O, E> + Send + Sync;
+
+struct ContinuationState<I, O, E> {
+    inner: Mutex<ContinuationInner<I, O, E>>,
     settled: Notify,
     cancel: CancellationToken,
 }
 
-struct ModelStreamNextInner {
-    invoke: Option<Arc<dyn Fn() -> ModelStreamFuture + Send + Sync>>,
+struct ContinuationInner<I, O, E> {
+    invoke: Option<Arc<ContinuationFn<I, O, E>>>,
     active: bool,
 }
+
+enum ContinuationUnavailable {
+    Poisoned,
+    Consumed,
+}
+
+type ModelStreamNextState = ContinuationState<(), CompletionStream, ModelStreamError>;
 
 struct ModelStreamDispatchLifetime {
     inner: Mutex<ModelStreamDispatchInner>,
@@ -310,7 +320,23 @@ impl ModelStreamDispatchLifetime {
     }
 }
 
-impl ModelStreamNextState {
+impl<I, O, E> ContinuationState<I, O, E> {
+    fn begin(self: &Arc<Self>) -> Result<ContinuationCall<I, O, E>, ContinuationUnavailable> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ContinuationUnavailable::Poisoned)?;
+        let invoke = inner
+            .invoke
+            .take()
+            .ok_or(ContinuationUnavailable::Consumed)?;
+        inner.active = true;
+        Ok(ContinuationCall {
+            state: Arc::clone(self),
+            invoke,
+        })
+    }
+
     fn cancel_and_close(&self) {
         self.cancel.cancel();
         self.close();
@@ -340,11 +366,12 @@ impl ModelStreamNextState {
     }
 }
 
-struct ModelStreamNextCall {
-    state: Arc<ModelStreamNextState>,
+struct ContinuationCall<I, O, E> {
+    state: Arc<ContinuationState<I, O, E>>,
+    invoke: Arc<ContinuationFn<I, O, E>>,
 }
 
-impl Drop for ModelStreamNextCall {
+impl<I, O, E> Drop for ContinuationCall<I, O, E> {
     fn drop(&mut self) {
         self.state.finish_call();
     }
@@ -361,29 +388,25 @@ impl ModelResponseStreamNext {
     ///
     /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
     pub async fn run(&self) -> Result<CompletionStream, ModelStreamError> {
-        let invoke = {
-            let mut inner = self.state.inner.lock().map_err(|_| {
-                ModelStreamError::Listener(
-                    "model-stream downstream authority is unavailable".to_string(),
-                )
-            })?;
-            let invoke = inner.invoke.take().ok_or_else(|| {
-                ModelStreamError::Listener(
-                    "model-stream downstream authority is one-shot".to_string(),
-                )
-            })?;
-            inner.active = true;
-            invoke
-        };
-        let _call = ModelStreamNextCall {
-            state: Arc::clone(&self.state),
-        };
+        let call = self.state.begin().map_err(|error| {
+            ModelStreamError::Listener(
+                match error {
+                    ContinuationUnavailable::Poisoned => {
+                        "model-stream downstream authority is unavailable"
+                    }
+                    ContinuationUnavailable::Consumed => {
+                        "model-stream downstream authority is one-shot"
+                    }
+                }
+                .to_string(),
+            )
+        })?;
         tokio::select! {
             biased;
             () = self.state.cancel.cancelled() => Err(ModelStreamError::Listener(
                 "model-stream interception was cancelled".to_string(),
             )),
-            result = invoke() => result,
+            result = (call.invoke)(()) => result,
         }
     }
 }
@@ -566,51 +589,7 @@ impl ToolExecution {
 }
 
 /// Explicit one-shot downstream authority for one tool-execution around listener.
-struct ToolExecutionNextState {
-    inner: Mutex<ToolExecutionNextInner>,
-    settled: Notify,
-    cancel: CancellationToken,
-}
-
-struct ToolExecutionNextInner {
-    invoke: Option<Arc<dyn Fn(ToolExecution) -> ToolExecutionFuture + Send + Sync>>,
-    active: bool,
-}
-
-impl ToolExecutionNextState {
-    fn close(&self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.invoke.take();
-        }
-    }
-
-    async fn wait_idle(&self) {
-        loop {
-            let settled = self.settled.notified();
-            if self.inner.lock().is_ok_and(|inner| !inner.active) {
-                return;
-            }
-            settled.await;
-        }
-    }
-
-    fn finish_call(&self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.active = false;
-        }
-        self.settled.notify_waiters();
-    }
-}
-
-struct ToolExecutionNextCall {
-    state: Arc<ToolExecutionNextState>,
-}
-
-impl Drop for ToolExecutionNextCall {
-    fn drop(&mut self) {
-        self.state.finish_call();
-    }
-}
+type ToolExecutionNextState = ContinuationState<ToolExecution, ToolResult, ToolExecutionError>;
 
 pub struct ToolExecutionNext {
     state: Arc<ToolExecutionNextState>,
@@ -624,30 +603,25 @@ impl ToolExecutionNext {
     ///
     /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
     pub async fn run(&self, execution: ToolExecution) -> Result<ToolResult, ToolExecutionError> {
-        let invoke = {
-            let mut inner = self.state.inner.lock().map_err(|_| {
-                ToolExecutionError::Listener(
-                    "tool-execution downstream authority is unavailable".to_string(),
-                )
-            })?;
-            let invoke = inner.invoke.take().ok_or_else(|| {
-                ToolExecutionError::Listener(
-                    "tool-execution downstream authority is one-shot and callback-scoped"
-                        .to_string(),
-                )
-            })?;
-            inner.active = true;
-            invoke
-        };
-        let _call = ToolExecutionNextCall {
-            state: Arc::clone(&self.state),
-        };
+        let call = self.state.begin().map_err(|error| {
+            ToolExecutionError::Listener(
+                match error {
+                    ContinuationUnavailable::Poisoned => {
+                        "tool-execution downstream authority is unavailable"
+                    }
+                    ContinuationUnavailable::Consumed => {
+                        "tool-execution downstream authority is one-shot and callback-scoped"
+                    }
+                }
+                .to_string(),
+            )
+        })?;
         tokio::select! {
             biased;
             () = self.state.cancel.cancelled() => Err(ToolExecutionError::Listener(
                 "tool-execution interception was cancelled".to_string(),
             )),
-            result = invoke(execution) => result,
+            result = (call.invoke)(execution) => result,
         }
     }
 }
@@ -1598,8 +1572,8 @@ fn invoke_model_stream_chain(
         let next_cancel = cancel.child_token();
         let downstream_cancel = next_cancel.clone();
         let next_state = Arc::new(ModelStreamNextState {
-            inner: Mutex::new(ModelStreamNextInner {
-                invoke: Some(Arc::new(move || {
+            inner: Mutex::new(ContinuationInner {
+                invoke: Some(Arc::new(move |()| {
                     let entries = Arc::clone(&next_entries);
                     let source = Arc::clone(&next_source);
                     let cancel = downstream_cancel.clone();
@@ -1706,7 +1680,7 @@ fn invoke_tool_chain(
         let next_guard = Arc::clone(&guard);
         let next_cancel = cancel.clone();
         let next_state = Arc::new(ToolExecutionNextState {
-            inner: Mutex::new(ToolExecutionNextInner {
+            inner: Mutex::new(ContinuationInner {
                 invoke: Some(Arc::new(move |input| {
                     let entries = Arc::clone(&next_entries);
                     let terminal = Arc::clone(&next_terminal);

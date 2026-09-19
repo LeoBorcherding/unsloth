@@ -19,7 +19,7 @@ pub enum PlanControlFocus {
     Prompt,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PlanState {
     session: PlanSessionState,
     view_open: bool,
@@ -33,20 +33,6 @@ pub struct PlanState {
 }
 
 impl PlanState {
-    pub fn new() -> Self {
-        Self {
-            session: PlanSessionState::default(),
-            view_open: false,
-            control_focus: PlanControlFocus::Actions,
-            selected_tab: 0,
-            scroll: TranscriptScroll::new(),
-            rendered_section: std::cell::RefCell::default(),
-            lifecycle: None,
-
-            workflow: PlanWorkflow::new(),
-        }
-    }
-
     pub fn start_session(&mut self, session_id: &str) {
         if self.session.start_session(session_id) {
             self.rendered_section.get_mut().take();
@@ -353,12 +339,6 @@ impl PlanState {
     }
 }
 
-impl Default for PlanState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -368,7 +348,7 @@ mod tests {
     use crate::plan::PlanDocument;
 
     fn tab_selection_wraps() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
         state.set_document(PlanDocument::new(
             "session-a".to_string(),
             "plan".to_string(),
@@ -393,7 +373,7 @@ mod tests {
     }
 
     fn submitted_plan_moves_to_inline_review_pending() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
 
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
@@ -409,7 +389,7 @@ mod tests {
     }
 
     fn review_transitions_track_implementation() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
             "plan".to_string(),
@@ -425,7 +405,7 @@ mod tests {
     }
 
     fn review_refinement_hides_actions_then_restores_previous_choice() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
             "plan".to_string(),
@@ -458,7 +438,7 @@ mod tests {
     }
 
     fn restoring_review_lifecycle_preserves_existing_choice() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
             "plan".to_string(),
@@ -520,7 +500,7 @@ mod tests {
 
     #[test]
     fn current_document_tracks_artifact_and_clearing_resets_state() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
         let modified_at = SystemTime::UNIX_EPOCH;
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
@@ -545,7 +525,7 @@ mod tests {
 
     #[test]
     fn session_change_clears_live_plan_artifact() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
         state.start_session("session-a");
         state.review_submitted_plan(PlanDocument::new(
             "session-a".to_string(),
@@ -566,7 +546,7 @@ mod tests {
 
     #[test]
     fn document_from_another_session_is_rejected() {
-        let mut state = PlanState::new();
+        let mut state = PlanState::default();
         state.start_session("session-a");
 
         let accepted = state.set_document(PlanDocument::new(

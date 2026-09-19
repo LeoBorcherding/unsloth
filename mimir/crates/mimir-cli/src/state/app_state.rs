@@ -22,7 +22,7 @@ use super::{
     status::StatusState,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct AppState {
     pub transcript: TranscriptState,
     pub prompt: PromptComposer,
@@ -38,18 +38,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> Self {
-        Self {
-            transcript: TranscriptState::default(),
-            prompt: PromptComposer::new(),
-            mentions: MentionPicker::default(),
-            input: InputModeState::new(),
-            plan: PlanState::new(),
-            status: StatusState::new(),
-
-            checkpoint: HistoryCheckpointState::default(),
-            stats: StatsState::default(),
-            view: ViewState::default(),
-        }
+        Self::default()
     }
 
     pub fn for_session(session_id: &str) -> Self {
@@ -681,12 +670,6 @@ impl AppState {
         if self.transcript.close_expansion_if_open() {
             self.view.dirty = true;
         }
-    }
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

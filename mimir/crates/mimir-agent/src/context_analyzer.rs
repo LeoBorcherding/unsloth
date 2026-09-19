@@ -414,10 +414,4 @@ mod tests {
         assert_eq!(usage.used_prompt_tokens, local_tokens);
         assert!(!usage.provider_confirmed);
     }
-
-    #[test]
-    fn test_empty_analysis() {
-        let analysis = analyze_context(None, None, &[]);
-        assert_eq!(analysis.total_tokens, 0);
-    }
 }

@@ -17,7 +17,7 @@ async fn typed_stats_opens_and_loads_while_agent_is_streaming() {
     assert!(matches!(app.state.view.overlay, Overlay::CommandMenu(_)));
     let area = ratatui::layout::Rect::new(0, 0, 120, 40);
     let mut buffer = ratatui::buffer::Buffer::empty(area);
-    ratatui::widgets::Widget::render(&app, area, &mut buffer);
+    crate::ui::render_app_for_test(&mut app, area, &mut buffer);
     let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("/stats"));
 
@@ -65,7 +65,7 @@ async fn typed_stats_opens_and_loads_while_agent_is_streaming() {
         })));
         let area = ratatui::layout::Rect::new(0, 0, 120, 40);
         let mut buffer = ratatui::buffer::Buffer::empty(area);
-        ratatui::widgets::Widget::render(&app, area, &mut buffer);
+        crate::ui::render_app_for_test(&mut app, area, &mut buffer);
         let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
         assert!(rendered.contains("Usage statistics · all sessions"));
         assert!(!rendered.contains("Loading usage…"));

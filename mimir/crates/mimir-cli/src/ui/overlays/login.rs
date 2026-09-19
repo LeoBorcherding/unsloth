@@ -16,8 +16,9 @@ use super::super::{
     theme::{error_color, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
-    empty_list_line, justify_between, render_dialog_header, render_editor, render_field_label,
-    render_inline_editor, render_modal_frame, render_selectable_list, selected_row_style,
+    dialog_content_row as content_row, dialog_footer_row as footer_row, empty_list_line,
+    justify_between, render_dialog_header, render_editor, render_field_label, render_inline_editor,
+    render_modal_frame, render_selectable_list, selected_row_style,
 };
 
 const LOGIN_DIALOG_WIDTH: u16 = 64;
@@ -403,24 +404,6 @@ fn render_modal_shell(
     let inner = render_modal_frame(modal, buf);
     render_dialog_header(label, content_row(inner, 0), buf);
     inner
-}
-
-fn content_row(inner: Rect, row: u16) -> Rect {
-    Rect::new(
-        inner.x.saturating_add(CONTENT_INSET_X),
-        inner.y.saturating_add(row),
-        inner.width.saturating_sub(CONTENT_INSET_X * 2),
-        1,
-    )
-}
-
-fn footer_row(inner: Rect) -> Rect {
-    Rect::new(
-        inner.x.saturating_add(CONTENT_INSET_X),
-        inner.bottom().saturating_sub(1),
-        inner.width.saturating_sub(CONTENT_INSET_X * 2),
-        1,
-    )
 }
 
 fn render_footer(text: &str, inner: Rect, buf: &mut Buffer) {

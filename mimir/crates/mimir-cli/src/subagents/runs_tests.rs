@@ -1050,7 +1050,7 @@ pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) 
         mode_selection: mimir_agent::turn_mode::code_task_selection(),
         connection: test_connection(),
         effective_tools: Vec::new(),
-        mcp_servers: crate::subagents::definition::McpServerScope::None,
+        mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
         preloaded_skills: Vec::new(),
         reasoning_level: None,
         definition_timeout: NonZeroU64::new(u64::from(timeout_seconds)),
@@ -1171,14 +1171,14 @@ fn warm_handles(runs: &SubagentRuns) -> Vec<String> {
         .expect("subagent state lock poisoned");
     let mut handles = state
         .records
-        .values()
-        .filter(|record| {
+        .iter()
+        .filter(|(_, record)| {
             record
                 .retained
                 .as_ref()
                 .is_some_and(|retained| retained.agent.is_some())
         })
-        .map(|record| (record.snapshot.ordinal, record.snapshot.id.clone()))
+        .map(|(run_id, record)| (record.snapshot.ordinal, run_id.clone()))
         .collect::<Vec<_>>();
     handles.sort_unstable();
     handles.into_iter().map(|(_, handle)| handle).collect()
@@ -1683,7 +1683,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     let assignment = runs.assignment(&dependent_id).expect("assignment lineage");
     assert_eq!(
         assignment.attempts[0]
-            .handoff
             .depends_on
             .iter()
             .map(|reference| reference.worker_id.as_str())
@@ -1723,10 +1722,10 @@ async fn every_unsuccessful_dependency_state_blocks_without_starting_the_child()
             .expect("active dependency is valid")
             .id;
 
-        runs.finish(&dependency, false, "session-a", |record| {
-            record.snapshot.status = status;
+        runs.finish(&dependency, false, "session-a", |record, attempt| {
+            attempt.status = status;
             record.snapshot.activity = status.as_str().to_string();
-            record.error = Some(format!("dependency {}", status.as_str()));
+            attempt.error = Some(format!("dependency {}", status.as_str()));
         });
         let outcome = wait_outcome(&runs, &dependent_id).await;
         assert_eq!(outcome.snapshot.status, SubagentRunStatus::Failed);
@@ -1757,10 +1756,10 @@ async fn already_failed_dependency_is_rejected_before_child_creation() {
         .expect("dependency launch")
         .id;
     let (_, _, dependency_release) = next_build_start(&mut starts).await;
-    runs.finish(&dependency, false, "session-a", |record| {
-        record.snapshot.status = SubagentRunStatus::Failed;
+    runs.finish(&dependency, false, "session-a", |record, attempt| {
+        attempt.status = SubagentRunStatus::Failed;
         record.snapshot.activity = "failed".to_string();
-        record.error = Some("dependency failed".to_string());
+        attempt.error = Some("dependency failed".to_string());
     });
 
     let mut dependent = launch("must remain unstarted", false, 30);
@@ -1810,8 +1809,8 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
             .status,
         SubagentRunStatus::Queued
     );
-    runs.update(&second, |record| {
-        record.changed_files.insert("src/second.rs".to_string());
+    runs.update(&second, |_, attempt| {
+        attempt.changed_files.push("src/second.rs".to_string());
     });
     runs.finish_completed(
         &first,
@@ -2638,8 +2637,8 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
     let assignment = runs.assignment(&continued).expect("assignment lineage");
     assert_eq!(assignment.id, "assignment-recovered");
     assert_eq!(assignment.attempts.len(), 2);
-    assert_eq!(assignment.attempts[1].handoff.attempt, 2);
-    assert_eq!(assignment.attempts[1].worker, "agent-recovered");
+    assert_eq!(assignment.attempts[1].attempt, 2);
+    assert_eq!(assignment.attempts[1].worker_id, "agent-recovered");
 }
 
 #[tokio::test]
@@ -2724,7 +2723,6 @@ async fn recovered_review_continuation_preserves_original_target() {
         .expect("review assignment lineage");
     assert_eq!(assignment.attempts.len(), 2);
     let inherited = assignment.attempts[1]
-        .handoff
         .reviews
         .as_ref()
         .expect("continued review edge");
@@ -3441,27 +3439,23 @@ async fn configuration_only_session_retirement_reclaims_production_graph() {
     let (_temp, _session, _connection, runs, builder) =
         production_ownership_fixture("memory-ownership-configuration", 1, Arc::new(provider));
     let ownership = runs.memory_ownership_probe();
-
-    let final_projection = Arc::new(Mutex::new(runs.types()));
-    let projected_types = Arc::clone(&final_projection);
-    runs.set_type_projector(move || {
-        projected_types
-            .lock()
-            .expect("final type projection lock poisoned")
-            .clone()
-    });
-    final_projection
-        .lock()
-        .expect("final type projection lock poisoned")
-        .clear();
+    let catalog_runtime = runs
+        .catalog_runtime_probe()
+        .expect("production composition should install a live catalog runtime");
+    let final_projection = runs.types();
 
     assert!(!runs.session_runtime_is_retired());
     runs.retire_session_runtime().await;
     assert!(runs.session_runtime_is_retired());
 
+    assert_eq!(
+        runs.types(),
+        final_projection,
+        "retirement must freeze the final synchronous catalog projection"
+    );
     assert!(
-        runs.types().is_empty(),
-        "retirement must cache the final live projection before dropping its closure"
+        catalog_runtime.upgrade().is_none(),
+        "retirement must release the live catalog runtime captures"
     );
     runs.retire_session_runtime().await;
     drop(builder);

@@ -1742,6 +1742,24 @@ fn live_turn_lines_expand_active_raw_thinking() {
     reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
 )]
 fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
+    let mut stable_cache = StreamingAssistantMessageCache::default();
+    let initial = TranscriptCell::Assistant {
+        content: "Stable paragraph.\n\nSuffix",
+    }
+    .display_line_segments_streaming(80, &mut stable_cache);
+    let extended = TranscriptCell::Assistant {
+        content: "Stable paragraph.\n\nSuffix grows",
+    }
+    .display_line_segments_streaming(80, &mut stable_cache);
+    assert!(std::sync::Arc::ptr_eq(
+        &initial[0].lines,
+        &extended[0].lines
+    ));
+    let cloned = TranscriptCell::Assistant {
+        content: "Stable paragraph.\n\nSuffix grows",
+    }
+    .display_line_segments_streaming(80, &mut stable_cache.clone());
+    assert!(std::sync::Arc::ptr_eq(&extended[0].lines, &cloned[0].lines));
     let markdown_fixtures = [
         (
             "wrapped markdown",

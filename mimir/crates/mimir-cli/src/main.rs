@@ -75,10 +75,6 @@ async fn run() -> color_eyre::Result<()> {
         headless::Command::PluginStatePurge(args) => {
             headless::purge_plugin_state(runtime.config_store(), &args)
         }
-
-        headless::Command::ContractDump(args) => {
-            headless::dump_contract(runtime.clone(), &args).await
-        }
     };
     let cleanup = runtime.shutdown().await;
     result.and(cleanup)

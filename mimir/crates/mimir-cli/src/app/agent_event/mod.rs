@@ -423,7 +423,7 @@ mod tests {
             app.state.transcript.turns[1].text_content(),
             "Verification notes"
         );
-        assert_goal_answer_rendered_once(&app);
+        assert_goal_answer_rendered_once(&mut app);
     }
 
     fn delivery_goal() -> mimir_types::GoalContext {
@@ -592,11 +592,11 @@ mod tests {
         );
         assert_eq!(tools[0].id, "finish");
         assert_eq!(tools[0].status, ToolStatus::Done);
-        assert_goal_answer_rendered_once(&app);
+        assert_goal_answer_rendered_once(&mut app);
         for (width, height) in [(80, 24), (120, 40)] {
             let area = ratatui::layout::Rect::new(0, 0, width, height);
             let mut buffer = ratatui::buffer::Buffer::empty(area);
-            ratatui::widgets::Widget::render(&app, area, &mut buffer);
+            crate::ui::render_app_for_test(&mut app, area, &mut buffer);
             let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
             assert!(rendered.contains("Finish goal"), "{rendered}");
         }
@@ -686,19 +686,19 @@ mod tests {
             assert_eq!(app.state.view.status, "Goal completed");
             assert_eq!(app.state.transcript.turns.len(), 2);
             assert_eq!(app.state.transcript.turns[1].text_content(), "ABC");
-            assert_goal_answer_rendered_once(&app);
+            assert_goal_answer_rendered_once(&mut app);
         }
         let projection = app.controller().projection().await.unwrap();
         app.apply_session_projection(&projection);
         assert_eq!(app.state.transcript.turns.len(), 3);
-        assert_goal_answer_rendered_once(&app);
+        assert_goal_answer_rendered_once(&mut app);
     }
 
-    fn assert_goal_answer_rendered_once(app: &App) {
+    fn assert_goal_answer_rendered_once(app: &mut App) {
         for (width, height) in [(80, 24), (120, 40)] {
             let area = ratatui::layout::Rect::new(0, 0, width, height);
             let mut buffer = ratatui::buffer::Buffer::empty(area);
-            ratatui::widgets::Widget::render(app, area, &mut buffer);
+            crate::ui::render_app_for_test(app, area, &mut buffer);
             let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
             assert_eq!(
                 rendered.matches("ABC").count(),

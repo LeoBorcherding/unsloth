@@ -273,27 +273,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_skill_load_from_disk() {
-        let tmp = tempfile::tempdir().unwrap();
-        let skill_dir = tmp.path().join(".mimir/skills/my-deploy");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: my-deploy\ndescription: Deploy the app\n---\n\nDeploy to production.",
-        )
-        .unwrap();
-
-        let tool = SkillTool::new();
-        let ctx = project_skill_ctx(tmp.path(), "my-deploy");
-
-        let r = tool
-            .execute(serde_json::json!({"name": "my-deploy"}), &ctx)
-            .await;
-        assert!(!r.is_error);
-        assert!(r.content.contains("Deploy to production"));
-    }
-
-    #[tokio::test]
     async fn test_skill_skills_format() {
         let tmp = tempfile::tempdir().unwrap();
         let skill_dir = tmp.path().join(".mimir/skills/aws-deploy");

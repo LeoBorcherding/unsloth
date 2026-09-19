@@ -17,7 +17,7 @@ use ratatui_textarea::DataCursor;
 
 use crate::{
     app::App,
-    state::{ActiveRequest, InputMode, PromptComposer, TextEditor},
+    state::{ActiveRequest, InputMode, PromptAtomStyle, PromptComposer, TextEditor},
 };
 
 use super::{
@@ -412,15 +412,13 @@ fn build_prompt_projection(
     let mut lines = Vec::new();
     let mut visual_rows = Vec::new();
     let mut cursor_line = None;
-    let inline_payload_ranges = composer.inline_payload_ranges();
 
     for (row, text) in composer.textarea().lines().iter().enumerate() {
         let include_marker = include_marker && row == 0;
         let render_cursor = cursor_visible && row == cursor_row;
         let cursor_range = render_cursor
             .then(|| cursor_render_range(text, include_marker, input_mode, cursor_col));
-        let style_ranges =
-            prompt_style_ranges_for_line(composer, &inline_payload_ranges, line_start, text.len());
+        let style_ranges = prompt_style_ranges_for_line(composer, line_start, text.len());
         let line = prompt_source_line(text, include_marker, input_mode, &style_ranges);
         let mut wrapped = adaptive_wrap_line_with_ranges(&line, &options);
 
@@ -643,32 +641,24 @@ fn first_visible_prompt_line(
 
 fn prompt_style_ranges_for_line(
     composer: &PromptComposer,
-    inline_payload_ranges: &[Range<usize>],
     line_start: usize,
     line_len: usize,
 ) -> Vec<StyledTextRange> {
     let line_end = line_start.saturating_add(line_len);
-    let mut ranges = composer
-        .skill_mention_ranges()
-        .chain(composer.subagent_mention_ranges())
-        .filter_map(|range| {
+    composer
+        .style_ranges()
+        .filter_map(|(range, kind)| {
             let start = range.start.max(line_start);
             let end = range.end.min(line_end);
             (start < end).then(|| StyledTextRange {
                 range: start.saturating_sub(line_start)..end.saturating_sub(line_start),
-                style: skill_mention_style(),
+                style: match kind {
+                    PromptAtomStyle::Payload => paste_placeholder_style(),
+                    PromptAtomStyle::Mention => skill_mention_style(),
+                },
             })
         })
-        .collect::<Vec<_>>();
-    ranges.extend(inline_payload_ranges.iter().filter_map(|range| {
-        let start = range.start.max(line_start);
-        let end = range.end.min(line_end);
-        (start < end).then(|| StyledTextRange {
-            range: start.saturating_sub(line_start)..end.saturating_sub(line_start),
-            style: paste_placeholder_style(),
-        })
-    }));
-    ranges
+        .collect()
 }
 
 fn prompt_source_line(

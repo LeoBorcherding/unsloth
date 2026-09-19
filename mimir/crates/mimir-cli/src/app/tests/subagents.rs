@@ -712,7 +712,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
 
     let area = ratatui::layout::Rect::new(0, 0, 80, 20);
     let mut buffer = ratatui::buffer::Buffer::empty(area);
-    ratatui::widgets::Widget::render(&restored, area, &mut buffer);
+    crate::ui::render_app_for_test(&mut restored, area, &mut buffer);
     let mut rendered = String::new();
     for row in area.top()..area.bottom() {
         for column in area.left()..area.right() {

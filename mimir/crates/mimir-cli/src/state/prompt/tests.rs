@@ -74,7 +74,7 @@ fn whitespace_only_large_paste_submission_returns_none_without_clearing() {
     assert!(prompt.prepare_submission().is_none());
     assert!(prompt.submit().is_none());
     assert_eq!(prompt.text(), placeholder);
-    assert_eq!(prompt.payloads.len(), 1);
+    assert_eq!(prompt.inline_payload_ranges().len(), 1);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn backspace_at_end_of_large_paste_placeholder_deletes_whole_placeholder() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.payloads.is_empty());
+    assert!(prompt.inline_payload_ranges().is_empty());
     assert!(prompt.submit().is_none());
 }
 
@@ -153,7 +153,7 @@ fn prepare_submission_does_not_clear_large_paste_draft() {
         .expect("large paste should prepare");
     assert_eq!(submitted.text(), large);
     assert_eq!(prompt.text(), placeholder);
-    assert_eq!(prompt.payloads.len(), 1);
+    assert_eq!(prompt.inline_payload_ranges().len(), 1);
 
     prompt.commit_submission(&submitted);
     assert!(prompt.is_empty());
@@ -331,7 +331,7 @@ fn backspace_inside_image_placeholder_deletes_whole_attachment() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.payloads.is_empty());
+    assert!(prompt.inline_payload_ranges().is_empty());
     assert!(prompt.submit().is_none());
 }
 
@@ -343,7 +343,7 @@ fn typing_inside_image_placeholder_moves_after_attachment() {
     move_cursor_to_byte_offset(&mut prompt, 1);
     prompt.apply_edit(TextEdit::plain_char('x'));
 
-    assert_eq!(prompt.payloads.len(), 1);
+    assert_eq!(prompt.inline_payload_ranges().len(), 1);
     let submitted = prompt.submit().expect("image attachment should remain");
     assert_eq!(submitted.text(), "[Image #1]x");
     assert_eq!(submitted.images().len(), 1);
@@ -370,7 +370,7 @@ fn modified_delete_inside_image_placeholder_removes_whole_attachment() {
     prompt.apply_edit(TextEdit::ctrl_char('w'));
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.payloads.is_empty());
+    assert!(prompt.inline_payload_ranges().is_empty());
     assert!(prompt.submit().is_none());
 }
 
@@ -385,7 +385,7 @@ fn modified_deletion_preserves_its_non_payload_extent() {
     prompt.apply_edit(TextEdit::ctrl_char('k'));
 
     assert_eq!(prompt.text(), "keep ");
-    assert!(prompt.payloads.is_empty());
+    assert!(prompt.inline_payload_ranges().is_empty());
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn selection_replacement_expands_across_image_in_both_directions() {
         prompt.apply_edit(TextEdit::plain_char('x'));
 
         assert_eq!(prompt.text(), "befx after");
-        assert!(prompt.payloads.is_empty());
+        assert!(prompt.inline_payload_ranges().is_empty());
     }
 }
 
@@ -428,7 +428,7 @@ fn pasting_inside_image_placeholder_moves_after_attachment() {
     move_cursor_to_byte_offset(&mut prompt, 1);
     prompt.insert_paste("more context");
 
-    assert_eq!(prompt.payloads.len(), 1);
+    assert_eq!(prompt.inline_payload_ranges().len(), 1);
     let submitted = prompt.submit().expect("image attachment should remain");
     assert_eq!(submitted.text(), "[Image #1]more context");
     assert_eq!(submitted.images().len(), 1);
@@ -448,7 +448,7 @@ fn backspace_inside_large_paste_placeholder_deletes_whole_placeholder() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.payloads.is_empty());
+    assert!(prompt.inline_payload_ranges().is_empty());
 }
 
 #[test]
@@ -461,7 +461,7 @@ fn delete_at_start_of_large_paste_placeholder_deletes_whole_placeholder() {
     prompt.apply_edit(TextEdit::delete());
 
     assert_eq!(prompt.text(), "");
-    assert!(prompt.payloads.is_empty());
+    assert!(prompt.inline_payload_ranges().is_empty());
 }
 
 #[test]
@@ -478,7 +478,7 @@ fn deleting_duplicate_large_paste_placeholder_keeps_other_payload() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), format!(" {base} #2"));
-    assert_eq!(prompt.payloads.len(), 1);
+    assert_eq!(prompt.inline_payload_ranges().len(), 1);
     let submitted = prompt.submit().expect("second placeholder should remain");
     assert_eq!(submitted.text(), second);
 }
@@ -493,7 +493,7 @@ fn backspace_after_multibyte_text_before_placeholder_does_not_panic() {
     prompt.apply_edit(TextEdit::backspace());
 
     assert_eq!(prompt.text(), "é ");
-    assert!(prompt.payloads.is_empty());
+    assert!(prompt.inline_payload_ranges().is_empty());
 }
 
 #[test]
@@ -505,7 +505,7 @@ fn typing_inside_large_paste_placeholder_moves_after_payload() {
     move_cursor_to_byte_offset(&mut prompt, 1);
     prompt.apply_edit(TextEdit::plain_char('x'));
 
-    assert_eq!(prompt.payloads.len(), 1);
+    assert_eq!(prompt.inline_payload_ranges().len(), 1);
     let submitted = prompt.submit().expect("large paste should remain");
     assert_eq!(submitted.text(), format!("{large}x"));
 }
@@ -1209,16 +1209,6 @@ fn draft_edit_uses_native_undo_history() {
     prompt.apply_edit(TextEdit::ctrl_char('u'));
 
     assert_eq!(prompt.text(), "hello world");
-}
-
-#[test]
-fn handle_key_supports_backspace() {
-    let mut prompt = PromptComposer::new();
-    prompt.insert_str("ab");
-
-    prompt.apply_edit(TextEdit::backspace());
-
-    assert_eq!(prompt.text(), "a");
 }
 
 #[test]

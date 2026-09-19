@@ -1,7 +1,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use color_eyre::eyre::{Result, eyre};
-use mimir_agent::{SessionMode, turn_mode::BuildSubmode};
+use mimir_agent::SessionMode;
 
 fn string_arg(arg: OsString) -> Result<String> {
     arg.into_string()
@@ -18,7 +18,6 @@ Usage:
   mimir plugin list
   mimir plugin remove <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
-  mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 
 `--approve` and `--no-approve` override project trust only.
 ";
@@ -34,7 +33,6 @@ pub(crate) enum Command {
 
     Acp(AcpArgs),
     Run(RunArgs),
-    ContractDump(ContractDumpArgs),
     PluginStatePurge(PluginStatePurgeArgs),
     PluginInstall {
         source: String,
@@ -67,15 +65,6 @@ pub(crate) struct AcpArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ContractDumpArgs {
-    pub(super) mode: SessionMode,
-    pub(super) submode: Option<BuildSubmode>,
-    pub(super) provider: String,
-    pub(super) interactive: bool,
-    pub(super) format: ContractDumpFormat,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PromptSource {
     Text(String),
     Stdin,
@@ -86,12 +75,6 @@ pub(super) enum OutputFormat {
     Text,
     Json,
     Jsonl,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ContractDumpFormat {
-    Json,
-    Markdown,
 }
 
 pub(super) fn parse_args<I, S>(args: I) -> Result<Command>
@@ -132,10 +115,6 @@ where
         "run" => {
             let args = args.collect::<Vec<_>>();
             parse_run_args(&args)
-        }
-        "contract" => {
-            let args = args.collect::<Vec<_>>();
-            parse_contract_args(&args)
         }
         "plugin" => {
             let args: Vec<_> = args.collect();
@@ -247,91 +226,6 @@ fn reject_extra_args(
         ));
     }
     Ok(parsed)
-}
-
-pub(super) fn parse_contract_args(args: &[String]) -> Result<Command> {
-    if args.first().map(String::as_str) != Some("dump") {
-        return Err(eyre!("expected `mimir contract dump`\n\n{USAGE}"));
-    }
-
-    let mut parser = ContractArgParser::default();
-    let mut index = 1;
-    while index < args.len() {
-        if parser.parse_next(args, &mut index)? {
-            return Ok(Command::Help);
-        }
-        index += 1;
-    }
-    parser.finish()
-}
-
-struct ContractArgParser {
-    mode: Option<SessionMode>,
-    submode: Option<BuildSubmode>,
-    provider: Option<String>,
-    interactive: bool,
-    format: ContractDumpFormat,
-}
-
-impl Default for ContractArgParser {
-    fn default() -> Self {
-        Self {
-            mode: None,
-            submode: None,
-            provider: None,
-            interactive: true,
-            format: ContractDumpFormat::Markdown,
-        }
-    }
-}
-
-impl ContractArgParser {
-    fn parse_next(&mut self, args: &[String], index: &mut usize) -> Result<bool> {
-        let flag = args[*index].as_str();
-        match flag {
-            "-h" | "--help" => return Ok(true),
-            "--interactive" => self.interactive = true,
-            "--headless" => self.interactive = false,
-            "--mode" | "--provider" | "--submode" | "--format" => {
-                *index += 1;
-                self.parse_value(flag, required_value(args, *index, flag)?)?;
-            }
-            flag if flag.starts_with('-') => return Err(eyre!("unknown flag: {flag}\n\n{USAGE}")),
-            extra => return Err(eyre!("unexpected argument: {extra}\n\n{USAGE}")),
-        }
-        Ok(false)
-    }
-
-    fn parse_value(&mut self, flag: &str, value: &str) -> Result<()> {
-        match flag {
-            "--mode" => self.mode = Some(parse_mode(value)?),
-            "--provider" => self.provider = Some(value.to_string()),
-            "--submode" => self.submode = Some(parse_build_submode(value)?),
-            "--format" => self.format = parse_contract_format(value)?,
-            _ => unreachable!("value flags are filtered by parse_next"),
-        }
-        Ok(())
-    }
-
-    fn finish(self) -> Result<Command> {
-        let mode = self
-            .mode
-            .ok_or_else(|| eyre!("--mode is required\n\n{USAGE}"))?;
-        if mode == SessionMode::Plan && self.submode.is_some() {
-            return Err(eyre!(
-                "--submode is only valid with --mode build\n\n{USAGE}"
-            ));
-        }
-        Ok(Command::ContractDump(ContractDumpArgs {
-            mode,
-            submode: self.submode,
-            provider: self
-                .provider
-                .ok_or_else(|| eyre!("--provider is required\n\n{USAGE}"))?,
-            interactive: self.interactive,
-            format: self.format,
-        }))
-    }
 }
 
 pub(super) fn parse_run_args(args: &[String]) -> Result<Command> {
@@ -467,32 +361,11 @@ fn parse_mode(value: &str) -> Result<SessionMode> {
     }
 }
 
-fn parse_build_submode(value: &str) -> Result<BuildSubmode> {
-    match value {
-        "chat" => Ok(BuildSubmode::Chat),
-        "investigate" => Ok(BuildSubmode::Investigate),
-        "brainstorm" => Ok(BuildSubmode::Brainstorm),
-        "run-verify" => Ok(BuildSubmode::RunVerify),
-        "code" => Ok(BuildSubmode::Code),
-        _ => Err(eyre!(
-            "--submode must be chat, investigate, brainstorm, run-verify, or code\n\n{USAGE}"
-        )),
-    }
-}
-
 fn parse_output(value: &str) -> Result<OutputFormat> {
     match value {
         "text" => Ok(OutputFormat::Text),
         "json" => Ok(OutputFormat::Json),
         "jsonl" => Ok(OutputFormat::Jsonl),
         _ => Err(eyre!("--output must be text, json, or jsonl\n\n{USAGE}")),
-    }
-}
-
-fn parse_contract_format(value: &str) -> Result<ContractDumpFormat> {
-    match value {
-        "json" => Ok(ContractDumpFormat::Json),
-        "markdown" => Ok(ContractDumpFormat::Markdown),
-        _ => Err(eyre!("--format must be json or markdown\n\n{USAGE}")),
     }
 }

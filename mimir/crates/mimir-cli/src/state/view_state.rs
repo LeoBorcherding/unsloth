@@ -225,7 +225,7 @@ mod tests {
 
     fn input_surface_defaults_to_prompt() {
         let view = ViewState::default();
-        let plan = PlanState::new();
+        let plan = PlanState::default();
         let transcript = TranscriptState::default();
 
         assert_eq!(
@@ -241,7 +241,7 @@ mod tests {
             ))),
             ..ViewState::default()
         };
-        let mut plan = PlanState::new();
+        let mut plan = PlanState::default();
         plan.review_submitted_plan(plan_document());
         let transcript = TranscriptState::default();
 
@@ -263,7 +263,7 @@ mod tests {
 
     fn input_surface_prioritizes_user_request_over_plan_review() {
         let view = ViewState::default();
-        let mut plan = PlanState::new();
+        let mut plan = PlanState::default();
         plan.review_submitted_plan(plan_document());
         let mut transcript = TranscriptState::default();
         transcript.start_tool(crate::state::ToolStartedUpdate::from_arguments(
@@ -293,7 +293,7 @@ mod tests {
             overlay: Overlay::Tree(Box::new(crate::state::TreeOverlay::with_error("test"))),
             ..ViewState::default()
         };
-        let mut plan = PlanState::new();
+        let mut plan = PlanState::default();
         plan.review_submitted_plan(plan_document());
         let transcript = TranscriptState::default();
 
@@ -306,7 +306,7 @@ mod tests {
     fn input_surface_keeps_streaming_plan_review_on_plan_view_surface() {
         let mut view = ViewState::default();
         view.begin_stream();
-        let mut plan = PlanState::new();
+        let mut plan = PlanState::default();
         plan.review_submitted_plan(plan_document());
         plan.open_view();
         let transcript = TranscriptState::default();
@@ -333,7 +333,7 @@ mod tests {
 
     fn input_surface_uses_transcript_expansion_after_plan_view() {
         let view = ViewState::default();
-        let mut plan = PlanState::new();
+        let mut plan = PlanState::default();
         let mut transcript = TranscriptState::default();
         transcript.open_latest_assistant();
 

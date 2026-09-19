@@ -47,24 +47,6 @@ pub(super) fn prepare(app: &mut App, area: Rect) -> PreparedGoalView {
     }
 }
 
-pub(super) fn prepare_readonly(app: &App, area: Rect) -> PreparedGoalView {
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(2.min(area.height)),
-        Constraint::Min(1),
-        Constraint::Length(1.min(area.height)),
-    ])
-    .areas(area);
-    let view = app.goal_view().expect("goal view is open");
-    PreparedGoalView {
-        area,
-        header,
-        body,
-        footer,
-        lines: body_lines(view, app.goal_timing()),
-        scroll: view.scroll_offset(),
-    }
-}
-
 pub(super) fn render(app: &App, prepared: &PreparedGoalView, buf: &mut Buffer) {
     let view = app.goal_view().expect("goal view is open");
     buf.set_style(

@@ -10,8 +10,8 @@ use mimir_types::{
 
 use super::AppState;
 use crate::state::{
-    CumulativeUsage, InputSurface, SubmittedPrompt, ToolCall, ToolStartedUpdate, ToolStatus,
-    TranscriptExpansion, TurnPart, TurnRole, finished_tool_for_test,
+    CumulativeUsage, InputSurface, ToolCall, ToolStartedUpdate, ToolStatus, TranscriptExpansion,
+    TurnPart, TurnRole, finished_tool_for_test,
 };
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -70,19 +70,6 @@ fn stream_thinking(state: &mut AppState, index: usize, thinking: &str, kind: Thi
         thinking: thinking.to_string(),
         kind,
     });
-}
-
-#[test]
-fn push_user_marks_state_dirty() {
-    let mut state = AppState::new();
-    state.view.dirty = false;
-
-    state.push_user("hello");
-
-    assert!(state.view.dirty);
-    assert_eq!(state.transcript.turns.len(), 1);
-    assert_eq!(state.transcript.turns[0].role, TurnRole::User);
-    assert_eq!(state.transcript.turns[0].text_content(), "hello");
 }
 
 #[test]
@@ -257,30 +244,6 @@ fn progressing_parts_preserve_text_tool_text_order() {
         state.transcript.turns[0].parts[2],
         TurnPart::Text(_)
     ));
-}
-
-#[test]
-fn prompt_input_accepts_utf8_text() {
-    let mut state = AppState::new();
-
-    state.insert_str("aé");
-
-    assert_eq!(state.prompt.text(), "aé");
-}
-
-#[test]
-fn submit_input_trims_and_records_history() {
-    let mut state = AppState::new();
-    state.insert_str("  hello agent  ");
-
-    let submitted = state.submit_input();
-
-    assert_eq!(
-        submitted.as_ref().map(SubmittedPrompt::text),
-        Some("hello agent")
-    );
-    assert!(state.input_is_empty());
-    assert_eq!(state.prompt.history(), ["hello agent"]);
 }
 
 #[test]

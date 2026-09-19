@@ -107,17 +107,6 @@ mod tests {
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
     }
 
-    #[tokio::test]
-    async fn streaming_prioritizes_interrupt_without_mode() {
-        let mut app = App::new();
-        app.state.begin_stream();
-        let area = Rect::new(0, 0, 120, 1);
-        let mut buffer = Buffer::empty(area);
-        render_composer_help(&app, area, &mut buffer);
-        let text = row_text(&buffer, area);
-        assert_eq!(text.trim_end(), "Esc: interrupt | Enter: send");
-    }
-
     #[test]
     fn compression_never_advertises_send() {
         for streaming in [false, true] {

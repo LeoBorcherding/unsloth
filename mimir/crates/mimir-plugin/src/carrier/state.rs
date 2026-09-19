@@ -1,25 +1,8 @@
 //! State host interface.
 
-use super::{
-    GuestStore, Resource, StateError, StateMutation, StateMutationResult, StateScope, bindings,
-};
+use super::{GuestStore, Resource, StateError, bindings};
+use crate::StateMutation;
 use bindings::mimir::state::plugin_state as wit;
-
-fn wit_state_scope(scope: wit::StateScope) -> StateScope {
-    match scope {
-        wit::StateScope::Memory => StateScope::Memory,
-        wit::StateScope::TrustedProject => StateScope::TrustedProject,
-        wit::StateScope::Global => StateScope::Global,
-    }
-}
-
-fn wit_state_entry(entry: crate::StateEntry) -> wit::Entry {
-    wit::Entry {
-        key: entry.key,
-        revision: entry.revision,
-        value: entry.value,
-    }
-}
 
 fn wit_state_error(error: StateError) -> wit::StateError {
     match error {
@@ -49,17 +32,6 @@ fn host_state_mutation(mutation: wit::Mutation) -> StateMutation {
     }
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
-)]
-fn wit_state_mutation_result(result: StateMutationResult) -> wit::MutationResult {
-    match result {
-        StateMutationResult::Put(revision) => wit::MutationResult::Put(revision),
-        StateMutationResult::Deleted => wit::MutationResult::Deleted,
-    }
-}
-
 impl wit::HostCursor for GuestStore {
     fn next(
         &mut self,
@@ -70,7 +42,6 @@ impl wit::HostCursor for GuestStore {
             .get_mut(&cursor.rep())
             .ok_or_else(|| wit::StateError::Unavailable("unknown Plugin State cursor".to_string()))?
             .next(limit)
-            .map(|entries| entries.into_iter().map(wit_state_entry).collect())
             .map_err(wit_state_error)
     }
 
@@ -92,8 +63,7 @@ impl wit::Host for GuestStore {
             .plugin_state
             .as_ref()
             .expect("declared Plugin State service is available")
-            .get(&self.plugin_id, wit_state_scope(scope), &key)
-            .map(|entry| entry.map(wit_state_entry))
+            .get(&self.plugin_id, scope, &key)
             .map_err(wit_state_error)
     }
 
@@ -108,13 +78,7 @@ impl wit::Host for GuestStore {
             .plugin_state
             .as_ref()
             .expect("declared Plugin State service is available")
-            .put(
-                &self.plugin_id,
-                wit_state_scope(scope),
-                key,
-                expected_revision,
-                value,
-            )
+            .put(&self.plugin_id, scope, key, expected_revision, value)
             .map_err(wit_state_error)
     }
 
@@ -128,12 +92,7 @@ impl wit::Host for GuestStore {
             .plugin_state
             .as_ref()
             .expect("declared Plugin State service is available")
-            .delete(
-                &self.plugin_id,
-                wit_state_scope(scope),
-                key,
-                expected_revision,
-            )
+            .delete(&self.plugin_id, scope, key, expected_revision)
             .map_err(wit_state_error)
     }
 
@@ -148,10 +107,9 @@ impl wit::Host for GuestStore {
             .expect("declared Plugin State service is available")
             .batch(
                 &self.plugin_id,
-                wit_state_scope(scope),
+                scope,
                 mutations.into_iter().map(host_state_mutation).collect(),
             )
-            .map(|results| results.into_iter().map(wit_state_mutation_result).collect())
             .map_err(wit_state_error)
     }
 
@@ -165,7 +123,7 @@ impl wit::Host for GuestStore {
             .plugin_state
             .as_ref()
             .expect("declared Plugin State service is available")
-            .cursor(&self.plugin_id, wit_state_scope(scope), prefix)
+            .cursor(&self.plugin_id, scope, prefix)
             .map_err(wit_state_error)?;
         let rep = self.next_state_cursor_rep;
         self.next_state_cursor_rep =

@@ -405,15 +405,6 @@ impl TranscriptState {
         self.active_scroll().offset()
     }
 
-    pub fn transcript_scroll_offset_for_dimensions(
-        &self,
-        content_height: usize,
-        viewport_height: u16,
-    ) -> usize {
-        self.active_scroll()
-            .offset_for_dimensions(content_height, viewport_height)
-    }
-
     #[cfg(test)]
     pub fn is_sticky_bottom(&self) -> bool {
         self.active_scroll().is_sticky_bottom()

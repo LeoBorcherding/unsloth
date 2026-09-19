@@ -37,14 +37,9 @@ use crate::state::SelectionSnapshot;
 use self::file_reference::{mention_picker_height, render_mention_picker};
 use self::layout::{STATUS_HEIGHT, inset_x};
 
-use self::goal_view::{
-    PreparedGoalView, prepare as prepare_goal_view, prepare_readonly as prepare_goal_view_readonly,
-    render as render_goal_view,
-};
+use self::goal_view::{PreparedGoalView, prepare as prepare_goal_view, render as render_goal_view};
 use self::overlays::{command_menu_height, render_inline_command_menu};
-use self::plan_view::{
-    PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
-};
+use self::plan_view::{PreparedPlanView, prepare_plan_view, render_plan_view};
 use self::prompt::{
     PromptRenderCache, prompt_area_height_cached, prompt_area_uses_full_width, prompt_area_width,
     render_composer_help, render_prompt_area_cached,
@@ -114,14 +109,12 @@ enum PreparedContent {
     Transcript(PreparedTranscriptViewport),
 }
 
-impl Widget for &App {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let mut transcript_cache = TranscriptRenderCache::default();
-        let mut prompt_cache = PromptRenderCache::default();
-        let prepared =
-            prepare_app_view_readonly(self, area, &mut transcript_cache, &mut prompt_cache);
-        render_app(self, &prepared, &mut prompt_cache, buf);
-    }
+#[cfg(test)]
+pub(crate) fn render_app_for_test(app: &mut App, area: Rect, buf: &mut Buffer) {
+    let mut transcript_cache = TranscriptRenderCache::default();
+    let mut prompt_cache = PromptRenderCache::default();
+    let prepared = prepare_app_view(app, area, &mut transcript_cache, &mut prompt_cache);
+    render_app(app, &prepared, &mut prompt_cache, buf);
 }
 
 impl Widget for AppView<'_> {
@@ -289,55 +282,6 @@ fn render_app(
             let area = scenes::absolute_rect(*marker, prepared.areas.root);
             buf[(area.x, area.y)].set_char(subagents::spinner_frame(elapsed));
         }
-    }
-}
-
-fn prepare_app_view_readonly(
-    app: &App,
-    area: Rect,
-    transcript_cache: &mut TranscriptRenderCache,
-
-    prompt_cache: &mut PromptRenderCache,
-) -> PreparedAppFrame {
-    let (areas, mut scene, widget_markers) = prepare_app_layout(app, area, prompt_cache);
-
-    let content = if scene.selected_view.is_some() {
-        PreparedContent::Plugin
-    } else if app.goal_view().is_some() {
-        PreparedContent::Goal(prepare_goal_view_readonly(app, areas.messages))
-    } else if app.state.plan.is_view_open() {
-        PreparedContent::Plan(prepare_plan_view_readonly(app, areas.messages))
-    } else {
-        let total_height = transcript_total_height(app, areas.messages.width, transcript_cache);
-        let scroll_offset = app
-            .state
-            .transcript
-            .transcript_scroll_offset_for_dimensions(total_height, areas.messages.height);
-        PreparedContent::Transcript(prepare_transcript_viewport(
-            app,
-            areas.messages.width,
-            transcript_cache,
-            scroll_offset,
-            areas.messages.height,
-        ))
-    };
-
-    if let PreparedContent::Transcript(transcript) = &content {
-        let relative_messages = Rect::new(
-            areas.messages.x.saturating_sub(areas.root.x),
-            areas.messages.y.saturating_sub(areas.root.y),
-            areas.messages.width,
-            areas.messages.height,
-        );
-        app.tui_broker()
-            .place_inline_surfaces(&mut scene, &transcript.inline_placements(relative_messages));
-    }
-
-    PreparedAppFrame {
-        areas,
-        scene,
-        content,
-        widget_markers,
     }
 }
 

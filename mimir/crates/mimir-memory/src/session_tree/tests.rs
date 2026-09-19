@@ -6,6 +6,235 @@ use mimir_types::{
     SubagentRunStatus, TaskIntent, Usage,
 };
 
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BaselineSessionEntryWire {
+    id: String,
+    parent_id: Option<String>,
+    timestamp: String,
+    #[serde(rename = "type")]
+    kind: serde_json::Value,
+    payload: serde_json::Value,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BaselineSessionEntryEnvelope<'a> {
+    id: &'a str,
+    parent_id: Option<&'a str>,
+    timestamp: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a serde_json::Value,
+    payload: &'a serde_json::Value,
+}
+
+fn baseline_session_entry_json(
+    id: &str,
+    parent_id: Option<&str>,
+    timestamp: &str,
+    payload: &SessionEntryPayload,
+) -> String {
+    let tagged = serde_json::to_value(payload).unwrap();
+    serde_json::to_string(&BaselineSessionEntryEnvelope {
+        id,
+        parent_id,
+        timestamp,
+        kind: &tagged["type"],
+        payload: &tagged["payload"],
+    })
+    .unwrap()
+}
+
+fn tool_payload_fixtures() -> Vec<SessionEntryPayload> {
+    let start = mimir_types::ToolInvocationStart {
+        tool_call_id: "call-1".into(),
+        tool_name: "shell".into(),
+        input: serde_json::json!({"zeta": 1, "alpha": {"z": 2, "a": 3}}),
+        invocation: mimir_types::ToolInvocation {
+            id: "invocation-1".into(),
+            start: mimir_types::ToolPresentation::new(
+                mimir_types::ToolDisplayKind::Generic,
+                "Run shell",
+            ),
+        },
+    };
+    let result = mimir_types::ToolResultMessage {
+        tool_call_id: "call-1".into(),
+        tool_name: "shell".into(),
+        invocation_id: Some("invocation-1".into()),
+        presentation: None,
+        display_content: Vec::new(),
+        content: mimir_types::ToolResultContent::Text("done".into()),
+        is_error: false,
+        details: serde_json::json!({"zeta": 1, "alpha": {"z": 2, "a": 3}}),
+    };
+    vec![
+        SessionEntryPayload::ToolStarted(start),
+        SessionEntryPayload::ToolFinished(result),
+    ]
+}
+
+fn branch_payload_fixtures() -> Vec<SessionEntryPayload> {
+    let selection = SelectedMode::new(
+        mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
+        mimir_types::ModeSelectionOrigin::Requested,
+    );
+    vec![
+        SessionEntryPayload::Compaction(SessionCompaction {
+            trigger: SessionCompactionTrigger::Manual,
+            source_revision: SessionRevision::new(1, SessionRevisionLeaf::entry("entry-0")),
+            source_boundary: "entry-0".into(),
+            usage: Usage::default(),
+            messages: vec![Message::assistant("summary")],
+        }),
+        SessionEntryPayload::CompactionMeasurement(SessionCompactionMeasurement {
+            checkpoint_id: "checkpoint-1".into(),
+            basis: SessionCompactionMeasurementBasis::AssembledRequest,
+            before_tokens: 10,
+            after_tokens: 5,
+        }),
+        SessionEntryPayload::FileContext(SessionFileContextRecord {
+            path: "src/lib.rs".into(),
+            content_fingerprint: "hash".into(),
+            source: SessionFileContextSource::ReadTool,
+            observed_at: "2026-06-24T12:00:00.000Z".into(),
+            requires_reread: false,
+        }),
+        SessionEntryPayload::BranchSummary(SessionBranchSummary {
+            summary: "summary".into(),
+            source_leaf_id: "source".into(),
+            target_leaf_id: Some("target".into()),
+            message_count: 2,
+            custom_prompt: Some("focus".into()),
+            usage: Usage::default(),
+        }),
+        SessionEntryPayload::BranchState(mimir_types::SessionBranchState {
+            provider: "provider".into(),
+            model: "model".into(),
+            reasoning: Some("high".into()),
+        }),
+        SessionEntryPayload::SelectedMode(selection),
+    ]
+}
+
+fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
+    vec![
+        SessionEntryPayload::PromptCommand(SessionPromptCommand {
+            command_id: "command-1".into(),
+            status: PromptCommandStatus::Queued,
+            text: "continue".into(),
+            references: Vec::new(),
+            skills: Vec::new(),
+            subagents: Vec::new(),
+            subagent_completions: Vec::new(),
+            images: Vec::new(),
+            prompt_intent: PromptIntent::Continue,
+            task_intent: TaskIntent::AutoRoute,
+        }),
+        SessionEntryPayload::RunLifecycle(run_lifecycle("run-1", RunLifecycleStatus::Completed)),
+        SessionEntryPayload::PlanLifecycle(SessionPlanLifecycle {
+            artifact: PlanArtifactIdentity::new("plan-1", "active", "Active plan"),
+            notice_kind: PlanNoticeKind::Submitted,
+            status: PlanLifecycleStatus::ReviewPending,
+            source_tool_id: Some("tool-1".into()),
+        }),
+        SessionEntryPayload::GoalChange(mimir_types::GoalChange {
+            goal: mimir_types::GoalRecord {
+                id: mimir_types::GoalId::new("goal-1"),
+                revision: 1,
+                objective: "finish".into(),
+                phase: mimir_types::GoalPhase::Active,
+                cause: mimir_types::GoalCause::Started,
+                reason: None,
+                check_feedback: None,
+                work_rounds_started: 1,
+                proposal: None,
+                completion: None,
+                requested_duration: None,
+            },
+        }),
+        SessionEntryPayload::PluginSnapshot(PluginDisplaySnapshot {
+            plugin_id: "plugin-1".into(),
+            title: "Snapshot".into(),
+            revision: 1,
+            anchor: PluginSnapshotAnchor {
+                turn: 1,
+                part: 2,
+                sequence: 3,
+            },
+            lines: vec![PluginSnapshotLine {
+                spans: vec![PluginSnapshotSpan {
+                    text: "content".into(),
+                    tone: PluginSnapshotTone::Accent,
+                    emphasis: PluginSnapshotEmphasis::Bold,
+                }],
+            }],
+            fallback: "content".into(),
+        }),
+    ]
+}
+
+fn persisted_payload_fixtures() -> Vec<SessionEntryPayload> {
+    let mut payloads = vec![SessionEntryPayload::Message(Message::user("hello"))];
+    payloads.extend(tool_payload_fixtures());
+    payloads.extend(branch_payload_fixtures());
+    payloads.extend(lifecycle_payload_fixtures());
+    payloads.push(SessionEntryPayload::ActiveLeaf(Some("leaf-1".into())));
+    assert_eq!(payloads.len(), 15);
+    payloads
+}
+
+#[test]
+fn session_entry_wire_shape_and_envelope_strictness_are_stable() {
+    for (index, payload) in persisted_payload_fixtures().into_iter().enumerate() {
+        let id = format!("entry-{index}");
+        let parent_id = Some("parent".to_string());
+        let timestamp = "2026-06-24T12:00:00.000Z".to_string();
+        let expected = baseline_session_entry_json(&id, parent_id.as_deref(), &timestamp, &payload);
+        let entry = SessionEntry::from_payload_for_test(id, parent_id, timestamp, payload);
+        assert_eq!(
+            serde_json::to_string(&entry).unwrap(),
+            expected,
+            "persisted payload variant {index} changed wire bytes"
+        );
+    }
+
+    let entry = SessionEntry::new_active_leaf(
+        "entry-1".into(),
+        "2026-06-24T12:00:00.000Z".into(),
+        Some("leaf-1".into()),
+    );
+    let json = serde_json::to_string(&entry).unwrap();
+    assert_eq!(
+        json,
+        r#"{"id":"entry-1","parentId":null,"timestamp":"2026-06-24T12:00:00.000Z","type":"active_leaf","payload":"leaf-1"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<SessionEntry>(&json).unwrap().id(),
+        "entry-1"
+    );
+
+    let unknown = json.replace(",\"type\"", ",\"unknown\":null,\"type\"");
+    assert_eq!(
+        serde_json::from_str::<SessionEntry>(&unknown)
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<BaselineSessionEntryWire>(&unknown)
+            .unwrap_err()
+            .to_string()
+    );
+    let missing = json.replace(",\"payload\":\"leaf-1\"", "");
+    assert_eq!(
+        serde_json::from_str::<SessionEntry>(&missing)
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<BaselineSessionEntryWire>(&missing)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
 fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {
     SessionEntry::new_message(
         id.to_string(),

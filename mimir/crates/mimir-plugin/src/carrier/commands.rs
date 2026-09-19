@@ -3,19 +3,13 @@
 use super::{
     Arc, AtomicBool, Future, GuestHumanCommandCallback, GuestInterceptor, GuestStore, Pin,
     Resource, ServiceKey, human_commands,
+    store::{OwnedRegistration, RegistrationCompletion},
 };
-use futures::{
-    FutureExt,
-    future::{BoxFuture, Shared},
-};
-
-type Completion = Shared<BoxFuture<'static, Result<(), String>>>;
 
 pub(super) struct RegisteredCommand {
     pub(super) name: String,
     generation: u64,
-    recovery_id: u64,
-    pub(super) closing: Option<Completion>,
+    pub(super) closing: OwnedRegistration,
 }
 
 impl GuestStore {
@@ -61,36 +55,28 @@ impl GuestStore {
             RegisteredCommand {
                 name: command_name,
                 generation,
-                recovery_id,
-                closing: None,
+                closing: OwnedRegistration::new(recovery_id),
             },
         );
         Ok(Resource::new_own(rep))
     }
 
-    fn close_command(&mut self, rep: u32) -> Result<Completion, String> {
-        let registration = self
+    fn close_command(&mut self, rep: u32) -> Result<RegistrationCompletion, String> {
+        let activation = self.activation().clone();
+        let (completion, started) = self
             .commands
-            .get(&rep)
-            .ok_or("unknown command registration")?;
-        if let Some(completion) = &registration.closing {
-            return Ok(completion.clone());
-        }
-        let recovery = self
-            .activation()
-            .recovery_ledger
-            .lock()
-            .map_err(|_| "guest recovery ledger is unavailable")?
-            .remove(registration.recovery_id)
-            .ok_or("command registration has no recovery")?;
+            .get_mut(&rep)
+            .ok_or("unknown command registration")?
+            .closing
+            .begin_close(
+                &activation.recovery_ledger,
+                Some("command registration has no recovery"),
+            )?;
         // Starting recovery removes admission synchronously. The owned task
         // drives its drain even if the guest cancels a close wait or drops it.
-        let completion = recovery.recover().boxed().shared();
-        self.track_retirement(completion.clone());
-        self.commands
-            .get_mut(&rep)
-            .expect("checked command registration")
-            .closing = Some(completion.clone());
+        if started {
+            self.track_retirement(completion.clone());
+        }
         Ok(completion)
     }
 }
@@ -114,7 +100,7 @@ impl human_commands::HostRegistration for GuestStore {
             .commands
             .get(&handle.rep())
             .ok_or("unknown command registration")?;
-        if registration.closing.is_some() {
+        if registration.closing.is_closing() {
             return Err("command registration is closed".into());
         }
         self.register_command(descriptor, Some(registration.generation))

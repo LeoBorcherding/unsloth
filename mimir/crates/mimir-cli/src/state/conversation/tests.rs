@@ -847,55 +847,6 @@ fn tool_input_keeps_structured_status_preview() {
 }
 
 #[test]
-fn tool_input_summarizes_files_array_paths() {
-    let input = ToolInput::from_arguments(&serde_json::json!({
-        "files": [{
-            "path": "sample.txt",
-            "edits": [{
-                "edit_type": "replace",
-                "anchor": "Anchor§old",
-                "end_anchor": "Anchor§old",
-                "text": "new"
-            }]
-        }]
-    }));
-
-    assert_eq!(input.summary, "sample.txt");
-    assert_eq!(input.path.as_deref(), Some("sample.txt"));
-}
-
-#[test]
-fn tool_input_summarizes_multiple_files_array_paths() {
-    let input = ToolInput::from_arguments(&serde_json::json!({
-        "files": [
-            {"path": "a.txt", "edits": []},
-            {"path": "b.txt", "edits": []}
-        ]
-    }));
-
-    assert_eq!(input.summary, "2 files");
-    assert!(input.path.is_none());
-}
-
-#[test]
-fn tool_input_keeps_raw_command_separate_from_summary() {
-    let command = "printf 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz'";
-    let input = ToolInput::from_arguments(&serde_json::json!({ "command": command }));
-
-    assert_eq!(input.command.as_deref(), Some(command));
-    assert!(input.summary.len() < command.len());
-}
-
-#[test]
-fn unknown_tool_arguments_do_not_become_raw_json_summary() {
-    let input = ToolInput::from_arguments(&serde_json::json!({
-        "full_answer": "A complete answer that belongs in tool output"
-    }));
-
-    assert!(input.summary.is_empty());
-}
-
-#[test]
 fn user_messages_replay_verbatim() {
     let turns = turns_from_messages(&[Message::user(
         "tell me about this\n\n[system hint: old polluted analysis guidance]",

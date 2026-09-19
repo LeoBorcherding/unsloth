@@ -18,13 +18,11 @@ use crate::llm::connection::Connection;
 use crate::mcp::{McpRuntime, McpToolAccess};
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
-use crate::subagents::{
-    definition::{McpServerScope, ToolPolicy},
-    runs::{SubagentBuildRequest, SubagentRuns},
-};
+use crate::subagents::runs::{SubagentBuildRequest, SubagentRuns};
 
 use mimir_agent::{
     SessionMode,
+    profiles::{AgentMcpScope, AgentToolFilter},
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
 use mimir_memory::{JsonlSessionStore, UsageJournal};
@@ -261,7 +259,7 @@ impl MimirAgentBuilder {
             .reasoning_level
             .as_deref()
             .and_then(crate::session::ThinkingEffort::parse);
-        let policy = ToolPolicy::only(launch.effective_tools, std::iter::empty::<String>());
+        let policy = AgentToolFilter::only(launch.effective_tools, std::iter::empty::<String>());
         let mcp_access = self.mcp_access(&launch.mcp_servers)?;
         let role_prompt = subagent_role_prompt(
             &launch.role_prompt,
@@ -292,11 +290,11 @@ impl MimirAgentBuilder {
         })
     }
 
-    fn mcp_access(&self, scope: &McpServerScope) -> color_eyre::Result<Option<McpToolAccess>> {
+    fn mcp_access(&self, scope: &AgentMcpScope) -> color_eyre::Result<Option<McpToolAccess>> {
         match scope {
-            McpServerScope::None => Ok(None),
-            McpServerScope::All => Ok(Some(McpToolAccess::all(false))),
-            McpServerScope::Named(names) => {
+            AgentMcpScope::None => Ok(None),
+            AgentMcpScope::All => Ok(Some(McpToolAccess::all(false))),
+            AgentMcpScope::Named(names) => {
                 let configured = self.mcp.configured_names();
                 let unknown = names.difference(&configured).cloned().collect::<Vec<_>>();
                 if !unknown.is_empty() {
@@ -329,7 +327,7 @@ struct AgentBuild<'a> {
     interactive: bool,
     session_memory: Arc<JsonlSessionStore>,
     subagents: Option<SubagentRuns>,
-    tool_policy: Option<&'a ToolPolicy>,
+    tool_policy: Option<&'a AgentToolFilter>,
     mcp_access: Option<McpToolAccess>,
     role_prompt: Option<&'a str>,
 

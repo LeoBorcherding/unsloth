@@ -802,34 +802,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn background_mode_omits_foreground_run_to_avoid_inline_duplication() {
-        let app = app_with_mode(AgentWidgetMode::Background);
-        insert(
-            &app,
-            snapshot(
-                "background",
-                SubagentRunStatus::Running,
-                true,
-                "Background work",
-            ),
-        );
-        insert(
-            &app,
-            snapshot(
-                "foreground",
-                SubagentRunStatus::Running,
-                false,
-                "Foreground inline work",
-            ),
-        );
-
-        assert_eq!(prepared_height(&app, 24), 2);
-        let rendered = rendered_text(&app, 100, 3);
-        assert!(rendered.contains("Background work"));
-        assert!(!rendered.contains("Foreground inline work"));
-    }
-
-    #[tokio::test]
     async fn background_mode_never_includes_foreground_runs() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(

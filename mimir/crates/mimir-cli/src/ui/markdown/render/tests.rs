@@ -585,6 +585,8 @@ fn streaming_markdown_preserves_stable_prefix_and_updates_visible_suffix() {
     let mut cache = StreamingMarkdownCache::default();
 
     let first = cache.render_segments("First paragraph.\n\nSecond", 80);
+
+    assert!(first.stable_changed);
     assert_eq!(
         first.stable_lines.iter().map(line_text).collect::<Vec<_>>(),
         ["First paragraph."]
@@ -599,6 +601,8 @@ fn streaming_markdown_preserves_stable_prefix_and_updates_visible_suffix() {
     );
 
     let second = cache.render_segments("First paragraph.\n\nSecond grows", 80);
+
+    assert!(!second.stable_changed);
     let visible = second
         .stable_lines
         .iter()
@@ -653,11 +657,6 @@ fn assert_incremental_markdown_matches_canonical(chunks: &[&str], width: u16) {
 }
 
 #[test]
-fn streaming_markdown_preserves_each_incremental_paragraph_boundary() {
-    assert_incremental_markdown_matches_canonical(&["Alpha\n\nBeta", "\n\nGamma", "\n\nDelta"], 80);
-}
-
-#[test]
 fn streaming_markdown_preserves_heading_list_and_fence_boundaries() {
     assert_incremental_markdown_matches_canonical(
         &["# Heading\n\n- one", "\n- two\n\nAfter", "\n\nFinal"],
@@ -686,15 +685,16 @@ fn streaming_markdown_rebuilds_frozen_prefix_for_a_later_reference_definition() 
     for (index, chunk) in chunks.iter().enumerate() {
         streamed.push_str(chunk);
         let segments = cache.render_segments(&streamed, 80);
+
+        assert_eq!(segments.stable_changed, index < 2);
         assert_eq!(
             streaming_segment_lines(&segments),
             render_markdown(&streamed, 80),
             "streamed render diverged after chunk {chunk:?}"
         );
         if index == 0 {
-            assert!(segments.stable_prefix_len > 0);
+            assert!(!segments.stable_lines.is_empty());
         } else {
-            assert_eq!(segments.stable_prefix_len, 0);
             assert!(segments.stable_lines.is_empty());
         }
     }
@@ -712,12 +712,13 @@ fn streaming_markdown_keeps_an_earlier_reference_definition_visible_to_the_suffi
     for chunk in chunks {
         streamed.push_str(chunk);
         let segments = cache.render_segments(&streamed, 80);
+
+        assert_eq!(segments.stable_changed, streamed == chunks[0]);
         assert_eq!(
             streaming_segment_lines(&segments),
             render_markdown(&streamed, 80),
             "streamed render diverged after chunk {chunk:?}"
         );
-        assert_eq!(segments.stable_prefix_len, 0);
         assert!(segments.stable_lines.is_empty());
     }
 }
@@ -729,19 +730,23 @@ fn streaming_markdown_keeps_direct_inline_links_partitionable() {
         String::from("Intro paragraph.\n\nSee [the docs](https://example.com/docs).");
 
     let first = cache.render_segments(&streamed, 80);
+
+    assert!(first.stable_changed);
     assert_eq!(
         streaming_segment_lines(&first),
         render_markdown(&streamed, 80)
     );
-    assert!(first.stable_prefix_len > 0);
+    assert!(!first.stable_lines.is_empty());
 
     streamed.push_str("\n\nTail paragraph.");
     let second = cache.render_segments(&streamed, 80);
+
+    assert!(second.stable_changed);
     assert_eq!(
         streaming_segment_lines(&second),
         render_markdown(&streamed, 80)
     );
-    assert!(second.stable_prefix_len > first.stable_prefix_len);
+    assert!(second.stable_lines.len() > first.stable_lines.len());
 }
 
 #[test]
@@ -778,14 +783,19 @@ fn streaming_markdown_requires_a_matching_full_length_fence_closer() {
         for (index, chunk) in chunks.iter().enumerate() {
             streamed.push_str(chunk);
             let segments = cache.render_segments(&streamed, 24);
+
+            assert_eq!(
+                segments.stable_changed,
+                index == 0 || index == chunks.len() - 1
+            );
             assert_eq!(
                 streaming_segment_lines(&segments),
                 render_markdown(&streamed, 24),
                 "streamed fence render diverged after chunk {chunk:?}"
             );
             if index < chunks.len() - 1 {
-                assert_eq!(
-                    segments.stable_prefix_len, 0,
+                assert!(
+                    segments.stable_lines.is_empty(),
                     "an unmatched fence must remain entirely unstable after {chunk:?}"
                 );
             }
@@ -800,6 +810,8 @@ fn streaming_markdown_resets_for_width_replacement_and_partition_boundaries() {
     let _ = cache.render_segments(original, 80);
 
     let narrowed = cache.render_segments(original, 12);
+
+    assert!(narrowed.stable_changed);
     assert_eq!(
         streaming_segment_lines(&narrowed),
         render_markdown(original, 12),
@@ -808,6 +820,8 @@ fn streaming_markdown_resets_for_width_replacement_and_partition_boundaries() {
 
     let replacement = "Replacement paragraph.\n\nDifferent suffix.";
     let replaced = cache.render_segments(replacement, 12);
+
+    assert!(replaced.stable_changed);
     assert_eq!(
         streaming_segment_lines(&replaced),
         render_markdown(replacement, 12),
@@ -817,6 +831,8 @@ fn streaming_markdown_resets_for_width_replacement_and_partition_boundaries() {
     let mut stable_only_cache = StreamingMarkdownCache::default();
     let _ = stable_only_cache.render_segments("Stable paragraph.\n\nSuffix", 80);
     let stable_only = stable_only_cache.render_segments("Stable paragraph.\n\n", 80);
+
+    assert!(!stable_only.stable_changed);
     assert_eq!(
         streaming_segment_lines(&stable_only),
         render_markdown("Stable paragraph.\n\n", 80),
@@ -826,7 +842,7 @@ fn streaming_markdown_resets_for_width_replacement_and_partition_boundaries() {
     let unclosed_fence = "```rust\nlet first = 1;\n\nlet second = 2;";
     let mut fence_cache = StreamingMarkdownCache::default();
     let fenced = fence_cache.render_segments(unclosed_fence, 80);
-    assert_eq!(fenced.stable_prefix_len, 0);
+    assert!(fenced.stable_lines.is_empty());
     assert_eq!(
         streaming_segment_lines(&fenced),
         render_markdown(unclosed_fence, 80),
@@ -836,7 +852,7 @@ fn streaming_markdown_resets_for_width_replacement_and_partition_boundaries() {
     let trailing_separator = "Trailing paragraph.\n\n";
     let mut trailing_cache = StreamingMarkdownCache::default();
     let trailing = trailing_cache.render_segments(trailing_separator, 80);
-    assert_eq!(trailing.stable_prefix_len, 0);
+    assert!(trailing.stable_lines.is_empty());
     assert_eq!(
         streaming_segment_lines(&trailing),
         render_markdown(trailing_separator, 80),
@@ -854,6 +870,8 @@ fn streaming_markdown_invalidates_styled_segments_after_theme_change() {
 
     theme::set_active_theme("github-light").expect("alternate theme should load");
     let themed = cache.render_segments(text, 80);
+
+    assert!(themed.stable_changed);
     assert_eq!(
         streaming_segment_lines(&themed),
         render_markdown(text, 80),

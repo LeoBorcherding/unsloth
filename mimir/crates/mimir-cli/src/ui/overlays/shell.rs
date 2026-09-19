@@ -210,6 +210,28 @@ pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String
     format!("{left}{}{right}", " ".repeat(gap))
 }
 
+pub(super) fn dialog_content_row(inner: Rect, row: u16) -> Rect {
+    Rect::new(
+        inner.x.saturating_add(2),
+        inner.y.saturating_add(row),
+        inner.width.saturating_sub(4),
+        1,
+    )
+}
+
+pub(super) fn dialog_footer_row(inner: Rect) -> Rect {
+    Rect::new(
+        inner.x.saturating_add(2),
+        inner.bottom().saturating_sub(1),
+        inner.width.saturating_sub(4),
+        1,
+    )
+}
+
+pub(super) fn selectable_row_width(row_width: u16, highlight_symbol: &str) -> u16 {
+    row_width.saturating_sub(highlight_symbol.cell_width())
+}
+
 fn header_ornament_spans(width: usize) -> Vec<Span<'static>> {
     (0..width)
         .map(|_| {

@@ -2,21 +2,17 @@
 
 use super::{
     Arc, AtomicBool, GuestAgentInterceptorCallback, GuestInterceptor, GuestRecoveryLedger,
-    GuestStore, Mutex, Resource, ServiceKey, agent_types, tool_catalog,
+    GuestStore, Mutex, Resource, ServiceKey, agent_types,
+    store::{OwnedRegistration, RegistrationCompletion},
+    tool_catalog,
 };
-use futures::{
-    FutureExt,
-    future::{BoxFuture, Shared},
-};
-use std::collections::{HashMap, HashSet};
 
-type Completion = Shared<BoxFuture<'static, Result<(), String>>>;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct ToolRegistrationState {
     generations: Vec<u64>,
-    recovery_ids: Vec<u64>,
-    closing: Option<Completion>,
+    cleanup: OwnedRegistration,
 }
 
 pub(super) struct RegisteredToolBatch {
@@ -24,8 +20,7 @@ pub(super) struct RegisteredToolBatch {
 }
 
 pub(super) struct RegisteredToolSuppression {
-    recovery_id: u64,
-    closing: Option<Completion>,
+    cleanup: OwnedRegistration,
 }
 
 impl GuestStore {
@@ -120,7 +115,7 @@ impl GuestStore {
         Ok(Resource::new_own(rep))
     }
 
-    fn close_tools(&mut self, rep: u32) -> Result<Completion, String> {
+    fn close_tools(&mut self, rep: u32) -> Result<RegistrationCompletion, String> {
         let state = self
             .tool_registrations
             .get(&rep)
@@ -128,83 +123,39 @@ impl GuestStore {
             .state
             .clone();
 
-        if !self.activation().publication.load(super::Ordering::Acquire) {
-            self.activation()
+        let activation = self.activation().clone();
+        if !activation.publication.load(super::Ordering::Acquire) {
+            activation
                 .tool_mutations
                 .lock()
                 .map_err(|_| "guest tool mutation set is unavailable")?
                 .retain(|mutation| !Arc::ptr_eq(&mutation.registration, &state));
         }
-        if let Some(completion) = state
+        let (completion, started) = state
             .lock()
             .map_err(|_| "tool registration is unavailable")?
-            .closing
-            .clone()
-        {
-            return Ok(completion);
+            .cleanup
+            .begin_close(&activation.recovery_ledger, None)?;
+        if started {
+            self.track_retirement(completion.clone());
         }
-        let recovery_ids = state
-            .lock()
-            .map_err(|_| "tool registration is unavailable")?
-            .recovery_ids
-            .clone();
-        let mut recoveries = Vec::with_capacity(recovery_ids.len());
-        {
-            let mut ledger = self
-                .activation()
-                .recovery_ledger
-                .lock()
-                .map_err(|_| "guest recovery ledger is unavailable")?;
-            for id in recovery_ids {
-                if let Some(recovery) = ledger.remove(id) {
-                    recoveries.push(recovery);
-                }
-            }
-        }
-        let completion = async move {
-            let mut errors = Vec::new();
-            for recovery in recoveries.into_iter().rev() {
-                if let Err(error) = recovery.recover().await {
-                    errors.push(error);
-                }
-            }
-            if errors.is_empty() {
-                Ok(())
-            } else {
-                Err(errors.join("; "))
-            }
-        }
-        .boxed()
-        .shared();
-        state
-            .lock()
-            .map_err(|_| "tool registration is unavailable")?
-            .closing = Some(completion.clone());
-        self.track_retirement(completion.clone());
         Ok(completion)
     }
 
-    fn close_suppression(&mut self, rep: u32) -> Result<Completion, String> {
-        let registration = self
+    fn close_suppression(&mut self, rep: u32) -> Result<RegistrationCompletion, String> {
+        let activation = self.activation().clone();
+        let (completion, started) = self
             .tool_suppressions
-            .get(&rep)
-            .ok_or("unknown tool suppression")?;
-        if let Some(completion) = &registration.closing {
-            return Ok(completion.clone());
-        }
-        let recovery = self
-            .activation()
-            .recovery_ledger
-            .lock()
-            .map_err(|_| "guest recovery ledger is unavailable")?
-            .remove(registration.recovery_id)
-            .ok_or("tool suppression has no recovery")?;
-        let completion = recovery.recover().boxed().shared();
-        self.track_retirement(completion.clone());
-        self.tool_suppressions
             .get_mut(&rep)
-            .expect("checked suppression")
-            .closing = Some(completion.clone());
+            .ok_or("unknown tool suppression")?
+            .cleanup
+            .begin_close(
+                &activation.recovery_ledger,
+                Some("tool suppression has no recovery"),
+            )?;
+        if started {
+            self.track_retirement(completion.clone());
+        }
         Ok(completion)
     }
 }
@@ -272,8 +223,7 @@ impl tool_catalog::Host for GuestStore {
         self.tool_suppressions.insert(
             rep,
             RegisteredToolSuppression {
-                recovery_id,
-                closing: None,
+                cleanup: OwnedRegistration::new(recovery_id),
             },
         );
         Ok(Resource::new_own(rep))
@@ -555,7 +505,7 @@ pub(super) fn retain_tool_registrations(
         state
             .lock()
             .map_err(|_| "tool registration is unavailable")?
-            .recovery_ids
+            .cleanup
             .extend(new_ids);
     }
     Ok(())

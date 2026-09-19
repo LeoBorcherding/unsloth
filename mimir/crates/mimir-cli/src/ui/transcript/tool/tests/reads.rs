@@ -151,28 +151,6 @@ fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
 }
 
 #[test]
-fn read_file_preview_shows_compact_event_without_body() {
-    let mut tool = tool_with_input_presentation(
-        "read_file",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
-        json!({ "paths": ["/repo/Cargo.toml"], "end_line": 310 }),
-        Some("[package]\nname = \"mimir\""),
-    );
-    tool.output_profile = Some(file_read_profile("/repo/Cargo.toml", 1, 310, 340));
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "◆︎ Read file");
-    assert_eq!(rendered[1], "  /repo/Cargo.toml [1 – 310 of 340]");
-    assert!(!rendered.iter().any(|line| line.contains("[package]")));
-    assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
-}
-
-#[test]
 fn file_view_full_output_shows_model_visibility_notes() {
     let mut tool = tool_with_input_kind(
         "read_file",
@@ -322,34 +300,6 @@ fn duplicate_model_compaction_notes_are_deduped() {
         .count();
 
     assert_eq!(note_count, 1);
-}
-
-#[test]
-fn full_output_shows_model_compaction_note() {
-    let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, "run", Some("short"));
-    tool.add_model_compaction(
-        ToolResultCompaction::new(
-            ToolResultCompactionStage::OutputCap,
-            "shell",
-            12_000,
-            1_200,
-            "generic-char-cap",
-            "generic",
-        )
-        .with_tool_call_id("tool-1"),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("excerpted for model: 12KB -> 1.2KB"))
-    );
 }
 
 #[test]

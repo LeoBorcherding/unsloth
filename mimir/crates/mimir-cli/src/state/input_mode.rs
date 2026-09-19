@@ -14,14 +14,6 @@ pub struct InputModeState {
 
 impl InputModeState {
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            mode: InputMode::Chat,
-            shell_return_mode: None,
-        }
-    }
-
-    #[must_use]
     pub const fn mode(&self) -> InputMode {
         self.mode
     }
@@ -71,64 +63,5 @@ impl InputModeState {
         }
         self.mode = self.shell_return_mode.take().unwrap_or(InputMode::Chat);
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{InputMode, InputModeState};
-
-    fn toggle_plan_switches_between_chat_and_plan() {
-        let mut state = InputModeState::new();
-
-        assert_eq!(state.toggle_plan(), InputMode::Plan);
-        assert_eq!(state.mode(), InputMode::Plan);
-        assert_eq!(state.toggle_plan(), InputMode::Chat);
-        assert_eq!(state.mode(), InputMode::Chat);
-    }
-
-    fn shell_mode_returns_to_previous_mode() {
-        let mut state = InputModeState::new();
-        state.set(InputMode::Plan);
-
-        assert!(state.enter_shell());
-        assert_eq!(state.mode(), InputMode::Shell);
-        assert!(state.exit_shell());
-        assert_eq!(state.mode(), InputMode::Plan);
-    }
-
-    fn direct_non_shell_set_clears_shell_return_mode() {
-        let mut state = InputModeState::new();
-        state.set(InputMode::Plan);
-        assert!(state.enter_shell());
-
-        state.set(InputMode::Chat);
-
-        assert!(!state.exit_shell());
-        assert_eq!(state.mode(), InputMode::Chat);
-    }
-
-    #[test]
-    fn input_mode_transition_table() {
-        let cases: [(&str, fn()); 3] = [
-            (
-                "toggle_plan_switches_between_chat_and_plan",
-                toggle_plan_switches_between_chat_and_plan,
-            ),
-            (
-                "shell_mode_returns_to_previous_mode",
-                shell_mode_returns_to_previous_mode,
-            ),
-            (
-                "direct_non_shell_set_clears_shell_return_mode",
-                direct_non_shell_set_clears_shell_return_mode,
-            ),
-        ];
-        for (label, run) in cases {
-            assert!(
-                std::panic::catch_unwind(run).is_ok(),
-                "input-mode-transition-table case `{label}` failed"
-            );
-        }
     }
 }

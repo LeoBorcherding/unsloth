@@ -13,6 +13,8 @@ mod host_system;
 mod mcp_runtime;
 
 mod model_runtime;
+
+mod operation_runtime;
 mod service_registry;
 pub mod session_control;
 

@@ -194,7 +194,7 @@ impl composer_wit::Host for GuestStore {
         let command_name = self
             .commands
             .get(&command.rep())
-            .filter(|registration| registration.closing.is_none())
+            .filter(|registration| !registration.closing.is_closing())
             .ok_or("unknown or closed Human Command registration")?
             .name
             .clone();

@@ -39,9 +39,7 @@ use crate::{
         ModelRuntimeService,
     },
     service_registry::{HostImport, inspect_imports, requirements},
-    state::{
-        PluginStateService, StateCursor, StateError, StateMutation, StateMutationResult, StateScope,
-    },
+    state::{PluginStateService, StateCursor, StateError},
 };
 
 #[cfg(test)]

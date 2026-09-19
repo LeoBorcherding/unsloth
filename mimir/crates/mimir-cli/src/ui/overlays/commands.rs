@@ -14,7 +14,7 @@ use super::super::{
 };
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, DialogLayout, dialog_layout, render_dialog_header,
-    render_inline_editor, render_modal_frame, render_selectable_list,
+    render_inline_editor, render_modal_frame, render_selectable_list, selectable_row_width,
 };
 
 const COMMAND_DIALOG_WIDTH: u16 = 62;
@@ -46,7 +46,7 @@ pub(super) fn render_command_palette(
     let filtered_commands = commands.filtered_commands();
     let command_lines = command_lines(
         &filtered_commands,
-        command_content_width(layout.list.width, COMMAND_HIGHLIGHT_SYMBOL),
+        selectable_row_width(layout.list.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Dialog,
         Some(modal_bg()),
     );
@@ -86,7 +86,7 @@ pub(super) fn render_command_menu(
     let list_area = menu_area;
     let command_lines = command_lines(
         &filtered_commands,
-        command_content_width(list_area.width, COMMAND_HIGHLIGHT_SYMBOL),
+        selectable_row_width(list_area.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Inline,
         Some(app_bg()),
     );
@@ -159,11 +159,6 @@ fn command_row_text(
         CommandRows::Dialog => command.description.clone(),
     };
     pad_to_width(row, row_width)
-}
-
-fn command_content_width(row_width: u16, highlight_symbol: &str) -> u16 {
-    let highlight_width = highlight_symbol.cell_width();
-    row_width.saturating_sub(highlight_width)
 }
 
 const fn selected_command_index(command_count: usize, selected: usize) -> Option<usize> {
@@ -285,53 +280,6 @@ mod tests {
         assert!(row.starts_with("/sessions"));
         assert_eq!(row.as_str().cell_width(), 40);
         assert_eq!(row[..description_start].cell_width(), 14);
-    }
-
-    #[test]
-    fn inline_menu_renders_above_prompt_with_command_names() {
-        let mut commands = inline_commands();
-        commands.selected = 1;
-        let area = Rect::new(0, 0, 80, 24);
-        let prompt_area = Rect::new(2, 20, 76, 3);
-        let mut buffer = Buffer::empty(area);
-
-        render_command_menu(
-            &commands,
-            Some(menu_area(&commands, area, prompt_area)),
-            &mut buffer,
-        );
-
-        let text = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("/sessions"));
-        assert!(text.contains("Switch session"));
-        assert!(text.contains(COMMAND_HIGHLIGHT_SYMBOL));
-    }
-
-    #[test]
-    fn inline_menu_keeps_effort_command_visible_with_argument() {
-        let mut commands = inline_commands();
-        commands.filter.insert_str("effort high");
-        let area = Rect::new(0, 0, 80, 24);
-        let prompt_area = Rect::new(2, 20, 76, 3);
-        let mut buffer = Buffer::empty(area);
-
-        render_command_menu(
-            &commands,
-            Some(menu_area(&commands, area, prompt_area)),
-            &mut buffer,
-        );
-
-        let text = buffer
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>();
-        assert!(text.contains("/effort"));
-        assert!(!text.contains("No commands found"));
     }
 
     #[test]

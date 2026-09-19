@@ -2,9 +2,10 @@
 
 use super::{
     JsonlSessionStore, MimirError, Result, SessionAppendItem, SessionAppendOutcome,
-    SessionAppendParent, SessionAppendResult, SessionEntry, SessionHeader, SessionRevision,
-    SessionRevisionAppendOutcome, SessionSummaryAppendContext, active_summary_target, append_error,
-    build_append_entries, timestamp, validate_summary_header_session_id,
+    SessionAppendParent, SessionAppendResult, SessionEntry, SessionHeader, SessionPathIndex,
+    SessionRevision, SessionRevisionAppendOutcome, SessionSummaryAppendContext,
+    active_summary_target, append_error, build_append_entries, timestamp,
+    validate_summary_header_session_id,
 };
 
 struct PreparedAppend {
@@ -349,8 +350,10 @@ impl JsonlSessionStore {
             .map_err(empty_append_error)?;
         let active_leaf = active_summary_target(&summary.entries, summary.active_leaf.as_ref())
             .map_err(empty_append_error)?;
+        let path_index = SessionPathIndex::new(&summary.entries).map_err(empty_append_error)?;
         let context = SessionSummaryAppendContext {
             entries: &summary.entries,
+            path_index: &path_index,
         };
         let entries = build_append_entries(
             &context,

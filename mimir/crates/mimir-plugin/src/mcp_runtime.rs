@@ -4,6 +4,8 @@ use mimir_runtime::{ServiceKey, UseGate};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::operation_runtime::{self, Operation, OperationStop};
+
 pub const MCP_RUNTIME_SERVICE: ServiceKey<McpRuntimeService> = ServiceKey::new("mimir.mcp-runtime");
 
 pub const MCP_RUNTIME_MAX_CONCURRENT_OPERATIONS: usize = 16;
@@ -110,41 +112,23 @@ impl McpCallContext {
             _ = events.send(progress) => Ok(()),
         }
     }
-}
 
-impl McpCallContext {
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.cancellation.is_cancelled()
-            || self
-                .parent_cancelled
-                .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-            || self.gate.as_ref().is_some_and(|gate| !gate.is_accepting())
+        operation_runtime::is_cancelled(
+            &self.cancellation,
+            self.parent_cancelled.as_ref(),
+            self.gate.as_ref(),
+        )
     }
 
     pub async fn cancelled(&self) {
-        if self.is_cancelled() {
-            return;
-        }
-        let parent_cancelled = async {
-            match &self.parent_cancelled {
-                Some(parent) => parent.cancelled().await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            () = self.cancellation.cancelled() => {},
-            () = parent_cancelled => {},
-            () = self.gate_closed() => {},
-        }
-    }
-
-    async fn gate_closed(&self) {
-        match &self.gate {
-            Some(gate) => gate.closed().await,
-            None => std::future::pending().await,
-        }
+        operation_runtime::cancelled(
+            &self.cancellation,
+            self.parent_cancelled.as_ref(),
+            self.gate.as_ref(),
+        )
+        .await;
     }
 }
 
@@ -220,8 +204,10 @@ impl McpRuntimeService {
         let (finished, completion) = watch::channel(None);
         let operation = McpOperation {
             events: Some(receiver),
+            transferred: "MCP progress transferred exactly once",
             cancellation: context.cancellation.clone(),
             completion,
+            closed: McpTerminal::Cancelled,
         };
         runtime.spawn(run_operation(
             request,
@@ -234,48 +220,7 @@ impl McpRuntimeService {
     }
 }
 
-pub(crate) struct McpOperation {
-    events: Option<mpsc::Receiver<McpProgress>>,
-    cancellation: CancellationToken,
-    completion: watch::Receiver<Option<McpTerminal>>,
-}
-
-impl McpOperation {
-    pub(crate) fn take_events(&mut self) -> mpsc::Receiver<McpProgress> {
-        self.events
-            .take()
-            .expect("MCP progress transferred exactly once")
-    }
-    pub(crate) fn completion(&self) -> impl Future<Output = McpTerminal> + Send + 'static + use<> {
-        let mut completion = self.completion.clone();
-        async move {
-            loop {
-                if let Some(terminal) = completion.borrow_and_update().clone() {
-                    return terminal;
-                }
-                if completion.changed().await.is_err() {
-                    return McpTerminal::Cancelled;
-                }
-            }
-        }
-    }
-    pub(crate) fn cancel(&self) {
-        self.cancellation.cancel();
-    }
-    pub(crate) fn is_finished(&self) -> bool {
-        self.completion.borrow().is_some()
-    }
-    pub(crate) async fn shutdown(&self) {
-        self.cancel();
-        self.completion().await;
-    }
-}
-
-impl Drop for McpOperation {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
+pub(crate) type McpOperation = Operation<McpProgress, McpTerminal>;
 
 async fn run_operation(
     request: McpRequest,
@@ -285,20 +230,12 @@ async fn run_operation(
     finished: watch::Sender<Option<McpTerminal>>,
 ) {
     let operation = start(request, context.clone());
-    let terminal = if let Some(deadline) = context.deadline {
-        tokio::select! {
-            biased;
-            () = tokio::time::sleep_until(deadline) => McpTerminal::Deadline,
-            () = context.cancelled() => McpTerminal::Cancelled,
-            result = operation => result.map_or_else(McpTerminal::Failed, McpTerminal::Complete),
-        }
-    } else {
-        tokio::select! {
-            biased;
-            () = context.cancelled() => McpTerminal::Cancelled,
-            result = operation => result.map_or_else(McpTerminal::Failed, McpTerminal::Complete),
-        }
-    };
+    let terminal =
+        match operation_runtime::select(context.deadline, context.cancelled(), operation).await {
+            Err(OperationStop::Deadline) => McpTerminal::Deadline,
+            Err(OperationStop::Cancelled) => McpTerminal::Cancelled,
+            Ok(result) => result.map_or_else(McpTerminal::Failed, McpTerminal::Complete),
+        };
     finished.send_replace(Some(terminal));
 }
 

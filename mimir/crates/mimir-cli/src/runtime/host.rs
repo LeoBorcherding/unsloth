@@ -4,10 +4,7 @@ mod plan;
 mod process;
 
 mod plugin_reconcile;
-use attachments::{
-    AgentRuntimeAttachment, HumanCommandsAttachment, McpRuntimeAttachment, ModelRuntimeAttachment,
-    ToolCatalogAttachment, TuiAttachment, UsageQueryAttachment,
-};
+use attachments::{ServiceAttachment, TuiAttachment};
 pub(crate) use plugin_reconcile::ReconcileOutcome;
 mod agent_adapter;
 use agent_adapter::{guest_agent_profile_contribution, guest_agent_run_service};
@@ -573,7 +570,8 @@ impl SessionHost {
 
         let context = Context::new();
         context
-            .mount(Arc::new(attachments::SessionControlAttachment(
+            .mount(Arc::new(ServiceAttachment::new(
+                mimir_plugin::session_control::SESSION_CONTROL_SERVICE,
                 mimir_plugin::session_control::SessionControlService(Arc::new(runtime.clone())),
             )))
             .await?;
@@ -647,7 +645,10 @@ impl SessionHost {
             request.session_config.id.clone(),
         );
         if let Err(error) = context
-            .mount(Arc::new(UsageQueryAttachment(usage_query)))
+            .mount(Arc::new(ServiceAttachment::new(
+                mimir_plugin::USAGE_QUERY_SERVICE,
+                usage_query,
+            )))
             .await
         {
             context.shutdown().await;
@@ -679,7 +680,8 @@ impl SessionHost {
             trace_recorder.clone(),
         );
         if let Err(error) = context
-            .mount(Arc::new(ModelRuntimeAttachment(
+            .mount(Arc::new(ServiceAttachment::new(
+                mimir_plugin::MODEL_RUNTIME_SERVICE,
                 model_runtime_service.clone(),
             )))
             .await
@@ -691,7 +693,10 @@ impl SessionHost {
 
         let mcp_runtime_service = mcp_runtime_service(mcp.clone(), &request.session_config);
         if let Err(error) = context
-            .mount(Arc::new(McpRuntimeAttachment(mcp_runtime_service)))
+            .mount(Arc::new(ServiceAttachment::new(
+                mimir_plugin::MCP_RUNTIME_SERVICE,
+                mcp_runtime_service,
+            )))
             .await
         {
             context.shutdown().await;
@@ -702,7 +707,8 @@ impl SessionHost {
         let contribute_profile = guest_agent_profile_contribution(subagents.profiles());
 
         if let Err(error) = context
-            .mount(Arc::new(AgentRuntimeAttachment(
+            .mount(Arc::new(ServiceAttachment::new(
+                mimir_plugin::AGENT_RUNTIME_SERVICE,
                 mimir_plugin::AgentRuntimeService::new(
                     contribute_profile,
                     guest_agent_run_service(subagents.clone(), Arc::clone(&persistence_context)),
@@ -718,7 +724,10 @@ impl SessionHost {
         }
 
         if let Err(error) = context
-            .mount(Arc::new(HumanCommandsAttachment(guest_command_service)))
+            .mount(Arc::new(ServiceAttachment::new(
+                mimir_plugin::HUMAN_COMMANDS_SERVICE,
+                guest_command_service,
+            )))
             .await
         {
             context.shutdown().await;
@@ -727,7 +736,10 @@ impl SessionHost {
         }
 
         if let Err(error) = context
-            .mount(Arc::new(ToolCatalogAttachment(guest_tool_service)))
+            .mount(Arc::new(ServiceAttachment::new(
+                mimir_plugin::TOOL_CATALOG_SERVICE,
+                guest_tool_service,
+            )))
             .await
         {
             context.shutdown().await;

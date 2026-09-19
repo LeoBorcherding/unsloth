@@ -35,10 +35,6 @@ pub struct StatusState {
 }
 
 impl StatusState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn from_items(items: Vec<StatusItem>) -> Self {
         Self {
             items,
@@ -187,7 +183,7 @@ mod tests {
 
     #[test]
     fn empty_state_has_no_visible_height() {
-        let state = StatusState::new();
+        let state = StatusState::default();
 
         assert_eq!(state.visible_height(6), 0);
     }
@@ -307,7 +303,7 @@ mod tests {
     fn status_introduced_during_execution_starts_metrics_then() {
         let execution_start = Instant::now();
         let status_start = execution_start + Duration::from_secs(3);
-        let mut state = StatusState::new();
+        let mut state = StatusState::default();
         state.begin_parent_execution_at(10, 20, execution_start);
         assert!(state.active_task_metrics_at(12, 23, status_start).is_none());
 

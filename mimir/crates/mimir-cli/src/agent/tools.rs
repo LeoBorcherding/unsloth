@@ -1,8 +1,13 @@
 use crate::mcp::McpTool;
 use crate::session::SessionConfig;
-use crate::subagents::{definition::ToolPolicy, runs::SubagentRuns, tools as subagent_tools};
+use crate::subagents::{
+    definition::{AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME},
+    runs::SubagentRuns,
+    tools as subagent_tools,
+};
 use mimir_agent::{
     SessionMode,
+    profiles::AgentToolFilter,
     turn_mode::{ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode},
 };
 
@@ -90,7 +95,7 @@ pub(crate) fn tool_view_for_agent(
     can_ask_user: bool,
     model_supports_images: bool,
     has_subagents: bool,
-    tool_policy: Option<&ToolPolicy>,
+    tool_policy: Option<&AgentToolFilter>,
     mcp_enabled: bool,
 ) -> mimir_tools::ToolCatalogView {
     let policy = tool_policy.cloned();
@@ -104,9 +109,9 @@ pub(crate) fn tool_view_for_agent(
                 && (has_subagents
                     || !matches!(
                         name,
-                        crate::subagents::definition::AGENT_TOOL_NAME
-                            | crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
-                            | crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME
+                        AGENT_TOOL_NAME
+                            | GET_SUBAGENT_RESULT_TOOL_NAME
+                            | SEND_SUBAGENT_MESSAGE_TOOL_NAME
                     ))
                 && policy.as_ref().is_none_or(|policy| policy.allows(name))
         }))

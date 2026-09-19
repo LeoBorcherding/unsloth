@@ -589,6 +589,102 @@ fn attempt_error_has_response(error: &ModelAttemptError) -> bool {
     )
 }
 
+struct StreamAttempt<'a> {
+    agent: &'a Agent,
+    event_tx: &'a crate::SessionEventEmitter,
+    tool_snapshot: &'a mimir_tools::ToolCatalogSnapshot,
+    turn: u32,
+    model: &'a str,
+    grant: Option<crate::execution::RunnerGrant>,
+    run_cancel: &'a CancellationToken,
+    graceful_cancel: &'a CancellationToken,
+    accumulator: StreamAccumulator,
+    response_started: bool,
+    semantic_output: bool,
+    progress_deadline: tokio::time::Instant,
+}
+
+impl StreamAttempt<'_> {
+    fn take_accumulator(&mut self) -> StreamAccumulator {
+        std::mem::replace(&mut self.accumulator, StreamAccumulator::new())
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "attempt errors retain partial responses needed for cancellation and deadline recovery"
+    )]
+    fn cancelled_response(
+        &mut self,
+        graceful: bool,
+    ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
+        let accumulator = self.take_accumulator();
+        if graceful {
+            accumulator
+                .into_cancelled_response(self.model)
+                .map_err(|error| ModelAttemptError::Failed {
+                    error,
+                    semantic_output: self.semantic_output,
+                })
+        } else {
+            hard_cancelled_stream_response(accumulator, self.model, self.semantic_output)
+        }
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "attempt errors retain partial responses needed for cancellation and deadline recovery"
+    )]
+    async fn consume_event(
+        &mut self,
+        event: ProviderStreamEvent,
+        observed_usage: &mut Option<Usage>,
+        deadline_already_won: bool,
+    ) -> std::result::Result<Option<CompletionResponse>, ModelAttemptError> {
+        self.accumulator.process_event(event.clone());
+        observe_attempt_event(&event, &self.accumulator, observed_usage);
+        let response_start = response_start_for_event(
+            &event,
+            self.turn,
+            self.model,
+            &mut self.progress_deadline,
+            self.response_started,
+        );
+        let event_is_semantic = self.semantic_output || event.commits_output();
+
+        match process_stream_event_bounded(
+            self.agent,
+            self.event_tx,
+            self.tool_snapshot,
+            &event,
+            response_start,
+            self.grant,
+            self.run_cancel,
+            self.graceful_cancel,
+            event_is_semantic,
+        )
+        .await
+        {
+            Ok(()) => {
+                self.response_started |= response_start.is_some();
+                self.semantic_output = event_is_semantic;
+                Ok(None)
+            }
+            Err(ModelAttemptError::Boundary { .. }) if deadline_already_won => Ok(None),
+            Err(ModelAttemptError::Boundary { boundary, .. }) => {
+                let response = deadline_response(self.cancelled_response(true)?);
+                Err(ModelAttemptError::Boundary {
+                    boundary,
+                    response: Some(response),
+                })
+            }
+            Err(ModelAttemptError::Cancelled { graceful, .. }) => {
+                self.cancelled_response(graceful).map(Some)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the stream event loop keeps terminal events and cancellation handling in one state machine"
@@ -600,7 +696,7 @@ fn attempt_error_has_response(error: &ModelAttemptError) -> bool {
 async fn collect_stream_response_inner(
     agent: &Agent,
     mut rx: CompletionStream,
-    mut accumulator: StreamAccumulator,
+    accumulator: StreamAccumulator,
     context: StreamRequestContext<'_>,
     observed_usage: &mut Option<Usage>,
 ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
@@ -618,109 +714,64 @@ async fn collect_stream_response_inner(
         provider_id: _,
         usage_source: _,
     } = context;
-    let mut response_started = false;
-    let mut semantic_output = false;
-    let mut progress_deadline = tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT;
+    let mut attempt = StreamAttempt {
+        agent,
+        event_tx,
+        tool_snapshot,
+        turn,
+        model,
+        grant,
+        run_cancel,
+        graceful_cancel,
+        accumulator,
+        response_started: false,
+        semantic_output: false,
+        progress_deadline: tokio::time::Instant::now() + MODEL_PROGRESS_TIMEOUT,
+    };
 
     loop {
         if cancel::hard_cancelled(agent, run_cancel) {
-            return hard_cancelled_stream_response(accumulator, model, semantic_output);
+            return attempt.cancelled_response(false);
         }
         tokio::select! {
             biased;
             () = agent.runtime.cancel_token.cancelled() => {
-                return hard_cancelled_stream_response(accumulator, model, semantic_output);
+                return attempt.cancelled_response(false);
             }
             () = run_cancel.cancelled() => {
-                return hard_cancelled_stream_response(accumulator, model, semantic_output);
+                return attempt.cancelled_response(false);
             }
             () = graceful_cancel.cancelled() => {
                 if cancel::hard_cancelled(agent, run_cancel) {
-                    return hard_cancelled_stream_response(accumulator, model, semantic_output);
+                    return attempt.cancelled_response(false);
                 }
-                return accumulator
-                    .into_cancelled_response(model)
-                    .map_err(|error| ModelAttemptError::Failed {
-                        error,
-                        semantic_output,
-                    });
+                return attempt.cancelled_response(true);
             }
             control = control_rx.recv() => {
                 if matches!(control, Some(AgentControl::Cancel)) {
                     graceful_cancel.cancel();
                     if cancel::hard_cancelled(agent, run_cancel) {
-                        return hard_cancelled_stream_response(accumulator, model, semantic_output);
+                        return attempt.cancelled_response(false);
                     }
-                    return accumulator
-                        .into_cancelled_response(model)
-                        .map_err(|error| ModelAttemptError::Failed {
-                            error,
-                            semantic_output,
-                        });
+                    return attempt.cancelled_response(true);
                 }
                 run_cancel.cancel();
-                return hard_cancelled_stream_response(accumulator, model, semantic_output);
+                return attempt.cancelled_response(false);
             }
-            () = tokio::time::sleep_until(progress_deadline) => {
-                return Err(model_stalled("response stream", semantic_output));
+            () = tokio::time::sleep_until(attempt.progress_deadline) => {
+                return Err(model_stalled("response stream", attempt.semantic_output));
             }
             boundary = wait_for_grant(grant) => {
                 let mut stream_finished = false;
                 loop {
                     match rx.try_recv() {
                         Ok(event) => {
-                            accumulator.process_event(event.clone());
-                            observe_attempt_event(&event, &accumulator, observed_usage);
-                            let response_start = response_start_for_event(
-                                &event,
-                                turn,
-                                model,
-                                &mut progress_deadline,
-                                response_started,
-                            );
-                            let event_is_semantic = semantic_output || event.commits_output();
-                            match process_stream_event_bounded(
-                                agent,
-                                event_tx,
-
-                                tool_snapshot,
-                                &event,
-                                response_start,
-                                grant,
-                                run_cancel,
-                                graceful_cancel,
-                                event_is_semantic,
-                            )
-                            .await
-                            {
-                                Ok(()) => {
-                                    response_started |= response_start.is_some();
-                                    semantic_output = event_is_semantic;
-                                }
-                                Err(ModelAttemptError::Boundary { .. }) => {}
-                                Err(ModelAttemptError::Cancelled {
-                                    graceful: true, ..
-                                }) => {
-                                    return accumulator
-                                        .into_cancelled_response(model)
-                                        .map_err(|error| ModelAttemptError::Failed {
-                                            error,
-                                            semantic_output,
-                                        });
-                                }
-                                Err(ModelAttemptError::Cancelled {
-                                    graceful: false, ..
-                                }) => {
-                                    return hard_cancelled_stream_response(
-                                        accumulator,
-                                        model,
-                                        semantic_output,
-                                    );
-                                }
-                                Err(error @ ModelAttemptError::Failed { .. }) => {
-                                    return Err(error);
-                                }
-                                Err(error) => return Err(error),
+                            if let Some(response) = attempt.consume_event(
+                                event,
+                                observed_usage,
+                                true,
+                            ).await? {
+                                return Ok(response);
                             }
                         }
                         Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
@@ -733,93 +784,40 @@ async fn collect_stream_response_inner(
                 if stream_finished {
                     return finish_provider_response(
                         &mut rx,
-                        accumulator,
+                        attempt.take_accumulator(),
                         observed_usage,
-                        semantic_output,
+                        attempt.semantic_output,
                     )
                     .await;
                 }
-                let response = accumulator
-                    .into_cancelled_response(model)
-                    .map_err(|error| ModelAttemptError::Failed {
-                        error,
-                        semantic_output,
-                    })?;
+                let response = deadline_response(attempt.cancelled_response(true)?);
                 return Err(ModelAttemptError::Boundary {
                     boundary,
-                    response: Some(deadline_response(response)),
+                    response: Some(response),
                 });
             }
             event = rx.recv() => {
                 let Some(event) = event else {
                     break;
                 };
-
-                accumulator.process_event(event.clone());
-                observe_attempt_event(&event, &accumulator, observed_usage);
-                let response_start = response_start_for_event(
-                    &event,
-                    turn,
-                    model,
-                    &mut progress_deadline,
-                    response_started,
-                );
-                let event_is_semantic = semantic_output || event.commits_output();
-                match process_stream_event_bounded(
-                    agent,
-                    event_tx,
-
-                    tool_snapshot,
-                    &event,
-                    response_start,
-                    grant,
-                    run_cancel,
-                    graceful_cancel,
-                    event_is_semantic,
-                )
-                .await
-                {
-                    Ok(()) => {
-                        response_started |= response_start.is_some();
-                        semantic_output = event_is_semantic;
-                    }
-                    Err(ModelAttemptError::Cancelled {
-                        graceful: true, ..
-                    }) => {
-                        return accumulator
-                            .into_cancelled_response(model)
-                            .map_err(|error| ModelAttemptError::Failed {
-                                error,
-                                semantic_output,
-                            });
-                    }
-                    Err(ModelAttemptError::Boundary { boundary, .. }) => {
-                        let response = accumulator
-                            .into_cancelled_response(model)
-                            .map_err(|error| ModelAttemptError::Failed {
-                                error,
-                                semantic_output,
-                            })?;
-                        return Err(ModelAttemptError::Boundary {
-                            boundary,
-                            response: Some(deadline_response(response)),
-                        });
-                    }
-                    Err(ModelAttemptError::Cancelled {
-                        graceful: false, ..
-                    }) => {
-                        return hard_cancelled_stream_response(accumulator, model, semantic_output);
-                    }
-                    Err(error @ ModelAttemptError::Failed { .. }) => {
-                        return Err(error);
-                    }
-                    Err(error) => return Err(error),
+                if let Some(response) = attempt.consume_event(
+                    event,
+                    observed_usage,
+                    false,
+                ).await? {
+                    return Ok(response);
                 }
             }
         }
     }
 
-    finish_provider_response(&mut rx, accumulator, observed_usage, semantic_output).await
+    finish_provider_response(
+        &mut rx,
+        attempt.take_accumulator(),
+        observed_usage,
+        attempt.semantic_output,
+    )
+    .await
 }
 #[expect(
     clippy::result_large_err,

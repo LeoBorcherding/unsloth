@@ -1,4 +1,4 @@
-use super::driver::{CallFuture, Endpoint};
+use super::driver::{CallFuture, Endpoint, Invocation};
 use super::{
     GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestInterceptor,
     GuestLazySkillCallback, GuestModelStreamNext, GuestStore, GuestToolExecutionNext,
@@ -46,14 +46,10 @@ impl GuestInterceptor {
         Ok(())
     }
 
-    pub(super) async fn invoke_async<T, F>(
+    async fn invoke_agent_callback<T, F>(
         &self,
-        point: &'static str,
-        model_next: Option<GuestModelStreamNext>,
-        tool_next: Option<GuestToolExecutionNext>,
-        tool_context: Option<mimir_tools::ToolContext>,
-
-        tool_generation: Option<mimir_tools::ToolGeneration>,
+        invocation: Invocation,
+        callback: GuestAgentInterceptorCallback,
         call: F,
     ) -> Result<T, String>
     where
@@ -62,23 +58,20 @@ impl GuestInterceptor {
                 &'a OptionalExports,
                 &'a Accessor<GuestStore>,
                 super::CallContext,
+                Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>,
             ) -> CallFuture<'a, Result<T, String>>
             + Send
             + 'static,
     {
         self.endpoint()?
-            .call(
-                super::driver::Invocation {
-                    point,
-                    model_next,
-                    tool_next,
-                    tool_context,
-
-                    tool_generation,
-                    ..Default::default()
-                },
-                move |bindings, accessor, context| call(&bindings.callbacks, accessor, context),
-            )
+            .call(invocation, move |bindings, accessor, context| {
+                call(
+                    &bindings.callbacks,
+                    accessor,
+                    context,
+                    Resource::new_borrow(callback.0),
+                )
+            })
             .await
     }
 
@@ -164,22 +157,17 @@ impl GuestInterceptor {
         callback: GuestAgentInterceptorCallback,
         input: agent_types::TurnInput,
     ) -> Result<agent_types::TurnInputOutcome, String> {
-        self.invoke_async(
-            "turn-input",
-            None,
-            None,
-            None,
-            None,
-            move |guest, store, call_context| {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "turn-input",
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
                 Box::pin(async move {
                     guest
                         .turn_input()?
-                        .call_intercept_turn_input(
-                            store,
-                            Resource::new_borrow(callback.0),
-                            call_context,
-                            input,
-                        )
+                        .call_intercept_turn_input(store, callback, call_context, input)
                         .await
                 })
             },
@@ -196,22 +184,17 @@ impl GuestInterceptor {
         callback: GuestAgentInterceptorCallback,
         input: agent_types::ModelRequest,
     ) -> Result<agent_types::ModelRequestOutcome, String> {
-        self.invoke_async(
-            "model-request",
-            None,
-            None,
-            None,
-            None,
-            move |guest, store, call_context| {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "model-request",
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
                 Box::pin(async move {
                     guest
                         .model_request()?
-                        .call_intercept_model_request(
-                            store,
-                            Resource::new_borrow(callback.0),
-                            call_context,
-                            input,
-                        )
+                        .call_intercept_model_request(store, callback, call_context, input)
                         .await
                 })
             },
@@ -303,22 +286,18 @@ impl GuestInterceptor {
         input: agent_types::ToolPreExecution,
         context: mimir_tools::ToolContext,
     ) -> Result<agent_types::ToolPreExecutionOutcome, String> {
-        self.invoke_async(
-            "tool-pre-execution",
-            None,
-            None,
-            Some(context),
-            None,
-            move |guest, store, call_context| {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "tool-pre-execution",
+                tool_context: Some(context),
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
                 Box::pin(async move {
                     guest
                         .tool_pre_execution()?
-                        .call_intercept_tool_pre_execution(
-                            store,
-                            Resource::new_borrow(callback.0),
-                            call_context,
-                            input,
-                        )
+                        .call_intercept_tool_pre_execution(store, callback, call_context, input)
                         .await
                 })
             },
@@ -337,22 +316,19 @@ impl GuestInterceptor {
         next: GuestToolExecutionNext,
         context: mimir_tools::ToolContext,
     ) -> Result<agent_types::ToolResult, String> {
-        self.invoke_async(
-            "tool-execution",
-            None,
-            Some(next),
-            Some(context),
-            None,
-            move |guest, store, call_context| {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "tool-execution",
+                tool_next: Some(next),
+                tool_context: Some(context),
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
                 Box::pin(async move {
                     guest
                         .tool_execution()?
-                        .call_intercept_tool_execution(
-                            store,
-                            Resource::new_borrow(callback.0),
-                            call_context,
-                            input,
-                        )
+                        .call_intercept_tool_execution(store, callback, call_context, input)
                         .await
                 })
             },
@@ -373,22 +349,19 @@ impl GuestInterceptor {
         context: mimir_tools::ToolContext,
         generation: mimir_tools::ToolGeneration,
     ) -> Result<agent_types::ToolResult, String> {
-        self.invoke_async(
-            "contributed-tool",
-            None,
-            None,
-            Some(context),
-            Some(generation),
-            move |guest, store, call_context| {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "contributed-tool",
+                tool_context: Some(context),
+                tool_generation: Some(generation),
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
                 Box::pin(async move {
                     guest
                         .tool_execution()?
-                        .call_intercept_tool_execution(
-                            store,
-                            Resource::new_borrow(callback.0),
-                            call_context,
-                            input,
-                        )
+                        .call_intercept_tool_execution(store, callback, call_context, input)
                         .await
                 })
             },
@@ -406,22 +379,18 @@ impl GuestInterceptor {
         input: agent_types::ToolPostExecution,
         context: mimir_tools::ToolContext,
     ) -> Result<agent_types::ToolPostExecution, String> {
-        self.invoke_async(
-            "tool-post-execution",
-            None,
-            None,
-            Some(context),
-            None,
-            move |guest, store, call_context| {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "tool-post-execution",
+                tool_context: Some(context),
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
                 Box::pin(async move {
                     guest
                         .tool_post_execution()?
-                        .call_intercept_tool_post_execution(
-                            store,
-                            Resource::new_borrow(callback.0),
-                            call_context,
-                            input,
-                        )
+                        .call_intercept_tool_post_execution(store, callback, call_context, input)
                         .await
                 })
             },
@@ -438,22 +407,17 @@ impl GuestInterceptor {
         callback: GuestAgentInterceptorCallback,
         input: agent_types::TurnStopping,
     ) -> Result<agent_types::TurnStoppingOutcome, String> {
-        self.invoke_async(
-            "turn-stopping",
-            None,
-            None,
-            None,
-            None,
-            move |guest, store, call_context| {
+        self.invoke_agent_callback(
+            Invocation {
+                point: "turn-stopping",
+                ..Default::default()
+            },
+            callback,
+            move |guest, store, call_context, callback| {
                 Box::pin(async move {
                     guest
                         .turn_stopping()?
-                        .call_intercept_turn_stopping(
-                            store,
-                            Resource::new_borrow(callback.0),
-                            call_context,
-                            input,
-                        )
+                        .call_intercept_turn_stopping(store, callback, call_context, input)
                         .await
                 })
             },

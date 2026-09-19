@@ -13,8 +13,12 @@ use mimir_agent::{
     Agent, ExecutionBudgetSource, ExecutionWindow, PromptCommandSubagentCompletion, RunEvent,
     RunInput, RunSkill, SessionEvent,
 };
+
+use mimir_agent::profiles::AgentMcpScope;
 pub(crate) use mimir_types::SubagentRunStatus;
-use mimir_types::{ModeCandidates, StopReason, SubagentRunPresentation, TaskIntent};
+use mimir_types::{
+    DelegationAttemptRecord, ModeCandidates, StopReason, SubagentRunPresentation, TaskIntent,
+};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::Instant,
@@ -80,9 +84,8 @@ fn resolve_execution_window(
 
 type AgentFuture = Pin<Box<dyn Future<Output = Result<Arc<Agent>, String>> + Send>>;
 type AgentBuilder = dyn Fn(SubagentBuildRequest) -> AgentFuture + Send + Sync;
+#[cfg(test)]
 type LaunchResolver = dyn Fn(SubagentRequest) -> Result<SubagentLaunch, String> + Send + Sync;
-
-type TypeProjector = dyn Fn() -> Vec<SubagentType> + Send + Sync;
 type CompletionSink = dyn Fn(SubagentCompletion) + Send + Sync;
 
 /// Optional model configuration for a fresh launch or replacement.
@@ -168,7 +171,7 @@ pub(crate) struct SubagentLaunch {
     pub mode_selection: ModeCandidates,
     pub connection: Connection,
     pub effective_tools: Vec<String>,
-    pub mcp_servers: super::definition::McpServerScope,
+    pub mcp_servers: AgentMcpScope,
     pub preloaded_skills: Vec<RunSkill>,
     pub reasoning_level: Option<String>,
 
@@ -342,15 +345,54 @@ struct SubagentRunsInner {
     cleanup_barrier: Mutex<Option<CleanupBarrier>>,
     changes: watch::Sender<()>,
     builder: RwLock<Option<Arc<AgentBuilder>>>,
-    resolver: RwLock<Option<Arc<LaunchResolver>>>,
-    types: RwLock<Vec<SubagentType>>,
-
-    type_projector: RwLock<Option<Arc<TypeProjector>>>,
-    catalog_warnings: RwLock<Vec<String>>,
-
+    catalog: RwLock<CatalogBinding>,
     profiles: mimir_agent::profiles::AgentProfileCatalog,
     completion_sink: Arc<CompletionSink>,
     journal: RwLock<Option<mimir_memory::DelegationStore>>,
+}
+
+#[derive(Clone)]
+enum CatalogBinding {
+    Live(Arc<super::runtime::CatalogRuntime>),
+    Frozen {
+        types: Vec<SubagentType>,
+        warnings: Vec<String>,
+        #[cfg(test)]
+        resolver: Option<Arc<LaunchResolver>>,
+    },
+}
+
+impl CatalogBinding {
+    fn types(&self) -> Vec<SubagentType> {
+        match self {
+            Self::Live(runtime) => runtime.types(),
+            Self::Frozen { types, .. } => types.clone(),
+        }
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        match self {
+            Self::Live(runtime) => runtime.warnings(),
+            Self::Frozen { warnings, .. } => warnings.clone(),
+        }
+    }
+
+    fn resolve(&self, request: SubagentRequest) -> Result<SubagentLaunch, String> {
+        match self {
+            Self::Live(runtime) => runtime.resolve(request),
+            Self::Frozen {
+                #[cfg(test)]
+                resolver,
+                ..
+            } => {
+                #[cfg(test)]
+                if let Some(resolver) = resolver {
+                    return resolver(request);
+                }
+                Err("No subagent catalog is connected".to_string())
+            }
+        }
+    }
 }
 
 struct RunsState {
@@ -369,9 +411,6 @@ struct RunsState {
 
 struct RunRecord {
     snapshot: StoredSnapshot,
-    result: Option<String>,
-    error: Option<String>,
-    changed_files: BTreeSet<String>,
 
     dependency_results: Vec<super::prompt::DependencyResult>,
 
@@ -395,14 +434,9 @@ struct RetainedChild {
 }
 
 struct StoredSnapshot {
-    attempt: u32,
     ordinal: u64,
-    id: String,
-    agent: String,
     model: Option<String>,
-    description: String,
     continued: bool,
-    status: SubagentRunStatus,
     background: bool,
     parent_invocation_id: Option<String>,
 
@@ -412,8 +446,6 @@ struct StoredSnapshot {
     remaining_after: Option<Duration>,
     phase: String,
     tool_uses: u32,
-    tokens: u64,
-    usage: mimir_types::Usage,
     context_percent: f64,
     compactions: u32,
     queued_at: Instant,
@@ -490,11 +522,12 @@ impl SubagentRuns {
                 cleanup_barrier: Mutex::new(None),
                 builder: RwLock::new(None),
                 changes: watch::channel(()).0,
-                resolver: RwLock::new(None),
-                types: RwLock::new(Vec::new()),
-
-                type_projector: RwLock::new(None),
-                catalog_warnings: RwLock::new(Vec::new()),
+                catalog: RwLock::new(CatalogBinding::Frozen {
+                    types: Vec::new(),
+                    warnings: Vec::new(),
+                    #[cfg(test)]
+                    resolver: None,
+                }),
 
                 profiles,
                 journal: RwLock::new(None),
@@ -563,14 +596,9 @@ impl SubagentRuns {
                 record.worker_id.clone(),
                 RunRecord {
                     snapshot: StoredSnapshot {
-                        attempt: record.attempt,
                         ordinal,
-                        id: record.worker_id,
-                        agent: record.agent,
                         model: None,
-                        description: record.description,
                         continued: record.attempt > 1,
-                        status,
                         background: false,
                         parent_invocation_id: None,
                         goal_owner: None,
@@ -579,8 +607,6 @@ impl SubagentRuns {
                         remaining_after: None,
                         phase: "recovered".to_string(),
                         tool_uses: 0,
-                        tokens: record.usage.total(),
-                        usage: record.usage,
                         context_percent: 0.0,
                         compactions: 0,
                         queued_at: now,
@@ -589,12 +615,7 @@ impl SubagentRuns {
                         finished_at: Some(now),
                         activity: status.as_str().to_string(),
                     },
-                    result: record.result,
-                    error: record.error,
-                    changed_files: record.changed_files.into_iter().collect(),
-
                     dependency_results: Vec::new(),
-
                     prior_attempt: None,
                     review_target: None,
                     attempt_start_usage: mimir_types::Usage::default(),
@@ -640,12 +661,16 @@ impl SubagentRuns {
             ) else {
                 continue;
             };
+            let Some(attempt) = state.assignments.current_attempt(&run.agent_id) else {
+                continue;
+            };
+            if run.attempt != Some(attempt.attempt) {
+                continue;
+            }
             let Some(record) = state.records.get_mut(&run.agent_id) else {
                 continue;
             };
-            if record.snapshot.parent_invocation_id.is_none()
-                && run.attempt == Some(record.snapshot.attempt)
-            {
+            if record.snapshot.parent_invocation_id.is_none() {
                 record.snapshot.parent_invocation_id = Some(invocation.clone());
             }
         }
@@ -690,8 +715,8 @@ impl SubagentRuns {
     /// Retires session-only execution resources after every accepted run has settled.
     ///
     /// Durable run records and continuation metadata remain available until the
-    /// owning session is dropped, but builders and warm agents must not outlive
-    /// a completed host shutdown because their tool catalogs point back here.
+    /// owning session is dropped, but live catalog captures, builders, and warm
+    /// agents must not outlive a completed host shutdown.
     pub(crate) async fn retire_session_runtime(&self) {
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
@@ -700,20 +725,23 @@ impl SubagentRuns {
                 .write()
                 .expect("subagent builder lock poisoned")
                 .take();
-            let resolver = inner
-                .resolver
-                .write()
-                .expect("subagent resolver lock poisoned")
-                .take();
-            let type_projector = inner
-                .type_projector
-                .write()
-                .expect("subagent type projector lock poisoned")
-                .take();
-            let final_types = type_projector.as_ref().map(|projector| projector());
-            if let Some(final_types) = final_types {
-                *inner.types.write().expect("subagent types lock poisoned") = final_types;
-            }
+            let catalog = {
+                let mut binding = inner
+                    .catalog
+                    .write()
+                    .expect("subagent catalog lock poisoned");
+                if matches!(&*binding, CatalogBinding::Live(_)) {
+                    let frozen = CatalogBinding::Frozen {
+                        types: binding.types(),
+                        warnings: binding.warnings(),
+                        #[cfg(test)]
+                        resolver: None,
+                    };
+                    Some(std::mem::replace(&mut *binding, frozen))
+                } else {
+                    None
+                }
+            };
             let retained_agents = inner
                 .state
                 .lock()
@@ -728,7 +756,7 @@ impl SubagentRuns {
 
             // Native catalogs point back to `inner`; destroy their potentially
             // large Agent histories off the async scheduler and outside locks.
-            drop((builder, resolver, type_projector, retained_agents));
+            drop((builder, catalog, retained_agents));
         })
         .await
         .expect("subagent retirement worker panicked");
@@ -742,24 +770,33 @@ impl SubagentRuns {
     }
 
     #[cfg(test)]
+    fn catalog_runtime_probe(&self) -> Option<std::sync::Weak<super::runtime::CatalogRuntime>> {
+        match &*self
+            .inner
+            .catalog
+            .read()
+            .expect("subagent catalog lock poisoned")
+        {
+            CatalogBinding::Live(runtime) => Some(Arc::downgrade(runtime)),
+            CatalogBinding::Frozen { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn session_runtime_is_retired(&self) -> bool {
         self.inner
             .builder
             .read()
             .expect("subagent builder lock poisoned")
             .is_none()
-            && self
-                .inner
-                .resolver
-                .read()
-                .expect("subagent resolver lock poisoned")
-                .is_none()
-            && self
-                .inner
-                .type_projector
-                .read()
-                .expect("subagent type projector lock poisoned")
-                .is_none()
+            && matches!(
+                &*self
+                    .inner
+                    .catalog
+                    .read()
+                    .expect("subagent catalog lock poisoned"),
+                CatalogBinding::Frozen { .. }
+            )
             && self
                 .inner
                 .state
@@ -793,52 +830,49 @@ impl SubagentRuns {
             .map(Arc::downgrade)
     }
 
+    pub(super) fn bind_catalog(&self, runtime: Arc<super::runtime::CatalogRuntime>) {
+        *self
+            .inner
+            .catalog
+            .write()
+            .expect("subagent catalog lock poisoned") = CatalogBinding::Live(runtime);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_resolver(
         &self,
         resolver: impl Fn(SubagentRequest) -> Result<SubagentLaunch, String> + Send + Sync + 'static,
     ) {
-        *self
+        let mut catalog = self
             .inner
-            .resolver
+            .catalog
             .write()
-            .expect("subagent resolver lock poisoned") = Some(Arc::new(resolver));
+            .expect("subagent catalog lock poisoned");
+        let CatalogBinding::Frozen { resolver: slot, .. } = &mut *catalog else {
+            panic!("test catalog injection cannot replace a production catalog runtime");
+        };
+        *slot = Some(Arc::new(resolver));
     }
 
-    pub(crate) fn set_type_projector(
-        &self,
-        projector: impl Fn() -> Vec<SubagentType> + Send + Sync + 'static,
-    ) {
-        *self
+    #[cfg(test)]
+    pub(crate) fn set_types(&self, new_types: Vec<SubagentType>) {
+        let mut catalog = self
             .inner
-            .type_projector
+            .catalog
             .write()
-            .expect("subagent type projector lock poisoned") = Some(Arc::new(projector));
-    }
-
-    pub(crate) fn set_types(&self, types: Vec<SubagentType>) {
-        *self
-            .inner
-            .types
-            .write()
-            .expect("subagent types lock poisoned") = types;
+            .expect("subagent catalog lock poisoned");
+        let CatalogBinding::Frozen { types, .. } = &mut *catalog else {
+            panic!("test catalog injection cannot replace a production catalog runtime");
+        };
+        *types = new_types;
     }
 
     pub(crate) fn types(&self) -> Vec<SubagentType> {
-        if let Some(projector) = self
-            .inner
-            .type_projector
-            .read()
-            .expect("subagent type projector lock poisoned")
-            .as_ref()
-            .cloned()
-        {
-            return projector();
-        }
         self.inner
-            .types
+            .catalog
             .read()
-            .expect("subagent types lock poisoned")
-            .clone()
+            .expect("subagent catalog lock poisoned")
+            .types()
     }
 
     #[cfg(test)]
@@ -854,20 +888,25 @@ impl SubagentRuns {
             .max_concurrent
     }
 
-    pub(crate) fn set_catalog_warnings(&self, warnings: Vec<String>) {
-        *self
+    #[cfg(test)]
+    pub(crate) fn set_catalog_warnings(&self, new_warnings: Vec<String>) {
+        let mut catalog = self
             .inner
-            .catalog_warnings
+            .catalog
             .write()
-            .expect("subagent catalog warnings lock poisoned") = warnings;
+            .expect("subagent catalog lock poisoned");
+        let CatalogBinding::Frozen { warnings, .. } = &mut *catalog else {
+            panic!("test catalog injection cannot replace a production catalog runtime");
+        };
+        *warnings = new_warnings;
     }
 
     pub(crate) fn catalog_warnings(&self) -> Vec<String> {
         self.inner
-            .catalog_warnings
+            .catalog
             .read()
-            .expect("subagent catalog warnings lock poisoned")
-            .clone()
+            .expect("subagent catalog lock poisoned")
+            .warnings()
     }
 
     /// Commits staged launch bindings without replacing run history.
@@ -887,30 +926,11 @@ impl SubagentRuns {
             .read()
             .expect("staged subagent builder lock poisoned")
             .clone();
-        let resolver = staged
+        let catalog = staged
             .inner
-            .resolver
+            .catalog
             .read()
-            .expect("staged subagent resolver lock poisoned")
-            .clone();
-
-        let type_projector = staged
-            .inner
-            .type_projector
-            .read()
-            .expect("staged subagent type projector lock poisoned")
-            .clone();
-        let types = staged
-            .inner
-            .types
-            .read()
-            .expect("staged subagent types lock poisoned")
-            .clone();
-        let catalog_warnings = staged
-            .inner
-            .catalog_warnings
-            .read()
-            .expect("staged subagent catalog warnings lock poisoned")
+            .expect("staged subagent catalog lock poisoned")
             .clone();
 
         *self
@@ -918,27 +938,15 @@ impl SubagentRuns {
             .builder
             .write()
             .expect("subagent builder lock poisoned") = builder;
-        *self
-            .inner
-            .resolver
-            .write()
-            .expect("subagent resolver lock poisoned") = resolver;
-
-        *self
-            .inner
-            .type_projector
-            .write()
-            .expect("subagent type projector lock poisoned") = type_projector;
-        *self
-            .inner
-            .types
-            .write()
-            .expect("subagent types lock poisoned") = types;
-        *self
-            .inner
-            .catalog_warnings
-            .write()
-            .expect("subagent catalog warnings lock poisoned") = catalog_warnings;
+        let previous = {
+            let mut binding = self
+                .inner
+                .catalog
+                .write()
+                .expect("subagent catalog lock poisoned");
+            std::mem::replace(&mut *binding, catalog)
+        };
+        drop(previous);
     }
 
     pub(crate) fn set_max_concurrent(&self, max_concurrent: usize) -> Result<(), String> {
@@ -964,14 +972,13 @@ impl SubagentRuns {
         &self,
         request: SubagentRequest,
     ) -> Result<SubagentSnapshot, String> {
-        let resolver = self
+        let catalog = self
             .inner
-            .resolver
+            .catalog
             .read()
-            .expect("subagent resolver lock poisoned")
-            .clone()
-            .ok_or_else(|| "No subagent catalog is connected".to_string())?;
-        self.launch(resolver(request)?)
+            .expect("subagent catalog lock poisoned")
+            .clone();
+        self.launch(catalog.resolve(request)?)
     }
 
     #[cfg(test)]
@@ -1039,42 +1046,25 @@ impl SubagentRuns {
                 run_id.clone(),
                 RunRecord {
                     snapshot: StoredSnapshot {
-                        attempt: launch
-                            .attempt
-                            .handoff
-                            .as_ref()
-                            .expect("registered attempt")
-                            .attempt,
                         ordinal,
-                        id: run_id.clone(),
-                        agent: launch.agent.clone(),
                         model: Some(launch.connection.display_label()),
-                        description: launch.attempt.description.clone(),
                         continued: false,
-                        status: SubagentRunStatus::Queued,
                         background: launch.attempt.run_in_background,
                         parent_invocation_id: launch.attempt.parent_invocation_id.clone(),
-
                         goal_owner: goal_owner(&launch.attempt.parent_context.task_intent),
                         turns: 0,
                         execution_window: launch.attempt.execution_window.clone(),
                         remaining_after: None,
                         phase: "queued".to_string(),
                         tool_uses: 0,
-                        tokens: 0,
-                        usage: mimir_types::Usage::default(),
                         context_percent: 0.0,
                         compactions: 0,
                         queued_at: Instant::now(),
                         started_at: None,
                         finished_after: None,
-
                         finished_at: None,
                         activity: "queued".to_string(),
                     },
-                    result: None,
-                    error: None,
-                    changed_files: BTreeSet::new(),
 
                     dependency_results: Vec::new(),
 
@@ -1100,7 +1090,9 @@ impl SubagentRuns {
             let mut admission = state.admit_queued();
             admission.changed = true;
             // Bind the receipt before another attempt can replace this record.
-            let admitted = state.records[&run_id].snapshot.snapshot();
+            let admitted = state
+                .snapshot(&run_id)
+                .expect("registered run has durable attempt");
             (session_id, admission, admitted)
         };
         self.persist_attempt(&run_id);
@@ -1150,11 +1142,11 @@ impl SubagentRuns {
             .expect("subagent builder lock poisoned")
             .clone()
             .ok_or_else(|| "No subagent runtime is connected".to_string())?;
-        let resolver = self
+        let catalog = self
             .inner
-            .resolver
+            .catalog
             .read()
-            .expect("subagent resolver lock poisoned")
+            .expect("subagent catalog lock poisoned")
             .clone();
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = oneshot::channel();
@@ -1167,17 +1159,16 @@ impl SubagentRuns {
                 .expect("subagent state lock poisoned");
             let session_id = state.session_id.clone();
 
-            let (mut launch, agent) = {
-                let record = state
-                    .records
-                    .get(run_id)
+            let (mut launch, agent, previous_usage) = {
+                let (record, current) = state
+                    .record(run_id)
                     .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
-                if !record.snapshot.status.is_terminal() {
+                if !current.status.is_terminal() {
                     return Err(format!(
                         "Subagent '{run_id}' is queued or running; use send_subagent_message to steer it"
                     ));
                 }
-                if let Some(retained) = record.retained.as_ref() {
+                let (launch, agent) = if let Some(retained) = record.retained.as_ref() {
                     if plan_mode
                         && retained.launch.mode_selection.single_mode()
                             != Some(mimir_types::TurnMode::Build(
@@ -1186,7 +1177,7 @@ impl SubagentRuns {
                     {
                         return Err(format!(
                             "Subagent '{}' is not Plan-eligible and cannot run in Plan Mode",
-                            record.snapshot.agent
+                            current.agent
                         ));
                     }
                     (
@@ -1194,17 +1185,24 @@ impl SubagentRuns {
                         retained.agent.as_ref().map(Arc::clone),
                     )
                 } else {
-                    let resolver = resolver.as_ref().ok_or_else(|| {
-                        "No subagent catalog is connected for cold continuation".to_string()
-                    })?;
                     let request = SubagentRequest {
-                        agent: record.snapshot.agent.clone(),
+                        agent: current.agent.clone(),
                         launch_overrides: SubagentLaunchOverrides::default(),
                         attempt: attempt.clone(),
                         plan_mode,
                     };
-                    (resolver(request)?, None)
-                }
+                    (
+                        catalog.resolve(request).map_err(|error| {
+                            if error == "No subagent catalog is connected" {
+                                "No subagent catalog is connected for cold continuation".to_string()
+                            } else {
+                                error
+                            }
+                        })?,
+                        None,
+                    )
+                };
+                (launch, agent, current.usage.clone())
             };
             if launch.reasoning_level.is_none() {
                 launch.reasoning_level = state
@@ -1237,21 +1235,10 @@ impl SubagentRuns {
                 .as_ref()
                 .map_or_else(mimir_types::Usage::default, |agent| agent.usage());
             if pending_completion {
-                record.carried_usage.merge(&record.snapshot.usage);
+                record.carried_usage.merge(&previous_usage);
             }
-            record.snapshot.attempt = launch
-                .attempt
-                .handoff
-                .as_ref()
-                .expect("registered attempt")
-                .attempt;
             record.snapshot.continued = true;
             record.snapshot.model = Some(launch.connection.display_label());
-            record
-                .snapshot
-                .description
-                .clone_from(&launch.attempt.description);
-            record.snapshot.status = SubagentRunStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
             record
                 .snapshot
@@ -1266,7 +1253,6 @@ impl SubagentRuns {
             record.snapshot.remaining_after = None;
             record.snapshot.phase = "queued".to_string();
             record.snapshot.tool_uses = 0;
-            record.snapshot.tokens = 0;
             record.snapshot.context_percent = 0.0;
             record.snapshot.compactions = 0;
             record.snapshot.queued_at = Instant::now();
@@ -1274,12 +1260,7 @@ impl SubagentRuns {
             record.snapshot.finished_after = None;
             record.snapshot.finished_at = None;
             record.snapshot.activity = "queued".to_string();
-            record.result = None;
-            record.error = None;
-            record.changed_files.clear();
-
             record.dependency_results.clear();
-
             record.prior_attempt = prior_attempt;
             record.review_target = review_target;
             record.completion_suppressed = false;
@@ -1295,7 +1276,9 @@ impl SubagentRuns {
             state.queued.push_back(run_id.to_string());
             let mut admission = state.admit_queued();
             admission.changed = true;
-            let admitted = state.records[run_id].snapshot.snapshot();
+            let admitted = state
+                .snapshot(run_id)
+                .expect("continued run has durable attempt");
             (session_id, launch, agent, admission, admitted)
         };
         self.persist_attempt(run_id);
@@ -1343,8 +1326,12 @@ impl SubagentRuns {
             state
                 .records
                 .iter()
-                .filter(|(_, record)| {
-                    record.cancel.is_cancelled() && !record.snapshot.status.is_terminal()
+                .filter(|(id, record)| {
+                    record.cancel.is_cancelled()
+                        && state
+                            .assignments
+                            .current_attempt(id)
+                            .is_some_and(|attempt| !attempt.status.is_terminal())
                 })
                 .map(|(id, _)| id.clone())
                 .collect::<Vec<_>>()
@@ -1361,16 +1348,14 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let record = state
-            .records
-            .get(run_id)
+        let (record, attempt) = state
+            .record(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
         Ok(WaitRegistration {
-            outcome: record
-                .snapshot
+            outcome: attempt
                 .status
                 .is_terminal()
-                .then(|| record.outcome()),
+                .then(|| record.outcome(attempt)),
             changes: record.changes.subscribe(),
         })
     }
@@ -1381,15 +1366,15 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let record = state
-            .records
-            .get(run_id)
+        let attempt = state
+            .assignments
+            .current_attempt(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
-        Ok(record
-            .snapshot
-            .status
-            .is_terminal()
-            .then(|| record.outcome()))
+        Ok(attempt.status.is_terminal().then(|| {
+            state
+                .outcome(run_id)
+                .expect("durable attempt has runtime record")
+        }))
     }
 
     pub(crate) fn snapshot(&self, run_id: &str) -> Option<SubagentSnapshot> {
@@ -1397,9 +1382,7 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned")
-            .records
-            .get(run_id)
-            .map(|record| record.snapshot.snapshot())
+            .snapshot(run_id)
     }
 
     #[cfg(test)]
@@ -1430,15 +1413,14 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let record = state
-            .records
-            .get_mut(run_id)
+        let (record, current) = state
+            .record_mut(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
         // Attempt comparison and enqueue share the admission lock. A delayed
         // call can never send guidance into a subsequently continued attempt.
-        let not_delivered = if record.snapshot.attempt != attempt {
+        let not_delivered = if current.attempt != attempt {
             Some(GuidanceNotDeliveredReason::AttemptChanged)
-        } else if record.snapshot.status.is_terminal() {
+        } else if current.status.is_terminal() {
             Some(GuidanceNotDeliveredReason::Terminal)
         } else if record
             .snapshot
@@ -1462,7 +1444,7 @@ impl SubagentRuns {
             None
         };
         Ok(GuidanceDelivery {
-            snapshot: record.snapshot.snapshot(),
+            snapshot: record.snapshot.snapshot(current),
             not_delivered,
         })
     }
@@ -1473,11 +1455,10 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let record = state
-            .records
-            .get(run_id)
+        let (record, attempt) = state
+            .record(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
-        if record.snapshot.status.is_terminal() {
+        if attempt.status.is_terminal() {
             return Ok(());
         }
         record.cancel.cancel();
@@ -1492,8 +1473,12 @@ impl SubagentRuns {
             .lock()
             .expect("subagent state lock poisoned");
         let mut stopped = 0;
-        for record in state.records.values() {
-            if !record.snapshot.status.is_terminal() {
+        for (run_id, record) in &state.records {
+            if state
+                .assignments
+                .current_attempt(run_id)
+                .is_some_and(|attempt| !attempt.status.is_terminal())
+            {
                 record.cancel.cancel();
                 stopped += 1;
             }
@@ -1510,9 +1495,12 @@ impl SubagentRuns {
         state
             .records
             .iter()
-            .filter(|(_, record)| {
+            .filter(|(run_id, record)| {
                 record.snapshot.goal_owner.as_ref() == Some(goal_id)
-                    && !record.snapshot.status.is_terminal()
+                    && state
+                        .assignments
+                        .current_attempt(run_id)
+                        .is_some_and(|attempt| !attempt.status.is_terminal())
             })
             .map(|(run_id, _)| run_id.clone())
             .collect()
@@ -1533,17 +1521,20 @@ impl SubagentRuns {
             .collect::<Vec<_>>();
         let mut stopped = 0;
         for run_id in &owned {
+            let is_terminal = state
+                .assignments
+                .current_attempt(run_id)
+                .is_none_or(|attempt| attempt.status.is_terminal());
             let record = state
                 .records
                 .get_mut(run_id)
                 .expect("goal-owned subagent remains present while locked");
             record.completion_suppressed = true;
             record.cache_retired = true;
-
             if let Some(retained) = &mut record.retained {
                 retained.agent = None;
             }
-            if !record.snapshot.status.is_terminal() {
+            if !is_terminal {
                 record.cancel.cancel();
                 stopped += 1;
             }
@@ -1566,8 +1557,11 @@ impl SubagentRuns {
             .expect("subagent state lock poisoned");
         let now = Instant::now();
         let mut snapshots = Vec::new();
-        for record in state.records.values() {
-            let is_terminal = record.snapshot.status.is_terminal();
+        for (run_id, record) in &state.records {
+            let Some(attempt) = state.assignments.current_attempt(run_id) else {
+                continue;
+            };
+            let is_terminal = attempt.status.is_terminal();
             let age = record
                 .snapshot
                 .finished_at
@@ -1575,7 +1569,7 @@ impl SubagentRuns {
             if scope.includes(record.snapshot.background)
                 && (!is_terminal || age.is_some_and(|age| age < terminal_retention))
             {
-                snapshots.push((record.snapshot.ordinal, record.snapshot.snapshot()));
+                snapshots.push((record.snapshot.ordinal, record.snapshot.snapshot(attempt)));
             }
         }
         snapshots.sort_by_key(|(ordinal, _)| *ordinal);
@@ -1593,13 +1587,14 @@ impl SubagentRuns {
             .expect("subagent state lock poisoned");
         let mut snapshots = state
             .records
-            .values()
-            .map(|record| {
-                (
-                    status_rank(record.snapshot.status),
+            .iter()
+            .filter_map(|(run_id, record)| {
+                let attempt = state.assignments.current_attempt(run_id)?;
+                Some((
+                    status_rank(attempt.status),
                     record.snapshot.ordinal,
-                    record.snapshot.snapshot(),
-                )
+                    record.snapshot.snapshot(attempt),
+                ))
             })
             .collect::<Vec<_>>();
         snapshots.sort_by_key(|(status, ordinal, _)| (*status, *ordinal));
@@ -1615,17 +1610,23 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let mut records = state.records.values().collect::<Vec<_>>();
-        records.sort_by_key(|record| {
+        let mut records = state
+            .records
+            .iter()
+            .filter_map(|(run_id, record)| {
+                Some((record, state.assignments.current_attempt(run_id)?))
+            })
+            .collect::<Vec<_>>();
+        records.sort_by_key(|(record, attempt)| {
             (
-                record.snapshot.status.is_terminal(),
+                attempt.status.is_terminal(),
                 std::cmp::Reverse(record.snapshot.finished_at),
                 std::cmp::Reverse(record.snapshot.ordinal),
             )
         });
         records
             .into_iter()
-            .map(|record| record.snapshot.snapshot().presentation())
+            .map(|(record, attempt)| record.snapshot.snapshot(attempt).presentation())
             .collect()
     }
 
@@ -1636,12 +1637,17 @@ impl SubagentRuns {
             .lock()
             .expect("subagent state lock poisoned");
         !state.pending_completions.is_empty()
-            || state.records.values().any(|record| {
+            || state.records.iter().any(|(run_id, record)| {
                 record.snapshot.background
-                    && matches!(
-                        record.snapshot.status,
-                        SubagentRunStatus::Queued | SubagentRunStatus::Running
-                    )
+                    && state
+                        .assignments
+                        .current_attempt(run_id)
+                        .is_some_and(|attempt| {
+                            matches!(
+                                attempt.status,
+                                SubagentRunStatus::Queued | SubagentRunStatus::Running
+                            )
+                        })
             })
     }
 
@@ -1651,11 +1657,16 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        state.records.values().any(|record| {
-            matches!(
-                record.snapshot.status,
-                SubagentRunStatus::Queued | SubagentRunStatus::Running
-            )
+        state.records.keys().any(|run_id| {
+            state
+                .assignments
+                .current_attempt(run_id)
+                .is_some_and(|attempt| {
+                    matches!(
+                        attempt.status,
+                        SubagentRunStatus::Queued | SubagentRunStatus::Running
+                    )
+                })
         })
     }
 
@@ -1676,9 +1687,8 @@ impl SubagentRuns {
                 .collect::<Vec<_>>();
             let mut completions = Vec::new();
             for id in ids {
-                if let Some(record) = state.records.get(&id)
-                    && let Some(completion) =
-                        completion_context(&record.outcome(), COMPLETION_PREVIEW_CHARS)
+                if let Some(outcome) = state.outcome(&id)
+                    && let Some(completion) = completion_context(&outcome, COMPLETION_PREVIEW_CHARS)
                 {
                     state.pending_completions.remove(&id);
                     completions.push(completion);
@@ -1711,10 +1721,7 @@ impl SubagentRuns {
         if !state.pending_completions.contains(run_id) {
             return None;
         }
-        let completion = completion_context(
-            &state.records.get(run_id)?.outcome(),
-            COMPLETION_PREVIEW_CHARS,
-        )?;
+        let completion = completion_context(&state.outcome(run_id)?, COMPLETION_PREVIEW_CHARS)?;
         state.pending_completions.remove(run_id);
         Some(completion)
     }
@@ -1742,16 +1749,26 @@ impl SubagentRuns {
     pub(crate) fn age_terminal_snapshots_for_test(&self, age: Duration) {
         let now = Instant::now();
         let finished_at = now.checked_sub(age).unwrap_or(now);
-        for record in self
+        let mut state = self
             .inner
             .state
             .lock()
-            .expect("subagent state lock poisoned")
+            .expect("subagent state lock poisoned");
+        let terminal = state
             .records
-            .values_mut()
-            .filter(|record| record.snapshot.status.is_terminal())
-        {
-            record.snapshot.finished_at = Some(finished_at);
+            .keys()
+            .filter(|run_id| {
+                state
+                    .assignments
+                    .current_attempt(run_id)
+                    .is_some_and(|attempt| attempt.status.is_terminal())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for run_id in terminal {
+            if let Some(record) = state.records.get_mut(&run_id) {
+                record.snapshot.finished_at = Some(finished_at);
+            }
         }
     }
 
@@ -1778,21 +1795,45 @@ impl SubagentRuns {
         state.next_ordinal = state.next_ordinal.saturating_add(1);
         let pending_completion = snapshot.background && snapshot.status.is_terminal();
         let run_id = snapshot.id.clone();
+        state
+            .assignments
+            .insert_test_attempt(DelegationAttemptRecord {
+                assignment_id: format!("test-assignment-{run_id}"),
+                attempt: snapshot.attempt,
+                worker_id: run_id.clone(),
+                agent: snapshot.agent.clone(),
+                description: snapshot.description.clone(),
+                brief: mimir_types::SubagentBrief {
+                    objective: snapshot.description.clone(),
+                    scope: None,
+                    known_findings: Vec::new(),
+                    constraints: Vec::new(),
+                    acceptance_criteria: Vec::new(),
+                    verification: Vec::new(),
+                },
+                operation: mimir_types::DelegationOperationKind::Launch,
+                predecessor: None,
+                step: None,
+                reviews: None,
+                depends_on: Vec::new(),
+                status: snapshot.status,
+                result: None,
+                changed_files: Vec::new(),
+                usage: mimir_types::Usage {
+                    output_tokens: snapshot.tokens,
+                    ..mimir_types::Usage::default()
+                },
+                error: None,
+            });
         state.records.insert(
-            snapshot.id.clone(),
+            run_id.clone(),
             RunRecord {
                 snapshot: StoredSnapshot {
-                    attempt: snapshot.attempt,
                     ordinal,
-                    id: snapshot.id,
-                    agent: snapshot.agent,
                     model: snapshot.model,
-                    description: snapshot.description,
                     continued: snapshot.continued,
-                    status: snapshot.status,
                     background: snapshot.background,
                     parent_invocation_id: snapshot.parent_invocation_id,
-
                     goal_owner: None,
                     turns: snapshot.turns,
                     execution_window: snapshot.timeout.map(|timeout| {
@@ -1801,31 +1842,21 @@ impl SubagentRuns {
                     remaining_after: snapshot.remaining,
                     phase: snapshot.phase,
                     tool_uses: snapshot.tool_uses,
-                    tokens: snapshot.tokens,
-                    usage: mimir_types::Usage::default(),
                     context_percent: snapshot.context_percent,
                     compactions: snapshot.compactions,
                     queued_at,
                     started_at: Some(queued_at),
                     finished_after: snapshot.status.is_terminal().then_some(snapshot.elapsed),
-
                     finished_at: snapshot.status.is_terminal().then(Instant::now),
                     activity: snapshot.activity,
                 },
-                result: None,
-                error: None,
-                changed_files: BTreeSet::new(),
-
                 dependency_results: Vec::new(),
-
                 prior_attempt: None,
                 review_target: None,
                 attempt_start_usage: mimir_types::Usage::default(),
                 carried_usage: mimir_types::Usage::default(),
-
                 completion_suppressed: false,
                 cache_retired: false,
-
                 retained: None,
                 changes,
                 commands,
@@ -1850,12 +1881,12 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let record = state
-            .records
-            .get_mut(run_id)
-            .expect("test subagent record should exist");
-        record.result = result;
-        record.error = error;
+        let attempt = state
+            .assignments
+            .current_attempt_mut(run_id)
+            .expect("test subagent attempt should exist");
+        attempt.result = result;
+        attempt.error = error;
     }
 
     #[expect(
@@ -1955,7 +1986,7 @@ impl SubagentRuns {
             }
         };
 
-        self.update(&run_id, |record| {
+        self.update(&run_id, |record, _| {
             if let Some(retained) = &mut record.retained {
                 retained.launch = launch.clone();
             }
@@ -2019,7 +2050,7 @@ impl SubagentRuns {
             }
         };
 
-        self.update(&run_id, |record| {
+        self.update(&run_id, |record, _| {
             if let Some(retained) = &mut record.retained {
                 retained.launch = launch.clone();
                 if !record.cache_retired {
@@ -2056,11 +2087,10 @@ impl SubagentRuns {
                 record.attempt_start_usage.clone()
             });
         let mut usage = agent.usage().saturating_difference(&attempt_start_usage);
-        self.update(&run_id, |record| {
+        self.update(&run_id, |record, attempt| {
             usage.merge(&record.carried_usage);
             record.carried_usage = mimir_types::Usage::default();
-            record.snapshot.tokens = usage.total();
-            record.snapshot.usage = usage;
+            attempt.usage = usage;
         });
         #[cfg(test)]
         {
@@ -2099,7 +2129,7 @@ impl SubagentRuns {
         let cleanup_succeeded = cleanup_failure.is_none();
         let result = cleanup_failure.map_or(result, DriveResult::Failed);
         if !cleanup_succeeded {
-            self.update(&run_id, |record| {
+            self.update(&run_id, |record, _| {
                 record.cache_retired = true;
                 if let Some(retained) = &mut record.retained {
                     retained.agent = None;
@@ -2145,7 +2175,7 @@ impl SubagentRuns {
         let RunCommand::Steer { accepted_at, .. } = &command;
         refresh_inactivity_deadline(watchdog, supervision_deadline, *accepted_at);
         pending.push_back(command);
-        self.update(run_id, |record| {
+        self.update(run_id, |record, _| {
             record.snapshot.activity = "guidance queued".to_string();
         });
     }
@@ -2262,7 +2292,7 @@ impl SubagentRuns {
                     }) = command
                     {
                         let _accepted = stream.control().steer(mimir_agent::RunInput::new(message));
-                        self.update(run_id, |record| {
+                        self.update(run_id, |record, _| {
                             record.snapshot.activity = "guidance queued".to_string();
                         });
                         refresh_inactivity_deadline(
@@ -2338,8 +2368,8 @@ impl SubagentRuns {
     }
 
     fn observe_event(&self, run_id: &str, event: &SessionEvent) {
-        self.update(run_id, |record| {
-            if record.snapshot.status.is_terminal() {
+        self.update(run_id, |record, attempt| {
+            if attempt.status.is_terminal() {
                 return;
             }
             match event {
@@ -2367,7 +2397,6 @@ impl SubagentRuns {
                 SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool)) if tool.is_error => {
                     record.snapshot.activity = format!("failed: {}", tool.presentation.title);
                 }
-
                 SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool))
                     if !tool.is_error
                         && matches!(
@@ -2380,20 +2409,21 @@ impl SubagentRuns {
                         unreachable!()
                     };
                     for file in &profile.files {
-                        if record.changed_files.len() >= CHANGED_FILE_LIMIT
-                            && !record.changed_files.contains(&file.path)
+                        if attempt.changed_files.len() >= CHANGED_FILE_LIMIT
+                            && !attempt.changed_files.contains(&file.path)
                         {
                             break;
                         }
-                        record.changed_files.insert(file.path.clone());
+                        attempt.changed_files.push(file.path.clone());
+                        attempt.changed_files.sort();
+                        attempt.changed_files.dedup();
                     }
                 }
                 SessionEvent::Tool(mimir_agent::ToolEvent::Progress { text, .. }) => {
                     record.snapshot.activity.clone_from(text);
                 }
                 SessionEvent::Usage(mimir_agent::UsageEvent::Cumulative { cumulative, .. }) => {
-                    record.snapshot.usage.clone_from(cumulative);
-                    record.snapshot.tokens = record.snapshot.usage.total();
+                    attempt.usage.clone_from(cumulative);
                 }
                 SessionEvent::Context(mimir_agent::ContextEvent::Snapshot(snapshot)) => {
                     record.snapshot.context_percent =
@@ -2405,7 +2435,6 @@ impl SubagentRuns {
                     }
                     record.snapshot.activity = format!("{:?}", checkpoint.phase).to_lowercase();
                 }
-
                 SessionEvent::Run(RunEvent::ExecutionStarted(_)) => {
                     record.snapshot.remaining_after = None;
                     record.snapshot.activity = "execution started".to_string();
@@ -2418,14 +2447,12 @@ impl SubagentRuns {
                     record.snapshot.activity =
                         format!("finished {:?}", summary.terminal_cause).to_lowercase();
                 }
-
                 SessionEvent::Run(RunEvent::Status(status)) => {
                     record.snapshot.activity.clone_from(status);
                 }
                 SessionEvent::Run(RunEvent::ModelAttemptReset(_)) => {
                     record.snapshot.activity = "reconnecting model stream".to_string();
                 }
-
                 SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) => {
                     record.snapshot.activity =
                         format!("model retry {}/{}", retry.attempt, retry.max_attempts);
@@ -2435,18 +2462,22 @@ impl SubagentRuns {
         });
     }
 
-    fn update(&self, run_id: &str, update: impl FnOnce(&mut RunRecord)) -> bool {
+    fn update(
+        &self,
+        run_id: &str,
+        update: impl FnOnce(&mut RunRecord, &mut DelegationAttemptRecord),
+    ) -> bool {
         let mut state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let Some(record) = state.records.get_mut(run_id) else {
+        let Some((record, attempt)) = state.record_mut(run_id) else {
             return false;
         };
-        let before = record.snapshot.snapshot();
-        update(record);
-        let mut after = record.snapshot.snapshot();
+        let before = record.snapshot.snapshot(attempt);
+        update(record, attempt);
+        let mut after = record.snapshot.snapshot(attempt);
         // Clock movement alone is not progress. Consumers sample timing when they render.
         after.elapsed = before.elapsed;
         after.remaining = before.remaining;
@@ -2457,46 +2488,46 @@ impl SubagentRuns {
     }
 
     fn finish_completed(&self, run_id: &str, output: String, background: bool, session_id: &str) {
-        self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentRunStatus::Completed;
+        self.finish(run_id, background, session_id, |record, attempt| {
+            attempt.status = SubagentRunStatus::Completed;
             let summary = output
                 .lines()
                 .find(|line| !line.trim().is_empty())
                 .unwrap_or("completed");
             record.snapshot.activity =
                 mimir_types::text::truncate_end_with_marker(summary, 120, "…");
-            record.result = Some(output);
+            attempt.result = Some(output);
         });
     }
 
     fn finish_failed(&self, run_id: &str, error: String, background: bool, session_id: &str) {
-        self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentRunStatus::Failed;
+        self.finish(run_id, background, session_id, |record, attempt| {
+            attempt.status = SubagentRunStatus::Failed;
             record.snapshot.activity =
                 mimir_types::text::truncate_end_with_marker(&error, 120, "…");
-            record.error = Some(error);
+            attempt.error = Some(error);
         });
     }
 
     fn finish_deadline(&self, run_id: &str, error: String, background: bool, session_id: &str) {
-        self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentRunStatus::Deadline;
+        self.finish(run_id, background, session_id, |record, attempt| {
+            attempt.status = SubagentRunStatus::Deadline;
             if !record.snapshot.activity.contains("deadline") {
                 record.snapshot.activity = "deadline".to_string();
             }
-            record.error = Some(error);
+            attempt.error = Some(error);
         });
     }
 
     fn finish_stopped(&self, run_id: &str, background: bool, session_id: &str) {
-        self.finish(run_id, background, session_id, |record| {
-            record.snapshot.status = SubagentRunStatus::Stopped;
+        self.finish(run_id, background, session_id, |record, attempt| {
+            attempt.status = SubagentRunStatus::Stopped;
             record.snapshot.activity = "stopped".to_string();
         });
     }
     fn finish_expired(&self, run_id: &str, background: bool, session_id: &str, stage: &str) {
-        self.finish(run_id, background, session_id, |record| {
-            mark_expired(record, stage);
+        self.finish(run_id, background, session_id, |record, attempt| {
+            mark_expired(record, attempt, stage);
         });
     }
 
@@ -2523,24 +2554,23 @@ impl SubagentRuns {
 
     fn finish(
         &self,
-
         run_id: &str,
         notify_parent: bool,
         session_id: &str,
-        update: impl FnOnce(&mut RunRecord),
+        update: impl FnOnce(&mut RunRecord, &mut DelegationAttemptRecord),
     ) {
         let mut state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let Some(record) = state.records.get_mut(run_id) else {
+        let Some((record, attempt)) = state.record_mut(run_id) else {
             return;
         };
-        if record.snapshot.status.is_terminal() {
+        if attempt.status.is_terminal() {
             return;
         }
-        let occupied_slot = record.snapshot.status == SubagentRunStatus::Running;
+        let occupied_slot = attempt.status == SubagentRunStatus::Running;
         let elapsed = record
             .snapshot
             .started_at
@@ -2551,29 +2581,13 @@ impl SubagentRuns {
             .execution_window
             .as_ref()
             .map(ExecutionWindow::remaining);
-
-        update(record);
+        update(record, attempt);
         record.snapshot.finished_after = Some(elapsed);
         record.snapshot.finished_at = Some(Instant::now());
         record.start.take();
         record.changes.send_replace(());
-
         let notify_parent = notify_parent && !record.completion_suppressed;
 
-        let assignment_status = record.snapshot.status;
-
-        let assignment_result = record.result.clone();
-        let assignment_changed_files = record.changed_files.iter().cloned().collect();
-        let assignment_usage = record.snapshot.usage.clone();
-        let assignment_error = record.error.clone();
-        state.assignments.finish(
-            run_id,
-            assignment_status,
-            assignment_result,
-            assignment_changed_files,
-            assignment_usage,
-            assignment_error,
-        );
         if occupied_slot {
             state.running = state.running.saturating_sub(1);
         }
@@ -2654,13 +2668,40 @@ fn goal_owner(task_intent: &TaskIntent) -> Option<mimir_types::GoalId> {
 }
 
 impl RunsState {
+    fn record(&self, run_id: &str) -> Option<(&RunRecord, &DelegationAttemptRecord)> {
+        Some((
+            self.records.get(run_id)?,
+            self.assignments.current_attempt(run_id)?,
+        ))
+    }
+
+    fn record_mut(
+        &mut self,
+        run_id: &str,
+    ) -> Option<(&mut RunRecord, &mut DelegationAttemptRecord)> {
+        let record = self.records.get_mut(run_id)?;
+        let attempt = self.assignments.current_attempt_mut(run_id)?;
+        Some((record, attempt))
+    }
+
+    fn snapshot(&self, run_id: &str) -> Option<SubagentSnapshot> {
+        let (record, attempt) = self.record(run_id)?;
+        Some(record.snapshot.snapshot(attempt))
+    }
+
+    fn outcome(&self, run_id: &str) -> Option<SubagentOutcome> {
+        let (record, attempt) = self.record(run_id)?;
+        Some(record.outcome(attempt))
+    }
     fn prune_warm_agents(&mut self) {
         let limit = warm_agent_limit(self.max_concurrent);
         let mut warm = self
             .records
             .iter()
-            .filter(|&(_run_id, record)| {
-                record.snapshot.status.is_terminal()
+            .filter(|&(run_id, record)| {
+                self.assignments
+                    .current_attempt(run_id)
+                    .is_some_and(|attempt| attempt.status.is_terminal())
                     && record
                         .retained
                         .as_ref()
@@ -2704,10 +2745,10 @@ impl RunsState {
             let Some(run_id) = self.queued.pop_front() else {
                 break;
             };
-            let Some(record) = self.records.get(&run_id) else {
+            let Some((record, attempt)) = self.record(&run_id) else {
                 continue;
             };
-            if record.snapshot.status != SubagentRunStatus::Queued {
+            if attempt.status != SubagentRunStatus::Queued {
                 continue;
             }
             if record
@@ -2716,11 +2757,10 @@ impl RunsState {
                 .as_ref()
                 .is_some_and(|window| window.remaining().is_zero())
             {
-                let record = self
-                    .records
-                    .get_mut(&run_id)
+                let (record, attempt) = self
+                    .record_mut(&run_id)
                     .expect("queued subagent remains present while locked");
-                mark_expired(record, "while queued");
+                mark_expired(record, attempt, "while queued");
                 self.terminalize_queued(run_id, &mut admission);
                 continue;
             }
@@ -2749,13 +2789,12 @@ impl RunsState {
                     "Subagent {run_id} was blocked because dependency '{} attempt {}' is unavailable",
                     missing.worker_id, missing.attempt
                 );
-                let record = self
-                    .records
-                    .get_mut(&run_id)
+                let (record, attempt) = self
+                    .record_mut(&run_id)
                     .expect("queued subagent remains present while locked");
-                record.snapshot.status = SubagentRunStatus::Failed;
+                attempt.status = SubagentRunStatus::Failed;
                 record.snapshot.activity = "blocked by dependency".to_string();
-                record.error = Some(error);
+                attempt.error = Some(error);
                 self.terminalize_queued(run_id, &mut admission);
                 continue;
             }
@@ -2763,18 +2802,17 @@ impl RunsState {
                 let error = format!(
                     "Subagent {run_id} was blocked because dependency '{dependency}' {reason}"
                 );
-                let record = self
-                    .records
-                    .get_mut(&run_id)
+                let (record, attempt) = self
+                    .record_mut(&run_id)
                     .expect("queued subagent remains present while locked");
-                record.snapshot.status = SubagentRunStatus::Failed;
+                attempt.status = SubagentRunStatus::Failed;
                 record.snapshot.activity = "blocked by dependency".to_string();
                 record.snapshot.remaining_after = record
                     .snapshot
                     .execution_window
                     .as_ref()
                     .map(ExecutionWindow::remaining);
-                record.error = Some(error);
+                attempt.error = Some(error);
                 self.terminalize_queued(run_id, &mut admission);
                 continue;
             }
@@ -2797,17 +2835,14 @@ impl RunsState {
                     changed_files: attempt.changed_files,
                 })
                 .collect();
-            let record = self
-                .records
-                .get_mut(&run_id)
+            let (record, attempt) = self
+                .record_mut(&run_id)
                 .expect("queued subagent remains present while locked");
             let Some(start) = record.start.take() else {
                 continue;
             };
             record.dependency_results = dependency_results;
-            record.snapshot.status = SubagentRunStatus::Running;
-            self.assignments
-                .set_status(&run_id, SubagentRunStatus::Running);
+            attempt.status = SubagentRunStatus::Running;
             let admitted_at = Instant::now();
             record.snapshot.started_at = Some(admitted_at);
             record.snapshot.activity = "starting".to_string();
@@ -2821,7 +2856,7 @@ impl RunsState {
 
 impl RunsState {
     fn terminalize_queued(&mut self, run_id: String, admission: &mut Admission) {
-        let (status, result, changed_files, usage, error, background, completion_suppressed) = {
+        let (background, completion_suppressed) = {
             let record = self
                 .records
                 .get_mut(&run_id)
@@ -2830,18 +2865,8 @@ impl RunsState {
             record.snapshot.finished_at = Some(Instant::now());
             record.start.take();
             record.changes.send_replace(());
-            (
-                record.snapshot.status,
-                record.result.clone(),
-                record.changed_files.iter().cloned().collect(),
-                record.snapshot.usage.clone(),
-                record.error.clone(),
-                record.snapshot.background,
-                record.completion_suppressed,
-            )
+            (record.snapshot.background, record.completion_suppressed)
         };
-        self.assignments
-            .finish(&run_id, status, result, changed_files, usage, error);
         if background && !completion_suppressed && self.pending_completions.insert(run_id.clone()) {
             admission.completions.push(SubagentCompletion {
                 session_id: self.session_id.clone(),
@@ -2854,11 +2879,11 @@ impl RunsState {
     }
 }
 
-fn mark_expired(record: &mut RunRecord, stage: &str) {
-    record.snapshot.status = SubagentRunStatus::Deadline;
+fn mark_expired(record: &mut RunRecord, attempt: &mut DelegationAttemptRecord, stage: &str) {
+    attempt.status = SubagentRunStatus::Deadline;
     record.snapshot.remaining_after = Some(Duration::ZERO);
     record.snapshot.activity = format!("deadline expired {stage}");
-    record.error = Some(format!("Subagent execution window expired {stage}"));
+    attempt.error = Some(format!("Subagent execution window expired {stage}"));
 }
 
 const fn status_rank(status: SubagentRunStatus) -> u8 {
@@ -2924,31 +2949,34 @@ pub(crate) fn completion_context(
 }
 
 impl RunRecord {
-    fn outcome(&self) -> SubagentOutcome {
+    fn outcome(&self, attempt: &DelegationAttemptRecord) -> SubagentOutcome {
+        let mut changed_files = attempt.changed_files.clone();
+        changed_files.sort();
+        changed_files.dedup();
         SubagentOutcome {
-            snapshot: self.snapshot.snapshot(),
-            usage: self.snapshot.usage.clone(),
-            result: self.result.clone(),
-            error: self.error.clone(),
-            changed_files: self.changed_files.iter().cloned().collect(),
+            snapshot: self.snapshot.snapshot(attempt),
+            usage: attempt.usage.clone(),
+            result: attempt.result.clone(),
+            error: attempt.error.clone(),
+            changed_files,
         }
     }
 }
 
 impl StoredSnapshot {
-    fn snapshot(&self) -> SubagentSnapshot {
+    fn snapshot(&self, attempt: &DelegationAttemptRecord) -> SubagentSnapshot {
         let elapsed = display_duration(
             self.finished_after
                 .unwrap_or_else(|| self.started_at.unwrap_or(self.queued_at).elapsed()),
         );
         SubagentSnapshot {
-            attempt: self.attempt,
-            id: self.id.clone(),
-            agent: self.agent.clone(),
+            attempt: attempt.attempt,
+            id: attempt.worker_id.clone(),
+            agent: attempt.agent.clone(),
             model: self.model.clone(),
             continued: self.continued,
-            description: self.description.clone(),
-            status: self.status,
+            description: attempt.description.clone(),
+            status: attempt.status,
             background: self.background,
             parent_invocation_id: self.parent_invocation_id.clone(),
             turns: self.turns,
@@ -2963,7 +2991,7 @@ impl StoredSnapshot {
                 .map(display_duration),
             phase: self.phase.clone(),
             tool_uses: self.tool_uses,
-            tokens: self.tokens,
+            tokens: attempt.usage.total(),
             context_percent: self.context_percent,
             compactions: self.compactions,
             elapsed,

@@ -551,8 +551,7 @@ impl HistoryProcessor {
         };
         if let Some(deadline) = deadline {
             let Ok(result) = tokio::time::timeout_at(deadline, processing).await else {
-                emit_checkpoint_now(
-                    agent,
+                emit_checkpoint(
                     event_tx,
                     SessionCompactionTrigger::Automatic,
                     HistoryCheckpointPhase::Skipped,
@@ -583,8 +582,7 @@ impl HistoryProcessor {
             CheckpointAdmission::Unbounded => None,
             CheckpointAdmission::Granted(grant) => Some(grant.deadline),
             CheckpointAdmission::InsufficientTime => {
-                emit_checkpoint_with_diagnostics(
-                    agent,
+                emit_checkpoint(
                     context.event_tx,
                     SessionCompactionTrigger::Automatic,
                     HistoryCheckpointPhase::Skipped,
@@ -601,8 +599,7 @@ impl HistoryProcessor {
         let processing = self.process_active_run_inner(agent, &context, &diagnostics);
         if let Some(deadline) = deadline {
             let Ok(result) = tokio::time::timeout_at(deadline, processing).await else {
-                emit_checkpoint_now(
-                    agent,
+                emit_checkpoint(
                     context.event_tx,
                     SessionCompactionTrigger::Automatic,
                     HistoryCheckpointPhase::Skipped,
@@ -660,8 +657,7 @@ impl HistoryProcessor {
         };
         let prepared = preparation.await?;
         let Some(prepared) = prepared else {
-            emit_checkpoint_with_diagnostics(
-                agent,
+            emit_checkpoint(
                 context.event_tx,
                 SessionCompactionTrigger::Automatic,
                 HistoryCheckpointPhase::Skipped,
@@ -755,7 +751,6 @@ impl HistoryProcessor {
         };
         if let Some(execution) = execution {
             emit(
-                agent,
                 event_tx,
                 &SessionEvent::Context(ContextEvent::CheckpointMeasurement(
                     HistoryCheckpointMeasurement {
@@ -824,7 +819,6 @@ impl HistoryProcessor {
         let context_window =
             agent.model_context_window(agent.model.model.as_deref().unwrap_or_default());
         emit(
-            agent,
             &event_tx,
             &SessionEvent::Context(ContextEvent::Projection {
                 projection: Arc::clone(&projection),
@@ -899,8 +893,7 @@ impl HistoryProcessor {
         cause: Option<String>,
         diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
     ) -> Result<crate::HistoryCompressionOutcome> {
-        emit_checkpoint_with_diagnostics(
-            agent,
+        emit_checkpoint(
             event_tx,
             trigger,
             HistoryCheckpointPhase::Running,
@@ -951,8 +944,7 @@ impl HistoryProcessor {
                 .await
                 .map_err(MimirError::from)?;
             if matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }) {
-                emit_checkpoint_with_diagnostics(
-                    agent,
+                emit_checkpoint(
                     event_tx,
                     trigger,
                     HistoryCheckpointPhase::Skipped,
@@ -988,8 +980,7 @@ impl HistoryProcessor {
         }
         .await;
         if let Err(error) = &result {
-            emit_checkpoint_with_diagnostics(
-                agent,
+            emit_checkpoint(
                 event_tx,
                 trigger,
                 HistoryCheckpointPhase::Failed,
@@ -1017,7 +1008,6 @@ fn finish_applied_checkpoint(
         .as_ref()
         .map(|checkpoint| checkpoint.entry_id.clone());
     emit(
-        agent,
         event_tx,
         &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
             checkpoint_id,
@@ -1032,7 +1022,6 @@ fn finish_applied_checkpoint(
     let context_window =
         agent.model_context_window(agent.model.model.as_deref().unwrap_or_default());
     emit(
-        agent,
         event_tx,
         &SessionEvent::Context(ContextEvent::Projection {
             projection: Arc::clone(&projection),
@@ -1215,6 +1204,74 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
+struct CheckpointToolEvent<'a> {
+    label: &'a str,
+    text: String,
+    retention: crate::ToolRetentionFacts,
+    raw_artifact: Option<crate::RawOutputArtifact>,
+}
+
+impl<'a> CheckpointToolEvent<'a> {
+    fn new(label: &'a str, projection: ToolOutputProjection) -> Self {
+        let ToolOutputProjection {
+            model_text,
+            raw_artifact,
+            retention,
+            ..
+        } = projection;
+        Self {
+            label,
+            text: model_text,
+            retention,
+            raw_artifact,
+        }
+    }
+}
+
+enum CheckpointFactEvent<'a> {
+    User(&'a Message),
+    Assistant(&'a Message),
+    Tool(Box<CheckpointToolEvent<'a>>),
+}
+
+impl<'a> CheckpointFactEvent<'a> {
+    fn from_entry(entry: &'a ProjectedSessionEntry) -> Option<Self> {
+        let message = match entry {
+            ProjectedSessionEntry::Message(message)
+            | ProjectedSessionEntry::BranchSummary(message)
+            | ProjectedSessionEntry::Compaction(message) => &message.message,
+        };
+        match message {
+            Message::User(user) => {
+                let model_text = message.model_text();
+                let text = sanitize_factual_text(&model_text);
+                match ToolOutputProjection::from_details(&user.details, text) {
+                    Some(projection) => Some(Self::Tool(Box::new(CheckpointToolEvent::new(
+                        mimir_tools::tool_names::SHELL,
+                        projection,
+                    )))),
+                    None => Some(Self::User(message)),
+                }
+            }
+            Message::Assistant(_) => Some(Self::Assistant(message)),
+            Message::ToolResult(result) => {
+                let text = sanitize_factual_text(&result.display_content_text());
+                let label = result
+                    .presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.summary.as_deref())
+                    .filter(|summary| !summary.trim().is_empty())
+                    .unwrap_or(&result.tool_name);
+                let projection = ToolOutputProjection::from_details(&result.details, text)?;
+                Some(Self::Tool(Box::new(CheckpointToolEvent::new(
+                    label, projection,
+                ))))
+            }
+            Message::System(_) => None,
+        }
+    }
+}
+
 impl CheckpointFacts {
     fn issue_updates(&self, trigger: SessionCompactionTrigger) -> Vec<String> {
         if !self.issue_updates.is_empty() {
@@ -1253,29 +1310,19 @@ impl CheckpointFacts {
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
     ) -> Result<Usage> {
-        let jobs = entries
+        let events = entries
             .iter()
-            .filter_map(|entry| {
-                let message = entry.message();
-                let (text, projection) = match &message {
-                    Message::User(user) => {
-                        let text = sanitize_factual_text(&message.model_text());
-                        let projection =
-                            ToolOutputProjection::from_details(&user.details, text.clone())?;
-                        (text, Some(projection))
-                    }
-                    Message::ToolResult(result) => {
-                        let text = sanitize_factual_text(&result.display_content_text());
-                        let projection =
-                            ToolOutputProjection::from_details(&result.details, text.clone());
-                        (text, projection)
-                    }
-                    Message::Assistant(_) | Message::System(_) => return None,
-                };
-                let eligible = projection.as_ref().is_some_and(summary_eligible);
-                Some((text, eligible))
-            })
+            .filter_map(CheckpointFactEvent::from_entry)
             .collect::<Vec<_>>();
+        let jobs = events
+            .iter()
+            .filter_map(|event| match event {
+                CheckpointFactEvent::Tool(tool) => {
+                    Some((tool.text.as_str(), summary_eligible(&tool.retention)))
+                }
+                _ => None,
+            })
+            .collect();
         let summaries = summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?;
         let mut usage = Usage::default();
         let mut summaries = summaries.into_iter().map(|(summary, call_usage)| {
@@ -1283,40 +1330,23 @@ impl CheckpointFacts {
             summary
         });
 
-        for entry in entries {
-            let message = entry.message();
-            match &message {
-                Message::User(user) => {
-                    let text = sanitize_factual_text(&message.model_text());
-                    if let Some(projection) =
-                        ToolOutputProjection::from_details(&user.details, text.clone())
-                    {
-                        let outcome = summaries.next().flatten();
-                        self.ingest_tool(
-                            mimir_tools::tool_names::SHELL,
-                            &text,
-                            Some(&projection),
-                            outcome.as_deref(),
-                        );
-                    } else if !message.display_text().trim().is_empty() {
+        for event in events {
+            match event {
+                CheckpointFactEvent::User(message) => {
+                    if !message.display_text().trim().is_empty() {
                         self.ingest_user(&message.model_text());
                     }
                 }
-                Message::Assistant(_) => self.ingest_assistant(&message.display_text()),
-                Message::ToolResult(result) => {
-                    let text = sanitize_factual_text(&result.display_content_text());
-                    let projection =
-                        ToolOutputProjection::from_details(&result.details, text.clone());
-                    let outcome = summaries.next().flatten();
-                    let tool_label = result
-                        .presentation
-                        .as_ref()
-                        .and_then(|presentation| presentation.summary.as_deref())
-                        .filter(|summary| !summary.trim().is_empty())
-                        .unwrap_or(&result.tool_name);
-                    self.ingest_tool(tool_label, &text, projection.as_ref(), outcome.as_deref());
+                CheckpointFactEvent::Assistant(message) => {
+                    self.ingest_assistant(&message.display_text());
                 }
-                Message::System(_) => {}
+                CheckpointFactEvent::Tool(tool) => self.ingest_tool(
+                    tool.label,
+                    &tool.text,
+                    &tool.retention,
+                    tool.raw_artifact.as_ref(),
+                    summaries.next().flatten().as_deref(),
+                ),
             }
         }
         cancellation.check()?;
@@ -1392,11 +1422,11 @@ impl CheckpointFacts {
         &mut self,
         name: &str,
         text: &str,
-        projection: Option<&ToolOutputProjection>,
+        retention: &crate::ToolRetentionFacts,
+        raw_artifact: Option<&crate::RawOutputArtifact>,
         summary: Option<&str>,
     ) {
-        let Some(projection) = projection else { return };
-        if let Some(shell) = projection.retention.shell.as_ref() {
+        if let Some(shell) = retention.shell.as_ref() {
             let command = normalize_command(&shell.command);
             if !command.is_empty() {
                 self.merge_command(CommandFact {
@@ -1406,8 +1436,7 @@ impl CheckpointFacts {
                     timed_out: shell.timed_out,
                     outcome: summary
                         .map_or_else(|| deterministic_response_summary(text), ToOwned::to_owned),
-                    failures: projection
-                        .retention
+                    failures: retention
                         .failure
                         .critical_lines
                         .iter()
@@ -1417,7 +1446,7 @@ impl CheckpointFacts {
                 });
             }
         }
-        for read in &projection.retention.source_reads {
+        for read in &retention.source_reads {
             let lines = viewed_line_count(read.start_line, read.end_line, read.total_lines);
             self.merge_viewed(ViewedCodeFact {
                 path: bounded(&read.path, FIELD_CHARS),
@@ -1427,11 +1456,11 @@ impl CheckpointFacts {
                 content: sanitize_read_content(&read_content(
                     text,
                     &read.path,
-                    projection.retention.source_reads.len(),
+                    retention.source_reads.len(),
                 )),
             });
         }
-        for change in &projection.retention.file_changes {
+        for change in &retention.file_changes {
             self.merge_change(ChangeFact {
                 path: bounded(&change.path, FIELD_CHARS),
                 status: format!("{:?}", change.status),
@@ -1439,7 +1468,7 @@ impl CheckpointFacts {
                 deletions: change.deletions,
             });
         }
-        if let Some(artifact) = projection.raw_artifact.as_ref()
+        if let Some(artifact) = raw_artifact
             && !self
                 .artifacts
                 .iter()
@@ -1447,13 +1476,13 @@ impl CheckpointFacts {
         {
             self.artifacts.push(artifact.clone());
         }
-        if projection.retention.shell.is_none()
-            && projection.retention.file_changes.is_empty()
-            && projection.retention.source_reads.is_empty()
+        if retention.shell.is_none()
+            && retention.file_changes.is_empty()
+            && retention.source_reads.is_empty()
         {
             self.tool_outcomes.push(ToolOutcomeFact {
                 tool: bounded(name, COMMAND_CHARS),
-                failed: projection.retention.failure.is_error,
+                failed: retention.failure.is_error,
                 outcome: summary
                     .map_or_else(|| deterministic_response_summary(text), ToOwned::to_owned),
             });
@@ -1695,19 +1724,14 @@ fn parse_push<T: for<'de> Deserialize<'de>>(line: &str, output: &mut Vec<T>) {
 }
 
 fn push_task_section(output: &mut String, tasks: &[TaskFact], max_chars: usize) {
-    let mut lines = Vec::new();
-    let mut used = 0usize;
-    for task in tasks.iter().rev() {
-        let task = bounded_task_record(task);
-        let Ok(line) = serde_json::to_string(&task) else {
-            continue;
-        };
-        let needed = line.chars().count().saturating_add(1);
-        if used.saturating_add(needed) <= max_chars {
-            used = used.saturating_add(needed);
-            lines.push(line);
-        }
-    }
+    let lines = select_bounded_lines(
+        tasks
+            .iter()
+            .rev()
+            .filter_map(|task| serde_json::to_string(&bounded_task_record(task)).ok()),
+        max_chars,
+        false,
+    );
     if lines.is_empty() {
         return;
     }
@@ -1811,16 +1835,7 @@ fn push_json_section<'a, T: Serialize + 'a>(
         .into_iter()
         .filter_map(|value| serde_json::to_string(value).ok())
         .collect::<Vec<_>>();
-    let mut selected = Vec::new();
-    let mut used = 0usize;
-    for line in lines.into_iter().rev() {
-        let needed = line.chars().count().saturating_add(1);
-        if used.saturating_add(needed) > max_chars {
-            break;
-        }
-        used = used.saturating_add(needed);
-        selected.push(line);
-    }
+    let selected = select_bounded_lines(lines.into_iter().rev(), max_chars, true);
     let mut body = String::new();
     for line in selected.into_iter().rev() {
         body.push_str(&line);
@@ -1844,19 +1859,11 @@ fn push_subagent_section(output: &mut String, subagents: &[SubagentFact]) {
                 .rev()
                 .filter(|fact| fact.status.is_terminal()),
         );
-    let mut lines = Vec::new();
-    let mut used = 0usize;
-    for fact in candidates {
-        let Ok(line) = serde_json::to_string(fact) else {
-            continue;
-        };
-        let needed = line.chars().count().saturating_add(1);
-        if used.saturating_add(needed) > SUBAGENT_SECTION_CHARS {
-            break;
-        }
-        used = used.saturating_add(needed);
-        lines.push(line);
-    }
+    let lines = select_bounded_lines(
+        candidates.filter_map(|fact| serde_json::to_string(fact).ok()),
+        SUBAGENT_SECTION_CHARS,
+        true,
+    );
     if lines.is_empty() {
         return;
     }
@@ -1865,6 +1872,27 @@ fn push_subagent_section(output: &mut String, subagents: &[SubagentFact]) {
         output.push_str(&line);
         output.push('\n');
     }
+}
+
+fn select_bounded_lines(
+    lines: impl IntoIterator<Item = String>,
+    max_chars: usize,
+    stop_on_overflow: bool,
+) -> Vec<String> {
+    let mut selected = Vec::new();
+    let mut used = 0usize;
+    for line in lines {
+        let needed = line.chars().count().saturating_add(1);
+        if used.saturating_add(needed) > max_chars {
+            if stop_on_overflow {
+                break;
+            }
+            continue;
+        }
+        used = used.saturating_add(needed);
+        selected.push(line);
+    }
+    selected
 }
 
 fn selected_tasks(tasks: &[TaskFact], trigger: SessionCompactionTrigger) -> Vec<TaskFact> {
@@ -1930,33 +1958,34 @@ fn normalize_command(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn summary_eligible(projection: &ToolOutputProjection) -> bool {
-    projection.retention.shell.is_some()
-        || (projection.retention.file_changes.is_empty()
-            && projection.retention.source_reads.is_empty())
+fn summary_eligible(retention: &crate::ToolRetentionFacts) -> bool {
+    retention.shell.is_some()
+        || (retention.file_changes.is_empty() && retention.source_reads.is_empty())
 }
 
-async fn summarize_jobs(
+async fn summarize_jobs<T: AsRef<str> + Send>(
     summary: &SummaryRuntime,
-    jobs: Vec<(String, bool)>,
+    jobs: Vec<(T, bool)>,
     timeout: Duration,
     cancellation: &CompressionCancellation,
 ) -> Result<Vec<(Option<String>, Usage)>> {
-    stream::iter(jobs.into_iter().map(|(text, eligible)| {
+    let mut pending = Vec::with_capacity(jobs.len());
+    for (text, eligible) in jobs {
         let cancellation = cancellation.clone();
-        async move {
+        pending.push(async move {
             if eligible {
-                summarize_tool_response(Some(summary), &text, timeout, &cancellation)
+                summarize_tool_response(Some(summary), text.as_ref(), timeout, &cancellation)
                     .await
                     .map(|(text, usage)| (Some(text), usage))
             } else {
                 Ok((None, Usage::default()))
             }
-        }
-    }))
-    .buffered(TOOL_SUMMARY_CONCURRENCY)
-    .try_collect()
-    .await
+        });
+    }
+    stream::iter(pending)
+        .buffered(TOOL_SUMMARY_CONCURRENCY)
+        .try_collect()
+        .await
 }
 
 async fn summarize_tool_response(
@@ -2030,7 +2059,7 @@ async fn summarize_tool_response(
     if summary.is_empty() {
         Ok((fallback, usage))
     } else {
-        Ok((bounded_one_line(&summary, TOOL_SUMMARY_MAX_CHARS), usage))
+        Ok((bounded(&summary, TOOL_SUMMARY_MAX_CHARS), usage))
     }
 }
 
@@ -2053,18 +2082,7 @@ fn short_response(response: &str) -> bool {
 }
 
 fn deterministic_response_summary(response: &str) -> String {
-    bounded_one_line(&one_line(response), TOOL_RESULT_CHARS)
-}
-
-fn bounded_one_line(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let keep = max_chars.saturating_sub(TRUNCATION_MARKER.chars().count());
-    format!(
-        "{}{TRUNCATION_MARKER}",
-        text.chars().take(keep).collect::<String>()
-    )
+    bounded(&one_line(response), TOOL_RESULT_CHARS)
 }
 
 fn one_line(text: &str) -> String {
@@ -2180,8 +2198,7 @@ struct ActiveCheckpointDiagnostics<'a> {
     execution: &'a ExecutionController,
 }
 
-fn emit_checkpoint_with_diagnostics(
-    agent: &Agent,
+fn emit_checkpoint(
     event_tx: &crate::SessionEventEmitter,
     trigger: SessionCompactionTrigger,
     phase: HistoryCheckpointPhase,
@@ -2192,43 +2209,19 @@ fn emit_checkpoint_with_diagnostics(
     let duration_ms = diagnostics.filter(|_| finished).map(|diagnostics| {
         u64::try_from(diagnostics.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     });
-    emit(
-        agent,
-        event_tx,
-        &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
+    event_tx.emit(SessionEvent::Context(ContextEvent::Checkpoint(
+        HistoryCheckpointEvent {
             checkpoint_id: None,
             trigger,
             phase,
             reason,
             duration_ms,
             execution: diagnostics.map(|value| value.execution.snapshot()),
-        })),
-    );
-}
-fn emit_checkpoint_now(
-    _agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    trigger: SessionCompactionTrigger,
-    phase: HistoryCheckpointPhase,
-    reason: Option<String>,
-    diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
-    finished: bool,
-) {
-    let duration_ms = diagnostics.filter(|_| finished).map(|diagnostics| {
-        u64::try_from(diagnostics.started.elapsed().as_millis()).unwrap_or(u64::MAX)
-    });
-    let event = SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
-        checkpoint_id: None,
-        trigger,
-        phase,
-        reason,
-        duration_ms,
-        execution: diagnostics.map(|value| value.execution.snapshot()),
-    }));
-    event_tx.emit(event);
+        },
+    )));
 }
 
-fn emit(_agent: &Agent, event_tx: &crate::SessionEventEmitter, event: &SessionEvent) {
+fn emit(event_tx: &crate::SessionEventEmitter, event: &SessionEvent) {
     event_tx.emit(event.clone());
 }
 
@@ -2822,7 +2815,6 @@ mod tests {
         );
 
         emit(
-            &agent,
             &event_tx,
             &SessionEvent::Context(ContextEvent::Checkpoint(HistoryCheckpointEvent {
                 checkpoint_id: None,

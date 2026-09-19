@@ -12,11 +12,11 @@ mod tests;
 use crate::session_tree::{
     CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
     SessionEntry, SessionEntryPayload, SessionFileContextRecord, SessionForkOrigin, SessionHeader,
-    SessionLeafTarget, SessionMoveOutcome, SessionPathIndex, SessionProjectionSnapshot,
-    SessionRevision, SessionSelection, SessionTranscript, SessionTreeSnapshot,
-    TREE_SESSION_VERSION, branch_messages_after_common_ancestor,
-    parse_entry_line as parse_session_entry_line, parse_tree, session_usage,
-    summary::parse_header_line as parse_session_header_line,
+    SessionLeafTarget, SessionMoveOutcome, SessionPathEntry, SessionPathIndex,
+    SessionProjectionSnapshot, SessionRevision, SessionSelection, SessionTranscript,
+    SessionTreeSnapshot, TREE_SESSION_VERSION, branch_messages_after_common_ancestor,
+    latest_descendant, parse_entry_line as parse_session_entry_line, parse_tree, resolved_entry_id,
+    session_usage, summary::parse_header_line as parse_session_header_line,
 };
 use crate::{
     SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
@@ -941,7 +941,7 @@ impl CachedSession {
         generation: u64,
         durable_stamp: Option<DurableFileStamp>,
     ) -> Result<Self> {
-        let path_index = SessionPathIndex::new(&entries)?;
+        let path_index = SessionPathIndex::new_owned(&entries)?;
         Ok(Self {
             header,
             entries,
@@ -992,11 +992,11 @@ impl CachedSession {
     }
 
     fn default_leaf_id(&self) -> Option<String> {
-        SessionPathIndex::resolved_entry_id(&self.entries, &SessionLeafTarget::Default)
+        resolved_entry_id(&self.entries, &SessionLeafTarget::Default)
     }
 
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
-        SessionPathIndex::resolved_entry_id(&self.entries, target)
+        resolved_entry_id(&self.entries, target)
     }
 
     fn active_path_entries(&self, target: &SessionLeafTarget) -> Result<Vec<&SessionEntry>> {
@@ -1290,15 +1290,7 @@ async fn session_info_from_jsonl_file(
     file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<SessionInfo> {
     let summary = read_session_summary_file(file).await?;
-    session_info_from_summary(
-        id,
-        path,
-        &summary.header,
-        &summary.entries,
-        summary.active_leaf.as_ref(),
-        file_created_at,
-        file_updated_at,
-    )
+    session_info_from_summary(id, path, &summary, file_created_at, file_updated_at)
 }
 
 async fn read_session_summary_file(file: tokio::fs::File) -> Result<SessionSummary> {
@@ -1329,6 +1321,20 @@ struct SessionSummaryEntry {
     timestamp: String,
     kind: SessionSummaryEntryKind,
     projection: Option<SessionSummaryProjection>,
+}
+
+impl SessionPathEntry for SessionSummaryEntry {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn parent_id(&self) -> Option<&str> {
+        self.parent_id.as_deref()
+    }
+
+    fn is_branch_entry(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1375,12 +1381,11 @@ struct SessionSummaryMessage {
 fn session_info_from_summary(
     id: &str,
     path: &Path,
-    header: &SessionHeader,
-    entries: &[SessionSummaryEntry],
-    active_leaf: Option<&SessionSummaryActiveLeaf>,
+    summary: &SessionSummary,
     file_created_at: Option<chrono::DateTime<chrono::Utc>>,
     file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<SessionInfo> {
+    let header = &summary.header;
     if header.id != id {
         return Err(MimirError::Config(format!(
             "Session transcript header id '{}' does not match session id '{id}'",
@@ -1388,7 +1393,7 @@ fn session_info_from_summary(
         )));
     }
 
-    let active_path = active_summary_path(entries, active_leaf)?;
+    let active_path = active_summary_path(summary)?;
     let projected = projected_summary_entries(&active_path);
     let header_created_at = parse_timestamp(&header.timestamp);
     let created_at = header_created_at
@@ -1437,7 +1442,8 @@ async fn project_session_from_summary_file(
     requested_leaf: SessionLeafTarget,
     summary: SessionSummary,
 ) -> Result<Arc<SessionProjectionSnapshot>> {
-    let active_path = summary_path_for_target(&summary.entries, &requested_leaf)?;
+    let path_index = SessionPathIndex::new(&summary.entries)?;
+    let active_path = path_index.active_path_entries(&summary.entries, &requested_leaf)?;
     let active_leaf =
         SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id.as_str()));
     let needed_ids = projection_hydration_ids(&active_path);
@@ -1667,126 +1673,82 @@ fn summary_optional_string(value: Option<&str>) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn active_summary_path<'a>(
-    entries: &'a [SessionSummaryEntry],
-    active_leaf: Option<&SessionSummaryActiveLeaf>,
-) -> Result<Vec<&'a SessionSummaryEntry>> {
-    summary_path_to_leaf(entries, active_summary_leaf_id(entries, active_leaf)?)
+fn active_summary_path(summary: &SessionSummary) -> Result<Vec<&SessionSummaryEntry>> {
+    let target = active_summary_target(&summary.entries, summary.active_leaf.as_ref())?;
+    SessionPathIndex::new(&summary.entries)?.active_path_entries(&summary.entries, &target)
 }
 
 fn active_summary_target(
     entries: &[SessionSummaryEntry],
     active_leaf: Option<&SessionSummaryActiveLeaf>,
 ) -> Result<SessionLeafTarget> {
-    Ok(SessionLeafTarget::from_owned(active_summary_leaf_id(
-        entries,
-        active_leaf,
-    )?))
+    let Some(active_leaf) = active_leaf else {
+        return Ok(SessionLeafTarget::from_owned(resolved_entry_id(
+            entries,
+            &SessionLeafTarget::Default,
+        )));
+    };
+    let prefix = entries.get(..active_leaf.entry_count).unwrap_or(entries);
+    let selected_leaf = resolved_entry_id(prefix, &active_leaf.target);
+    if let Some(id) = &selected_leaf
+        && !prefix.iter().any(|entry| entry.id == *id)
+    {
+        return Err(MimirError::Config(format!(
+            "Active leaf references unknown or later targetLeafId '{id}'"
+        )));
+    }
+    let selected_target = SessionLeafTarget::from_owned(selected_leaf);
+    Ok(
+        latest_descendant(entries, active_leaf.entry_count, &selected_target)
+            .map(SessionLeafTarget::Entry)
+            .unwrap_or(selected_target),
+    )
 }
 
 fn summary_path_for_target<'a>(
     entries: &'a [SessionSummaryEntry],
+    path_index: &SessionPathIndex<&str>,
     target: &SessionLeafTarget,
 ) -> Result<Vec<&'a SessionSummaryEntry>> {
-    summary_path_to_leaf(entries, summary_target_leaf_id(entries, target)?)
-}
-
-fn summary_target_leaf_id(
-    entries: &[SessionSummaryEntry],
-    target: &SessionLeafTarget,
-) -> Result<Option<String>> {
-    let leaf_id = match target {
-        SessionLeafTarget::Default => entries.last().map(|entry| entry.id.clone()),
-        SessionLeafTarget::Root => None,
-        SessionLeafTarget::Entry(id) => {
-            let id = id.trim();
-            (!id.is_empty()).then(|| id.to_string())
-        }
-    };
-    if let Some(id) = &leaf_id
-        && !entries.iter().any(|entry| entry.id == *id)
-    {
-        return Err(MimirError::Config(format!(
-            "Session branch references missing entry '{id}'"
-        )));
-    }
-    Ok(leaf_id)
-}
-
-fn summary_path_to_leaf(
-    entries: &[SessionSummaryEntry],
-    leaf_id: Option<String>,
-) -> Result<Vec<&SessionSummaryEntry>> {
-    let Some(leaf_id) = leaf_id else {
-        return Ok(Vec::new());
-    };
-    let mut by_id = HashMap::new();
-    for entry in entries {
-        if by_id.insert(entry.id.as_str(), entry).is_some() {
-            return Err(MimirError::Config(format!(
-                "Session transcript contains duplicate entry id '{}'",
-                entry.id
-            )));
-        }
-    }
-
-    let mut path = Vec::new();
-    let mut current_id = Some(leaf_id.as_str());
-    let mut seen = HashSet::new();
-    while let Some(id) = current_id {
-        if !seen.insert(id.to_string()) {
-            return Err(MimirError::Config(format!(
-                "Session branch contains a parent cycle at '{id}'"
-            )));
-        }
-        let entry = by_id.get(id).copied().ok_or_else(|| {
-            MimirError::Config(format!("Session branch references missing entry '{id}'"))
-        })?;
-        path.push(entry);
-        current_id = entry.parent_id.as_deref();
-    }
-    path.reverse();
-    Ok(path)
+    path_index.active_path_entries(entries, target)
 }
 
 struct SessionSummaryAppendContext<'a> {
     entries: &'a [SessionSummaryEntry],
+    path_index: &'a SessionPathIndex<&'a str>,
 }
 
 impl SessionAppendContext for SessionSummaryAppendContext<'_> {
     fn default_leaf_id(&self) -> Option<String> {
-        self.entries.last().map(|entry| entry.id.clone())
+        resolved_entry_id(self.entries, &SessionLeafTarget::Default)
     }
 
     fn resolved_entry_id(&self, target: &SessionLeafTarget) -> Option<String> {
-        match target {
-            SessionLeafTarget::Default => self.default_leaf_id(),
-            SessionLeafTarget::Root => None,
-            SessionLeafTarget::Entry(id) => {
-                let id = id.trim();
-                (!id.is_empty()).then(|| id.to_string())
-            }
-        }
+        resolved_entry_id(self.entries, target)
     }
 
     fn compaction_boundary_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
-        Ok(summary_path_for_target(self.entries, target)?
-            .into_iter()
-            .filter(|entry| summary_entry_can_start_compaction_boundary(entry))
-            .map(|entry| entry.id.clone())
-            .collect())
+        Ok(
+            summary_path_for_target(self.entries, self.path_index, target)?
+                .into_iter()
+                .filter(|entry| summary_entry_can_start_compaction_boundary(entry))
+                .map(|entry| entry.id.clone())
+                .collect(),
+        )
     }
 
     fn compaction_ids(&self, target: &SessionLeafTarget) -> Result<HashSet<String>> {
-        Ok(summary_path_for_target(self.entries, target)?
-            .into_iter()
-            .filter(|entry| entry.kind == SessionSummaryEntryKind::Compaction)
-            .map(|entry| entry.id.clone())
-            .collect())
+        Ok(
+            summary_path_for_target(self.entries, self.path_index, target)?
+                .into_iter()
+                .filter(|entry| entry.kind == SessionSummaryEntryKind::Compaction)
+                .map(|entry| entry.id.clone())
+                .collect(),
+        )
     }
 
     fn validate_leaf_target(&self, target: &SessionLeafTarget) -> Result<()> {
-        summary_path_for_target(self.entries, target).map(|_| ())
+        summary_path_for_target(self.entries, self.path_index, target).map(|_| ())
     }
 }
 
@@ -1795,53 +1757,6 @@ fn summary_entry_can_start_compaction_boundary(entry: &SessionSummaryEntry) -> b
         entry.kind,
         SessionSummaryEntryKind::Message | SessionSummaryEntryKind::BranchSummary
     )
-}
-
-fn active_summary_leaf_id(
-    entries: &[SessionSummaryEntry],
-    active_leaf: Option<&SessionSummaryActiveLeaf>,
-) -> Result<Option<String>> {
-    let Some(active_leaf) = active_leaf else {
-        return Ok(entries.last().map(|entry| entry.id.clone()));
-    };
-    let selected_leaf_id = match &active_leaf.target {
-        SessionLeafTarget::Default => entries
-            .get(..active_leaf.entry_count)
-            .and_then(|entries| entries.last())
-            .map(|entry| entry.id.clone()),
-        SessionLeafTarget::Root => None,
-        SessionLeafTarget::Entry(id) => {
-            let id = id.trim();
-            (!id.is_empty()).then(|| id.to_string())
-        }
-    };
-    if let Some(id) = &selected_leaf_id
-        && !entries
-            .get(..active_leaf.entry_count)
-            .is_some_and(|entries| entries.iter().any(|entry| entry.id == *id))
-    {
-        return Err(MimirError::Config(format!(
-            "Active leaf references unknown or later targetLeafId '{id}'"
-        )));
-    }
-
-    let mut active_ids = selected_leaf_id
-        .iter()
-        .cloned()
-        .collect::<HashSet<String>>();
-    let mut latest = None;
-    for entry in entries.iter().skip(active_leaf.entry_count) {
-        let extends_active_branch = match entry.parent_id.as_deref() {
-            Some(parent_id) => active_ids.contains(parent_id),
-            None => selected_leaf_id.is_none(),
-        };
-        if extends_active_branch {
-            active_ids.insert(entry.id.clone());
-            latest = Some(entry.id.clone());
-        }
-    }
-
-    Ok(latest.or(selected_leaf_id))
 }
 
 fn projection_hydration_ids(path: &[&SessionSummaryEntry]) -> HashSet<String> {

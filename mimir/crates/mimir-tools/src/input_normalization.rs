@@ -18,33 +18,6 @@ use serde_json::Value;
 /// so real inputs finish far below this bound.
 const MAX_PASSES: usize = 8;
 
-/// One automatic correction derived from validation errors.
-#[derive(Debug, Clone, PartialEq)]
-enum RepairAction {
-    /// Moves a misplaced property from an ancestor object to the object
-    /// that requires it.
-    Hoist {
-        from: String,
-        to: String,
-        key: String,
-    },
-    /// Wraps an object's stray fields into its missing required
-    /// array-of-objects property as a single item.
-    Wrap {
-        at: String,
-        property: String,
-        keys: Vec<String>,
-    },
-    /// Converts a singular sibling property into the required array form.
-    SingularToArray {
-        at: String,
-        from: String,
-        to: String,
-    },
-    /// Clamps a number to the schema maximum.
-    Clamp { at: String, limit: Value },
-}
-
 /// Owned facts extracted from one validation pass. Validation errors borrow
 /// the candidate input, so the facts are collected while that borrow is
 /// live and repairs are applied after it ends.
@@ -80,13 +53,7 @@ pub(crate) fn normalize(
         for error in validator.iter_errors(&candidate) {
             collect_facts(&error, &mut facts);
         }
-        let mut changed = false;
-        for (action, description) in derive_repairs(schema, &facts) {
-            if apply(&mut candidate, &action) {
-                repairs.push(description);
-                changed = true;
-            }
-        }
+        let mut changed = apply_repairs(schema, &facts, &mut candidate, &mut repairs);
         for (path, decoded) in facts.decodes {
             if let Some(value) = candidate.pointer_mut(&path)
                 && value.is_string()
@@ -177,34 +144,37 @@ fn collect_facts(error: &ValidationError<'_>, facts: &mut ValidationFacts) {
     }
 }
 
-/// Derives structural repairs from one pass of validation facts.
-fn derive_repairs(schema: &Value, facts: &ValidationFacts) -> Vec<(RepairAction, String)> {
-    let mut repairs = Vec::new();
+/// Derives and applies structural repairs from one validation pass, preserving
+/// their established order.
+fn apply_repairs(
+    schema: &Value,
+    facts: &ValidationFacts,
+    candidate: &mut Value,
+    repairs: &mut Vec<String>,
+) -> bool {
+    let mut changed = false;
 
     // Move a misplaced property from an ancestor to the sole object that
-    // requires it. More than one object missing the property stays
-    // ambiguous and is left to schema rejection.
+    // requires it. More than one object missing the property stays ambiguous.
     for (target, key) in &facts.missing {
-        let sources = facts
+        let mut sources = facts
             .forbidden
             .iter()
-            .filter(|(at, keys)| keys.contains(key) && is_ancestor(at, target))
-            .collect::<Vec<_>>();
-        let missing_count = facts.missing.iter().filter(|(_, name)| name == key).count();
-        if sources.len() == 1 && missing_count == 1 {
-            let (source, _) = sources[0];
-            repairs.push((
-                RepairAction::Hoist {
-                    from: source.clone(),
-                    to: target.clone(),
-                    key: key.clone(),
-                },
-                format!(
+            .filter(|(at, keys)| keys.contains(key) && is_ancestor(at, target));
+        let source = sources.next();
+        let unambiguous = source.is_some()
+            && sources.next().is_none()
+            && facts.missing.iter().filter(|(_, name)| name == key).count() == 1;
+        if unambiguous {
+            let (source, _) = source.expect("checked above");
+            if move_property(candidate, source, target, key) {
+                repairs.push(format!(
                     "\"{key}\" moved from {} into {}",
                     describe_pointer(source),
                     describe_pointer(target)
-                ),
-            ));
+                ));
+                changed = true;
+            }
         }
     }
 
@@ -221,21 +191,16 @@ fn derive_repairs(schema: &Value, facts: &ValidationFacts) -> Vec<(RepairAction,
             else {
                 continue;
             };
-            if !is_array_of_objects(property_schema) {
-                continue;
-            }
-            repairs.push((
-                RepairAction::Wrap {
-                    at: at.clone(),
-                    property: property.clone(),
-                    keys: keys.clone(),
-                },
-                format!(
+            if is_array_of_objects(property_schema) && wrap_fields(candidate, at, property, keys) {
+                repairs.push(format!(
                     "stray fields at {} wrapped into \"{property}\"",
                     describe_pointer(at)
-                ),
-            ));
-            break;
+                ));
+                changed = true;
+            }
+            if is_array_of_objects(property_schema) {
+                break;
+            }
         }
     }
 
@@ -251,131 +216,110 @@ fn derive_repairs(schema: &Value, facts: &ValidationFacts) -> Vec<(RepairAction,
         if !is_array_of_strings(property_schema) {
             continue;
         }
-        if let Some((_, keys)) = facts
+        let Some((_, keys)) = facts
             .forbidden
             .iter()
             .find(|(forbidden_at, _)| forbidden_at == at)
-        {
-            for key in keys {
-                if property == &format!("{key}s") || property == &format!("{key}es") {
-                    repairs.push((
-                        RepairAction::SingularToArray {
-                            at: at.clone(),
-                            from: key.clone(),
-                            to: property.clone(),
-                        },
-                        format!("\"{key}\" converted to required array \"{property}\""),
+        else {
+            continue;
+        };
+        for key in keys {
+            if property == &format!("{key}s") || property == &format!("{key}es") {
+                if singular_to_array(candidate, at, key, property) {
+                    repairs.push(format!(
+                        "\"{key}\" converted to required array \"{property}\""
                     ));
-                    break;
+                    changed = true;
                 }
+                break;
             }
         }
     }
 
     // Clamp numeric maximum violations to the schema limit.
     for (pointer, limit) in &facts.maximums {
-        repairs.push((
-            RepairAction::Clamp {
-                at: pointer.clone(),
-                limit: limit.clone(),
-            },
-            format!(
+        let Some(value) = candidate.pointer_mut(pointer) else {
+            continue;
+        };
+        if value
+            .as_f64()
+            .zip(limit.as_f64())
+            .is_some_and(|(current, bound)| current > bound)
+        {
+            *value = limit.clone();
+            repairs.push(format!(
                 "value at {} clamped to {}",
                 describe_pointer(pointer),
                 limit.as_f64().unwrap_or_default()
-            ),
-        ));
+            ));
+            changed = true;
+        }
     }
 
-    repairs
+    changed
 }
 
-/// Applies one repair; returns `false` without mutating when the action no
-/// longer fits the candidate.
-fn apply(candidate: &mut Value, action: &RepairAction) -> bool {
-    match action {
-        RepairAction::Hoist { from, to, key } => {
-            let value = candidate
-                .pointer(from)
-                .and_then(|object| object.get(key))
-                .cloned();
-            let Some(value) = value else {
-                return false;
-            };
-            let source_object = candidate
-                .pointer(from)
-                .is_some_and(serde_json::Value::is_object);
-            let Some(target) = candidate.pointer(to).and_then(Value::as_object) else {
-                return false;
-            };
-            if !source_object || target.contains_key(key) {
-                return false;
-            }
-            if let Some(source) = candidate.pointer_mut(from).and_then(Value::as_object_mut) {
-                source.remove(key);
-            }
-            if let Some(target) = candidate.pointer_mut(to).and_then(Value::as_object_mut) {
-                target.insert(key.clone(), value);
-            }
-            true
-        }
-        RepairAction::Wrap { at, property, keys } => {
-            let Some(object) = candidate.pointer_mut(at).and_then(Value::as_object_mut) else {
-                return false;
-            };
-            if object.contains_key(property) || keys.is_empty() {
-                return false;
-            }
-            let mut item = serde_json::Map::new();
-            for key in keys {
-                if let Some(value) = object.remove(key) {
-                    item.insert(key.clone(), value);
-                }
-            }
-            if item.is_empty() {
-                return false;
-            }
-            object.insert(property.clone(), Value::Array(vec![Value::Object(item)]));
-            true
-        }
-        RepairAction::SingularToArray { at, from, to } => {
-            let Some(object) = candidate.pointer_mut(at).and_then(Value::as_object_mut) else {
-                return false;
-            };
-            let Some(existing) = object.get(from) else {
-                return false;
-            };
-            if !existing.is_string() && !existing.is_array() || object.contains_key(to) {
-                return false;
-            }
-            let Some(value) = object.remove(from) else {
-                return false;
-            };
-            let array = match value {
-                Value::String(text) => Value::Array(vec![Value::String(text)]),
-                Value::Array(items) => Value::Array(items),
-                _ => return false,
-            };
-            object.insert(to.clone(), array);
-            true
-        }
-        RepairAction::Clamp { at, limit } => {
-            let Some(value) = candidate.pointer_mut(at) else {
-                return false;
-            };
-            let Some(current) = value.as_f64() else {
-                return false;
-            };
-            let Some(bound) = limit.as_f64() else {
-                return false;
-            };
-            if current <= bound {
-                return false;
-            }
-            *value = limit.clone();
-            true
-        }
+fn move_property(candidate: &mut Value, from: &str, to: &str, key: &str) -> bool {
+    let value = candidate
+        .pointer(from)
+        .and_then(|object| object.get(key))
+        .cloned();
+    let Some(value) = value else {
+        return false;
+    };
+    if !candidate.pointer(from).is_some_and(Value::is_object)
+        || candidate
+            .pointer(to)
+            .and_then(Value::as_object)
+            .is_none_or(|target| target.contains_key(key))
+    {
+        return false;
     }
+    if let Some(source) = candidate.pointer_mut(from).and_then(Value::as_object_mut) {
+        source.remove(key);
+    }
+    if let Some(target) = candidate.pointer_mut(to).and_then(Value::as_object_mut) {
+        target.insert(key.to_string(), value);
+    }
+    true
+}
+
+fn wrap_fields(candidate: &mut Value, at: &str, property: &str, keys: &[String]) -> bool {
+    let Some(object) = candidate.pointer_mut(at).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if object.contains_key(property) || keys.is_empty() {
+        return false;
+    }
+    let item = keys
+        .iter()
+        .filter_map(|key| object.remove(key).map(|value| (key.clone(), value)))
+        .collect::<serde_json::Map<_, _>>();
+    if item.is_empty() {
+        return false;
+    }
+    object.insert(
+        property.to_string(),
+        Value::Array(vec![Value::Object(item)]),
+    );
+    true
+}
+
+fn singular_to_array(candidate: &mut Value, at: &str, from: &str, to: &str) -> bool {
+    let Some(object) = candidate.pointer_mut(at).and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if object.contains_key(to) {
+        return false;
+    }
+    let value = match object.get(from) {
+        Some(Value::String(text)) => Value::Array(vec![Value::String(text.clone())]),
+        Some(Value::Array(items)) => Value::Array(items.clone()),
+        _ => return false,
+    };
+    object.remove(from);
+    object.insert(to.to_string(), value);
+    true
 }
 
 fn is_ancestor(ancestor: &str, descendant: &str) -> bool {

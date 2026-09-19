@@ -1,7 +1,7 @@
 //! GoogleGenerativeAi stream parsing helpers.
 
 use crate::{
-    sse::{SseByteStream, SseRead},
+    sse::{SseByteStream, drive_sse},
     tool_names::ProviderToolNameMapper,
 };
 use mimir_types::{StopReason, StreamEvent, Usage};
@@ -40,15 +40,7 @@ pub(crate) async fn run(
 }
 
 async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {
-    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
-}
-
-async fn parse_response_with_idle_timeout(
-    response: reqwest::Response,
-    tx: mpsc::Sender<StreamEvent>,
-    idle_timeout: Duration,
-) {
-    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
+    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, STREAM_IDLE_TIMEOUT).await;
 }
 
 async fn parse_byte_stream_with_idle_timeout<S, B, E>(
@@ -63,20 +55,14 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     let mut lines = SseByteStream::new(stream, idle_timeout, "GoogleGenerativeAi");
     let mut state = GeminiStreamState::default();
 
-    loop {
-        let data = match lines.next_data_line(&tx).await {
-            SseRead::Item(data) => data,
-            SseRead::End => break,
-            SseRead::Failed => return,
-        };
-
+    drive_sse!(lines.next_data_line(&tx), data, break, {
         if data.is_empty() {
             continue;
         }
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data) {
             handle_chunk(&tx, &json, &mut state).await;
         }
-    }
+    });
 
     let _ = tx.send(StreamEvent::MessageStop).await;
 }

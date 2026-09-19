@@ -60,17 +60,7 @@ pub(super) enum TranscriptCell<'a> {
 #[derive(Debug, Default, Clone)]
 pub(super) struct StreamingAssistantMessageCache {
     markdown: markdown::StreamingMarkdownCache,
-    stable_key: Option<StableAssistantMessageKey>,
     stable_lines: RenderedSegment,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StableAssistantMessageKey {
-    width: u16,
-    stable_prefix_len: usize,
-    stable_revision: u64,
-
-    theme_revision: u64,
 }
 
 impl TranscriptCell<'_> {
@@ -384,14 +374,7 @@ fn assistant_message_line_segments_streaming(
     }
 
     let rendered = cache.markdown.render_segments(content, width.max(1));
-    let stable_key = StableAssistantMessageKey {
-        width,
-        stable_prefix_len: rendered.stable_prefix_len,
-        stable_revision: rendered.stable_revision,
-        theme_revision: theme::theme_revision(),
-    };
-    if cache.stable_key != Some(stable_key) {
-        cache.stable_key = Some(stable_key);
+    if rendered.stable_changed {
         cache.stable_lines = rendered
             .stable_lines
             .iter()

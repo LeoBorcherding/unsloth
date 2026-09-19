@@ -19,7 +19,7 @@ pub struct TreeOverlay {
     pub custom_summary: TextEditor,
     pub action_selected: usize,
     folded_entry_ids: HashSet<String>,
-    visible_rows: Vec<TreeVisibleRow>,
+    projection: TreeProjection,
     preserved_selection: Option<String>,
 }
 
@@ -152,14 +152,226 @@ struct TreeVisibleRow {
     foldable_child_count: usize,
     prefix: String,
 }
+#[derive(Debug, Clone, Default)]
+struct TreeProjection {
+    rows: Vec<TreeVisibleRow>,
+    visible_index_by_row: Vec<Option<usize>>,
+    parent_by_row: Vec<Option<usize>>,
+    children_by_row: Vec<Vec<usize>>,
+}
 
 #[derive(Debug, Clone)]
-struct VisualStackItem<'a> {
-    entry_id: &'a str,
+struct VisualStackItem {
+    row_index: usize,
     depth: usize,
     connector_level: Option<usize>,
     is_last_sibling: bool,
     gutters: Vec<(usize, bool)>,
+}
+
+impl TreeProjection {
+    fn build(
+        rows: &[SessionTreeRow],
+        filter: TreeFilter,
+        query: &str,
+        folded_entry_ids: &HashSet<String>,
+    ) -> Self {
+        let index_by_id = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.entry_id.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        let source_parent_by_row = rows
+            .iter()
+            .map(|row| {
+                row.parent_id
+                    .as_deref()
+                    .and_then(|parent| index_by_id.get(parent).copied())
+            })
+            .collect::<Vec<_>>();
+        let tokens = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>();
+        let unhidden = rows
+            .iter()
+            .map(|row| {
+                let searchable = row.content.display_text().to_lowercase();
+                filter.matches(row.content.kind())
+                    && tokens.iter().all(|token| searchable.contains(token))
+            })
+            .collect::<Vec<_>>();
+        let unhidden_parent_by_row =
+            projected_parents(&source_parent_by_row, &unhidden, rows.len());
+        let mut child_counts = vec![0usize; rows.len()];
+        for parent in unhidden_parent_by_row.iter().copied().flatten() {
+            child_counts[parent] = child_counts[parent].saturating_add(1);
+        }
+        let foldable_child_counts = (0..rows.len())
+            .map(|index| {
+                let parent_branches =
+                    unhidden_parent_by_row[index].is_some_and(|parent| child_counts[parent] > 1);
+                if unhidden[index] && (unhidden_parent_by_row[index].is_none() || parent_branches) {
+                    child_counts[index]
+                } else {
+                    0
+                }
+            })
+            .collect::<Vec<_>>();
+        let visible = (0..rows.len())
+            .map(|index| {
+                unhidden[index]
+                    && !has_matching_ancestor(
+                        index,
+                        &source_parent_by_row,
+                        rows.len(),
+                        |ancestor| folded_entry_ids.contains(&rows[ancestor].entry_id),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let parent_by_row = projected_parents(&source_parent_by_row, &visible, rows.len());
+        let mut children_by_row = vec![Vec::new(); rows.len()];
+        let mut roots = Vec::new();
+        for index in (0..rows.len()).filter(|index| visible[*index]) {
+            if let Some(parent) = parent_by_row[index] {
+                children_by_row[parent].push(index);
+            } else {
+                roots.push(index);
+            }
+        }
+        let active_first = |index: &usize| !rows[*index].on_active_path;
+        roots.sort_by_key(active_first);
+        for children in &mut children_by_row {
+            children.sort_by_key(active_first);
+        }
+
+        let projected_rows = Self::project_rows(
+            rows,
+            &roots,
+            &children_by_row,
+            &foldable_child_counts,
+            folded_entry_ids,
+        );
+        let mut visible_index_by_row = vec![None; rows.len()];
+        for (visible_index, row) in projected_rows.iter().enumerate() {
+            visible_index_by_row[row.row_index] = Some(visible_index);
+        }
+        Self {
+            rows: projected_rows,
+            visible_index_by_row,
+            parent_by_row,
+            children_by_row,
+        }
+    }
+
+    fn project_rows(
+        rows: &[SessionTreeRow],
+        roots: &[usize],
+        children_by_row: &[Vec<usize>],
+        foldable_child_counts: &[usize],
+        folded_entry_ids: &HashSet<String>,
+    ) -> Vec<TreeVisibleRow> {
+        let mut projected_rows =
+            Vec::with_capacity(roots.len() + children_by_row.iter().map(Vec::len).sum::<usize>());
+        let mut stack = roots
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(position, row_index)| VisualStackItem {
+                row_index: *row_index,
+                depth: 0,
+                connector_level: None,
+                is_last_sibling: position + 1 == roots.len(),
+                gutters: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        while let Some(item) = stack.pop() {
+            let foldable_child_count = foldable_child_counts[item.row_index];
+            projected_rows.push(TreeVisibleRow {
+                row_index: item.row_index,
+                foldable_child_count,
+                prefix: visual_prefix(
+                    item.depth,
+                    item.connector_level,
+                    item.is_last_sibling,
+                    &item.gutters,
+                    foldable_child_count,
+                    folded_entry_ids.contains(&rows[item.row_index].entry_id),
+                ),
+            });
+            let children = &children_by_row[item.row_index];
+            let child_depth = if children.len() > 1 {
+                item.depth.saturating_add(1)
+            } else {
+                item.depth
+            };
+            let child_connector_level =
+                (child_depth > item.depth).then_some(child_depth.saturating_sub(1));
+            let child_gutters = child_gutters(&item);
+            for (position, row_index) in children.iter().enumerate().rev() {
+                stack.push(VisualStackItem {
+                    row_index: *row_index,
+                    depth: child_depth,
+                    connector_level: child_connector_level,
+                    is_last_sibling: position + 1 == children.len(),
+                    gutters: child_gutters.clone(),
+                });
+            }
+        }
+        projected_rows
+    }
+
+    fn nearest_visible_index(&self, rows: &[SessionTreeRow], entry_id: &str) -> Option<usize> {
+        let row_index = rows.iter().position(|row| row.entry_id == entry_id)?;
+        self.visible_index_by_row[row_index].or_else(|| {
+            self.parent_by_row[row_index].and_then(|parent| self.visible_index_by_row[parent])
+        })
+    }
+}
+
+fn projected_parents(
+    source_parent_by_row: &[Option<usize>],
+    included: &[bool],
+    limit: usize,
+) -> Vec<Option<usize>> {
+    (0..included.len())
+        .map(|index| {
+            let mut parent = source_parent_by_row[index];
+            let mut remaining = limit;
+            while let Some(candidate) = parent {
+                if included[candidate] {
+                    return Some(candidate);
+                }
+                if remaining == 0 {
+                    return None;
+                }
+                remaining -= 1;
+                parent = source_parent_by_row[candidate];
+            }
+            None
+        })
+        .collect()
+}
+
+fn has_matching_ancestor(
+    index: usize,
+    source_parent_by_row: &[Option<usize>],
+    limit: usize,
+    mut matches: impl FnMut(usize) -> bool,
+) -> bool {
+    let mut parent = source_parent_by_row[index];
+    let mut remaining = limit;
+    while let Some(candidate) = parent {
+        if matches(candidate) {
+            return true;
+        }
+        if remaining == 0 {
+            return false;
+        }
+        remaining -= 1;
+        parent = source_parent_by_row[candidate];
+    }
+    false
 }
 
 impl TreeOverlay {
@@ -178,7 +390,7 @@ impl TreeOverlay {
             custom_summary: TextEditor::new(),
             action_selected: 0,
             folded_entry_ids: HashSet::new(),
-            visible_rows: Vec::new(),
+            projection: TreeProjection::default(),
             preserved_selection: None,
         }
     }
@@ -200,13 +412,14 @@ impl TreeOverlay {
             custom_summary: TextEditor::new(),
             action_selected: 0,
             folded_entry_ids,
-            visible_rows: Vec::new(),
+            projection: TreeProjection::default(),
             preserved_selection: None,
         };
         overlay.rebuild_visible_indices(None);
         if let Some(selected_index) = snapshot.selected_entry_id.as_deref().and_then(|entry_id| {
             overlay
-                .visible_rows
+                .projection
+                .rows
                 .iter()
                 .position(|visible| overlay.rows[visible.row_index].entry_id == entry_id)
         }) {
@@ -261,7 +474,7 @@ impl TreeOverlay {
             custom_summary: TextEditor::new(),
             action_selected: 0,
             folded_entry_ids: HashSet::new(),
-            visible_rows: Vec::new(),
+            projection: TreeProjection::default(),
             preserved_selection: None,
         }
     }
@@ -271,7 +484,7 @@ impl TreeOverlay {
     }
 
     pub fn visible_len(&self) -> usize {
-        self.visible_rows.len()
+        self.projection.rows.len()
     }
 
     pub fn dialog_content_rows(&self) -> usize {
@@ -306,19 +519,22 @@ impl TreeOverlay {
     }
 
     pub fn visible_row(&self, visible_index: usize) -> Option<&SessionTreeRow> {
-        self.visible_rows
+        self.projection
+            .rows
             .get(visible_index)
             .and_then(|visible| self.rows.get(visible.row_index))
     }
 
     fn foldable_child_count(&self, visible_index: usize) -> usize {
-        self.visible_rows
+        self.projection
+            .rows
             .get(visible_index)
             .map_or(0, |visible| visible.foldable_child_count)
     }
 
     pub fn visible_prefix(&self, visible_index: usize) -> &str {
-        self.visible_rows
+        self.projection
+            .rows
             .get(visible_index)
             .map_or("", |visible| visible.prefix.as_str())
     }
@@ -390,80 +606,42 @@ impl TreeOverlay {
     }
 
     fn select_branch_segment(&mut self, direction: BranchDirection) {
-        let Some(selected_id) = self.selected_row().map(|row| row.entry_id.clone()) else {
+        let Some(mut current) = self
+            .projection
+            .rows
+            .get(self.selected)
+            .map(|row| row.row_index)
+        else {
             return;
         };
-        let visible_parent_by_id = self.visible_parent_map();
-        let children_by_parent = self.visible_children_map(&visible_parent_by_id);
-        let index_by_id = self
-            .visible_rows
-            .iter()
-            .enumerate()
-            .map(|(index, visible)| (self.rows[visible.row_index].entry_id.as_str(), index))
-            .collect::<HashMap<_, _>>();
-        let mut current_id = selected_id.as_str();
         let target = match direction {
             BranchDirection::Next => loop {
-                let children = children_by_parent
-                    .get(&Some(current_id))
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
+                let children = &self.projection.children_by_row[current];
                 if children.is_empty() {
-                    break index_by_id.get(current_id).copied();
+                    break self.projection.visible_index_by_row[current];
                 }
                 if children.len() > 1 {
-                    break index_by_id.get(children[0]).copied();
+                    break self.projection.visible_index_by_row[children[0]];
                 }
-                current_id = children[0];
+                current = children[0];
             },
             BranchDirection::Previous => loop {
-                let parent_id = visible_parent_by_id.get(current_id).copied().flatten();
-                let Some(parent_id) = parent_id else {
-                    break index_by_id.get(current_id).copied();
+                let Some(parent) = self.projection.parent_by_row[current] else {
+                    break self.projection.visible_index_by_row[current];
                 };
-                let siblings = children_by_parent
-                    .get(&Some(parent_id))
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                if siblings.len() > 1 {
-                    let segment_start = index_by_id.get(current_id).copied();
+                if self.projection.children_by_row[parent].len() > 1 {
+                    let segment_start = self.projection.visible_index_by_row[current];
                     if segment_start.is_some_and(|index| index < self.selected) {
                         break segment_start;
                     }
                 }
-                current_id = parent_id;
+                current = parent;
             },
         };
         if let Some(target) = target {
             self.selected = target;
             self.remember_selected_entry();
         }
-    }
-
-    fn visible_parent_map(&self) -> HashMap<&str, Option<&str>> {
-        let parent_by_id = self
-            .rows
-            .iter()
-            .map(|row| (row.entry_id.as_str(), row.parent_id.as_deref()))
-            .collect::<HashMap<_, _>>();
-        let visible_indices = self
-            .visible_rows
-            .iter()
-            .map(|visible| visible.row_index)
-            .collect::<Vec<_>>();
-        visible_parent_by_id(&self.rows, &visible_indices, &parent_by_id)
-    }
-
-    fn visible_children_map<'a>(
-        &'a self,
-        visible_parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-    ) -> HashMap<Option<&'a str>, Vec<&'a str>> {
-        let visible_indices = self
-            .visible_rows
-            .iter()
-            .map(|visible| visible.row_index)
-            .collect::<Vec<_>>();
-        siblings_by_parent(&visible_indices, &self.rows, visible_parent_by_id)
     }
 
     pub fn action_target(&self) -> Option<TreeActionTarget> {
@@ -474,12 +652,12 @@ impl TreeOverlay {
     }
 
     pub fn select_previous(&mut self) {
-        self.selected = choice_index::previous(self.selected, self.visible_rows.len());
+        self.selected = choice_index::previous(self.selected, self.visible_len());
         self.remember_selected_entry();
     }
 
     pub fn select_next(&mut self) {
-        self.selected = choice_index::next(self.selected, self.visible_rows.len());
+        self.selected = choice_index::next(self.selected, self.visible_len());
         self.remember_selected_entry();
     }
 
@@ -493,7 +671,7 @@ impl TreeOverlay {
         self.selected = self
             .selected
             .saturating_add(rows.max(1))
-            .min(self.visible_rows.len().saturating_sub(1));
+            .min(self.visible_len().saturating_sub(1));
 
         self.remember_selected_entry();
     }
@@ -604,258 +782,24 @@ impl TreeOverlay {
             self.preserved_selection.clone_from(&previous_entry_id);
         }
 
-        let parent_by_id = self
-            .rows
-            .iter()
-            .map(|row| (row.entry_id.as_str(), row.parent_id.as_deref()))
-            .collect::<HashMap<_, _>>();
-        let query = self.search.text();
-        let tokens = query
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>();
-        let unhidden_indices = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
-                let kind_matches = self.filter.matches(row.content.kind());
-                let searchable = row.content.display_text().to_lowercase();
-                (kind_matches && tokens.iter().all(|token| searchable.contains(token)))
-                    .then_some(index)
-            })
-            .collect::<Vec<_>>();
-        let unhidden_parent_by_id =
-            visible_parent_by_id(&self.rows, &unhidden_indices, &parent_by_id);
-        let foldable_child_counts = foldable_child_counts_from_parent_map(&unhidden_parent_by_id);
-        let visible_indices = unhidden_indices
-            .iter()
-            .copied()
-            .filter(|index| !self.has_folded_ancestor(&self.rows[*index], &parent_by_id))
-            .collect::<Vec<_>>();
-
-        self.visible_rows =
-            self.visual_rows(&visible_indices, &parent_by_id, &foldable_child_counts);
-        let visible_count = self.visible_rows.len();
-        let exact_or_ancestor = previous_entry_id.as_deref().and_then(|entry_id| {
-            let visible_ids = self
-                .visible_rows
-                .iter()
-                .map(|visible| self.rows[visible.row_index].entry_id.as_str())
-                .collect::<HashSet<_>>();
-            if visible_ids.contains(entry_id) {
-                Some(entry_id)
-            } else {
-                let mut current = parent_by_id.get(entry_id).copied().flatten();
-                let mut remaining = parent_by_id.len();
-                while let Some(candidate) = current {
-                    if visible_ids.contains(candidate) {
-                        return Some(candidate);
-                    }
-                    if remaining == 0 {
-                        break;
-                    }
-                    remaining -= 1;
-                    current = parent_by_id.get(candidate).copied().flatten();
-                }
-                None
-            }
-        });
-        self.selected = exact_or_ancestor
-            .and_then(|entry_id| {
-                self.visible_rows
-                    .iter()
-                    .position(|visible| self.rows[visible.row_index].entry_id == entry_id)
-            })
+        self.projection = TreeProjection::build(
+            &self.rows,
+            self.filter,
+            &self.search.text(),
+            &self.folded_entry_ids,
+        );
+        let visible_count = self.visible_len();
+        self.selected = previous_entry_id
+            .as_deref()
+            .and_then(|entry_id| self.projection.nearest_visible_index(&self.rows, entry_id))
             .unwrap_or_else(|| self.selected.min(visible_count.saturating_sub(1)));
         if visible_count > 0 {
             self.remember_selected_entry();
         }
     }
-
-    fn visual_rows(
-        &self,
-        visible_indices: &[usize],
-        parent_by_id: &HashMap<&str, Option<&str>>,
-        foldable_child_counts: &HashMap<&str, usize>,
-    ) -> Vec<TreeVisibleRow> {
-        let row_index_by_id = visible_indices
-            .iter()
-            .map(|index| (self.rows[*index].entry_id.as_str(), *index))
-            .collect::<HashMap<_, _>>();
-        let visible_parent_by_id = visible_parent_by_id(&self.rows, visible_indices, parent_by_id);
-        let children_by_parent =
-            siblings_by_parent(visible_indices, &self.rows, &visible_parent_by_id);
-        let mut rows = Vec::with_capacity(visible_indices.len());
-        let mut stack = Vec::new();
-
-        if let Some(root_ids) = children_by_parent.get(&None) {
-            for (position, entry_id) in root_ids.iter().enumerate().rev() {
-                stack.push(VisualStackItem {
-                    entry_id,
-                    depth: 0,
-                    connector_level: None,
-                    is_last_sibling: position + 1 == root_ids.len(),
-                    gutters: Vec::new(),
-                });
-            }
-        }
-
-        while let Some(item) = stack.pop() {
-            let Some(row_index) = row_index_by_id.get(item.entry_id).copied() else {
-                continue;
-            };
-            let foldable_child_count = foldable_child_counts
-                .get(item.entry_id)
-                .copied()
-                .unwrap_or_default();
-            rows.push(TreeVisibleRow {
-                row_index,
-                foldable_child_count,
-                prefix: visual_prefix(
-                    item.depth,
-                    item.connector_level,
-                    item.is_last_sibling,
-                    &item.gutters,
-                    foldable_child_count,
-                    self.folded_entry_ids.contains(item.entry_id),
-                ),
-            });
-
-            let Some(children) = children_by_parent.get(&Some(item.entry_id)) else {
-                continue;
-            };
-            let child_depth = if children.len() > 1 {
-                item.depth.saturating_add(1)
-            } else {
-                item.depth
-            };
-            let child_connector_level =
-                (child_depth > item.depth).then_some(child_depth.saturating_sub(1));
-            let child_gutters = child_gutters(&item);
-            for (position, entry_id) in children.iter().enumerate().rev() {
-                stack.push(VisualStackItem {
-                    entry_id,
-                    depth: child_depth,
-                    connector_level: child_connector_level,
-                    is_last_sibling: position + 1 == children.len(),
-                    gutters: child_gutters.clone(),
-                });
-            }
-        }
-
-        rows
-    }
-
-    fn has_folded_ancestor(
-        &self,
-        row: &SessionTreeRow,
-        parent_by_id: &HashMap<&str, Option<&str>>,
-    ) -> bool {
-        let mut remaining = self.rows.len();
-        let mut parent_id = row.parent_id.as_deref();
-        while let Some(id) = parent_id {
-            if self.folded_entry_ids.contains(id) {
-                return true;
-            }
-            if remaining == 0 {
-                return false;
-            }
-            remaining -= 1;
-            parent_id = parent_by_id.get(id).copied().flatten();
-        }
-        false
-    }
 }
 
-fn nearest_visible_ancestor<'a>(
-    row: &'a SessionTreeRow,
-    visible_ids: &HashSet<&'a str>,
-    parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> Option<&'a str> {
-    let mut remaining = parent_by_id.len();
-    let mut parent_id = row.parent_id.as_deref();
-    while let Some(id) = parent_id {
-        if visible_ids.contains(id) {
-            return Some(id);
-        }
-        if remaining == 0 {
-            return None;
-        }
-        remaining -= 1;
-        parent_id = parent_by_id.get(id).copied().flatten();
-    }
-    None
-}
-
-fn visible_parent_by_id<'a>(
-    rows: &'a [SessionTreeRow],
-    visible_indices: &[usize],
-    parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> HashMap<&'a str, Option<&'a str>> {
-    let visible_ids = visible_indices
-        .iter()
-        .map(|index| rows[*index].entry_id.as_str())
-        .collect::<HashSet<_>>();
-    visible_indices
-        .iter()
-        .map(|index| {
-            let row = &rows[*index];
-            (
-                row.entry_id.as_str(),
-                nearest_visible_ancestor(row, &visible_ids, parent_by_id),
-            )
-        })
-        .collect()
-}
-
-fn child_counts_from_parent_map<'a>(
-    visible_parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> HashMap<&'a str, usize> {
-    let mut child_counts = HashMap::<&str, usize>::new();
-    for parent_id in visible_parent_by_id.values().copied().flatten() {
-        *child_counts.entry(parent_id).or_default() += 1;
-    }
-    child_counts
-}
-
-fn foldable_child_counts_from_parent_map<'a>(
-    visible_parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> HashMap<&'a str, usize> {
-    let child_counts = child_counts_from_parent_map(visible_parent_by_id);
-    child_counts
-        .iter()
-        .filter_map(|(entry_id, child_count)| {
-            let parent_id = visible_parent_by_id.get(entry_id).copied().flatten();
-            let parent_branches =
-                parent_id.is_some_and(|id| child_counts.get(id).copied().unwrap_or_default() > 1);
-            (parent_id.is_none() || parent_branches).then_some((*entry_id, *child_count))
-        })
-        .collect()
-}
-
-fn siblings_by_parent<'a>(
-    visible_indices: &[usize],
-    rows: &'a [SessionTreeRow],
-    visible_parent_by_id: &HashMap<&'a str, Option<&'a str>>,
-) -> HashMap<Option<&'a str>, Vec<&'a str>> {
-    let mut siblings = HashMap::<Option<&str>, Vec<&str>>::new();
-    for index in visible_indices {
-        let entry_id = rows[*index].entry_id.as_str();
-        let parent_id = visible_parent_by_id.get(entry_id).copied().flatten();
-        siblings.entry(parent_id).or_default().push(entry_id);
-    }
-    let active_by_id = rows
-        .iter()
-        .map(|row| (row.entry_id.as_str(), row.on_active_path))
-        .collect::<HashMap<_, _>>();
-    for entries in siblings.values_mut() {
-        entries.sort_by_key(|entry_id| !active_by_id.get(entry_id).copied().unwrap_or_default());
-    }
-    siblings
-}
-
-fn child_gutters(item: &VisualStackItem<'_>) -> Vec<(usize, bool)> {
+fn child_gutters(item: &VisualStackItem) -> Vec<(usize, bool)> {
     let mut gutters = item.gutters.clone();
     if let Some(level) = item.connector_level {
         gutters.push((level, !item.is_last_sibling));
@@ -1037,6 +981,37 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(prefixes, ["⊟ ", ""]);
+    }
+
+    #[test]
+    fn projection_preserves_missing_parent_roots_and_bounds_cycles() {
+        let tree = tree_from(
+            &test_transcript(),
+            &SessionLeafTarget::Entry("assistant-1".to_string()),
+        );
+        let mut rows = tree.rows[..2].to_vec();
+        rows[0].entry_id = "a".to_string();
+        rows[0].parent_id = Some("missing".to_string());
+        rows[1].entry_id = "b".to_string();
+        rows[1].parent_id = Some("a".to_string());
+
+        let projection = TreeProjection::build(&rows, TreeFilter::All, "", &HashSet::new());
+        let tuples = projection
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    rows[row.row_index].entry_id.as_str(),
+                    row.prefix.as_str(),
+                    row.foldable_child_count,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tuples, [("a", "⊟ ", 1), ("b", "", 0)]);
+
+        rows[0].parent_id = Some("b".to_string());
+        let cyclic = TreeProjection::build(&rows, TreeFilter::All, "", &HashSet::new());
+        assert!(cyclic.rows.is_empty());
     }
 
     #[test]

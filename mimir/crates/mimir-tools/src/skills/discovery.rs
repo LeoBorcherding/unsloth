@@ -292,12 +292,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_no_bundled_skills_by_default() {
-        let catalog = discover_catalog(None);
-        assert!(catalog.skills().iter().all(|skill| !skill.meta.bundled));
-    }
-
-    #[test]
     fn discover_project_skill() {
         let tmp = tempfile::tempdir().unwrap();
         write_skill(

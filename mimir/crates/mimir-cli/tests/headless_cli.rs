@@ -116,7 +116,6 @@ Usage:
   mimir plugin list
   mimir plugin remove <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
-  mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 
 `--approve` and `--no-approve` override project trust only.
 ";

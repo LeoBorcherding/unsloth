@@ -56,21 +56,6 @@ pub(super) fn prepare_plan_view(app: &mut App, area: Rect) -> PreparedPlanView {
     }
 }
 
-pub(super) fn prepare_plan_view_readonly(app: &App, area: Rect) -> PreparedPlanView {
-    let layout = plan_layout(area);
-    let body_lines = body_lines(app, layout.body.width);
-    let scroll_offset = app
-        .state
-        .plan
-        .scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
-    PreparedPlanView {
-        area,
-        layout,
-        body_lines,
-        scroll_offset,
-    }
-}
-
 pub(super) fn render_plan_view(app: &App, prepared: &PreparedPlanView, buf: &mut Buffer) {
     render_plan_view_parts(
         app,
@@ -359,7 +344,7 @@ mod tests {
         let first = prepare_plan_view(&mut app, area);
         let renders = SECTION_RENDERS.get();
         app.state.plan.scroll_down(1);
-        let repeated = prepare_plan_view_readonly(&app, area);
+        let repeated = prepare_plan_view(&mut app, area);
         assert_eq!(first.body_lines, repeated.body_lines);
         assert_eq!(
             SECTION_RENDERS.get(),
@@ -375,7 +360,7 @@ mod tests {
             (80, super::super::theme::DEFAULT_THEME_NAME),
         ] {
             super::super::theme::set_active_theme(theme_name).unwrap();
-            let prepared = prepare_plan_view_readonly(&app, Rect::new(0, 0, width, 24));
+            let prepared = prepare_plan_view(&mut app, Rect::new(0, 0, width, 24));
             let section = app
                 .state
                 .plan
@@ -386,12 +371,12 @@ mod tests {
             assert_eq!(prepared.body_lines.as_ref(), render_section(section, width));
         }
         assert!(old.upgrade().is_none(), "old width/theme body retained");
-        let selected = prepare_plan_view_readonly(&app, area);
+        let selected = prepare_plan_view(&mut app, area);
         let old = Arc::downgrade(&selected.body_lines);
         drop(selected);
         app.state.plan.select_tab(1);
         assert!(old.upgrade().is_none(), "old tab body retained");
-        let other = prepare_plan_view_readonly(&app, area);
+        let other = prepare_plan_view(&mut app, area);
         assert_eq!(
             other.body_lines.as_ref(),
             render_section(
@@ -413,7 +398,7 @@ mod tests {
             "# Changed\nNew body".into(),
         ));
         assert!(app.state.plan.rendered_section.borrow().is_none());
-        let changed = prepare_plan_view_readonly(&app, area);
+        let changed = prepare_plan_view(&mut app, area);
         assert_eq!(
             changed.body_lines.as_ref(),
             render_section(

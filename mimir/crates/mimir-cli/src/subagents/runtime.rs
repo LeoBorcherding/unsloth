@@ -25,8 +25,7 @@ use crate::{
 };
 
 use super::{
-    catalog::AgentDefinitionDiscovery,
-    definition::{AgentDefinition, AgentOrigin, McpServerScope, ToolPolicy},
+    catalog::NativeProfileDiscovery,
     model::{ModelResolver, ModelTarget},
     runs::{SubagentLaunch, SubagentRequest, SubagentRuns, SubagentType},
 };
@@ -129,7 +128,7 @@ fn configure_catalog(
         .iter()
         .map(|skill| skill.name().to_string())
         .collect::<Vec<_>>();
-    let discovered = AgentDefinitionDiscovery::discover(
+    let discovered = NativeProfileDiscovery::discover(
         session,
         &child_tools,
         &skill_names,
@@ -165,29 +164,16 @@ fn configure_catalog(
         project_trusted: session.project_trusted,
         permission_levels,
     };
-    let (rows, model_warnings) = project_types(
-        &catalog,
-        &policy,
-        &resolver,
-        parent_connection.provider_id(),
-    );
-    warnings.extend(model_warnings);
-    runs.set_types(rows);
-    let projected_catalog = catalog.clone();
-    let projected_policy = policy.clone();
-    let projected_resolver = resolver.clone();
-    let parent_provider = parent_connection.provider_id().to_string();
-    runs.set_type_projector(move || {
+    warnings.extend(
         project_types(
-            &projected_catalog,
-            &projected_policy,
-            &projected_resolver,
-            &parent_provider,
+            &catalog,
+            &policy,
+            &resolver,
+            parent_connection.provider_id(),
         )
-        .0
-    });
-    runs.set_catalog_warnings(warnings.clone());
-    let runtime = CatalogRuntime {
+        .1,
+    );
+    let runtime = Arc::new(CatalogRuntime {
         catalog,
         resolver,
         policy,
@@ -203,8 +189,9 @@ fn configure_catalog(
         parent_connection: parent_connection.clone(),
         session: session.clone(),
         credentials: credentials.clone(),
-    };
-    runs.set_resolver(move |request| runtime.resolve(request));
+        warnings: warnings.clone(),
+    });
+    runs.bind_catalog(runtime);
     warnings
 }
 fn project_types(
@@ -216,15 +203,13 @@ fn project_types(
     let mut rows = Vec::new();
     let mut warnings = Vec::new();
     for profile in catalog.snapshot().profiles() {
-        let Ok(definition) = profile_to_definition(profile) else {
-            continue;
-        };
-        if unavailable_reason(profile.descriptor(), policy).is_some() {
+        let descriptor = profile.descriptor();
+        if unavailable_reason(descriptor, policy).is_some() {
             continue;
         }
-        let model_resolution = resolver.resolve_for_definition(&definition, Some(parent_provider));
+        let model_resolution = resolver.resolve_for_profile(descriptor, Some(parent_provider));
         let warning = model_resolution.warning.map(|warning| warning.to_string());
-        if definition.model.is_some() && model_resolution.model.is_none() {
+        if descriptor.model_class.is_some() && model_resolution.model.is_none() {
             if let Some(warning) = warning {
                 warnings.push(warning);
             }
@@ -234,15 +219,12 @@ fn project_types(
             warnings.push(warning.clone());
         }
         rows.push(SubagentType {
-            name: definition.name.clone(),
-            description: definition.description.clone(),
-            plan_eligible: plan_eligible(&definition, policy),
-            built_in: definition.is_builtin(),
-            source: definition
-                .origin
-                .path()
-                .map(|path| path.display().to_string()),
-            effective_tools: definition
+            name: descriptor.name.clone(),
+            description: descriptor.description.clone(),
+            plan_eligible: plan_eligible(profile.owner(), descriptor, policy),
+            built_in: profile.owner().is_built_in(),
+            source: profile.owner().source().map(str::to_string),
+            effective_tools: descriptor
                 .tools
                 .effective(policy.installed_tools.iter().map(String::as_str)),
             warning,
@@ -253,77 +235,34 @@ fn project_types(
 
 fn install_native_profiles(
     catalog: &AgentProfileCatalog,
-    discovered: &AgentDefinitionDiscovery,
+    discovered: &NativeProfileDiscovery,
 ) -> Result<(), String> {
     let snapshot = catalog.snapshot();
-    for definition in discovered
-        .definitions()
+    for (owner, descriptor) in discovered
+        .profiles()
         .iter()
-        .filter(|definition| definition.is_builtin())
+        .filter(|(owner, _)| owner.is_built_in())
     {
         let already_installed = snapshot
-            .find(&definition.name)
+            .find(&descriptor.name)
             .is_some_and(|profile| profile.owner().is_built_in());
         if !already_installed {
             catalog
-                .add(
-                    AgentProfileOwner::built_in(definition.name.clone()),
-                    descriptor_from_definition(definition),
-                )
+                .add(owner.clone(), descriptor.clone())
                 .map_err(|error| error.to_string())?;
         }
     }
-    let files = discovered
-        .definitions()
-        .iter()
-        .filter(|definition| !definition.is_builtin())
-        .map(|definition| {
-            let owner = match &definition.origin {
-                AgentOrigin::User(path) => AgentProfileOwner::user_file(path.display().to_string()),
-                AgentOrigin::Project(path) => {
-                    AgentProfileOwner::project_file(path.display().to_string())
-                }
-                AgentOrigin::BuiltIn | AgentOrigin::Guest => {
-                    unreachable!("discovery has only native profiles")
-                }
-            };
-            (owner, descriptor_from_definition(definition))
-        })
-        .collect();
     catalog
-        .replace_file_profiles(files)
+        .replace_file_profiles(
+            discovered
+                .profiles()
+                .iter()
+                .filter(|(owner, _)| !owner.is_built_in())
+                .cloned()
+                .collect(),
+        )
         .map(|_| ())
         .map_err(|error| error.to_string())
-}
-
-pub(crate) fn descriptor_from_definition(definition: &AgentDefinition) -> AgentProfileDescriptor {
-    AgentProfileDescriptor {
-        name: definition.name.clone(),
-        description: definition.description.clone(),
-        instructions: definition.instructions.clone(),
-        tools: match definition.tools.allowed() {
-            Some(allowed) => AgentToolFilter::only(
-                allowed.iter().cloned(),
-                definition.tools.denied().iter().cloned(),
-            ),
-            None => AgentToolFilter::all_except(definition.tools.denied().iter().cloned()),
-        },
-        mcp_servers: match &definition.mcp_servers {
-            McpServerScope::None => AgentMcpScope::None,
-            McpServerScope::All => AgentMcpScope::All,
-            McpServerScope::Named(names) => AgentMcpScope::Named(names.clone()),
-        },
-        model_class: definition.model.clone(),
-        reasoning_level: definition
-            .reasoning_level
-            .map(|effort| effort.as_str().to_string()),
-        timeout_seconds: definition.timeout_seconds,
-        skills: definition.skills.clone(),
-        background: AgentBackgroundHint::Either,
-        isolation: AgentIsolation::SharedWorkspace,
-        requirements: AgentProfileRequirements::default(),
-        role: definition.role,
-    }
 }
 
 pub(crate) fn guest_profile_descriptor(
@@ -375,47 +314,6 @@ pub(crate) fn guest_profile_descriptor(
             trusted_project: profile.requirements.trusted_project,
         },
         role: None,
-    })
-}
-
-fn profile_to_definition(profile: &PinnedAgentProfile) -> Result<AgentDefinition, String> {
-    let descriptor = profile.descriptor();
-    let reasoning_level = descriptor
-        .reasoning_level
-        .as_deref()
-        .map(|value| {
-            crate::session::ThinkingEffort::parse(value)
-                .ok_or_else(|| format!("unknown reasoning level `{value}`"))
-        })
-        .transpose()?;
-    let origin = match profile.owner() {
-        AgentProfileOwner::BuiltIn(_) => AgentOrigin::BuiltIn,
-        AgentProfileOwner::UserFile(path) => AgentOrigin::User(PathBuf::from(path.as_ref())),
-        AgentProfileOwner::ProjectFile(path) => AgentOrigin::Project(PathBuf::from(path.as_ref())),
-        AgentProfileOwner::Guest { .. } => AgentOrigin::Guest,
-    };
-    Ok(AgentDefinition {
-        name: descriptor.name.clone(),
-        description: descriptor.description.clone(),
-        instructions: descriptor.instructions.clone(),
-        tools: match descriptor.tools.allowed() {
-            Some(allowed) => ToolPolicy::only(
-                allowed.iter().cloned(),
-                descriptor.tools.denied().iter().cloned(),
-            ),
-            None => ToolPolicy::all_except(descriptor.tools.denied().iter().cloned()),
-        },
-        mcp_servers: match &descriptor.mcp_servers {
-            AgentMcpScope::None => McpServerScope::None,
-            AgentMcpScope::All => McpServerScope::All,
-            AgentMcpScope::Named(names) => McpServerScope::Named(names.clone()),
-        },
-        model: descriptor.model_class.clone(),
-        reasoning_level,
-        timeout_seconds: descriptor.timeout_seconds,
-        skills: descriptor.skills.clone(),
-        role: descriptor.role,
-        origin,
     })
 }
 
@@ -560,21 +458,25 @@ fn unavailable_reason(
     None
 }
 
-fn plan_eligible(definition: &AgentDefinition, policy: &ProfilePolicy) -> bool {
-    definition
+fn plan_eligible(
+    owner: &AgentProfileOwner,
+    descriptor: &AgentProfileDescriptor,
+    policy: &ProfilePolicy,
+) -> bool {
+    descriptor
         .tools
         .effective(policy.installed_tools.iter().map(String::as_str))
         .iter()
         .all(|name| {
             policy.permission_levels.get(name).is_some_and(|level| {
                 matches!(level, PermissionLevel::None | PermissionLevel::ReadOnly)
-            }) || (!definition.is_builtin() && name == crate::mcp::TOOL_NAME)
-                || (definition.role == Some(mimir_types::SubagentRole::Review)
+            }) || (!owner.is_built_in() && name == crate::mcp::TOOL_NAME)
+                || (descriptor.role == Some(mimir_types::SubagentRole::Review)
                     && name == mimir_tools::tool_names::SHELL)
         })
 }
 
-struct CatalogRuntime {
+pub(super) struct CatalogRuntime {
     catalog: AgentProfileCatalog,
     resolver: ModelResolver,
     policy: ProfilePolicy,
@@ -582,10 +484,25 @@ struct CatalogRuntime {
     parent_connection: Connection,
     session: SessionConfig,
     credentials: HashMap<String, ProviderCredential>,
+    warnings: Vec<String>,
 }
 
 impl CatalogRuntime {
-    fn resolve(&self, request: SubagentRequest) -> Result<SubagentLaunch, String> {
+    pub(super) fn types(&self) -> Vec<SubagentType> {
+        project_types(
+            &self.catalog,
+            &self.policy,
+            &self.resolver,
+            self.parent_connection.provider_id(),
+        )
+        .0
+    }
+
+    pub(super) fn warnings(&self) -> Vec<String> {
+        self.warnings.clone()
+    }
+
+    pub(super) fn resolve(&self, request: SubagentRequest) -> Result<SubagentLaunch, String> {
         let snapshot = self.catalog.snapshot();
         let profile = snapshot.find(&request.agent).ok_or_else(|| {
             let available = snapshot
@@ -605,34 +522,42 @@ impl CatalogRuntime {
                 profile.name()
             ));
         }
-        let definition = profile_to_definition(&profile)?;
-        let eligible = plan_eligible(&definition, &self.policy);
+        let descriptor = profile.descriptor();
+        let reasoning = descriptor
+            .reasoning_level
+            .as_deref()
+            .map(|value| {
+                crate::session::ThinkingEffort::parse(value)
+                    .ok_or_else(|| format!("unknown reasoning level `{value}`"))
+            })
+            .transpose()?;
+        let eligible = plan_eligible(profile.owner(), descriptor, &self.policy);
         if request.plan_mode && !eligible {
             return Err(format!(
                 "Subagent '{}' is not Plan-eligible and cannot run in Plan Mode",
-                definition.name
+                descriptor.name
             ));
         }
-        let definition_models = if definition.model.is_some() {
+        let definition_models = if descriptor.model_class.is_some() {
             let resolution = self
                 .resolver
-                .resolve_for_definition(&definition, Some(self.parent_connection.provider_id()));
+                .resolve_for_profile(descriptor, Some(self.parent_connection.provider_id()));
             let model = resolution.model.ok_or_else(|| {
                 format!(
                     "Subagent '{}' is unavailable: {}",
-                    definition.name,
+                    descriptor.name,
                     resolution.warning.map_or_else(
                         || "model class is unavailable".to_string(),
                         |warning| warning.to_string(),
                     )
                 )
             })?;
-            HashMap::from([(definition.name.clone(), Some(model))])
+            HashMap::from([(descriptor.name.clone(), Some(model))])
         } else {
             HashMap::new()
         };
         let connection = resolve_connection(
-            &definition,
+            descriptor,
             &request,
             &self.resolver,
             &definition_models,
@@ -640,15 +565,14 @@ impl CatalogRuntime {
             &self.session,
             &self.credentials,
         )?;
-        let reasoning_level = definition
-            .reasoning_level
+        let reasoning_level = reasoning
             .or(request.launch_overrides.reasoning_level)
             .map(|effort| effort.as_str().to_string());
-        let definition_timeout = definition.timeout_seconds;
-        let effective_tools = definition
+        let definition_timeout = descriptor.timeout_seconds;
+        let effective_tools = descriptor
             .tools
             .effective(self.policy.installed_tools.iter().map(String::as_str));
-        let preloaded_skills = definition
+        let preloaded_skills = descriptor
             .skills
             .iter()
             .map(|name| {
@@ -661,17 +585,17 @@ impl CatalogRuntime {
             })
             .collect();
         Ok(SubagentLaunch {
-            agent: definition.name,
-            role: definition.role,
-            _profile: Some(profile),
+            agent: descriptor.name.clone(),
+            role: descriptor.role,
+            _profile: Some(profile.clone()),
             attempt: request.attempt.resolve(definition_timeout)?,
             role_context: None,
             working_dir: self.session.cwd.clone(),
-            role_prompt: definition.instructions,
+            role_prompt: descriptor.instructions.clone(),
             mode_selection: child_mode_selection(eligible),
             connection,
             effective_tools,
-            mcp_servers: definition.mcp_servers,
+            mcp_servers: descriptor.mcp_servers.clone(),
             preloaded_skills,
             reasoning_level,
             definition_timeout,
@@ -688,7 +612,7 @@ fn child_mode_selection(plan_eligible: bool) -> ModeCandidates {
 }
 
 fn resolve_connection(
-    definition: &AgentDefinition,
+    descriptor: &AgentProfileDescriptor,
     request: &SubagentRequest,
     resolver: &ModelResolver,
     definition_models: &HashMap<String, Option<ModelTarget>>,
@@ -696,8 +620,8 @@ fn resolve_connection(
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
 ) -> Result<Connection, String> {
-    let target = if definition.model.is_some() {
-        definition_models.get(&definition.name).cloned().flatten()
+    let target = if descriptor.model_class.is_some() {
+        definition_models.get(&descriptor.name).cloned().flatten()
     } else if let Some(query) = request.launch_overrides.model.as_deref() {
         Some(
             resolver
@@ -843,22 +767,10 @@ mod tests {
             permission_levels: HashMap::new(),
         };
         let resolver = ModelResolver::from_selectable_rows([], &HashMap::new());
-        let runs = SubagentRuns::new("projection", 1, |_| {});
-        let projected_catalog = catalog.clone();
-        let projected_policy = policy.clone();
-        let projected_resolver = resolver.clone();
-        runs.set_type_projector(move || {
-            project_types(
-                &projected_catalog,
-                &projected_policy,
-                &projected_resolver,
-                "test-provider",
-            )
-            .0
-        });
+        let projected = || project_types(&catalog, &policy, &resolver, "test-provider").0;
 
         assert!(
-            runs.types().is_empty(),
+            projected().is_empty(),
             "unavailable model must hide profile"
         );
 
@@ -867,9 +779,9 @@ mod tests {
         let second = catalog
             .replace(owner.clone(), first.generation(), descriptor)
             .unwrap();
-        assert_eq!(runs.types()[0].description, "second generation");
+        assert_eq!(projected()[0].description, "second generation");
 
         catalog.withdraw(&owner, second.generation()).unwrap();
-        assert!(runs.types().is_empty(), "retired profile must disappear");
+        assert!(projected().is_empty(), "retired profile must disappear");
     }
 }

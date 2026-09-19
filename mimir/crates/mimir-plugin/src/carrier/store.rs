@@ -1,9 +1,9 @@
 use super::{
     AgentInterceptionService, AgentRuntimeService, AtomicBool, AtomicU64, DiagnosticsService,
-    GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestRecoveryLedger,
-    GuestToolExecutionNext, HumanCommandsService, McpRuntimeService, ModelRuntimeService,
-    MountFailure, OwnedProcess, PluginStateService, ProviderCatalogService, StateCursor,
-    StoreLimits, ToolCatalogService, TuiBrokerService,
+    GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestRecoveryEntry,
+    GuestRecoveryLedger, GuestToolExecutionNext, HumanCommandsService, McpRuntimeService,
+    ModelRuntimeService, MountFailure, OwnedProcess, PluginStateService, ProviderCatalogService,
+    StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
 };
 use super::{
     AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestProviderCallback,
@@ -12,6 +12,87 @@ use super::{
     ModelInference, Mutex, OperationContext, OptionalExports, Resource, StoreLimitsBuilder,
     ToolCatalogMutation, agent_types, bindings, tui,
 };
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
+
+pub(super) type RegistrationCompletion = Shared<BoxFuture<'static, Result<(), String>>>;
+
+/// Recovery state shared by guest resources that own one or more registrations.
+/// Starting close consumes the ledger entries once and leaves an independently
+/// driven completion for repeated waits and resource drops.
+#[derive(Default)]
+pub(super) struct OwnedRegistration {
+    recovery_ids: Vec<u64>,
+    closing: Option<RegistrationCompletion>,
+}
+
+impl OwnedRegistration {
+    pub(super) fn new(recovery_id: u64) -> Self {
+        Self {
+            recovery_ids: vec![recovery_id],
+            closing: None,
+        }
+    }
+
+    pub(super) fn is_closing(&self) -> bool {
+        self.closing.is_some()
+    }
+
+    pub(super) fn extend(&mut self, recovery_ids: impl IntoIterator<Item = u64>) {
+        self.recovery_ids.extend(recovery_ids);
+    }
+
+    pub(super) fn begin_close(
+        &mut self,
+        ledger: &Mutex<GuestRecoveryLedger>,
+        missing_recovery: Option<&str>,
+    ) -> Result<(RegistrationCompletion, bool), String> {
+        if let Some(completion) = &self.closing {
+            return Ok((completion.clone(), false));
+        }
+
+        let mut ledger = ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable")?;
+        let mut recoveries = Vec::with_capacity(self.recovery_ids.len());
+        for id in &self.recovery_ids {
+            match ledger.remove(*id) {
+                Some(recovery) => recoveries.push(recovery),
+                None if missing_recovery.is_some() => {
+                    return Err(missing_recovery.expect("checked missing recovery").into());
+                }
+                None => {}
+            }
+        }
+        drop(ledger);
+
+        let recoveries = recoveries
+            .into_iter()
+            .rev()
+            .map(GuestRecoveryEntry::recover)
+            .collect::<Vec<_>>();
+
+        let completion = async move {
+            let mut errors = Vec::new();
+            for recovery in recoveries {
+                if let Err(error) = recovery.await {
+                    errors.push(error);
+                }
+            }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            }
+        }
+        .boxed()
+        .shared();
+        self.closing = Some(completion.clone());
+        Ok((completion, true))
+    }
+}
 
 impl GuestStore {
     pub(super) fn track_retirement(

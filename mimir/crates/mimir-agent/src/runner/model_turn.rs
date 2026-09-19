@@ -251,7 +251,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
     model: &str,
     error: &MimirError,
-) -> Result<Option<request::CompletionRequestBundle>> {
+) -> Result<Option<(request::CompletionRequestBundle, ContextAnalysis, u64)>> {
     let Some(outcome) = process_active_checkpoint(
         agent,
         event_tx,
@@ -287,18 +287,13 @@ async fn checkpoint_and_rebuild_after_overflow(
         }
         _ => None,
     };
-    let (mut request_bundle, mut analysis) = context_frame::build_analyzed_request(
+    let (mut request_bundle, mut analysis, context_window) = build_request_frame(
         agent,
         request_guidance,
         *selection,
-        Some(prompt_context),
+        prompt_context,
         execution,
     )?;
-    let context_window = request_bundle
-        .model_selection
-        .model
-        .context_window
-        .unwrap_or_default();
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
 
     if let Some(projection) = checkpoint_projection {
@@ -337,7 +332,29 @@ async fn checkpoint_and_rebuild_after_overflow(
         guidance_names.to_owned(),
     )
     .await?;
-    Ok(Some(request_bundle))
+    Ok(Some((request_bundle, analysis, context_window)))
+}
+
+fn build_request_frame(
+    agent: &Agent,
+    request_guidance: &[RequestGuidance],
+    selection: SelectedMode,
+    prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
+    execution: &ExecutionController,
+) -> Result<(request::CompletionRequestBundle, ContextAnalysis, u64)> {
+    let (request_bundle, analysis) = context_frame::build_analyzed_request(
+        agent,
+        request_guidance,
+        selection,
+        Some(prompt_context),
+        execution,
+    )?;
+    let context_window = request_bundle
+        .model_selection
+        .model
+        .context_window
+        .unwrap_or_default();
+    Ok((request_bundle, analysis, context_window))
 }
 
 struct ModelTurnState {
@@ -345,9 +362,51 @@ struct ModelTurnState {
     guidance_names: Vec<String>,
     request_bundle: request::CompletionRequestBundle,
     analysis: ContextAnalysis,
+
+    context_window: u64,
     retry_count: u32,
     stream_attempt_retried: bool,
     overflow_checkpoint_attempted: bool,
+}
+
+impl ModelTurnState {
+    fn rebuild_request(
+        &mut self,
+        agent: &Agent,
+        selection: SelectedMode,
+        execution: &ExecutionController,
+    ) -> Result<()> {
+        let prompt_context = self.request_bundle.prompt_context.clone();
+        (self.request_bundle, self.analysis, self.context_window) = build_request_frame(
+            agent,
+            &self.request_guidance,
+            selection,
+            &prompt_context,
+            execution,
+        )?;
+        Ok(())
+    }
+
+    async fn activate(
+        &mut self,
+        agent: &Agent,
+        event_tx: &crate::SessionEventEmitter,
+        tool_state: &mut ToolExecutionState,
+        turn: u32,
+        execution: &ExecutionController,
+    ) -> Result<()> {
+        activate_request_frame(
+            agent,
+            event_tx,
+            tool_state,
+            turn,
+            execution,
+            &mut self.request_bundle,
+            &mut self.analysis,
+            self.guidance_names.clone(),
+        )
+        .await
+    }
 }
 
 enum ModelTurnPreparation {
@@ -437,69 +496,35 @@ fn assembled_overflow_error(input_tokens: u64, context_window: u64, reason: &str
     ))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "checkpoint outcomes rebuild one cohesive request frame"
-)]
 async fn apply_assembled_checkpoint_outcome(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    selection: &SelectedMode,
+    selection: SelectedMode,
     execution: &ExecutionController,
     outcome: crate::HistoryCompressionOutcome,
     before_checkpoint_tokens: u64,
-    request_guidance: &mut [RequestGuidance],
-    request_bundle: &mut request::CompletionRequestBundle,
-    analysis: &mut ContextAnalysis,
-    context_window: &mut u64,
+    state: &mut ModelTurnState,
 ) -> Result<()> {
-    match outcome {
-        crate::HistoryCompressionOutcome::Applied { projection, .. } => {
-            let prompt_context = request_bundle.prompt_context.clone();
-
-            (*request_bundle, *analysis) = context_frame::build_analyzed_request(
-                agent,
-                request_guidance,
-                *selection,
-                Some(&prompt_context),
-                execution,
-            )?;
-            *context_window = request_bundle
-                .model_selection
-                .model
-                .context_window
-                .unwrap_or_default();
-            crate::history_compression::HistoryProcessor::record_measurement(
-                agent,
-                event_tx,
-                &projection,
-                mimir_memory::SessionCompactionMeasurementBasis::AssembledRequest,
-                "assembled request pressure",
-                (
-                    before_checkpoint_tokens,
-                    request_input_tokens(request_bundle, analysis),
-                ),
-                Some(execution),
-            )
-            .await?;
-        }
-        crate::HistoryCompressionOutcome::TimeUnavailable => {
-            let prompt_context = request_bundle.prompt_context.clone();
-
-            (*request_bundle, *analysis) = context_frame::build_analyzed_request(
-                agent,
-                request_guidance,
-                *selection,
-                Some(&prompt_context),
-                execution,
-            )?;
-            *context_window = request_bundle
-                .model_selection
-                .model
-                .context_window
-                .unwrap_or_default();
-        }
-        _ => {}
+    let projection = match outcome {
+        crate::HistoryCompressionOutcome::Applied { projection, .. } => Some(projection),
+        crate::HistoryCompressionOutcome::TimeUnavailable => None,
+        _ => return Ok(()),
+    };
+    state.rebuild_request(agent, selection, execution)?;
+    if let Some(projection) = projection {
+        crate::history_compression::HistoryProcessor::record_measurement(
+            agent,
+            event_tx,
+            &projection,
+            mimir_memory::SessionCompactionMeasurementBasis::AssembledRequest,
+            "assembled request pressure",
+            (
+                before_checkpoint_tokens,
+                request_input_tokens(&state.request_bundle, &state.analysis),
+            ),
+            Some(execution),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -519,13 +544,13 @@ async fn prepare_model_turn(
     selection: &SelectedMode,
     execution: &ExecutionController,
 ) -> Result<ModelTurnPreparation> {
-    let (mut request_guidance, guidance_names) = prepare_request_guidance(agent, guidance);
+    let (request_guidance, guidance_names) = prepare_request_guidance(agent, guidance);
     let prompt_context = tool_state.prompt_context_for_request(agent);
-    let (mut request_bundle, mut analysis) = context_frame::build_analyzed_request(
+    let (request_bundle, analysis, context_window) = build_request_frame(
         agent,
         &request_guidance,
         *selection,
-        Some(&prompt_context),
+        &prompt_context,
         execution,
     )?;
     if let Some(completion) =
@@ -533,14 +558,19 @@ async fn prepare_model_turn(
     {
         return Ok(completion);
     }
+    let mut state = ModelTurnState {
+        request_guidance,
+        guidance_names,
+        request_bundle,
+        analysis,
+        context_window,
+        retry_count: 0,
+        stream_attempt_retried: false,
+        overflow_checkpoint_attempted: false,
+    };
 
-    let mut context_window = request_bundle
-        .model_selection
-        .model
-        .context_window
-        .unwrap_or_default();
-    let before_checkpoint_tokens = request_input_tokens(&request_bundle, &analysis);
-    if request_needs_checkpoint(&request_bundle, &analysis, context_window) {
+    let before_checkpoint_tokens = request_input_tokens(&state.request_bundle, &state.analysis);
+    if request_needs_checkpoint(&state.request_bundle, &state.analysis, state.context_window) {
         let Some(outcome) = process_active_checkpoint(
             agent,
             event_tx,
@@ -552,51 +582,32 @@ async fn prepare_model_turn(
         .await?
         else {
             return Ok(ModelTurnPreparation::Complete(Box::new(
-                request::cancelled_response(&request_bundle.model),
+                request::cancelled_response(&state.request_bundle.model),
             )));
         };
         apply_assembled_checkpoint_outcome(
             agent,
             event_tx,
-            selection,
+            *selection,
             execution,
             outcome,
             before_checkpoint_tokens,
-            &mut request_guidance,
-            &mut request_bundle,
-            &mut analysis,
-            &mut context_window,
+            &mut state,
         )
         .await?;
     }
     fit_assembled_request(
         agent,
         event_tx,
-        &mut request_bundle,
-        &mut analysis,
-        context_window,
+        &mut state.request_bundle,
+        &mut state.analysis,
+        state.context_window,
     )
     .await?;
-    activate_request_frame(
-        agent,
-        event_tx,
-        tool_state,
-        turn,
-        execution,
-        &mut request_bundle,
-        &mut analysis,
-        guidance_names.clone(),
-    )
-    .await?;
-    Ok(ModelTurnPreparation::Ready(Box::new(ModelTurnState {
-        request_guidance,
-        guidance_names,
-        request_bundle,
-        analysis,
-        retry_count: 0,
-        stream_attempt_retried: false,
-        overflow_checkpoint_attempted: false,
-    })))
+    state
+        .activate(agent, event_tx, tool_state, turn, execution)
+        .await?;
+    Ok(ModelTurnPreparation::Ready(Box::new(state)))
 }
 
 #[expect(
@@ -822,48 +833,9 @@ async fn open_model_attempt(
     .await;
     match result {
         Ok((rx, accumulator)) => Ok(OpenAttemptOutcome::Stream(rx, Box::new(accumulator))),
-        Err(error) => normalize_open_error(agent, state, error),
+        Err(error) => normalize_attempt_error(state, error, false)
+            .map(|outcome| OpenAttemptOutcome::Transition(Box::new(outcome))),
     }
-}
-
-fn normalize_open_error(
-    _agent: &Agent,
-    state: &ModelTurnState,
-    error: request::ModelAttemptError,
-) -> Result<OpenAttemptOutcome> {
-    let transition = match error {
-        request::ModelAttemptError::Cancelled {
-            graceful: true,
-            response,
-        } => ModelAttemptOutcome::Complete(
-            response.unwrap_or_else(|| request::cancelled_response(&state.request_bundle.model)),
-        ),
-        request::ModelAttemptError::Cancelled {
-            graceful: false,
-            response: Some(response),
-        } => ModelAttemptOutcome::Complete(response),
-        request::ModelAttemptError::Cancelled {
-            graceful: false,
-            response: None,
-        } => {
-            return Err(MimirError::Cancelled);
-        }
-        request::ModelAttemptError::Boundary { boundary, response } => match boundary {
-            crate::execution::ExecutionBoundary::HardDeadline => {
-                ModelAttemptOutcome::Complete(response.unwrap_or_else(|| {
-                    request::deadline_response(request::cancelled_response(
-                        &state.request_bundle.model,
-                    ))
-                }))
-            }
-        },
-        request::ModelAttemptError::Fatal(error) => return Err(error),
-        request::ModelAttemptError::Failed { error, .. } => ModelAttemptOutcome::Failed {
-            error,
-            semantic_output: false,
-        },
-    };
-    Ok(OpenAttemptOutcome::Transition(Box::new(transition)))
 }
 
 #[expect(
@@ -903,14 +875,15 @@ async fn collect_model_attempt(
     .await;
     match result {
         Ok(response) => Ok(ModelAttemptOutcome::Complete(response)),
-        Err(error) => normalize_collection_error(agent, state, error),
+        Err(error) => normalize_attempt_error(state, error, true),
     }
 }
 
-fn normalize_collection_error(
-    _agent: &Agent,
+fn normalize_attempt_error(
     state: &ModelTurnState,
     error: request::ModelAttemptError,
+
+    preserve_semantic_output: bool,
 ) -> Result<ModelAttemptOutcome> {
     match error {
         request::ModelAttemptError::Cancelled {
@@ -942,7 +915,7 @@ fn normalize_collection_error(
             semantic_output,
         } => Ok(ModelAttemptOutcome::Failed {
             error,
-            semantic_output,
+            semantic_output: preserve_semantic_output && semantic_output,
         }),
     }
 }
@@ -1056,12 +1029,14 @@ async fn recover_context_overflow(
         error,
     )
     .await?;
-    let Some(rebuilt_request) = rebuilt_request else {
+    let Some((request_bundle, analysis, context_window)) = rebuilt_request else {
         return Ok(AttemptRecovery::Complete(Box::new(
             request::cancelled_response(&state.request_bundle.model),
         )));
     };
-    state.request_bundle = rebuilt_request;
+    state.request_bundle = request_bundle;
+    state.analysis = analysis;
+    state.context_window = context_window;
     Ok(AttemptRecovery::Retry)
 }
 
@@ -1140,33 +1115,16 @@ async fn rebuild_retry_request(
     execution: &ExecutionController,
     state: &mut ModelTurnState,
 ) -> Result<()> {
-    let (mut rebuilt, mut rebuilt_analysis) = context_frame::build_analyzed_request(
-        agent,
-        &state.request_guidance,
-        *selection,
-        Some(&state.request_bundle.prompt_context),
-        execution,
+    state.rebuild_request(agent, *selection, execution)?;
+    let input_tokens = request_input_tokens(&state.request_bundle, &state.analysis);
+    fit_request_output_budget_or_error(
+        &mut state.request_bundle,
+        input_tokens,
+        state.context_window,
     )?;
-    let context_window = rebuilt
-        .model_selection
-        .model
-        .context_window
-        .unwrap_or_default();
-    let input_tokens = request_input_tokens(&rebuilt, &rebuilt_analysis);
-    fit_request_output_budget_or_error(&mut rebuilt, input_tokens, context_window)?;
-    activate_request_frame(
-        agent,
-        event_tx,
-        tool_state,
-        turn,
-        execution,
-        &mut rebuilt,
-        &mut rebuilt_analysis,
-        state.guidance_names.clone(),
-    )
-    .await?;
-    state.request_bundle = rebuilt;
-    state.analysis = rebuilt_analysis;
+    state
+        .activate(agent, event_tx, tool_state, turn, execution)
+        .await?;
     Ok(())
 }
 

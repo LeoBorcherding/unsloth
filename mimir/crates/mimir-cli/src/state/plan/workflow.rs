@@ -1,21 +1,26 @@
 /// Product workflow for one Mimir plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanWorkflow {
     phase: PlanWorkflowPhase,
 }
 
 /// Current product phase for one Mimir plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum PlanWorkflowPhase {
+    #[default]
     Idle,
     Drafting,
     SubmitPending,
-    ReviewPending { chooser: PlanActionChooser },
-    ReviewRefinementPending { chooser: PlanActionChooser },
+    ReviewPending {
+        chooser: PlanActionChooser,
+    },
+    ReviewRefinementPending {
+        chooser: PlanActionChooser,
+    },
 }
 
 /// Plan review action chooser state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanActionChooser {
     selected: usize,
 }
@@ -35,14 +40,6 @@ const PLAN_ACTIONS: &[PlanAction] = &[
 ];
 
 impl PlanWorkflow {
-    /// Creates an idle plan workflow.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            phase: PlanWorkflowPhase::Idle,
-        }
-    }
-
     pub(super) fn begin_drafting(&mut self) {
         self.phase = PlanWorkflowPhase::Drafting;
     }
@@ -194,11 +191,5 @@ impl PlanActionChooser {
     #[must_use]
     pub const fn actions() -> &'static [PlanAction] {
         PLAN_ACTIONS
-    }
-}
-
-impl Default for PlanActionChooser {
-    fn default() -> Self {
-        Self::new()
     }
 }

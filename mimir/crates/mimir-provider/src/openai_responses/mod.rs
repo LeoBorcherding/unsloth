@@ -2,7 +2,7 @@
 
 use crate::body_params::apply_body_params;
 use crate::registry::{HeaderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap};
-use crate::sse::{SseByteStream, SseRead};
+use crate::sse::{SseByteStream, drive_sse};
 use crate::*;
 use mimir_types::*;
 use std::time::Duration;
@@ -249,15 +249,7 @@ async fn run(client: reqwest::Client, req: reqwest::Request, tx: mpsc::Sender<St
         .await;
         return;
     }
-    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
-}
-
-async fn parse_response_with_idle_timeout(
-    response: reqwest::Response,
-    tx: mpsc::Sender<StreamEvent>,
-    idle_timeout: Duration,
-) {
-    parse_byte_stream(response.bytes_stream(), tx, idle_timeout).await;
+    parse_byte_stream(response.bytes_stream(), tx, STREAM_IDLE_TIMEOUT).await;
 }
 
 pub(crate) fn parse_json_stream_event(
@@ -279,33 +271,32 @@ pub(crate) async fn parse_byte_stream<S, B, E>(
     let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Responses");
     let mut state = OpenAiResponsesStreamState::default();
 
-    loop {
-        let data = match lines.next_data_line(&tx).await {
-            SseRead::Item(data) => data,
-            SseRead::End => {
+    drive_sse!(
+        lines.next_data_line(&tx),
+        data,
+        {
+            send_missing_terminal_error(&tx).await;
+            return;
+        },
+        {
+            if data == "[DONE]" {
                 send_missing_terminal_error(&tx).await;
                 return;
             }
-            SseRead::Failed => return,
-        };
-
-        if data == "[DONE]" {
-            send_missing_terminal_error(&tx).await;
-            return;
-        }
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data) {
-            let parsed = event::handle_event(&json, &mut state);
-            let terminal = parsed.terminal;
-            for event in parsed.events {
-                if tx.send(event).await.is_err() {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&data) {
+                let parsed = event::handle_event(&json, &mut state);
+                let terminal = parsed.terminal;
+                for event in parsed.events {
+                    if tx.send(event).await.is_err() {
+                        return;
+                    }
+                }
+                if terminal {
                     return;
                 }
             }
-            if terminal {
-                return;
-            }
         }
-    }
+    );
 }
 
 async fn send_missing_terminal_error(tx: &mpsc::Sender<StreamEvent>) {

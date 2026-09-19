@@ -57,14 +57,40 @@ pub(crate) struct RetainedShellState {
     pub env_removed: Vec<String>,
 }
 
+/// Exclusive owner of a retained shell process.
+#[derive(Clone)]
+pub(crate) enum RetainedTerminalBackend {
+    Native(u32),
+    Delegated(crate::ShellProcessHandle),
+}
+
+impl RetainedTerminalBackend {
+    pub(crate) async fn terminate(&self) -> Result<(), String> {
+        match self {
+            Self::Native(pid) => {
+                process_control::terminate_process_tree(*pid).await;
+                Ok(())
+            }
+            Self::Delegated(process) => process.kill().await,
+        }
+    }
+
+    fn retire(&self, running: bool) {
+        match self {
+            Self::Native(pid) if running => process_control::terminate_process_tree_blocking(*pid),
+            Self::Delegated(process) => process.retire(),
+            Self::Native(_) => {}
+        }
+    }
+}
+
 /// Retained shell process and server-owned unread-output position.
 #[derive(Clone)]
 pub(crate) struct RetainedTerminal {
     pub session_id: u32,
     pub launch_id: uuid::Uuid,
     pub started_at_ms: u64,
-    pub pid: Option<u32>,
-    pub process: Option<crate::ShellProcessHandle>,
+    pub backend: RetainedTerminalBackend,
     /// The existing per-launch drain lock also identifies snapshots across ID reuse.
     pub drain_lock: Arc<tokio::sync::Mutex<()>>,
     pub cwd: String,
@@ -84,15 +110,9 @@ impl RetainedTerminal {
         Arc::ptr_eq(&self.drain_lock, &other.drain_lock)
     }
 
-    fn retire(&self) {
-        if self.status == RetainedTerminalStatus::Running
-            && let Some(pid) = self.pid
-        {
-            process_control::terminate_process_tree_blocking(pid);
-        }
-        if let Some(process) = &self.process {
-            process.retire();
-        }
+    pub(crate) fn retire(&self) {
+        self.backend
+            .retire(self.status == RetainedTerminalStatus::Running);
         let _ = std::fs::remove_file(&self.log_path);
     }
 }
@@ -370,14 +390,9 @@ impl ToolRuntimeState {
             .collect::<Vec<_>>();
         let mut terminations = tokio::task::JoinSet::new();
         for terminal in &running {
-            let process = terminal.process.clone();
-            let pid = terminal.pid;
+            let backend = terminal.backend.clone();
             terminations.spawn(async move {
-                if let Some(pid) = pid {
-                    process_control::terminate_process_tree(pid).await;
-                } else if let Some(process) = process {
-                    let _ = process.kill().await;
-                }
+                let _ = backend.terminate().await;
             });
         }
         while terminations.join_next().await.is_some() {}
@@ -548,8 +563,7 @@ mod tests {
             session_id,
             launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 0,
-            pid: None,
-            process: Some(process),
+            backend: RetainedTerminalBackend::Delegated(process),
             drain_lock: Arc::default(),
             cwd: "/repo".into(),
             command: "completed".into(),
@@ -812,8 +826,7 @@ mod tests {
                 session_id,
                 launch_id: uuid::Uuid::new_v4(),
                 started_at_ms: index,
-                pid: None,
-                process: None,
+                backend: RetainedTerminalBackend::Native(u32::MAX),
                 drain_lock: Arc::default(),
                 cwd: "/repo".to_string(),
                 command: format!("completed {index}"),
@@ -840,8 +853,7 @@ mod tests {
             session_id: live_id,
             launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 99,
-            pid: None,
-            process: None,
+            backend: RetainedTerminalBackend::Native(u32::MAX),
             drain_lock: Arc::default(),
             cwd: "/repo".to_string(),
             command: "cargo test --workspace".to_string(),

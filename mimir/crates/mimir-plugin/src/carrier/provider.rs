@@ -3,10 +3,6 @@
 use super::{
     Arc, Future, GuestInterceptor, GuestStore, Pin, Resource, ServiceKey, agent_types, bindings,
 };
-use futures::{
-    FutureExt,
-    future::{BoxFuture, Shared},
-};
 use tokio_util::sync::CancellationToken;
 
 use bindings::exports::mimir::model_provider::provider_handler;
@@ -255,41 +251,59 @@ impl Drop for ProviderContributionRegistration {
     }
 }
 
-type Completion = Shared<BoxFuture<'static, Result<(), String>>>;
-
 pub(super) struct RegisteredProvider {
     replace_models: ProviderMutation,
     replace_native_models: NativeProviderMutation,
-    recovery_id: u64,
-    closing: Option<Completion>,
+    cleanup: super::store::OwnedRegistration,
 }
 
 impl GuestStore {
-    fn begin_provider_close(&mut self, rep: u32) -> Result<Completion, String> {
-        if let Some(closing) = self
+    fn begin_provider_close(
+        &mut self,
+        rep: u32,
+    ) -> Result<super::store::RegistrationCompletion, String> {
+        let activation = self.activation().clone();
+        let (completion, started) = self
             .provider_registrations
-            .get(&rep)
+            .get_mut(&rep)
             .ok_or("unknown provider registration")?
-            .closing
-            .clone()
-        {
-            return Ok(closing);
+            .cleanup
+            .begin_close(
+                &activation.recovery_ledger,
+                Some("provider registration has no recovery"),
+            )?;
+        if started {
+            self.track_retirement(completion.clone());
         }
-        let recovery_id = self.provider_registrations[&rep].recovery_id;
-        let recovery = self
+        Ok(completion)
+    }
+
+    fn retain_provider_registration(
+        &mut self,
+        registration: ProviderContributionRegistration,
+    ) -> Result<Resource<wit::Registration>, String> {
+        let generation = registration.generation();
+        let replace_models = Arc::clone(&registration.replace_models);
+        let replace_native_models = Arc::clone(&registration.replace_native_models);
+        let recovery_id = self
             .activation()
             .recovery_ledger
             .lock()
             .map_err(|_| "guest recovery ledger is unavailable")?
-            .remove(recovery_id)
-            .ok_or("provider registration has no recovery")?;
-        let completion = recovery.recover().boxed().shared();
-        self.track_retirement(completion.clone());
-        self.provider_registrations
-            .get_mut(&rep)
-            .expect("checked provider registration")
-            .closing = Some(completion.clone());
-        Ok(completion)
+            .push(
+                format!("guest provider generation {generation}"),
+                move || registration.retire(),
+            );
+        let rep = self.next_callback_rep();
+        self.provider_registrations.insert(
+            rep,
+            RegisteredProvider {
+                replace_models,
+                replace_native_models,
+                cleanup: super::store::OwnedRegistration::new(recovery_id),
+            },
+        );
+        Ok(Resource::new_own(rep))
     }
 }
 
@@ -341,33 +355,7 @@ impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore>
             GuestProvider::new(callback, interceptor),
         )
         .await?;
-        accessor.with(|mut access| {
-            let store = access.get();
-            let generation = registration.generation();
-            let replace_models = Arc::clone(&registration.replace_models);
-
-            let replace_native_models = Arc::clone(&registration.replace_native_models);
-            let recovery_id = store
-                .activation()
-                .recovery_ledger
-                .lock()
-                .map_err(|_| "guest recovery ledger is unavailable")?
-                .push(
-                    format!("guest provider generation {generation}"),
-                    move || registration.retire(),
-                );
-            let rep = store.next_callback_rep();
-            store.provider_registrations.insert(
-                rep,
-                RegisteredProvider {
-                    replace_models,
-                    replace_native_models,
-                    recovery_id,
-                    closing: None,
-                },
-            );
-            Ok(Resource::new_own(rep))
-        })
+        accessor.with(|mut access| access.get().retain_provider_registration(registration))
     }
 
     async fn add_native(
@@ -389,32 +377,7 @@ impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore>
         })?;
         let registration =
             (service.register_native)(plugin_id, activation_id, provider_id, provider).await?;
-        accessor.with(|mut access| {
-            let store = access.get();
-            let generation = registration.generation();
-            let replace_models = Arc::clone(&registration.replace_models);
-            let replace_native_models = Arc::clone(&registration.replace_native_models);
-            let recovery_id = store
-                .activation()
-                .recovery_ledger
-                .lock()
-                .map_err(|_| "guest recovery ledger is unavailable")?
-                .push(
-                    format!("guest provider generation {generation}"),
-                    move || registration.retire(),
-                );
-            let rep = store.next_callback_rep();
-            store.provider_registrations.insert(
-                rep,
-                RegisteredProvider {
-                    replace_models,
-                    replace_native_models,
-                    recovery_id,
-                    closing: None,
-                },
-            );
-            Ok(Resource::new_own(rep))
-        })
+        accessor.with(|mut access| access.get().retain_provider_registration(registration))
     }
 }
 
@@ -430,7 +393,7 @@ impl wit::HostRegistrationWithStore<GuestStore> for wasmtime::component::HasSelf
                 .provider_registrations
                 .get(&handle.rep())
                 .ok_or("unknown provider registration")?;
-            if registration.closing.is_some() {
+            if registration.cleanup.is_closing() {
                 return Err("provider registration is closed".to_string());
             }
             Ok::<_, String>(Arc::clone(&registration.replace_models))
@@ -449,7 +412,7 @@ impl wit::HostRegistrationWithStore<GuestStore> for wasmtime::component::HasSelf
                 .provider_registrations
                 .get(&handle.rep())
                 .ok_or("unknown provider registration")?;
-            if registration.closing.is_some() {
+            if registration.cleanup.is_closing() {
                 return Err("provider registration is closed".to_string());
             }
             Ok::<_, String>(Arc::clone(&registration.replace_native_models))

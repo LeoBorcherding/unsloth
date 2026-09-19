@@ -1,3 +1,5 @@
+use mimir_runtime::ServiceKey;
+
 use super::{ActivationScope, Component, ComponentResult, ComponentSpec, async_trait};
 
 pub(super) struct TuiAttachment {
@@ -35,133 +37,28 @@ impl Component for TuiAttachment {
     }
 }
 
-pub(super) struct AgentRuntimeAttachment(pub(super) mimir_plugin::AgentRuntimeService);
+pub(super) struct ServiceAttachment<T> {
+    key: ServiceKey<T>,
+    service: T,
+}
 
-#[async_trait]
-impl Component for AgentRuntimeAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::AGENT_RUNTIME_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::AGENT_RUNTIME_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
+impl<T> ServiceAttachment<T> {
+    pub(super) const fn new(key: ServiceKey<T>, service: T) -> Self {
+        Self { key, service }
     }
 }
 
-pub(super) struct HumanCommandsAttachment(pub(super) mimir_plugin::HumanCommandsService);
-
 #[async_trait]
-impl Component for HumanCommandsAttachment {
+impl<T> Component for ServiceAttachment<T>
+where
+    T: Clone + Send + Sync + 'static,
+{
     fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::HUMAN_COMMANDS_SERVICE)
+        ComponentSpec::new().provide(self.key)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::HUMAN_COMMANDS_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
-    }
-}
-
-pub(super) struct ToolCatalogAttachment(pub(super) mimir_plugin::ToolCatalogService);
-
-#[async_trait]
-impl Component for ToolCatalogAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::TOOL_CATALOG_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::TOOL_CATALOG_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
-    }
-}
-pub(super) struct ProviderCatalogAttachment(pub(super) mimir_plugin::ProviderCatalogService);
-
-#[async_trait]
-impl Component for ProviderCatalogAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::PROVIDER_CATALOG_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::PROVIDER_CATALOG_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
-    }
-}
-
-pub(super) struct ModelRuntimeAttachment(pub(super) mimir_plugin::ModelRuntimeService);
-
-#[async_trait]
-impl Component for ModelRuntimeAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::MODEL_RUNTIME_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::MODEL_RUNTIME_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
-    }
-}
-
-pub(super) struct McpRuntimeAttachment(pub(super) mimir_plugin::McpRuntimeService);
-
-#[async_trait]
-impl Component for McpRuntimeAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::MCP_RUNTIME_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::MCP_RUNTIME_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
-    }
-}
-
-pub(super) struct SessionControlAttachment(
-    pub(super) mimir_plugin::session_control::SessionControlService,
-);
-
-#[async_trait]
-impl Component for SessionControlAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::session_control::SESSION_CONTROL_SERVICE)
-    }
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(
-                mimir_plugin::session_control::SESSION_CONTROL_SERVICE,
-                self.0.clone(),
-            )
-            .await?;
-        Ok(())
-    }
-}
-
-pub(super) struct UsageQueryAttachment(pub(super) mimir_plugin::UsageQueryService);
-
-#[async_trait]
-impl Component for UsageQueryAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::USAGE_QUERY_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::USAGE_QUERY_SERVICE, self.0.clone())
-            .await?;
+        scope.provide(self.key, self.service.clone()).await?;
         Ok(())
     }
 }

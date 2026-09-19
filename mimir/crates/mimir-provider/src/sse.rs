@@ -131,6 +131,21 @@ impl<S> SseByteStream<S> {
     }
 }
 
+macro_rules! drive_sse {
+    ($next:expr, $item:ident, $end:expr, $body:block) => {
+        loop {
+            let $item = match $next.await {
+                $crate::sse::SseRead::Item(item) => item,
+                $crate::sse::SseRead::End => $end,
+                $crate::sse::SseRead::Failed => return,
+            };
+            $body
+        }
+    };
+}
+
+pub(crate) use drive_sse;
+
 #[cfg(test)]
 mod tests {
     use super::*;

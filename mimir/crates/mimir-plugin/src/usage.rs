@@ -1,55 +1,107 @@
+#![expect(
+    clippy::derivable_impls,
+    reason = "generated contract values cannot carry derives from this native service module"
+)]
+
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::ServiceKey;
 
 pub const USAGE_QUERY_SERVICE: ServiceKey<UsageQueryService> = ServiceKey::new("mimir.usage-query");
+pub use crate::carrier::bindings::mimir::usage::aggregate_usage::{
+    DailyUsage as UsageDay, ModelUsage as UsageModel, QueryRequest as UsageQueryRequest,
+    Scope as UsageScope, Snapshot as UsageQueryResponse, Totals as UsageTotals,
+};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UsageScope {
-    CurrentRoot,
-    Global,
+impl PartialEq for UsageQueryRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.start_date == other.start_date
+            && self.end_date == other.end_date
+            && self.as_of == other.as_of
+            && self.timezone_offset_minutes == other.timezone_offset_minutes
+    }
+}
+impl Eq for UsageQueryRequest {}
+
+impl PartialEq for UsageTotals {
+    fn eq(&self, other: &Self) -> bool {
+        self.input_tokens == other.input_tokens
+            && self.output_tokens == other.output_tokens
+            && self.reasoning_tokens == other.reasoning_tokens
+            && self.cache_read_tokens == other.cache_read_tokens
+            && self.cache_write_tokens == other.cache_write_tokens
+            && self.requests == other.requests
+            && self.sessions == other.sessions
+            && self.active_days == other.active_days
+    }
+}
+impl Eq for UsageTotals {}
+
+impl PartialEq for UsageModel {
+    fn eq(&self, other: &Self) -> bool {
+        self.provider == other.provider && self.model == other.model && self.totals == other.totals
+    }
+}
+impl Eq for UsageModel {}
+
+impl PartialEq for UsageDay {
+    fn eq(&self, other: &Self) -> bool {
+        self.date == other.date && self.tokens == other.tokens && self.requests == other.requests
+    }
+}
+impl Eq for UsageDay {}
+
+impl PartialEq for UsageQueryResponse {
+    fn eq(&self, other: &Self) -> bool {
+        self.totals == other.totals && self.models == other.models && self.daily == other.daily
+    }
+}
+impl Eq for UsageQueryResponse {}
+
+impl Default for UsageTotals {
+    fn default() -> Self {
+        Self {
+            input_tokens: 0,
+            output_tokens: 0,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            requests: 0,
+            sessions: 0,
+            active_days: 0,
+        }
+    }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UsageQueryRequest {
-    pub scope: UsageScope,
-    pub start_date: Option<String>,
-    pub end_date: String,
-    pub as_of: String,
-    pub timezone_offset_minutes: i16,
+impl Default for UsageModel {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            model: String::new(),
+            totals: UsageTotals::default(),
+        }
+    }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct UsageTotals {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub requests: u64,
-    pub sessions: u64,
-    pub active_days: u64,
+impl Default for UsageDay {
+    fn default() -> Self {
+        Self {
+            date: String::new(),
+            tokens: 0,
+            requests: 0,
+        }
+    }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct UsageModel {
-    pub provider: String,
-    pub model: String,
-    pub totals: UsageTotals,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct UsageDay {
-    pub date: String,
-    pub tokens: u64,
-    pub requests: u64,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct UsageQueryResponse {
-    pub totals: UsageTotals,
-    pub models: Vec<UsageModel>,
-    pub daily: Vec<UsageDay>,
+impl Default for UsageQueryResponse {
+    fn default() -> Self {
+        Self {
+            totals: UsageTotals::default(),
+            models: Vec::new(),
+            daily: Vec::new(),
+        }
+    }
 }
 
 type QueryFuture = Pin<Box<dyn Future<Output = Result<UsageQueryResponse, String>> + Send>>;

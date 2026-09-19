@@ -6,6 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent_types::{ModelRequest, ModelStreamEvent, ProviderFailure, StopReason};
 
+use crate::operation_runtime::{self, Operation, OperationStop};
+
 pub const MODEL_RUNTIME_SERVICE: ServiceKey<ModelRuntimeService> =
     ServiceKey::new("mimir.model-runtime");
 
@@ -30,36 +32,20 @@ pub struct ModelCallContext {
 
 impl ModelCallContext {
     fn is_cancelled(&self) -> bool {
-        self.cancellation.is_cancelled()
-            || self
-                .parent_cancelled
-                .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-            || self.gate.as_ref().is_some_and(|gate| !gate.is_accepting())
+        operation_runtime::is_cancelled(
+            &self.cancellation,
+            self.parent_cancelled.as_ref(),
+            self.gate.as_ref(),
+        )
     }
 
     async fn cancelled(&self) {
-        if self.is_cancelled() {
-            return;
-        }
-        let parent_cancelled = async {
-            match &self.parent_cancelled {
-                Some(parent) => parent.cancelled().await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            () = self.cancellation.cancelled() => {},
-            () = parent_cancelled => {},
-            () = self.gate_closed() => {},
-        }
-    }
-
-    async fn gate_closed(&self) {
-        match &self.gate {
-            Some(gate) => gate.closed().await,
-            None => std::future::pending().await,
-        }
+        operation_runtime::cancelled(
+            &self.cancellation,
+            self.parent_cancelled.as_ref(),
+            self.gate.as_ref(),
+        )
+        .await;
     }
 }
 
@@ -170,8 +156,13 @@ impl ModelRuntimeService {
         let (finished, completion) = watch::channel(None);
         let inference = ModelInference {
             events: Some(receiver),
+            transferred: "inference stream transferred exactly once",
             cancellation: context.cancellation.clone(),
             completion,
+            closed: ModelOutcome {
+                terminal: ModelTerminal::Cancelled,
+                usage: None,
+            },
         };
         runtime.spawn(run_inference(
             request,
@@ -185,53 +176,7 @@ impl ModelRuntimeService {
     }
 }
 
-pub(crate) struct ModelInference {
-    events: Option<mpsc::Receiver<ModelStreamEvent>>,
-    cancellation: CancellationToken,
-    completion: watch::Receiver<Option<ModelOutcome>>,
-}
-
-impl ModelInference {
-    pub(crate) fn take_events(&mut self) -> mpsc::Receiver<ModelStreamEvent> {
-        self.events
-            .take()
-            .expect("inference stream transferred exactly once")
-    }
-
-    pub(crate) fn completion(&self) -> impl Future<Output = ModelOutcome> + Send + 'static + use<> {
-        let mut completion = self.completion.clone();
-        async move {
-            loop {
-                if let Some(outcome) = completion.borrow_and_update().clone() {
-                    return outcome;
-                }
-                if completion.changed().await.is_err() {
-                    return ModelOutcome {
-                        terminal: ModelTerminal::Cancelled,
-                        usage: None,
-                    };
-                }
-            }
-        }
-    }
-
-    pub(crate) fn cancel(&self) {
-        self.cancellation.cancel();
-    }
-    pub(crate) fn is_finished(&self) -> bool {
-        self.completion.borrow().is_some()
-    }
-    pub(crate) async fn shutdown(&self) {
-        self.cancel();
-        self.completion().await;
-    }
-}
-
-impl Drop for ModelInference {
-    fn drop(&mut self) {
-        self.cancel();
-    }
-}
+pub(crate) type ModelInference = Operation<ModelStreamEvent, ModelOutcome>;
 
 async fn run_inference(
     request: ModelRequest,
@@ -295,24 +240,22 @@ impl From<ProviderFailure> for ContextOutcome {
     }
 }
 
+impl From<OperationStop> for ContextOutcome {
+    fn from(stop: OperationStop) -> Self {
+        match stop {
+            OperationStop::Cancelled => Self::Cancelled,
+            OperationStop::Deadline => Self::Deadline,
+        }
+    }
+}
+
 async fn select_with_context<T>(
     context: &ModelCallContext,
     future: impl Future<Output = T>,
 ) -> Result<T, ContextOutcome> {
-    if let Some(deadline) = context.deadline {
-        tokio::select! {
-            biased;
-            () = tokio::time::sleep_until(deadline) => Err(ContextOutcome::Deadline),
-            () = context.cancelled() => Err(ContextOutcome::Cancelled),
-            output = future => Ok(output),
-        }
-    } else {
-        tokio::select! {
-            biased;
-            () = context.cancelled() => Err(ContextOutcome::Cancelled),
-            output = future => Ok(output),
-        }
-    }
+    operation_runtime::select(context.deadline, context.cancelled(), future)
+        .await
+        .map_err(Into::into)
 }
 fn sanitize_terminal(terminal: ModelTerminal) -> ModelTerminal {
     match terminal {

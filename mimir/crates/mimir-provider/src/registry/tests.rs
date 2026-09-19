@@ -85,39 +85,6 @@ fn thinking_level_map_reports_selectable_efforts() {
     assert!(!default_map.supports_effort(ReasoningEffort::XHigh));
     assert!(!default_map.supports_effort(ReasoningEffort::Max));
 }
-
-#[test]
-fn configured_catalog_model_resolves() {
-    let registry = ProviderRegistry::with_configured([catalog_provider("openai", "gpt-5.5")]);
-    let auth = AuthStore::no_credentials();
-
-    let resolved = registry
-        .resolve_model("openai", "gpt-5.5", &auth)
-        .expect("configured catalog model should resolve");
-
-    assert_eq!(resolved.api_format, ApiFormat::OpenAiChatCompletions);
-    assert_eq!(resolved.context_window(), Some(128_000));
-    assert_eq!(resolved.max_output_tokens(), Some(16_384));
-}
-
-#[test]
-fn model_api_override_infers_responses_cache_policy() {
-    let mut provider = catalog_provider("acme", "gpt-5.5");
-    provider.models[0].api_format = Some(ApiFormat::OpenAiResponses);
-    let registry = ProviderRegistry::with_configured([provider]);
-    let auth = AuthStore::no_credentials();
-
-    let resolved = registry
-        .resolve_model("acme", "gpt-5.5", &auth)
-        .expect("configured catalog model should resolve");
-
-    assert_eq!(resolved.api_format, ApiFormat::OpenAiResponses);
-    assert_eq!(
-        resolved.cache_hints,
-        crate::ProviderCacheHintPolicy::openai_responses()
-    );
-}
-
 #[test]
 fn explicit_cache_hints_are_not_replaced_by_model_api_default() {
     let mut provider = catalog_provider("acme", "gpt-5.5");

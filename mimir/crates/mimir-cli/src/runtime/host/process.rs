@@ -84,19 +84,22 @@ impl RuntimeHost {
 
         plugins
             .context
-            .mount(Arc::new(super::attachments::ProviderCatalogAttachment(
+            .mount(Arc::new(super::attachments::ServiceAttachment::new(
+                mimir_plugin::PROVIDER_CATALOG_SERVICE,
                 super::model::provider_catalog_service(self.model_catalog.clone()),
             )))
             .await?;
         plugins
             .context
-            .mount(Arc::new(super::HumanCommandsAttachment(
+            .mount(Arc::new(super::attachments::ServiceAttachment::new(
+                mimir_plugin::HUMAN_COMMANDS_SERVICE,
                 crate::commands::guest_service(self.commands.clone()),
             )))
             .await?;
         plugins
             .context
-            .mount(Arc::new(super::attachments::SessionControlAttachment(
+            .mount(Arc::new(super::attachments::ServiceAttachment::new(
+                mimir_plugin::session_control::SESSION_CONTROL_SERVICE,
                 mimir_plugin::session_control::SessionControlService(Arc::new(self.clone())),
             )))
             .await?;
@@ -107,7 +110,8 @@ impl RuntimeHost {
             super::agent_adapter::guest_agent_profile_contribution(self.agent_profiles.clone());
         plugins
             .context
-            .mount(Arc::new(super::attachments::AgentRuntimeAttachment(
+            .mount(Arc::new(super::attachments::ServiceAttachment::new(
+                mimir_plugin::AGENT_RUNTIME_SERVICE,
                 mimir_plugin::AgentRuntimeService::new(
                     contribute_profile,
                     |_, _| Err("agent runs are only available inside sessions".to_string()),

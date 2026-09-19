@@ -10,8 +10,7 @@ use super::text_editor::{
     ByteSelection, TextEdit, TextEditor, TextMutationKind, normalize_paste_newlines,
 };
 use references::{
-    PromptReference, active_reference_token, reference_text_for_path, references_for_submission,
-    visible_path_for_reference,
+    PromptReference, active_reference_token, reference_text_for_path, visible_path_for_reference,
 };
 
 mod references;
@@ -40,16 +39,31 @@ pub(crate) enum ComposerDraftEditError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PromptPayload {
+struct PromptAtom {
     range: Range<usize>,
-    kind: PromptPayloadKind,
+    kind: PromptAtomKind,
 }
 
-impl PromptPayload {
-    fn placeholder(&self) -> &str {
-        match &self.kind {
-            PromptPayloadKind::LargePaste { placeholder, .. } => placeholder,
-            PromptPayloadKind::Image(image) => image.placeholder(),
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PromptAtomKind {
+    Payload(PromptPayloadKind),
+    Reference(PromptReference),
+    Skill(PromptSkillMention),
+    Subagent(PromptSubagentMention),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptAtomStyle {
+    Payload,
+    Mention,
+}
+
+impl PromptAtomKind {
+    fn placeholder(&self) -> Option<&str> {
+        match self {
+            Self::Payload(PromptPayloadKind::LargePaste { placeholder, .. }) => Some(placeholder),
+            Self::Payload(PromptPayloadKind::Image(image)) => Some(image.placeholder()),
+            Self::Reference(_) | Self::Skill(_) | Self::Subagent(_) => None,
         }
     }
 }
@@ -86,10 +100,7 @@ impl SubmittedImage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PromptDraft {
     text: String,
-    payloads: Vec<PromptPayload>,
-    references: Vec<PromptReference>,
-    skills: Vec<PromptSkillMention>,
-    subagents: Vec<PromptSubagentMention>,
+    atoms: Vec<PromptAtom>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,10 +237,7 @@ pub struct PromptComposer {
     history: Vec<String>,
     history_index: Option<usize>,
     draft_before_history: Option<String>,
-    payloads: Vec<PromptPayload>,
-    references: Vec<PromptReference>,
-    skills: Vec<PromptSkillMention>,
-    subagents: Vec<PromptSubagentMention>,
+    atoms: Vec<PromptAtom>,
     revision: u64,
     visual_width: u16,
     preferred_visual_column: Option<usize>,
@@ -246,10 +254,7 @@ impl PromptComposer {
             history: Vec::new(),
             history_index: None,
             draft_before_history: None,
-            payloads: Vec::new(),
-            references: Vec::new(),
-            skills: Vec::new(),
-            subagents: Vec::new(),
+            atoms: Vec::new(),
             revision: 0,
             visual_width: u16::MAX,
             preferred_visual_column: None,
@@ -385,28 +390,55 @@ impl PromptComposer {
         self.editor.text()
     }
 
-    pub(crate) fn skill_mention_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.skills.iter().map(|mention| mention.range.clone())
-    }
-
-    pub(crate) fn subagent_mention_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.subagents.iter().map(|mention| mention.range.clone())
-    }
-
-    pub(crate) fn inline_payload_ranges(&self) -> Vec<Range<usize>> {
-        self.payloads
+    pub(crate) fn style_ranges(
+        &self,
+    ) -> impl Iterator<Item = (Range<usize>, PromptAtomStyle)> + '_ {
+        self.atoms
             .iter()
-            .map(|payload| payload.range.clone())
+            .filter(|atom| matches!(atom.kind, PromptAtomKind::Skill(_)))
+            .chain(
+                self.atoms
+                    .iter()
+                    .filter(|atom| matches!(atom.kind, PromptAtomKind::Subagent(_))),
+            )
+            .map(|atom| (atom.range.clone(), PromptAtomStyle::Mention))
+            .chain(
+                self.atoms
+                    .iter()
+                    .filter(|atom| matches!(atom.kind, PromptAtomKind::Payload(_)))
+                    .map(|atom| (atom.range.clone(), PromptAtomStyle::Payload)),
+            )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inline_payload_ranges(&self) -> Vec<Range<usize>> {
+        self.atoms
+            .iter()
+            .filter(|atom| matches!(atom.kind, PromptAtomKind::Payload(_)))
+            .map(|atom| atom.range.clone())
             .collect()
     }
 
     pub(crate) fn structured_ranges(&self) -> Vec<Range<usize>> {
-        self.payloads
+        self.atoms
             .iter()
-            .map(|item| item.range.clone())
-            .chain(self.references.iter().map(|item| item.range.clone()))
-            .chain(self.skills.iter().map(|item| item.range.clone()))
-            .chain(self.subagents.iter().map(|item| item.range.clone()))
+            .filter(|atom| matches!(atom.kind, PromptAtomKind::Payload(_)))
+            .chain(
+                self.atoms
+                    .iter()
+                    .filter(|atom| matches!(atom.kind, PromptAtomKind::Reference(_))),
+            )
+            .chain(
+                self.atoms
+                    .iter()
+                    .filter(|atom| matches!(atom.kind, PromptAtomKind::Skill(_))),
+            )
+            .chain(
+                self.atoms
+                    .iter()
+                    .filter(|atom| matches!(atom.kind, PromptAtomKind::Subagent(_))),
+            )
+            .map(|atom| atom.range.clone())
             .collect()
     }
 
@@ -414,10 +446,7 @@ impl PromptComposer {
         self.editor.clear();
         self.history_index = None;
         self.draft_before_history = None;
-        self.payloads.clear();
-        self.references.clear();
-        self.skills.clear();
-        self.subagents.clear();
+        self.atoms.clear();
         self.bump_revision();
     }
 
@@ -470,18 +499,25 @@ impl PromptComposer {
         if !self.replace_range(token.start, token.end, &placeholder) {
             return None;
         }
-        self.payloads.push(PromptPayload {
-            range: token.start..token.start + placeholder.len(),
-            kind: PromptPayloadKind::Image(SubmittedImage::new(placeholder.clone(), source)),
-        });
-        self.sort_payloads();
+        self.insert_atom(
+            token.start..token.start + placeholder.len(),
+            PromptAtomKind::Payload(PromptPayloadKind::Image(SubmittedImage::new(
+                placeholder.clone(),
+                source,
+            ))),
+        );
         Some(placeholder)
     }
 
     pub fn image_count(&self) -> usize {
-        self.payloads
+        self.atoms
             .iter()
-            .filter(|payload| matches!(payload.kind, PromptPayloadKind::Image(_)))
+            .filter(|atom| {
+                matches!(
+                    atom.kind,
+                    PromptAtomKind::Payload(PromptPayloadKind::Image(_))
+                )
+            })
             .count()
     }
 
@@ -545,15 +581,15 @@ impl PromptComposer {
         if !self.replace_range(token.start, token.end, &replacement) {
             return;
         }
-        self.references.push(PromptReference {
-            range: reference_range.clone(),
-            visible_path,
-            path,
-            kind,
-            line_range,
-        });
-        self.references
-            .sort_unstable_by_key(|reference| reference.range.start);
+        self.insert_atom(
+            reference_range.clone(),
+            PromptAtomKind::Reference(PromptReference {
+                visible_path,
+                path,
+                kind,
+                line_range,
+            }),
+        );
         if matches!(kind, RunReferenceKind::Directory) && replacement.ends_with('"') {
             self.move_cursor_to_byte_offset(reference_range.end.saturating_sub(1));
         }
@@ -572,14 +608,14 @@ impl PromptComposer {
         if !self.replace_range(token.start, token.end, &replacement) {
             return;
         }
-        self.skills.push(PromptSkillMention {
-            range: mention_range.clone(),
-            visible_text,
-            name: skill.name.clone(),
-            path: skill.path.as_ref().map(PathBuf::from),
-        });
-        self.skills
-            .sort_unstable_by_key(|mention| mention.range.start);
+        self.insert_atom(
+            mention_range,
+            PromptAtomKind::Skill(PromptSkillMention {
+                visible_text,
+                name: skill.name.clone(),
+                path: skill.path.as_ref().map(PathBuf::from),
+            }),
+        );
         self.move_cursor_to_byte_offset(
             token.start + replacement.len() + following_inline_space_len.unwrap_or_default(),
         );
@@ -598,14 +634,14 @@ impl PromptComposer {
         if !self.replace_range(token.start, token.end, &replacement) {
             return;
         }
-        self.subagents.push(PromptSubagentMention {
-            range: mention_range,
-            visible_text,
-            name: subagent.name.clone(),
-            description: subagent.description.clone(),
-        });
-        self.subagents
-            .sort_unstable_by_key(|mention| mention.range.start);
+        self.insert_atom(
+            mention_range,
+            PromptAtomKind::Subagent(PromptSubagentMention {
+                visible_text,
+                name: subagent.name.clone(),
+                description: subagent.description.clone(),
+            }),
+        );
         self.move_cursor_to_byte_offset(
             token.start + replacement.len() + following_inline_space_len.unwrap_or_default(),
         );
@@ -617,21 +653,18 @@ impl PromptComposer {
 
     pub fn prepare_submission(&self) -> Option<SubmittedPrompt> {
         let text = self.text();
-        let projection = PromptTextProjection::new(&text, &self.payloads);
+        let projection = PromptTextProjection::new(&text, &self.atoms);
         if projection.submitted_text().is_empty() {
             return None;
         }
 
-        let references = references_for_submission(&text, &self.references);
-        let skills = skills_for_submission(&projection, &self.skills);
-        let subagents = subagents_for_submission(&projection, &self.subagents);
-        let images = images_for_submission(&self.payloads);
+        let references = references_for_submission(&text, &self.atoms);
+        let skills = skills_for_submission(&projection, &self.atoms);
+        let subagents = subagents_for_submission(&projection, &self.atoms);
+        let images = images_for_submission(&self.atoms);
         let draft = PromptDraft {
             text,
-            payloads: self.payloads.clone(),
-            references: self.references.clone(),
-            skills: self.skills.clone(),
-            subagents: self.subagents.clone(),
+            atoms: self.atoms.clone(),
         };
         Some(SubmittedPrompt::with_attachments(
             projection.submitted_text().to_string(),
@@ -661,10 +694,7 @@ impl PromptComposer {
         self.editor.replace_text(&draft.text);
         self.history_index = None;
         self.draft_before_history = None;
-        self.payloads.clone_from(&draft.payloads);
-        self.references.clone_from(&draft.references);
-        self.skills.clone_from(&draft.skills);
-        self.subagents.clone_from(&draft.subagents);
+        self.atoms.clone_from(&draft.atoms);
         self.bump_revision();
         true
     }
@@ -710,10 +740,7 @@ impl PromptComposer {
 
     fn set_text(&mut self, text: &str) {
         self.editor.replace_text(text);
-        self.payloads.clear();
-        self.references.clear();
-        self.skills.clear();
-        self.subagents.clear();
+        self.atoms.clear();
         self.bump_revision();
     }
 
@@ -728,7 +755,7 @@ impl PromptComposer {
     }
 
     pub(crate) fn expanded_text(&self) -> String {
-        expand_inline_payloads(&self.text(), &self.payloads)
+        expand_inline_payloads(&self.text(), &self.atoms)
     }
 
     pub(crate) fn cursor_byte_offset(&self) -> Option<usize> {
@@ -738,12 +765,12 @@ impl PromptComposer {
     fn replace_range(&mut self, start: usize, end: usize, replacement: &str) -> bool {
         let mut range = start..end;
         if range.is_empty() && !replacement.is_empty() {
-            if let Some(payload) = self
-                .payloads
-                .iter()
-                .find(|payload| payload.range.start < start && start < payload.range.end)
-            {
-                range = payload.range.end..payload.range.end;
+            if let Some(atom) = self.atoms.iter().find(|atom| {
+                matches!(atom.kind, PromptAtomKind::Payload(_))
+                    && atom.range.start < start
+                    && start < atom.range.end
+            }) {
+                range = atom.range.end..atom.range.end;
             }
         } else {
             range = self.expand_payload_range(range);
@@ -760,8 +787,7 @@ impl PromptComposer {
             old_changed: range.clone(),
             new_changed: range.start..range.start + replacement.len(),
         };
-        self.apply_payload_change(&change);
-        self.sync_mentions_after_text_change(&old_text);
+        self.sync_atoms_after_text_change(&old_text, &change);
         self.bump_revision();
         true
     }
@@ -799,8 +825,7 @@ impl PromptComposer {
         let Some(range) = self.insert_text(placeholder) else {
             return;
         };
-        self.payloads.push(PromptPayload { range, kind });
-        self.sort_payloads();
+        self.insert_atom(range, PromptAtomKind::Payload(kind));
     }
 
     fn finish_editor_change(&mut self, old_text: &str, mut change: TextChange) {
@@ -825,33 +850,8 @@ impl PromptComposer {
                 .move_cursor_to_byte_offset(change.new_changed.end);
         }
 
-        self.apply_payload_change(&change);
-        self.sync_mentions_after_text_change(old_text);
+        self.sync_atoms_after_text_change(old_text, &change);
         self.bump_revision();
-    }
-
-    fn apply_payload_change(&mut self, change: &TextChange) {
-        let old_len = change.old_changed.end - change.old_changed.start;
-        let new_len = change.new_changed.end - change.new_changed.start;
-        let delta = isize::try_from(new_len).unwrap_or(isize::MAX)
-            - isize::try_from(old_len).unwrap_or(isize::MAX);
-        let payload_count = self.payloads.len();
-        self.payloads.retain_mut(|payload| {
-            if ranges_intersect(&change.old_changed, &payload.range) {
-                return false;
-            }
-            if change.old_changed.end <= payload.range.start {
-                payload.range.start = shift_offset(payload.range.start, delta);
-                payload.range.end = shift_offset(payload.range.end, delta);
-            }
-            true
-        });
-        if self.payloads.len() < payload_count {
-            // The textarea cannot restore structured payload metadata, so do not
-            // retain an undo entry that could resurrect only its visible label.
-            self.editor.reset_undo_history();
-        }
-        self.sort_payloads();
     }
 
     fn expand_payload_selection(&mut self) {
@@ -869,10 +869,14 @@ impl PromptComposer {
         if range.is_empty() {
             return range;
         }
-        for payload in &self.payloads {
-            if ranges_intersect(&range, &payload.range) {
-                range.start = range.start.min(payload.range.start);
-                range.end = range.end.max(payload.range.end);
+        for atom in self
+            .atoms
+            .iter()
+            .filter(|atom| matches!(atom.kind, PromptAtomKind::Payload(_)))
+        {
+            if ranges_intersect(&range, &atom.range) {
+                range.start = range.start.min(atom.range.start);
+                range.end = range.end.max(atom.range.end);
             }
         }
         range
@@ -886,51 +890,19 @@ impl PromptComposer {
                 ranges_intersect(edit, structured)
             }
         };
-        self.payloads.iter().any(|item| intersects(&item.range))
-            || self.references.iter().any(|item| intersects(&item.range))
-            || self.skills.iter().any(|item| intersects(&item.range))
-            || self.subagents.iter().any(|item| intersects(&item.range))
+        self.atoms.iter().any(|atom| intersects(&atom.range))
     }
 
     fn has_same_structured_content(&self, other: &Self) -> bool {
-        self.payloads.len() == other.payloads.len()
-            && self
-                .payloads
-                .iter()
-                .zip(&other.payloads)
-                .all(|(left, right)| left.kind == right.kind)
-            && self.references.len() == other.references.len()
-            && self
-                .references
-                .iter()
-                .zip(&other.references)
-                .all(|(left, right)| {
-                    left.visible_path == right.visible_path
-                        && left.path == right.path
-                        && left.kind == right.kind
-                        && left.line_range == right.line_range
-                })
-            && self.skills.len() == other.skills.len()
-            && self.skills.iter().zip(&other.skills).all(|(left, right)| {
-                left.visible_text == right.visible_text
-                    && left.name == right.name
-                    && left.path == right.path
-            })
-            && self.subagents.len() == other.subagents.len()
-            && self
-                .subagents
-                .iter()
-                .zip(&other.subagents)
-                .all(|(left, right)| {
-                    left.visible_text == right.visible_text
-                        && left.name == right.name
-                        && left.description == right.description
-                })
+        self.atoms
+            .iter()
+            .map(|atom| &atom.kind)
+            .eq(other.atoms.iter().map(|atom| &atom.kind))
     }
 
-    fn sort_payloads(&mut self) {
-        self.payloads
-            .sort_unstable_by_key(|payload| payload.range.start);
+    fn insert_atom(&mut self, range: Range<usize>, kind: PromptAtomKind) {
+        self.atoms.push(PromptAtom { range, kind });
+        self.atoms.sort_unstable_by_key(|atom| atom.range.start);
     }
 
     pub(crate) fn move_cursor_to_byte_offset(&mut self, offset: usize) {
@@ -939,29 +911,58 @@ impl PromptComposer {
         self.bump_revision();
     }
 
-    fn sync_mentions_after_text_change(&mut self, old_text: &str) {
-        if self.references.is_empty() && self.skills.is_empty() && self.subagents.is_empty() {
-            return;
-        }
+    fn sync_atoms_after_text_change(&mut self, old_text: &str, change: &TextChange) {
         let new_text = self.text();
-        let Some(diff) = TextDiff::between(old_text, &new_text) else {
-            return;
-        };
-        let inserted_text = new_text.get(diff.new_changed.clone()).unwrap_or("");
-        for reference in &mut self.references {
-            diff.apply_to_range(&mut reference.range, inserted_text);
+        let diff = TextDiff::between(old_text, &new_text);
+        let inserted_text = diff
+            .as_ref()
+            .and_then(|diff| new_text.get(diff.new_changed.clone()))
+            .unwrap_or("");
+        let old_len = change.old_changed.end - change.old_changed.start;
+        let new_len = change.new_changed.end - change.new_changed.start;
+        let delta = isize::try_from(new_len).unwrap_or(isize::MAX)
+            - isize::try_from(old_len).unwrap_or(isize::MAX);
+        let mut payload_removed = false;
+        self.atoms.retain_mut(|atom| match &mut atom.kind {
+            PromptAtomKind::Payload(_) => {
+                if ranges_intersect(&change.old_changed, &atom.range) {
+                    payload_removed = true;
+                    return false;
+                }
+                if change.old_changed.end <= atom.range.start {
+                    atom.range.start = shift_offset(atom.range.start, delta);
+                    atom.range.end = shift_offset(atom.range.end, delta);
+                }
+                true
+            }
+            PromptAtomKind::Reference(reference) => {
+                let Some(diff) = diff.as_ref() else {
+                    return true;
+                };
+                diff.apply_to_range(&mut atom.range, inserted_text);
+                reference.sync_from_text(&new_text, atom.range.clone())
+            }
+            PromptAtomKind::Skill(skill) => {
+                let Some(diff) = diff.as_ref() else {
+                    return true;
+                };
+                diff.apply_to_range(&mut atom.range, inserted_text);
+                skill.sync_from_text(&new_text, &atom.range)
+            }
+            PromptAtomKind::Subagent(subagent) => {
+                let Some(diff) = diff.as_ref() else {
+                    return true;
+                };
+                diff.apply_to_range(&mut atom.range, inserted_text);
+                subagent.sync_from_text(&new_text, &atom.range)
+            }
+        });
+        if payload_removed {
+            // The textarea cannot restore structured payload metadata, so do not
+            // retain an undo entry that could resurrect only its visible label.
+            self.editor.reset_undo_history();
         }
-        self.references
-            .retain_mut(|reference| reference.sync_from_text(&new_text));
-        for skill in &mut self.skills {
-            diff.apply_to_range(&mut skill.range, inserted_text);
-        }
-        self.skills.retain(|skill| skill.sync_from_text(&new_text));
-        for subagent in &mut self.subagents {
-            diff.apply_to_range(&mut subagent.range, inserted_text);
-        }
-        self.subagents
-            .retain(|subagent| subagent.sync_from_text(&new_text));
+        self.atoms.sort_unstable_by_key(|atom| atom.range.start);
     }
 
     fn mention_replacement(
@@ -988,10 +989,14 @@ impl PromptComposer {
             return;
         };
         let Some(end) = self
-            .payloads
+            .atoms
             .iter()
-            .find(|payload| payload.range.start < cursor && cursor < payload.range.end)
-            .map(|payload| payload.range.end)
+            .find(|atom| {
+                matches!(atom.kind, PromptAtomKind::Payload(_))
+                    && atom.range.start < cursor
+                    && cursor < atom.range.end
+            })
+            .map(|atom| atom.range.end)
         else {
             return;
         };
@@ -1003,8 +1008,10 @@ impl PromptComposer {
         let prefix = format!("{base} #");
         let mut max_suffix = 0usize;
 
-        for payload in &self.payloads {
-            let PromptPayloadKind::LargePaste { placeholder, .. } = &payload.kind else {
+        for atom in &self.atoms {
+            let PromptAtomKind::Payload(PromptPayloadKind::LargePaste { placeholder, .. }) =
+                &atom.kind
+            else {
                 continue;
             };
             if placeholder == &base {
@@ -1031,9 +1038,9 @@ impl PromptComposer {
         loop {
             let placeholder = format!("[Image #{next}]");
             let conflicts_with_payload = self
-                .payloads
+                .atoms
                 .iter()
-                .any(|payload| payload.placeholder() == placeholder);
+                .any(|atom| atom.kind.placeholder() == Some(placeholder.as_str()));
             if !conflicts_with_payload && !text.contains(&placeholder) {
                 return placeholder;
             }
@@ -1061,7 +1068,6 @@ fn deletion_range(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PromptSkillMention {
-    range: Range<usize>,
     visible_text: String,
     name: String,
     path: Option<PathBuf>,
@@ -1080,15 +1086,14 @@ impl PromptSkillMention {
         })
     }
 
-    fn sync_from_text(&self, text: &str) -> bool {
-        text.get(self.range.clone())
+    fn sync_from_text(&self, text: &str, range: &Range<usize>) -> bool {
+        text.get(range.clone())
             .is_some_and(|visible_text| visible_text == self.visible_text)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PromptSubagentMention {
-    range: Range<usize>,
     visible_text: String,
     name: String,
     description: String,
@@ -1107,8 +1112,8 @@ impl PromptSubagentMention {
         })
     }
 
-    fn sync_from_text(&self, text: &str) -> bool {
-        text.get(self.range.clone())
+    fn sync_from_text(&self, text: &str, range: &Range<usize>) -> bool {
+        text.get(range.clone())
             .is_some_and(|visible_text| visible_text == self.visible_text)
     }
 }
@@ -1251,26 +1256,36 @@ impl TextDiff {
         range.end = shift_offset(range.end, delta).max(range.start);
     }
 }
-fn images_for_submission(payloads: &[PromptPayload]) -> Vec<SubmittedImage> {
-    payloads
+fn references_for_submission(text: &str, atoms: &[PromptAtom]) -> Vec<RunReference> {
+    atoms
         .iter()
-        .filter_map(|payload| match &payload.kind {
-            PromptPayloadKind::Image(image) => Some(image.clone()),
-            PromptPayloadKind::LargePaste { .. } => None,
+        .filter_map(|atom| match &atom.kind {
+            PromptAtomKind::Reference(reference) => {
+                reference.to_run_reference(text, atom.range.clone())
+            }
+            _ => None,
         })
         .collect()
 }
 
-fn skills_for_submission(
-    projection: &PromptTextProjection,
-    skills: &[PromptSkillMention],
-) -> Vec<RunSkill> {
-    let mut skills = skills.iter().collect::<Vec<_>>();
-    skills.sort_unstable_by_key(|skill| skill.range.start);
-    skills
-        .into_iter()
-        .filter_map(|skill| {
-            let range = projection.project_range(&skill.range)?;
+fn images_for_submission(atoms: &[PromptAtom]) -> Vec<SubmittedImage> {
+    atoms
+        .iter()
+        .filter_map(|atom| match &atom.kind {
+            PromptAtomKind::Payload(PromptPayloadKind::Image(image)) => Some(image.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn skills_for_submission(projection: &PromptTextProjection, atoms: &[PromptAtom]) -> Vec<RunSkill> {
+    atoms
+        .iter()
+        .filter_map(|atom| {
+            let PromptAtomKind::Skill(skill) = &atom.kind else {
+                return None;
+            };
+            let range = projection.project_range(&atom.range)?;
             skill.to_run_skill(projection.submitted_text(), range)
         })
         .collect()
@@ -1278,14 +1293,15 @@ fn skills_for_submission(
 
 fn subagents_for_submission(
     projection: &PromptTextProjection,
-    subagents: &[PromptSubagentMention],
+    atoms: &[PromptAtom],
 ) -> Vec<RunSubagentMention> {
-    let mut subagents = subagents.iter().collect::<Vec<_>>();
-    subagents.sort_unstable_by_key(|subagent| subagent.range.start);
-    subagents
-        .into_iter()
-        .filter_map(|subagent| {
-            let range = projection.project_range(&subagent.range)?;
+    atoms
+        .iter()
+        .filter_map(|atom| {
+            let PromptAtomKind::Subagent(subagent) = &atom.kind else {
+                return None;
+            };
+            let range = projection.project_range(&atom.range)?;
             subagent.to_run_subagent(projection.submitted_text(), range)
         })
         .collect()
@@ -1311,24 +1327,26 @@ struct PayloadExpansion {
 }
 
 impl PromptTextProjection {
-    fn new(text: &str, payloads: &[PromptPayload]) -> Self {
+    fn new(text: &str, atoms: &[PromptAtom]) -> Self {
         let mut expanded = String::with_capacity(text.len());
         let mut payload_expansions = Vec::new();
         let mut cursor = 0usize;
-        for payload in payloads {
-            let PromptPayloadKind::LargePaste { text: pasted, .. } = &payload.kind else {
+        for atom in atoms {
+            let PromptAtomKind::Payload(PromptPayloadKind::LargePaste { text: pasted, .. }) =
+                &atom.kind
+            else {
                 continue;
             };
-            let Some(prefix) = text.get(cursor..payload.range.start) else {
+            let Some(prefix) = text.get(cursor..atom.range.start) else {
                 continue;
             };
             expanded.push_str(prefix);
             expanded.push_str(pasted);
             payload_expansions.push(PayloadExpansion {
-                source_range: payload.range.clone(),
+                source_range: atom.range.clone(),
                 expanded_len: pasted.len(),
             });
-            cursor = payload.range.end;
+            cursor = atom.range.end;
         }
         expanded.push_str(text.get(cursor..).unwrap_or_default());
 
@@ -1369,8 +1387,8 @@ impl PromptTextProjection {
     }
 }
 
-fn expand_inline_payloads(text: &str, payloads: &[PromptPayload]) -> String {
-    PromptTextProjection::new(text, payloads).expanded
+fn expand_inline_payloads(text: &str, atoms: &[PromptAtom]) -> String {
+    PromptTextProjection::new(text, atoms).expanded
 }
 
 fn shift_offset(offset: usize, delta: isize) -> usize {

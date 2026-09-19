@@ -62,21 +62,6 @@ pub(crate) struct AttemptHandoff {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct AttemptRecord {
-    pub(crate) handoff: AttemptHandoff,
-    pub(crate) worker: String,
-    pub(crate) agent: String,
-    pub(crate) brief: SubagentBrief,
-
-    pub(crate) description: String,
-    pub(crate) status: SubagentRunStatus,
-    pub(crate) result: Option<String>,
-    pub(crate) changed_files: Vec<String>,
-    pub(crate) usage: Usage,
-    pub(crate) error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct DelegationAttemptSnapshot {
     pub(crate) reference: DelegationAttemptRef,
     pub(crate) agent: String,
@@ -91,7 +76,7 @@ pub(crate) struct DelegationAttemptSnapshot {
 #[derive(Debug, Clone)]
 pub(crate) struct AssignmentRecord {
     pub(crate) id: String,
-    pub(crate) attempts: Vec<AttemptRecord>,
+    pub(crate) attempts: Vec<DelegationAttemptRecord>,
 }
 
 pub(super) const MAX_DEPENDENCIES: usize = 32;
@@ -156,9 +141,9 @@ impl AssignmentLedger {
             | DelegationOperation::Replace { worker: previous } => {
                 let previous_attempt = self.relation_attempt(previous, "predecessor")?;
                 (
-                    previous_attempt.handoff.assignment_id.clone(),
+                    previous_attempt.assignment_id.clone(),
                     Some(attempt_reference(previous_attempt)),
-                    previous_attempt.handoff.reviews.clone(),
+                    previous_attempt.reviews.clone(),
                 )
             }
         };
@@ -174,7 +159,7 @@ impl AssignmentLedger {
         {
             return Err(format!(
                 "Assignment '{}' already has a queued or running attempt on worker '{}'",
-                assignment.id, active.worker
+                assignment.id, active.worker_id
             ));
         }
         let attempt = u32::try_from(assignment.attempts.len())
@@ -189,12 +174,18 @@ impl AssignmentLedger {
             reviews,
             depends_on: dependencies,
         };
-        assignment.attempts.push(AttemptRecord {
-            handoff: handoff.clone(),
-            worker: worker.to_string(),
+        assignment.attempts.push(DelegationAttemptRecord {
+            assignment_id: handoff.assignment_id.clone(),
+            attempt: handoff.attempt,
+            worker_id: worker.to_string(),
             agent: agent.to_string(),
-            brief: brief.clone(),
             description: description.to_string(),
+            brief: brief.clone(),
+            operation: operation_kind(&handoff.operation),
+            predecessor: handoff.predecessor.clone(),
+            step: handoff.step.as_ref().map(delegation_step),
+            reviews: handoff.reviews.clone(),
+            depends_on: handoff.depends_on.clone(),
             status: SubagentRunStatus::Queued,
             result: None,
             changed_files: Vec::new(),
@@ -206,117 +197,29 @@ impl AssignmentLedger {
         Ok(handoff)
     }
 
-    pub(crate) fn set_status(&mut self, worker: &str, status: SubagentRunStatus) {
-        if let Some(attempt) = self.current_attempt_mut(worker) {
-            attempt.status = status;
-        }
-    }
-
-    pub(crate) fn finish(
-        &mut self,
-        worker: &str,
-        status: SubagentRunStatus,
-        result: Option<String>,
-        changed_files: Vec<String>,
-        usage: Usage,
-        error: Option<String>,
-    ) {
-        if let Some(attempt) = self.current_attempt_mut(worker) {
-            attempt.status = status;
-            attempt.result = result;
-            attempt.changed_files = changed_files;
-            attempt.usage = usage;
-            attempt.error = error;
-        }
-    }
-
     pub(crate) fn durable(&self, worker: &str) -> Option<DelegationAttemptRecord> {
-        let attempt = self.current_attempt(worker)?;
-        Some(DelegationAttemptRecord {
-            assignment_id: attempt.handoff.assignment_id.clone(),
-            attempt: attempt.handoff.attempt,
-            worker_id: attempt.worker.clone(),
-            agent: attempt.agent.clone(),
-            description: attempt.description.clone(),
-            brief: attempt.brief.clone(),
-            operation: match attempt.handoff.operation {
-                DelegationOperation::Launch => DelegationOperationKind::Launch,
-                DelegationOperation::Continue { .. } => DelegationOperationKind::Continue,
-                DelegationOperation::Replace { .. } => DelegationOperationKind::Replace,
-            },
-            predecessor: attempt.handoff.predecessor.clone(),
-            step: attempt.handoff.step.as_ref().map(|step| DelegationStep {
-                index: step.index,
-                title: step.title.clone(),
-            }),
-            reviews: attempt.handoff.reviews.clone(),
-            depends_on: attempt.handoff.depends_on.clone(),
-            status: attempt.status,
-            result: attempt.result.clone(),
-            changed_files: attempt.changed_files.clone(),
-            usage: attempt.usage.clone(),
-            error: attempt.error.clone(),
-        })
+        self.current_attempt(worker).cloned()
     }
 
     pub(crate) fn restore(&mut self, records: Vec<DelegationAttemptRecord>) {
         self.clear();
         for record in records {
-            let predecessor = record.predecessor.clone();
-            let predecessor_worker = predecessor
-                .as_ref()
-                .map(|reference| reference.worker_id.clone())
-                .unwrap_or_default();
-            let operation = match record.operation {
-                DelegationOperationKind::Launch => DelegationOperation::Launch,
-                DelegationOperationKind::Continue => DelegationOperation::Continue {
-                    worker: predecessor_worker.clone(),
-                },
-                DelegationOperationKind::Replace => DelegationOperation::Replace {
-                    worker: predecessor_worker,
-                },
-            };
-            let handoff = AttemptHandoff {
-                assignment_id: record.assignment_id.clone(),
-                attempt: record.attempt,
-                operation,
-                predecessor,
-                step: record.step.map(|step| DeliveryStep {
-                    index: step.index,
-                    title: step.title,
-                }),
-                reviews: record.reviews,
-                depends_on: record.depends_on,
-            };
-            let attempt = AttemptRecord {
-                handoff,
-                worker: record.worker_id.clone(),
-                agent: record.agent,
-                brief: record.brief,
-
-                description: record.description,
-                status: record.status,
-                result: record.result,
-                changed_files: record.changed_files,
-                usage: record.usage,
-                error: record.error,
-            };
             self.worker_assignments
-                .insert(record.worker_id, record.assignment_id.clone());
+                .insert(record.worker_id.clone(), record.assignment_id.clone());
             self.assignments
                 .entry(record.assignment_id.clone())
                 .or_insert_with(|| AssignmentRecord {
-                    id: record.assignment_id,
+                    id: record.assignment_id.clone(),
                     attempts: Vec::new(),
                 })
                 .attempts
-                .push(attempt);
+                .push(record);
         }
     }
 
     pub(crate) fn dependencies(&self, worker: &str) -> Vec<DelegationAttemptRef> {
         self.current_attempt(worker)
-            .map(|attempt| attempt.handoff.depends_on.clone())
+            .map(|attempt| attempt.depends_on.clone())
             .unwrap_or_default()
     }
 
@@ -332,7 +235,7 @@ impl AssignmentLedger {
     }
 
     pub(crate) fn review_target(&self, worker: &str) -> Option<DelegationAttemptSnapshot> {
-        let reference = self.current_attempt(worker)?.handoff.reviews.as_ref()?;
+        let reference = self.current_attempt(worker)?.reviews.as_ref()?;
         self.relation(reference)
     }
     #[cfg(test)]
@@ -372,7 +275,11 @@ impl AssignmentLedger {
         Ok(attempt_reference(attempt))
     }
 
-    fn relation_attempt(&self, worker: &str, relation: &str) -> Result<&AttemptRecord, String> {
+    fn relation_attempt(
+        &self,
+        worker: &str,
+        relation: &str,
+    ) -> Result<&DelegationAttemptRecord, String> {
         let assignment_id = self
             .worker_assignments
             .get(worker)
@@ -384,52 +291,71 @@ impl AssignmentLedger {
                     .attempts
                     .iter()
                     .rev()
-                    .find(|attempt| attempt.worker == worker)
+                    .find(|attempt| attempt.worker_id == worker)
             })
             .ok_or_else(|| format!("Missing attempt state for {relation} subagent '{worker}'"))
     }
 
-    fn attempt_by_reference(&self, reference: &DelegationAttemptRef) -> Option<&AttemptRecord> {
+    fn attempt_by_reference(
+        &self,
+        reference: &DelegationAttemptRef,
+    ) -> Option<&DelegationAttemptRecord> {
         let assignment = self.worker_assignments.get(&reference.worker_id)?;
         self.assignments
             .get(assignment)?
             .attempts
             .iter()
             .find(|attempt| {
-                attempt.worker == reference.worker_id
-                    && attempt.handoff.attempt == reference.attempt
+                attempt.worker_id == reference.worker_id && attempt.attempt == reference.attempt
             })
     }
 
-    fn current_attempt(&self, worker: &str) -> Option<&AttemptRecord> {
+    pub(crate) fn current_attempt(&self, worker: &str) -> Option<&DelegationAttemptRecord> {
         let assignment = self.worker_assignments.get(worker)?;
         self.assignments
             .get(assignment)?
             .attempts
             .iter()
             .rev()
-            .find(|attempt| attempt.worker == worker)
+            .find(|attempt| attempt.worker_id == worker)
     }
 
-    fn current_attempt_mut(&mut self, worker: &str) -> Option<&mut AttemptRecord> {
+    pub(crate) fn current_attempt_mut(
+        &mut self,
+        worker: &str,
+    ) -> Option<&mut DelegationAttemptRecord> {
         let assignment = self.worker_assignments.get(worker)?.clone();
         self.assignments
             .get_mut(&assignment)?
             .attempts
             .iter_mut()
             .rev()
-            .find(|attempt| attempt.worker == worker)
+            .find(|attempt| attempt.worker_id == worker)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_attempt(&mut self, record: DelegationAttemptRecord) {
+        self.worker_assignments
+            .insert(record.worker_id.clone(), record.assignment_id.clone());
+        self.assignments
+            .entry(record.assignment_id.clone())
+            .or_insert_with(|| AssignmentRecord {
+                id: record.assignment_id.clone(),
+                attempts: Vec::new(),
+            })
+            .attempts
+            .push(record);
     }
 }
 
-fn attempt_reference(attempt: &AttemptRecord) -> DelegationAttemptRef {
+fn attempt_reference(attempt: &DelegationAttemptRecord) -> DelegationAttemptRef {
     DelegationAttemptRef {
-        worker_id: attempt.worker.clone(),
-        attempt: attempt.handoff.attempt,
+        worker_id: attempt.worker_id.clone(),
+        attempt: attempt.attempt,
     }
 }
 
-fn attempt_snapshot(attempt: &AttemptRecord) -> DelegationAttemptSnapshot {
+fn attempt_snapshot(attempt: &DelegationAttemptRecord) -> DelegationAttemptSnapshot {
     DelegationAttemptSnapshot {
         reference: attempt_reference(attempt),
         agent: attempt.agent.clone(),
@@ -439,6 +365,21 @@ fn attempt_snapshot(attempt: &AttemptRecord) -> DelegationAttemptSnapshot {
         result: attempt.result.clone(),
         changed_files: attempt.changed_files.clone(),
         error: attempt.error.clone(),
+    }
+}
+
+const fn operation_kind(operation: &DelegationOperation) -> DelegationOperationKind {
+    match operation {
+        DelegationOperation::Launch => DelegationOperationKind::Launch,
+        DelegationOperation::Continue { .. } => DelegationOperationKind::Continue,
+        DelegationOperation::Replace { .. } => DelegationOperationKind::Replace,
+    }
+}
+
+fn delegation_step(step: &DeliveryStep) -> DelegationStep {
+    DelegationStep {
+        index: step.index,
+        title: step.title.clone(),
     }
 }
 
@@ -462,14 +403,9 @@ mod tests {
     }
 
     fn complete(ledger: &mut AssignmentLedger, worker: &str, result: &str) {
-        ledger.finish(
-            worker,
-            SubagentRunStatus::Completed,
-            Some(result.to_string()),
-            Vec::new(),
-            Usage::default(),
-            None,
-        );
+        let attempt = ledger.current_attempt_mut(worker).expect("current attempt");
+        attempt.status = SubagentRunStatus::Completed;
+        attempt.result = Some(result.to_string());
     }
 
     #[test]

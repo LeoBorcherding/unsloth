@@ -15,20 +15,16 @@ pub const PLUGIN_STATE_NAMESPACE_BYTES: u64 = 1024 * 1024;
 pub const PLUGIN_STATE_VALUE_BYTES: usize = 256 * 1024;
 pub const PLUGIN_STATE_KEY_BYTES: usize = 128;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum StateScope {
-    /// In-memory state retained by the session or process that owns the plugin.
-    Memory,
-    TrustedProject,
-    Global,
-}
+pub use crate::carrier::bindings::mimir::state::plugin_state::{
+    Entry as StateEntry, MutationResult as StateMutationResult, StateScope,
+};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StateEntry {
-    pub key: Vec<u8>,
-    pub revision: u64,
-    pub value: Vec<u8>,
+impl PartialEq for StateEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.revision == other.revision && self.value == other.value
+    }
 }
+impl Eq for StateEntry {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StateMutation {
@@ -43,10 +39,26 @@ pub enum StateMutation {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum StateMutationResult {
-    Put(u64),
-    Deleted,
+impl PartialEq for StateMutationResult {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Put(left), Self::Put(right)) => left == right,
+            (Self::Deleted, Self::Deleted) => true,
+            (Self::Put(_), Self::Deleted) | (Self::Deleted, Self::Put(_)) => false,
+        }
+    }
+}
+impl Eq for StateMutationResult {}
+
+impl std::hash::Hash for StateScope {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Memory => 0_u8,
+            Self::TrustedProject => 1,
+            Self::Global => 2,
+        }
+        .hash(state);
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]

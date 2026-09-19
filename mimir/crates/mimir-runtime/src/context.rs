@@ -302,6 +302,7 @@ impl Context {
                 state: Mutex::new(ContextState {
                     next_mount_id: 1,
                     mounts: HashMap::new(),
+                    published: HashMap::new(),
                     diagnostics: Vec::new(),
                     closing: false,
                 }),
@@ -352,7 +353,7 @@ impl Context {
             for id in ids {
                 state.request_retirement(id);
             }
-            state.prepare_transitions();
+            state.reconcile_withdrawals();
             completions
         };
         self.inner.changed.notify_waiters();
@@ -505,20 +506,17 @@ impl ActivationScope {
         }
 
         let mut state = self.context.state.lock().await;
-        state.prepare_transitions();
+        state.reconcile_withdrawals();
+        let is_open = state.activation_is_open(self.owner, self.generation);
+        if !is_open {
+            return Err(ContextError::ScopeClosed { mount: self.owner });
+        }
         let Some(record) = state.mounts.get_mut(&self.owner) else {
             return Err(ContextError::ScopeClosed { mount: self.owner });
         };
-        let Some(activation) = record.activation.as_mut() else {
+        let MountState::Activating(activation) = &mut record.state else {
             return Err(ContextError::ScopeClosed { mount: self.owner });
         };
-        if record.phase != MountPhase::Activating
-            || activation.generation != self.generation
-            || activation.stale
-            || record.retiring
-        {
-            return Err(ContextError::ScopeClosed { mount: self.owner });
-        }
         if activation.provisions.contains_key(&id) {
             return Err(ContextError::DuplicateProvision {
                 mount: self.owner,
@@ -547,11 +545,16 @@ impl ActivationScope {
             })?;
 
         let mut state = self.context.state.lock().await;
-        state.prepare_transitions();
+        state.reconcile_withdrawals();
+        let is_open = state.activation_is_open(self.owner, self.generation);
         let accepted = state.mounts.get_mut(&self.owner).and_then(|record| {
-            let activation = record.activation.as_mut()?;
-            (record.phase == MountPhase::Activating && activation.generation == self.generation)
-                .then_some((activation, record.retiring))
+            let retiring = record.retiring;
+            match &mut record.state {
+                MountState::Activating(activation) if activation.generation == self.generation => {
+                    Some((activation, retiring))
+                }
+                _ => None,
+            }
         });
 
         let Some((activation, retiring)) = accepted else {
@@ -565,7 +568,7 @@ impl ActivationScope {
         };
 
         activation.recoveries.push(applied.recovery);
-        if activation.stale || retiring {
+        if !is_open || retiring {
             return Err(ContextError::ScopeClosed { mount: self.owner });
         }
         Ok(applied.output)
@@ -585,15 +588,8 @@ impl ActivationScope {
 
     async fn ensure_open(&self) -> Result<(), ContextError> {
         let mut state = self.context.state.lock().await;
-        state.prepare_transitions();
-        let is_open = state.mounts.get(&self.owner).is_some_and(|record| {
-            record.phase == MountPhase::Activating
-                && !record.retiring
-                && record.activation.as_ref().is_some_and(|activation| {
-                    activation.generation == self.generation && !activation.stale
-                })
-        });
-        if is_open {
+        state.reconcile_withdrawals();
+        if state.activation_is_open(self.owner, self.generation) {
             Ok(())
         } else {
             Err(ContextError::ScopeClosed { mount: self.owner })
@@ -676,14 +672,17 @@ impl MountHandle {
             .await
             .mounts
             .get(&self.id)
-            .and_then(|record| record.failure.clone())
+            .and_then(|record| match &record.state {
+                MountState::Failed(failures) => Some(failures.clone()),
+                _ => None,
+            })
     }
 
     /// Returns semantic Service names that currently keep this mount inactive.
     /// The list is stable and empty once all declared requirements resolve.
     pub async fn missing_requirements(&self) -> Vec<&'static str> {
         let state = self.context.state.lock().await;
-        let providers = state.effective_services();
+        let providers = &state.published;
         let mut missing = state
             .mounts
             .get(&self.id)
@@ -712,8 +711,8 @@ struct ContextInner {
 struct ContextState {
     next_mount_id: u64,
     mounts: HashMap<MountId, MountRecord>,
+    published: HashMap<ServiceId, ProviderBinding>,
     diagnostics: Vec<ContextDiagnostic>,
-
     closing: bool,
 }
 
@@ -721,14 +720,32 @@ struct MountRecord {
     parent: Option<MountId>,
     component: Arc<dyn Component>,
     spec: ComponentSpec,
-    phase: MountPhase,
+    state: MountState,
     next_activation_generation: u64,
-    activation: Option<ActivationRecord>,
     retiring: bool,
-    failure: Option<Vec<ContextDiagnostic>>,
-
     stuck_retiring: Option<String>,
     completion: Arc<Completion>,
+}
+
+enum MountState {
+    Inactive,
+    Activating(ActivationRecord),
+    Active(ActivationRecord),
+    Draining(ActivationRecord),
+    RecoveryRunning(ActivationRecord),
+    Failed(Vec<ContextDiagnostic>),
+}
+
+impl MountState {
+    fn activation(&self) -> Option<&ActivationRecord> {
+        match self {
+            Self::Activating(activation)
+            | Self::Active(activation)
+            | Self::Draining(activation)
+            | Self::RecoveryRunning(activation) => Some(activation),
+            Self::Inactive | Self::Failed(_) => None,
+        }
+    }
 }
 
 struct ActivationRecord {
@@ -736,9 +753,7 @@ struct ActivationRecord {
     target: ActivationTarget,
     provisions: HashMap<ServiceId, ServiceValue>,
     recoveries: Vec<Recovery>,
-    children: Vec<MountId>,
     uses: UseGate,
-    stale: bool,
     failures: Vec<ContextDiagnostic>,
 }
 
@@ -758,19 +773,23 @@ struct ProviderBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ActivationTarget(Vec<(ServiceId, ProviderGeneration)>);
 
+impl ActivationTarget {
+    fn matches(&self, providers: &HashMap<ServiceId, ProviderBinding>) -> bool {
+        self.0.iter().all(|(key, generation)| {
+            providers
+                .get(key)
+                .is_some_and(|provider| provider.generation == *generation)
+        })
+    }
+
+    fn depends_on(&self, generation: ProviderGeneration) -> bool {
+        self.0.iter().any(|(_, provider)| *provider == generation)
+    }
+}
+
 struct ResolvedTarget {
     target: ActivationTarget,
     services: HashMap<ServiceId, ScopedService>,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum MountPhase {
-    Inactive,
-    Activating,
-    Active,
-    Recovering,
-    RecoveryRunning,
-    Failed,
 }
 
 struct Completion {
@@ -839,7 +858,7 @@ impl ContextInner {
                 if state.closing {
                     return Err(ContextError::ShuttingDown);
                 }
-                state.prepare_transitions();
+                state.reconcile_withdrawals();
 
                 for provision in spec.provisions() {
                     if state.mounts.values().any(|record| {
@@ -851,18 +870,10 @@ impl ContextInner {
                     }
                 }
 
-                if let Some((parent_id, generation)) = parent {
-                    let Some(parent_record) = state.mounts.get(&parent_id) else {
-                        return Err(ContextError::ScopeClosed { mount: parent_id });
-                    };
-                    let valid_parent = parent_record.phase == MountPhase::Activating
-                        && !parent_record.retiring
-                        && parent_record.activation.as_ref().is_some_and(|activation| {
-                            activation.generation == generation && !activation.stale
-                        });
-                    if !valid_parent {
-                        return Err(ContextError::ScopeClosed { mount: parent_id });
-                    }
+                if let Some((parent_id, generation)) = parent
+                    && !state.activation_is_open(parent_id, generation)
+                {
+                    return Err(ContextError::ScopeClosed { mount: parent_id });
                 }
 
                 let id = MountId(state.next_mount_id);
@@ -874,25 +885,14 @@ impl ContextInner {
                         parent: parent.map(|(id, _)| id),
                         component: Arc::clone(&component),
                         spec,
-                        phase: MountPhase::Inactive,
+                        state: MountState::Inactive,
                         next_activation_generation: 1,
-                        activation: None,
                         retiring: false,
-                        failure: None,
 
                         stuck_retiring: None,
                         completion: completion.clone(),
                     },
                 );
-                if let Some((parent_id, _)) = parent {
-                    state
-                        .mounts
-                        .get_mut(&parent_id)
-                        .and_then(|record| record.activation.as_mut())
-                        .expect("validated parent activation remains under the same lock")
-                        .children
-                        .push(id);
-                }
                 id
             };
 
@@ -930,7 +930,7 @@ impl ContextInner {
                 .get(&id)
                 .map(|record| record.completion.clone());
             state.request_retirement(id);
-            state.prepare_transitions();
+            state.reconcile_withdrawals();
             completion
         };
         self.changed.notify_waiters();
@@ -950,7 +950,7 @@ impl ContextInner {
         {
             let mut state = self.state.lock().await;
             state.request_carrier_failure(id, message);
-            state.prepare_transitions();
+            state.reconcile_withdrawals();
         }
         self.changed.notify_waiters();
         self.kick();
@@ -984,7 +984,7 @@ impl ContextInner {
                 .await
                 .mounts
                 .get(&id)
-                .is_none_or(|record| record.phase == MountPhase::Failed);
+                .is_none_or(|record| matches!(record.state, MountState::Failed(_)));
             if settled {
                 return;
             }
@@ -1077,6 +1077,19 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 impl ContextState {
+    fn activation_is_open(&self, id: MountId, generation: u64) -> bool {
+        self.mounts.get(&id).is_some_and(|record| {
+            !record.retiring
+                && matches!(
+                    &record.state,
+                    MountState::Activating(activation)
+                        if activation.generation == generation
+                            && activation.failures.is_empty()
+                            && activation.target.matches(&self.published)
+                )
+        })
+    }
+
     fn settled_for(&self, id: MountId) -> bool {
         let Some(record) = self.mounts.get(&id) else {
             return true;
@@ -1088,7 +1101,6 @@ impl ContextState {
             parent = self.mounts.get(&parent_id).and_then(|record| record.parent);
         }
 
-        let providers = self.effective_services();
         let mut relevant = HashSet::from([id]);
         loop {
             let mut changed = false;
@@ -1102,18 +1114,19 @@ impl ContextState {
                         .iter()
                         .any(|(_, provider)| relevant.contains(&provider.mount))
                 };
-                let depends_on_relevant = if let Some(activation) = &record.activation {
+                let depends_on_relevant = if let Some(activation) = record.state.activation() {
                     target_depends_on_relevant(&activation.target)
-                } else if record.phase == MountPhase::Inactive {
-                    Self::resolve_target(&record.spec, &providers)
+                } else if matches!(record.state, MountState::Inactive) {
+                    Self::resolve_target(&record.spec, &self.published)
                         .is_some_and(|resolved| target_depends_on_relevant(&resolved.target))
                 } else {
                     false
                 };
-                let owned_by_relevant = record
-                    .parent
-                    .is_some_and(|parent| relevant.contains(&parent));
-                if depends_on_relevant || owned_by_relevant {
+                if depends_on_relevant
+                    || record
+                        .parent
+                        .is_some_and(|parent| relevant.contains(&parent))
+                {
                     relevant.insert(*mount);
                     changed = true;
                 }
@@ -1127,32 +1140,28 @@ impl ContextState {
             let Some(record) = self.mounts.get(&mount) else {
                 return true;
             };
-            match record.phase {
-                MountPhase::Active | MountPhase::Failed => !record.retiring,
-                MountPhase::Inactive => {
-                    !record.retiring && Self::resolve_target(&record.spec, &providers).is_none()
+            match record.state {
+                MountState::Active(_) | MountState::Failed(_) => !record.retiring,
+                MountState::Inactive => {
+                    !record.retiring
+                        && Self::resolve_target(&record.spec, &self.published).is_none()
                 }
-                MountPhase::Activating | MountPhase::Recovering | MountPhase::RecoveryRunning => {
-                    false
-                }
+                MountState::Activating(_)
+                | MountState::Draining(_)
+                | MountState::RecoveryRunning(_) => false,
             }
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the scheduler transition table keeps admission and recovery precedence visible in one match"
-    )]
     fn next_action(&mut self) -> Action {
-        self.prepare_transitions();
+        self.reconcile_withdrawals();
         let mut ids = self.mounts.keys().copied().collect::<Vec<_>>();
         ids.sort_unstable();
 
         if let Some(id) = ids.iter().copied().find(|id| {
             self.mounts.get(id).is_some_and(|record| {
                 record.retiring
-                    && matches!(record.phase, MountPhase::Inactive | MountPhase::Failed)
-                    && record.activation.is_none()
+                    && matches!(record.state, MountState::Inactive | MountState::Failed(_))
             })
         }) {
             self.remove_mount(id);
@@ -1164,28 +1173,25 @@ impl ContextState {
             let Some(record) = self.mounts.get(&id) else {
                 continue;
             };
-            if record.phase != MountPhase::Recovering {
+            let MountState::Draining(activation) = &record.state else {
                 continue;
-            }
-            let activation = record
-                .activation
-                .as_ref()
-                .expect("recovering mount has an activation");
-            let provider = ProviderGeneration {
+            };
+            let generation = ProviderGeneration {
                 mount: id,
                 activation: activation.generation,
             };
             let has_dependents = self.mounts.iter().any(|(other_id, other)| {
                 other_id != &id
-                    && other.activation.as_ref().is_some_and(|activation| {
-                        activation
-                            .target
-                            .0
-                            .iter()
-                            .any(|(_, generation)| *generation == provider)
-                    })
+                    && other
+                        .state
+                        .activation()
+                        .is_some_and(|activation| activation.target.depends_on(generation))
             });
-            if has_dependents || !activation.children.is_empty() {
+            let has_children = self
+                .mounts
+                .iter()
+                .any(|(child, record)| child != &id && record.parent == Some(id));
+            if has_dependents || has_children {
                 continue;
             }
             if !activation.uses.is_quiescent() {
@@ -1197,27 +1203,28 @@ impl ContextState {
                 .mounts
                 .get_mut(&id)
                 .expect("selected recovery mount remains under the same lock");
-            record.phase = MountPhase::RecoveryRunning;
-            let activation = record
-                .activation
-                .as_mut()
-                .expect("selected recovery has an activation");
+            let state = std::mem::replace(&mut record.state, MountState::Inactive);
+            let MountState::Draining(mut activation) = state else {
+                unreachable!("selected mount remains draining under the same lock")
+            };
+            let generation = activation.generation;
+            let recoveries = std::mem::take(&mut activation.recoveries);
+            record.state = MountState::RecoveryRunning(activation);
             return Action::Recover {
                 id,
-                generation: activation.generation,
-                recoveries: std::mem::take(&mut activation.recoveries),
+                generation,
+                recoveries,
             };
         }
 
-        let providers = self.effective_services();
         for id in ids {
             let Some(record) = self.mounts.get(&id) else {
                 continue;
             };
-            if record.phase != MountPhase::Inactive || record.retiring {
+            if !matches!(record.state, MountState::Inactive) || record.retiring {
                 continue;
             }
-            let Some(resolved) = Self::resolve_target(&record.spec, &providers) else {
+            let Some(resolved) = Self::resolve_target(&record.spec, &self.published) else {
                 continue;
             };
 
@@ -1228,15 +1235,12 @@ impl ContextState {
             let generation = record.next_activation_generation;
             record.next_activation_generation += 1;
             let uses = UseGate::new();
-            record.phase = MountPhase::Activating;
-            record.activation = Some(ActivationRecord {
+            record.state = MountState::Activating(ActivationRecord {
                 generation,
                 target: resolved.target,
                 provisions: HashMap::new(),
                 recoveries: Vec::new(),
-                children: Vec::new(),
                 uses: uses.clone(),
-                stale: false,
                 failures: Vec::new(),
             });
             return Action::Activate(ActivationStart {
@@ -1259,136 +1263,144 @@ impl ContextState {
     }
 
     fn finish_activation(&mut self, id: MountId, generation: u64, outcome: ActivationOutcome) {
-        self.prepare_transitions();
-        let providers = self.effective_services();
-        let target_is_current = self.mounts.get(&id).is_some_and(|record| {
-            let Some(activation) = record.activation.as_ref() else {
-                return false;
-            };
-            record.phase == MountPhase::Activating
-                && activation.generation == generation
-                && !activation.stale
-                && !record.retiring
-                && Self::resolve_target(&record.spec, &providers)
-                    .is_some_and(|resolved| resolved.target == activation.target)
-        });
+        self.reconcile_withdrawals();
+        let Some(record) = self.mounts.get_mut(&id) else {
+            return;
+        };
+        let state = std::mem::replace(&mut record.state, MountState::Inactive);
+        let MountState::Activating(mut activation) = state else {
+            record.state = state;
+            return;
+        };
+        if activation.generation != generation {
+            record.state = MountState::Activating(activation);
+            return;
+        }
+        let retiring = record.retiring;
+        let spec = record.spec.clone();
 
-        let children = {
-            let Some(record) = self.mounts.get_mut(&id) else {
-                return;
-            };
-            let Some(activation) = record.activation.as_mut() else {
-                return;
-            };
-            if record.phase != MountPhase::Activating || activation.generation != generation {
-                return;
-            }
-
-            let missing_provision = record
-                .spec
-                .provisions()
-                .iter()
-                .find(|provision| !activation.provisions.contains_key(provision))
-                .map(|provision| provision.name());
-            if target_is_current {
-                match outcome {
-                    ActivationOutcome::Success => {
-                        if let Some(name) = missing_provision {
-                            activation.failures.push(ContextDiagnostic::new(
-                                id,
-                                DiagnosticStage::Activation,
-                                format!("activation did not provide declared service `{name}`"),
-                            ));
-                        }
-                    }
-                    ActivationOutcome::Error(message) => {
+        let target_is_current = !retiring
+            && activation.failures.is_empty()
+            && activation.target.matches(&self.published);
+        let missing_provision = spec
+            .provisions()
+            .iter()
+            .find(|provision| !activation.provisions.contains_key(provision))
+            .map(|provision| provision.name());
+        if target_is_current {
+            match outcome {
+                ActivationOutcome::Success => {
+                    if let Some(name) = missing_provision {
                         activation.failures.push(ContextDiagnostic::new(
                             id,
                             DiagnosticStage::Activation,
-                            message,
-                        ));
-                    }
-                    ActivationOutcome::Panic(message) => {
-                        activation.failures.push(ContextDiagnostic::new(
-                            id,
-                            DiagnosticStage::Activation,
-                            format!("activation panicked: {message}"),
+                            format!("activation did not provide declared service `{name}`"),
                         ));
                     }
                 }
+                ActivationOutcome::Error(message) => activation.failures.push(
+                    ContextDiagnostic::new(id, DiagnosticStage::Activation, message),
+                ),
+                ActivationOutcome::Panic(message) => {
+                    activation.failures.push(ContextDiagnostic::new(
+                        id,
+                        DiagnosticStage::Activation,
+                        format!("activation panicked: {message}"),
+                    ));
+                }
             }
+        }
 
-            if target_is_current && activation.failures.is_empty() && missing_provision.is_none() {
-                record.phase = MountPhase::Active;
-                return;
+        if target_is_current && activation.failures.is_empty() && missing_provision.is_none() {
+            let provider = ProviderGeneration {
+                mount: id,
+                activation: generation,
+            };
+            for (key, value) in std::mem::take(&mut activation.provisions) {
+                self.published.insert(
+                    key,
+                    ProviderBinding {
+                        generation: provider,
+                        value,
+                        uses: activation.uses.clone(),
+                    },
+                );
             }
-
+            self.mounts
+                .get_mut(&id)
+                .expect("activating mount remains present")
+                .state = MountState::Active(activation);
+        } else {
             activation.uses.close();
-            record.phase = MountPhase::Recovering;
-            activation.children.clone()
-        };
-        self.mark_children_retiring(&children);
+            self.mounts
+                .get_mut(&id)
+                .expect("activating mount remains present")
+                .state = MountState::Draining(activation);
+            self.retire_children(id);
+        }
     }
 
     fn finish_recovery(&mut self, id: MountId, generation: u64, errors: Vec<String>) {
         let Some(record) = self.mounts.get_mut(&id) else {
             return;
         };
-        let Some(activation) = record.activation.as_ref() else {
+        let state = std::mem::replace(&mut record.state, MountState::Inactive);
+        let MountState::RecoveryRunning(mut activation) = state else {
+            record.state = state;
             return;
         };
-        if record.phase != MountPhase::RecoveryRunning || activation.generation != generation {
+        if activation.generation != generation {
+            record.state = MountState::RecoveryRunning(activation);
             return;
         }
-
-        let mut activation = record
-            .activation
-            .take()
-            .expect("validated recovery activation remains present");
         activation.failures.extend(
             errors
                 .into_iter()
                 .map(|message| ContextDiagnostic::new(id, DiagnosticStage::Recovery, message)),
         );
         let failures = activation.failures;
+        let retiring = record.retiring;
 
-        if record.retiring {
+        if retiring {
             self.diagnostics.extend(failures);
             self.remove_mount(id);
         } else if failures.is_empty() {
-            record.phase = MountPhase::Inactive;
+            self.mounts
+                .get_mut(&id)
+                .expect("recovered mount remains present")
+                .state = MountState::Inactive;
         } else {
             self.diagnostics.extend(failures.iter().cloned());
-            record.failure = Some(failures);
-            record.phase = MountPhase::Failed;
-
+            let record = self
+                .mounts
+                .get_mut(&id)
+                .expect("failed mount remains present");
+            record.state = MountState::Failed(failures);
             record.stuck_retiring = None;
         }
     }
 
     fn request_retirement(&mut self, id: MountId) {
-        let children = if let Some(record) = self.mounts.get_mut(&id) {
+        let active = {
+            let Some(record) = self.mounts.get_mut(&id) else {
+                return;
+            };
             record.retiring = true;
             record.stuck_retiring = None;
-            record
-                .activation
-                .as_ref()
-                .map(|activation| {
-                    activation.uses.close();
-                    activation.children.clone()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+            if let Some(activation) = record.state.activation() {
+                activation.uses.close();
+            }
+            matches!(record.state, MountState::Active(_))
         };
-        for child in children {
-            self.request_retirement(child);
+        if active {
+            self.begin_draining(id);
+        } else {
+            self.retire_children(id);
         }
     }
 
     fn request_carrier_failure(&mut self, id: MountId, message: String) {
         let diagnostic = ContextDiagnostic::new(id, DiagnosticStage::Carrier, message);
-        let mut children = Vec::new();
         let Some(record) = self.mounts.get_mut(&id) else {
             return;
         };
@@ -1396,49 +1408,45 @@ impl ContextState {
             self.diagnostics.push(diagnostic);
             return;
         }
-        match record.phase {
-            MountPhase::Inactive => {
-                record.failure = Some(vec![diagnostic.clone()]);
-                record.phase = MountPhase::Failed;
+        let state = std::mem::replace(&mut record.state, MountState::Inactive);
+        match state {
+            MountState::Inactive => {
+                record.state = MountState::Failed(vec![diagnostic.clone()]);
                 self.diagnostics.push(diagnostic);
             }
-            MountPhase::Activating => {
-                let activation = record
-                    .activation
-                    .as_mut()
-                    .expect("activating mount has an activation");
-                activation.failures.push(diagnostic);
-                activation.stale = true;
-                activation.uses.close();
-                children = activation.children.clone();
-            }
-            MountPhase::Active => {
-                let activation = record
-                    .activation
-                    .as_mut()
-                    .expect("active mount has an activation");
+            MountState::Activating(mut activation) => {
                 activation.failures.push(diagnostic);
                 activation.uses.close();
-                children = activation.children.clone();
-                record.phase = MountPhase::Recovering;
+                record.state = MountState::Activating(activation);
+                self.retire_children(id);
             }
-            MountPhase::Recovering | MountPhase::RecoveryRunning => {
-                let activation = record
-                    .activation
-                    .as_mut()
-                    .expect("recovering mount has an activation");
+            MountState::Active(mut activation) => {
                 activation.failures.push(diagnostic);
                 activation.uses.close();
+                let generation = ProviderGeneration {
+                    mount: id,
+                    activation: activation.generation,
+                };
+                record.state = MountState::Draining(activation);
+                self.unpublish(generation);
+                self.retire_children(id);
             }
-            MountPhase::Failed => {
-                record
-                    .failure
-                    .get_or_insert_with(Vec::new)
-                    .push(diagnostic.clone());
+            MountState::Draining(mut activation) => {
+                activation.failures.push(diagnostic);
+                activation.uses.close();
+                record.state = MountState::Draining(activation);
+            }
+            MountState::RecoveryRunning(mut activation) => {
+                activation.failures.push(diagnostic);
+                activation.uses.close();
+                record.state = MountState::RecoveryRunning(activation);
+            }
+            MountState::Failed(mut failures) => {
+                failures.push(diagnostic.clone());
+                record.state = MountState::Failed(failures);
                 self.diagnostics.push(diagnostic);
             }
         }
-        self.mark_children_retiring(&children);
     }
 
     fn record_recovery_errors(&mut self, id: MountId, errors: Vec<String>) {
@@ -1449,121 +1457,81 @@ impl ContextState {
         );
     }
 
-    fn prepare_transitions(&mut self) {
+    fn reconcile_withdrawals(&mut self) {
         loop {
-            let providers = self.effective_services();
-            let mut ids = self.mounts.keys().copied().collect::<Vec<_>>();
-            ids.sort_unstable();
-            let stale_active = ids.iter().copied().find(|id| {
-                self.mounts.get(id).is_some_and(|record| {
-                    if record.phase != MountPhase::Active {
-                        return false;
-                    }
-                    let activation = record
-                        .activation
-                        .as_ref()
-                        .expect("active mount has an activation");
-                    record.retiring
-                        || !Self::resolve_target(&record.spec, &providers)
-                            .is_some_and(|resolved| resolved.target == activation.target)
-                })
-            });
-
-            let Some(id) = stale_active else {
-                let stale_activating = ids
-                    .into_iter()
-                    .filter_map(|id| {
-                        let record = self.mounts.get(&id)?;
-                        if record.phase != MountPhase::Activating {
-                            return None;
-                        }
-                        let activation = record
-                            .activation
-                            .as_ref()
-                            .expect("activating mount has an activation");
-                        (record.retiring
-                            || !Self::resolve_target(&record.spec, &providers)
-                                .is_some_and(|resolved| resolved.target == activation.target))
-                        .then_some((id, activation.children.clone()))
-                    })
-                    .collect::<Vec<_>>();
-                for (id, children) in stale_activating {
-                    if let Some(activation) = self
-                        .mounts
-                        .get_mut(&id)
-                        .and_then(|record| record.activation.as_mut())
+            let invalid_activating = self
+                .mounts
+                .iter()
+                .filter_map(|(id, record)| match &record.state {
+                    MountState::Activating(activation)
+                        if record.retiring
+                            || !activation.failures.is_empty()
+                            || !activation.target.matches(&self.published) =>
                     {
-                        activation.stale = true;
-                        activation.uses.close();
+                        Some(*id)
                     }
-                    self.mark_children_retiring(&children);
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for id in invalid_activating {
+                if let Some(activation) = self
+                    .mounts
+                    .get(&id)
+                    .and_then(|record| record.state.activation())
+                {
+                    activation.uses.close();
                 }
+                self.retire_children(id);
+            }
+
+            let invalid_active = self.mounts.iter().find_map(|(id, record)| {
+                let MountState::Active(activation) = &record.state else {
+                    return None;
+                };
+                (record.retiring || !activation.target.matches(&self.published)).then_some(*id)
+            });
+            let Some(id) = invalid_active else {
                 return;
             };
+            self.begin_draining(id);
+        }
+    }
 
-            let children = {
-                let record = self
-                    .mounts
-                    .get_mut(&id)
-                    .expect("selected active mount remains under the same lock");
-                record.phase = MountPhase::Recovering;
-                let activation = record
-                    .activation
-                    .as_ref()
-                    .expect("recovering mount has an activation");
-                activation.uses.close();
-                activation.children.clone()
+    fn begin_draining(&mut self, id: MountId) {
+        let generation = {
+            let Some(record) = self.mounts.get_mut(&id) else {
+                return;
             };
-            self.mark_children_retiring(&children);
-        }
-    }
-
-    fn mark_children_retiring(&mut self, children: &[MountId]) {
-        for child in children {
-            self.request_retirement(*child);
-        }
-    }
-
-    fn effective_services(&self) -> HashMap<ServiceId, ProviderBinding> {
-        let mut providers = HashMap::new();
-        for (mount, record) in &self.mounts {
-            if record.phase != MountPhase::Active || record.retiring {
-                continue;
-            }
-            let activation = record
-                .activation
-                .as_ref()
-                .expect("active mount has an activation");
+            let state = std::mem::replace(&mut record.state, MountState::Inactive);
+            let MountState::Active(activation) = state else {
+                record.state = state;
+                return;
+            };
+            activation.uses.close();
             let generation = ProviderGeneration {
-                mount: *mount,
+                mount: id,
                 activation: activation.generation,
             };
-            for (key, value) in &activation.provisions {
-                providers.insert(
-                    *key,
-                    ProviderBinding {
-                        generation,
-                        value: value.clone(),
-                        uses: activation.uses.clone(),
-                    },
-                );
-            }
-        }
+            record.state = MountState::Draining(activation);
+            generation
+        };
+        self.unpublish(generation);
+        self.retire_children(id);
+    }
 
-        loop {
-            let invalid = providers
-                .values()
-                .filter_map(|binding| {
-                    let record = self.mounts.get(&binding.generation.mount)?;
-                    let activation = record.activation.as_ref()?;
-                    (!Self::target_matches(&activation.target, &providers))
-                        .then_some(binding.generation.mount)
-                })
-                .collect::<HashSet<_>>();
-            if invalid.is_empty() {
-                return providers;
-            }
-            providers.retain(|_, binding| !invalid.contains(&binding.generation.mount));
+    fn unpublish(&mut self, generation: ProviderGeneration) {
+        self.published
+            .retain(|_, binding| binding.generation != generation);
+    }
+
+    fn retire_children(&mut self, id: MountId) {
+        let children = self
+            .mounts
+            .iter()
+            .filter_map(|(child, record)| (record.parent == Some(id)).then_some(*child))
+            .collect::<Vec<_>>();
+        for child in children {
+            self.request_retirement(child);
         }
     }
 
@@ -1590,19 +1558,7 @@ impl ContextState {
         })
     }
 
-    fn target_matches(
-        target: &ActivationTarget,
-        providers: &HashMap<ServiceId, ProviderBinding>,
-    ) -> bool {
-        target.0.iter().all(|(key, generation)| {
-            providers
-                .get(key)
-                .is_some_and(|provider| provider.generation == *generation)
-        })
-    }
-
     fn dependency_cycles(&self) -> Vec<DependencyCycle> {
-        let providers = self.effective_services();
         let mut declared = HashMap::new();
         for (mount, record) in &self.mounts {
             if record.retiring {
@@ -1615,11 +1571,11 @@ impl ContextState {
 
         let mut graph = HashMap::<MountId, Vec<MountId>>::new();
         for (mount, record) in &self.mounts {
-            if record.retiring || record.phase != MountPhase::Inactive {
+            if record.retiring || !matches!(record.state, MountState::Inactive) {
                 continue;
             }
             for requirement in record.spec.requirements() {
-                if providers.contains_key(requirement) {
+                if self.published.contains_key(requirement) {
                     continue;
                 }
                 if let Some(provider) = declared.get(requirement) {
@@ -1655,16 +1611,9 @@ impl ContextState {
     }
 
     fn remove_mount(&mut self, id: MountId) {
-        let Some(record) = self.mounts.remove(&id) else {
-            return;
-        };
-        if let Some(parent_id) = record.parent
-            && let Some(parent) = self.mounts.get_mut(&parent_id)
-            && let Some(activation) = parent.activation.as_mut()
-        {
-            activation.children.retain(|child| *child != id);
+        if let Some(record) = self.mounts.remove(&id) {
+            record.completion.finish();
         }
-        record.completion.finish();
     }
 }
 

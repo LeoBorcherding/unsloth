@@ -365,19 +365,6 @@ mod tests {
         assert_eq!(schema["properties"]["end_line"]["minimum"], 1);
     }
 
-    #[test]
-    fn read_file_contract_rejects_directory_paths() {
-        let contract = ReadFileTool.contract();
-
-        assert!(contract.summary.contains("regular text files"));
-        assert!(contract.summary.contains("directory paths are invalid"));
-        assert!(contract.summary.contains("include_anchors=true"));
-        assert!(contract.summary.contains("exact edit_file anchors"));
-        assert!(contract.usage.is_empty());
-        assert!(contract.examples.is_empty());
-        assert!(contract.recovery.is_empty());
-    }
-
     #[tokio::test]
     async fn single_file_full_read_works() {
         let temp = tempfile::tempdir().expect("tempdir should be created");

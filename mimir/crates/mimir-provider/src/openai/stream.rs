@@ -1,7 +1,7 @@
 //! OpenAI stream parsing helpers.
 
 use crate::{
-    sse::{SseByteStream, SseRead},
+    sse::{SseByteStream, drive_sse},
     tool_names::ProviderToolNameMapper,
 };
 use mimir_types::{StopReason, StreamEvent, ThinkingKind, Usage};
@@ -85,15 +85,7 @@ pub(crate) async fn run(
 }
 
 async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {
-    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
-}
-
-async fn parse_response_with_idle_timeout(
-    response: reqwest::Response,
-    tx: mpsc::Sender<StreamEvent>,
-    idle_timeout: Duration,
-) {
-    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
+    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, STREAM_IDLE_TIMEOUT).await;
 }
 
 async fn parse_byte_stream_with_idle_timeout<S, B, E>(
@@ -108,12 +100,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Chat Completions");
     let mut state = OpenAiStreamState::default();
 
-    loop {
-        let data = match lines.next_data_line(&tx).await {
-            SseRead::Item(data) => data,
-            SseRead::End | SseRead::Failed => return,
-        };
-
+    drive_sse!(lines.next_data_line(&tx), data, return, {
         if data == "[DONE]" {
             finish_stream(&tx, &state).await;
             return;
@@ -124,7 +111,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
         {
             state.stop_reason = Some(reason);
         }
-    }
+    });
 }
 
 async fn finish_stream(tx: &mpsc::Sender<StreamEvent>, state: &OpenAiStreamState) {

@@ -7,6 +7,8 @@ use mimir_types::{
 };
 use serde::{Deserialize, Serialize};
 
+use serde::ser::SerializeStruct;
+
 use super::leaf::{SessionLeafTarget, SessionRevision};
 
 /// Header metadata for a tree-shaped session transcript.
@@ -104,13 +106,13 @@ pub struct SessionEntry {
     payload: SessionEntryPayload,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub(crate) enum SessionEntryPayload {
     Message(Message),
     ToolStarted(mimir_types::ToolInvocationStart),
     ToolFinished(mimir_types::ToolResultMessage),
     Compaction(SessionCompaction),
-
     CompactionMeasurement(SessionCompactionMeasurement),
     FileContext(SessionFileContextRecord),
     BranchSummary(SessionBranchSummary),
@@ -120,20 +122,17 @@ pub(crate) enum SessionEntryPayload {
     RunLifecycle(SessionRunLifecycle),
     PlanLifecycle(SessionPlanLifecycle),
     GoalChange(GoalChange),
-
     PluginSnapshot(PluginDisplaySnapshot),
-
     ActiveLeaf(Option<String>),
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SessionEntryKind {
     Message,
     ToolStarted,
     ToolFinished,
     Compaction,
-
     CompactionMeasurement,
     FileContext,
     BranchSummary,
@@ -143,21 +142,8 @@ enum SessionEntryKind {
     RunLifecycle,
     PlanLifecycle,
     GoalChange,
-
     PluginSnapshot,
-
     ActiveLeaf,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionEntryWireRef<'a> {
-    id: &'a str,
-    parent_id: Option<&'a str>,
-    timestamp: &'a str,
-    #[serde(rename = "type")]
-    kind: SessionEntryKind,
-    payload: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -176,67 +162,17 @@ impl Serialize for SessionEntry {
     where
         S: serde::Serializer,
     {
-        let (kind, payload) = match &self.payload {
-            SessionEntryPayload::ToolStarted(value) => {
-                (SessionEntryKind::ToolStarted, serde_json::to_value(value))
-            }
-            SessionEntryPayload::ToolFinished(value) => {
-                (SessionEntryKind::ToolFinished, serde_json::to_value(value))
-            }
-            SessionEntryPayload::Message(value) => {
-                (SessionEntryKind::Message, serde_json::to_value(value))
-            }
-            SessionEntryPayload::Compaction(value) => {
-                (SessionEntryKind::Compaction, serde_json::to_value(value))
-            }
-
-            SessionEntryPayload::CompactionMeasurement(value) => (
-                SessionEntryKind::CompactionMeasurement,
-                serde_json::to_value(value),
-            ),
-            SessionEntryPayload::FileContext(value) => {
-                (SessionEntryKind::FileContext, serde_json::to_value(value))
-            }
-            SessionEntryPayload::BranchSummary(value) => {
-                (SessionEntryKind::BranchSummary, serde_json::to_value(value))
-            }
-            SessionEntryPayload::BranchState(value) => {
-                (SessionEntryKind::BranchState, serde_json::to_value(value))
-            }
-            SessionEntryPayload::SelectedMode(value) => {
-                (SessionEntryKind::SelectedMode, serde_json::to_value(value))
-            }
-            SessionEntryPayload::PromptCommand(value) => {
-                (SessionEntryKind::PromptCommand, serde_json::to_value(value))
-            }
-            SessionEntryPayload::RunLifecycle(value) => {
-                (SessionEntryKind::RunLifecycle, serde_json::to_value(value))
-            }
-            SessionEntryPayload::PlanLifecycle(value) => {
-                (SessionEntryKind::PlanLifecycle, serde_json::to_value(value))
-            }
-            SessionEntryPayload::GoalChange(value) => {
-                (SessionEntryKind::GoalChange, serde_json::to_value(value))
-            }
-
-            SessionEntryPayload::PluginSnapshot(value) => (
-                SessionEntryKind::PluginSnapshot,
-                serde_json::to_value(value),
-            ),
-
-            SessionEntryPayload::ActiveLeaf(value) => {
-                (SessionEntryKind::ActiveLeaf, serde_json::to_value(value))
-            }
-        };
-        let payload = payload.map_err(serde::ser::Error::custom)?;
-        SessionEntryWireRef {
-            id: &self.id,
-            parent_id: self.parent_id.as_deref(),
-            timestamp: &self.timestamp,
-            kind,
-            payload,
-        }
-        .serialize(serializer)
+        let tagged = serde_json::to_value(&self.payload).map_err(serde::ser::Error::custom)?;
+        let tagged = tagged
+            .as_object()
+            .ok_or_else(|| serde::ser::Error::custom("session entry payload is not an object"))?;
+        let mut wire = serializer.serialize_struct("SessionEntry", 5)?;
+        wire.serialize_field("id", &self.id)?;
+        wire.serialize_field("parentId", &self.parent_id)?;
+        wire.serialize_field("timestamp", &self.timestamp)?;
+        wire.serialize_field("type", &tagged["type"])?;
+        wire.serialize_field("payload", &tagged["payload"])?;
+        wire.end()
     }
 }
 
@@ -247,19 +183,18 @@ impl<'de> Deserialize<'de> for SessionEntry {
     {
         let wire = SessionEntryWire::deserialize(deserializer)?;
         let payload = match wire.kind {
+            SessionEntryKind::Message => SessionEntryPayload::Message(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
             SessionEntryKind::ToolStarted => SessionEntryPayload::ToolStarted(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::ToolFinished => SessionEntryPayload::ToolFinished(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
-            SessionEntryKind::Message => SessionEntryPayload::Message(
-                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
-            ),
             SessionEntryKind::Compaction => SessionEntryPayload::Compaction(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
-
             SessionEntryKind::CompactionMeasurement => SessionEntryPayload::CompactionMeasurement(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
@@ -287,11 +222,9 @@ impl<'de> Deserialize<'de> for SessionEntry {
             SessionEntryKind::GoalChange => SessionEntryPayload::GoalChange(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
-
             SessionEntryKind::PluginSnapshot => SessionEntryPayload::PluginSnapshot(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
-
             SessionEntryKind::ActiveLeaf => SessionEntryPayload::ActiveLeaf(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
@@ -306,6 +239,21 @@ impl<'de> Deserialize<'de> for SessionEntry {
 }
 
 impl SessionEntry {
+    #[cfg(test)]
+    pub(super) fn from_payload_for_test(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        payload: SessionEntryPayload,
+    ) -> Self {
+        Self {
+            id,
+            parent_id,
+            timestamp,
+            payload,
+        }
+    }
+
     #[must_use]
     pub fn new_tool_started(
         id: String,

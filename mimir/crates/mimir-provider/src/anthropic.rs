@@ -2,7 +2,7 @@
 
 use crate::body_params::apply_body_params;
 use crate::registry::{HeaderSpec, ResolvedModel};
-use crate::sse::{SseByteStream, SseRead};
+use crate::sse::{SseByteStream, drive_sse};
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
 use mimir_types::*;
@@ -197,15 +197,7 @@ async fn run_stream_request(
         return;
     }
 
-    parse_response_with_idle_timeout(response, tx, STREAM_IDLE_TIMEOUT).await;
-}
-
-async fn parse_response_with_idle_timeout(
-    response: reqwest::Response,
-    tx: mpsc::Sender<StreamEvent>,
-    idle_timeout: Duration,
-) {
-    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, idle_timeout).await;
+    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, STREAM_IDLE_TIMEOUT).await;
 }
 
 async fn parse_byte_stream_with_idle_timeout<S, B, E>(
@@ -220,12 +212,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     let mut events = SseByteStream::new(stream, idle_timeout, "AnthropicMessages");
     let mut usage_state = AnthropicUsageState::default();
 
-    loop {
-        let event_str = match events.next_event(&tx).await {
-            SseRead::Item(event) => event,
-            SseRead::End | SseRead::Failed => return,
-        };
-
+    drive_sse!(events.next_event(&tx), event_str, return, {
         if let Some(event) = parse_sse_event(&event_str, &mut usage_state) {
             if tx.send(event).await.is_err() {
                 return;
@@ -236,7 +223,7 @@ async fn parse_byte_stream_with_idle_timeout<S, B, E>(
                 return;
             }
         }
-    }
+    });
 }
 
 #[derive(Clone, Copy, Default)]

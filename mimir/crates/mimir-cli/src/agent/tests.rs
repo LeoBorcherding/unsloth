@@ -20,6 +20,9 @@ use crate::config::ConfigStore;
 use crate::llm::connection::{connection_for_saved_model, prepare_session_catalog};
 use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
+use crate::subagents::definition::{
+    AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+};
 
 use super::{
     MimirAgentBuilder, ParentAgentBuild, reasoning_options_for_connection,
@@ -91,7 +94,7 @@ fn tool_view_for_test(
     interactive: bool,
     model_supports_images: bool,
     has_subagents: bool,
-    tool_policy: Option<&crate::subagents::definition::ToolPolicy>,
+    tool_policy: Option<&mimir_agent::profiles::AgentToolFilter>,
 ) -> mimir_tools::ToolCatalogView {
     let runs = crate::subagents::runs::SubagentRuns::new(
         session.id.clone(),
@@ -530,7 +533,7 @@ fn build_summary_parent_and_child(
                 mode_selection: mimir_agent::turn_mode::code_task_selection(),
                 connection: child_connection,
                 effective_tools: Vec::new(),
-                mcp_servers: crate::subagents::definition::McpServerScope::None,
+                mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,
                 definition_timeout: std::num::NonZeroU64::new(60),
@@ -826,9 +829,9 @@ fn parent_toolset_installs_mimir_subagent_tools() {
     let names = catalog_installed_tool_names(&tools);
 
     for name in [
-        crate::subagents::definition::AGENT_TOOL_NAME,
-        crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
-        crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        AGENT_TOOL_NAME,
+        GET_SUBAGENT_RESULT_TOOL_NAME,
+        SEND_SUBAGENT_MESSAGE_TOOL_NAME,
     ] {
         assert!(names.iter().any(|tool| tool == name));
     }
@@ -836,15 +839,16 @@ fn parent_toolset_installs_mimir_subagent_tools() {
 
 fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let [general, explore, _, _] = crate::subagents::definition::AgentDefinition::builtins();
+    let [general, explore, _, _] =
+        crate::subagents::definition::builtins().map(|(_, descriptor)| descriptor);
     let general_tools = tool_view_for_test(&session, false, true, false, Some(&general.tools));
     let general_names = catalog_installed_tool_names(&general_tools);
     assert!(general_names.contains(&mimir_tools::tool_names::EDIT_FILE.to_string()));
     for forbidden in [
         mimir_tools::tool_names::ASK_USER,
-        crate::subagents::definition::AGENT_TOOL_NAME,
-        crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
-        crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        AGENT_TOOL_NAME,
+        GET_SUBAGENT_RESULT_TOOL_NAME,
+        SEND_SUBAGENT_MESSAGE_TOOL_NAME,
     ] {
         assert!(!general_names.iter().any(|name| name == forbidden));
     }
@@ -874,9 +878,7 @@ fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
         mimir_tools::prompt_context::PromptContextRegistry::new(),
     );
     let scope =
-        crate::subagents::definition::McpServerScope::Named(BTreeSet::from(
-            ["missing".to_string()],
-        ));
+        mimir_agent::profiles::AgentMcpScope::Named(BTreeSet::from(["missing".to_string()]));
 
     let result = builder.mcp_access(&scope);
 
@@ -1040,9 +1042,9 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         expected_compact.insert(mimir_tools::tool_names::WEB_SEARCH.to_string());
     }
     let expected_detailed = [
-        crate::subagents::definition::AGENT_TOOL_NAME,
-        crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
-        crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        AGENT_TOOL_NAME,
+        GET_SUBAGENT_RESULT_TOOL_NAME,
+        SEND_SUBAGENT_MESSAGE_TOOL_NAME,
         mimir_tools::tool_names::EDIT_FILE,
         mimir_tools::tool_names::SHELL,
         mimir_tools::tool_names::SUBMIT,

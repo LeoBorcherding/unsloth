@@ -1,9 +1,0 @@
-package mimir:compatibility-fixture;
-
-world fixture {
-    import mimir:plugin-core/plugin-runtime@1.0.1;
-    import mimir:commands/command-handlers@1.1.0;
-    import mimir:commands/human-commands@1.1.0;
-    export mimir:plugin-core/lifecycle@1.0.1;
-    export mimir:commands/human-command-handler@1.1.0;
-}

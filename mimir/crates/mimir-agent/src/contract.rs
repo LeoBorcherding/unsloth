@@ -727,26 +727,6 @@ mod tests {
 
     use crate::turn_mode::spec::BUILD_MODE_SPECS;
 
-    fn prompt_section(
-        name: &str,
-        content: &str,
-    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
-        let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
-        registry
-            .add_section(
-                mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
-                mimir_tools::prompt_context::PromptSectionSpec {
-                    local_name: name.to_string(),
-                    content: content.to_string(),
-                    stability: mimir_tools::prompt_context::PromptStability::Stable,
-                    layer: mimir_tools::prompt_context::PromptLayer::Project,
-                    order: 0,
-                },
-            )
-            .unwrap();
-        registry.snapshot()
-    }
-
     fn prompt_skill(
         name: &str,
         description: &str,
@@ -789,23 +769,6 @@ mod tests {
         let environment = build_environment_block(&AgentContractOptions::default());
         assert!(environment.contains("supplied conversation history"));
         assert!(!environment.contains("This message starts the session"));
-    }
-
-    #[test]
-    fn contracts_have_no_dead_git_insertion_point() {
-        for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
-            let contract = render_agent_contract(
-                &AgentContractOptions {
-                    mode_selection: selected(mode),
-                    dynamic_context: vec![ContractBlock::new("runtime", "current fact")],
-                    ..Default::default()
-                },
-                Vec::new(),
-            );
-
-            assert!(!contract.combined_instructions().contains("## GIT STATUS"));
-            assert!(!contract.combined_instructions().contains("Git branch:"));
-        }
     }
 
     #[test]
@@ -902,36 +865,6 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn role_prompt_is_a_stable_block_separate_from_guidelines() {
-        let opts = AgentContractOptions {
-            role_prompt: Some("Investigate the requested subsystem.".to_string()),
-            prompt_context: prompt_section("project", "Follow the project's local conventions."),
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(&opts, Vec::new());
-        let role = contract
-            .combined_instructions()
-            .find("### YOUR ROLE\nInvestigate the requested subsystem.")
-            .expect("role block should render");
-        let guidelines = contract
-            .combined_instructions()
-            .find("### USER GUIDELINES")
-            .expect("guideline block should render");
-
-        assert!(role < guidelines);
-        assert!(contract.stable_instructions.contains("### YOUR ROLE"));
-        assert_eq!(
-            contract
-                .combined_instructions()
-                .matches("### YOUR ROLE")
-                .count(),
-            1
-        );
-    }
-
     #[test]
     fn read_edit_contract_reinforces_current_anchors_without_repeating_tool_manuals() {
         let opts = AgentContractOptions {

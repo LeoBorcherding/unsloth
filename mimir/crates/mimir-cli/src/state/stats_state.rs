@@ -1,7 +1,7 @@
 use mimir_agent::{context_analyzer::PromptTokenUsage, events::ContextSnapshot};
 use mimir_types::Usage;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StatsState {
     pub cumulative_input_tokens: u64,
     pub cumulative_output_tokens: u64,
@@ -94,33 +94,6 @@ impl StatsState {
     pub fn replace_transcript_counts(&mut self, assistant_turn_count: usize, tool_count: usize) {
         self.turn_count = bounded_count(assistant_turn_count);
         self.tool_count = bounded_count(tool_count);
-    }
-}
-
-impl Default for StatsState {
-    fn default() -> Self {
-        Self {
-            cumulative_input_tokens: 0,
-            cumulative_output_tokens: 0,
-            cumulative_reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_prompt_tokens: 0,
-            last_cache_read_tokens: 0,
-            last_cache_write_tokens: 0,
-            last_cache_prompt_tokens: 0,
-            context_usage: PromptTokenUsage {
-                used_prompt_tokens: 0,
-                confirmed_prompt_tokens: 0,
-                estimated_tail_tokens: 0,
-                provider_confirmed: false,
-            },
-            context_message_count: 0,
-            context_window: 0,
-            tool_result_chars: 0,
-            turn_count: 0,
-            tool_count: 0,
-        }
     }
 }
 

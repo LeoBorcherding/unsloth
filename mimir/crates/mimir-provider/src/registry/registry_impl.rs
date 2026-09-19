@@ -43,7 +43,7 @@ impl ProviderRegistry {
             .iter_mut()
             .find(|existing| existing.id == provider.id)
         {
-            merge_provider(existing, provider);
+            *existing = provider;
         } else {
             self.providers.push(provider);
         }
@@ -189,20 +189,4 @@ fn provider_model_rows(provider: &ProviderSpec) -> Vec<ModelRow> {
             is_default: model.id == provider.default_model,
         })
         .collect()
-}
-
-fn merge_provider(existing: &mut ProviderSpec, incoming: ProviderSpec) {
-    existing.name = incoming.name;
-    existing.base_url = incoming.base_url;
-    existing.api_format = incoming.api_format;
-
-    existing.credential_kind = incoming.credential_kind;
-    existing.auth = incoming.auth;
-    existing.env_keys = incoming.env_keys;
-    existing.headers = incoming.headers;
-    existing.cache_hints = incoming.cache_hints;
-    existing.cache_hints_configured = incoming.cache_hints_configured;
-    existing.default_model = incoming.default_model;
-
-    existing.models = incoming.models;
 }

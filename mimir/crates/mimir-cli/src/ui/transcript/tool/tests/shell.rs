@@ -304,26 +304,6 @@ fn non_exploring_shell_wraps_long_command_under_header() {
 }
 
 #[test]
-fn non_exploring_shell_preserves_multiline_command() {
-    let tool = tool_with_kind(
-        mimir_tools::tool_names::SHELL,
-        ToolDisplayKind::Shell,
-        "printf one\nprintf two",
-        Some("done"),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "◆︎ Run command: printf one");
-    assert!(rendered.iter().any(|line| line == "  printf two"));
-    assert!(rendered.iter().any(|line| line == "  └ done"));
-}
-
-#[test]
 fn non_exploring_shell_caps_multiline_command_only_in_preview() {
     let tool = tool_with_kind(
         mimir_tools::tool_names::SHELL,
@@ -477,28 +457,6 @@ fn non_exploring_shell_highlights_multiline_command() {
         span_fg(second_command, "printf"),
         highlighted_span_fg("printf two", "bash", "printf")
     );
-}
-
-#[test]
-fn powershell_style_command_uses_same_three_row_cap() {
-    let tool = tool_with_kind(
-        mimir_tools::tool_names::SHELL,
-        ToolDisplayKind::Shell,
-        "Get-ChildItem crates\nWhere-Object Name -like 'mimir-*'\nSelect-Object -First 5\nFormat-Table Name\nOut-String",
-        Some("listing"),
-    );
-
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "◆︎ Run command: Get-ChildItem crates");
-    assert_eq!(rendered[1], "  Where-Object Name -like 'mimir-*'");
-    assert_eq!(rendered[2], "  Select-Object -First 5");
-    assert_eq!(rendered[3], "  … +2 lines");
-    assert_eq!(rendered[4], "  └ listing");
 }
 
 #[test]

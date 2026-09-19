@@ -1,7 +1,11 @@
 //! Subagent definition parsing and validation.
 
-use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf};
+use std::{collections::BTreeSet, num::NonZeroU64};
 
+use mimir_agent::profiles::{
+    AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileDescriptor, AgentProfileOwner,
+    AgentProfileRequirements, AgentToolFilter,
+};
 use serde::Deserialize;
 
 use crate::session::ThinkingEffort;
@@ -40,114 +44,16 @@ pub(crate) const REVIEW_PROMPT: &str = scoped_role_prompt!(
     "Act as an independent reviewer, never as the executor whose work you review. Review `<review_target>` when present; otherwise review the current workspace against the delegated task. Use the launch-time repository snapshot as authoritative. For plans, check architecture, dependencies, scope, and verification readiness; for implementations, prioritize actionable defects, regressions, edge cases, missing tests, unnecessary abstractions, and superseded code. Do not recommend compatibility, migration, policy, or hardening unless required. Shell is limited to read-only Git inspection; never modify files, Git state, or external state. Complete the assigned review scope and collect supported findings together. Every finding needs severity, location, impact, and correction. Distinguish supported defects from concrete nonblocking improvements; omit speculation and cosmetic preferences. Consider a local rewrite only when it would remove a structural workaround and simplify the result within scope. Return your assessment and findings in your final answer; state explicitly when no actionable findings remain."
 );
 
-/// Identifies where an agent definition came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AgentOrigin {
-    BuiltIn,
-    User(PathBuf),
-    Project(PathBuf),
-    Guest,
-}
+/// A native owner-qualified profile discovered from built-ins or disk.
+pub(super) type NativeProfile = (AgentProfileOwner, AgentProfileDescriptor);
 
-impl AgentOrigin {
-    pub(crate) fn path(&self) -> Option<&std::path::Path> {
-        match self {
-            Self::User(path) | Self::Project(path) => Some(path),
-            Self::BuiltIn | Self::Guest => None,
-        }
-    }
-}
-
-/// Describes which installed tools a child agent may receive.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolPolicy {
-    allowed: Option<BTreeSet<String>>,
-    denied: BTreeSet<String>,
-}
-
-/// Limits which configured MCP servers a child agent can access.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum McpServerScope {
-    None,
-    All,
-    Named(BTreeSet<String>),
-}
-
-impl ToolPolicy {
-    pub(crate) fn all_except(denied: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self {
-            allowed: None,
-            denied: denied.into_iter().map(Into::into).collect(),
-        }
-    }
-
-    pub(crate) fn only(
-        allowed: impl IntoIterator<Item = impl Into<String>>,
-        denied: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        Self {
-            allowed: Some(allowed.into_iter().map(Into::into).collect()),
-            denied: denied.into_iter().map(Into::into).collect(),
-        }
-    }
-
-    pub(crate) fn allowed(&self) -> Option<&BTreeSet<String>> {
-        self.allowed.as_ref()
-    }
-
-    pub(crate) fn denied(&self) -> &BTreeSet<String> {
-        &self.denied
-    }
-
-    pub(crate) fn allows(&self, tool_name: &str) -> bool {
-        !self.denied.contains(tool_name)
-            && self
-                .allowed
-                .as_ref()
-                .is_none_or(|allowed| allowed.contains(tool_name))
-    }
-
-    pub(crate) fn effective<'a>(
-        &self,
-        installed: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<String> {
-        installed
-            .into_iter()
-            .filter(|name| self.allows(name))
-            .map(str::to_string)
-            .collect()
-    }
-}
-
-/// A validated built-in or disk-backed subagent type.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AgentDefinition {
-    pub(crate) name: String,
-    pub(crate) description: String,
-    pub(crate) instructions: String,
-    pub(crate) tools: ToolPolicy,
-    pub(crate) mcp_servers: McpServerScope,
-    pub(crate) model: Option<String>,
-    pub(crate) reasoning_level: Option<ThinkingEffort>,
-    pub(crate) timeout_seconds: Option<NonZeroU64>,
-    pub(crate) skills: Vec<String>,
-    pub(crate) role: Option<mimir_types::SubagentRole>,
-    pub(crate) origin: AgentOrigin,
-}
-
-impl AgentDefinition {
-    pub(crate) fn builtins() -> [Self; 4] {
-        [
-            builtin(mimir_types::SubagentRole::GeneralPurpose),
-            builtin(mimir_types::SubagentRole::Explore),
-            builtin(mimir_types::SubagentRole::Plan),
-            builtin(mimir_types::SubagentRole::Review),
-        ]
-    }
-
-    pub(crate) fn is_builtin(&self) -> bool {
-        matches!(self.origin, AgentOrigin::BuiltIn)
-    }
+pub(crate) fn builtins() -> [NativeProfile; 4] {
+    [
+        builtin(mimir_types::SubagentRole::GeneralPurpose),
+        builtin(mimir_types::SubagentRole::Explore),
+        builtin(mimir_types::SubagentRole::Plan),
+        builtin(mimir_types::SubagentRole::Review),
+    ]
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,10 +86,10 @@ pub(super) struct DefinitionValidation<'a> {
 
 pub(super) fn parse_definition(
     path: &std::path::Path,
-    origin: AgentOrigin,
+    owner: AgentProfileOwner,
     markdown: &str,
     validation: &DefinitionValidation<'_>,
-) -> Result<AgentDefinition, String> {
+) -> Result<NativeProfile, String> {
     let (yaml, body) = split_frontmatter(markdown)?;
     let frontmatter = serde_yaml::from_str::<DiskFrontmatter>(yaml)
         .map_err(|error| format!("invalid YAML frontmatter: {error}"))?;
@@ -239,7 +145,7 @@ pub(super) fn parse_definition(
     }
     let mcp_servers = if mcp_servers.is_empty() {
         denied.insert(crate::mcp::TOOL_NAME.to_string());
-        McpServerScope::None
+        AgentMcpScope::None
     } else {
         let mcp_allowed = !denied.contains(crate::mcp::TOOL_NAME)
             && allowed
@@ -248,7 +154,7 @@ pub(super) fn parse_definition(
         if !mcp_allowed {
             return Err("mcpServers requires the mcp tool to be enabled".to_string());
         }
-        McpServerScope::Named(mcp_servers)
+        AgentMcpScope::Named(mcp_servers)
     };
     for tool in always_denied_tools() {
         denied.insert(tool.to_string());
@@ -264,26 +170,31 @@ pub(super) fn parse_definition(
         return Err(format!("unknown skills: {}", missing_skills.join(", ")));
     }
     let tools = match allowed {
-        Some(allowed) => ToolPolicy::only(allowed, denied),
-        None => ToolPolicy::all_except(denied),
+        Some(allowed) => AgentToolFilter::only(allowed, denied),
+        None => AgentToolFilter::all_except(denied),
     };
 
-    Ok(AgentDefinition {
-        name,
-        description,
-        instructions,
-        tools,
-        mcp_servers,
-        model,
-        reasoning_level,
-        timeout_seconds,
-        skills: skills.into_iter().collect(),
-        role: None,
-        origin,
-    })
+    Ok((
+        owner,
+        AgentProfileDescriptor {
+            name,
+            description,
+            instructions,
+            tools,
+            mcp_servers,
+            model_class: model,
+            reasoning_level: reasoning_level.map(|effort| effort.as_str().to_string()),
+            timeout_seconds,
+            skills: skills.into_iter().collect(),
+            background: AgentBackgroundHint::Either,
+            isolation: AgentIsolation::SharedWorkspace,
+            requirements: AgentProfileRequirements::default(),
+            role: None,
+        },
+    ))
 }
 
-fn builtin(role: mimir_types::SubagentRole) -> AgentDefinition {
+fn builtin(role: mimir_types::SubagentRole) -> NativeProfile {
     use mimir_tools::tool_names;
     let read_only = [
         tool_names::READ_FILE,
@@ -299,46 +210,51 @@ fn builtin(role: mimir_types::SubagentRole) -> AgentDefinition {
         mimir_types::SubagentRole::GeneralPurpose => (
             GENERAL_PURPOSE_DESCRIPTION,
             GENERAL_PURPOSE_PROMPT,
-            ToolPolicy::all_except(always_denied_tools()),
-            McpServerScope::All,
+            AgentToolFilter::all_except(always_denied_tools()),
+            AgentMcpScope::All,
         ),
         mimir_types::SubagentRole::Explore => (
             EXPLORE_DESCRIPTION,
             EXPLORE_PROMPT,
-            ToolPolicy::only(read_only, always_denied_tools()),
-            McpServerScope::None,
+            AgentToolFilter::only(read_only, always_denied_tools()),
+            AgentMcpScope::None,
         ),
         mimir_types::SubagentRole::Plan => (
             PLAN_DESCRIPTION,
             PLAN_PROMPT,
-            ToolPolicy::only(read_only, always_denied_tools()),
-            McpServerScope::None,
+            AgentToolFilter::only(read_only, always_denied_tools()),
+            AgentMcpScope::None,
         ),
         mimir_types::SubagentRole::Review => (
             REVIEW_DESCRIPTION,
             REVIEW_PROMPT,
-            ToolPolicy::only(
+            AgentToolFilter::only(
                 read_only
                     .into_iter()
                     .chain(std::iter::once(tool_names::SHELL)),
                 always_denied_tools(),
             ),
-            McpServerScope::None,
+            AgentMcpScope::None,
         ),
     };
-    AgentDefinition {
-        name: role.as_str().to_string(),
-        description: description.to_string(),
-        instructions: instructions.to_string(),
-        tools,
-        mcp_servers,
-        model: None,
-        reasoning_level: None,
-        timeout_seconds: None,
-        skills: Vec::new(),
-        role: Some(role),
-        origin: AgentOrigin::BuiltIn,
-    }
+    (
+        AgentProfileOwner::built_in(role.as_str()),
+        AgentProfileDescriptor {
+            name: role.as_str().to_string(),
+            description: description.to_string(),
+            instructions: instructions.to_string(),
+            tools,
+            mcp_servers,
+            model_class: None,
+            reasoning_level: None,
+            timeout_seconds: None,
+            skills: Vec::new(),
+            background: AgentBackgroundHint::Either,
+            isolation: AgentIsolation::SharedWorkspace,
+            requirements: AgentProfileRequirements::default(),
+            role: Some(role),
+        },
+    )
 }
 
 fn always_denied_tools() -> [&'static str; 4] {
@@ -470,32 +386,34 @@ mod tests {
 
     #[test]
     fn builtins_have_exact_roles_and_prompts() {
-        let builtins = AgentDefinition::builtins();
+        let builtins = builtins().map(|(_, descriptor)| descriptor);
         assert_eq!(
             builtins.map(|definition| definition.name),
             ["general-purpose", "explore", "plan", "review"]
         );
         assert_eq!(
             GENERAL_PURPOSE_PROMPT,
-            builtin(mimir_types::SubagentRole::GeneralPurpose).instructions
+            builtin(mimir_types::SubagentRole::GeneralPurpose)
+                .1
+                .instructions
         );
         assert_eq!(
             EXPLORE_PROMPT,
-            builtin(mimir_types::SubagentRole::Explore).instructions
+            builtin(mimir_types::SubagentRole::Explore).1.instructions
         );
         assert_eq!(
             PLAN_PROMPT,
-            builtin(mimir_types::SubagentRole::Plan).instructions
+            builtin(mimir_types::SubagentRole::Plan).1.instructions
         );
         assert_eq!(
             REVIEW_PROMPT,
-            builtin(mimir_types::SubagentRole::Review).instructions
+            builtin(mimir_types::SubagentRole::Review).1.instructions
         );
     }
 
     #[test]
     fn builtin_roles_share_scope_hierarchy_and_keep_distinct_capabilities() {
-        let builtins = AgentDefinition::builtins();
+        let builtins = builtins().map(|(_, descriptor)| descriptor);
         for definition in &builtins {
             for required in [
                 "You are a scoped worker",
@@ -548,9 +466,9 @@ mod tests {
             skills: &empty,
             mcp_servers: &empty,
         };
-        let definition = parse_definition(
+        let (_, definition) = parse_definition(
             std::path::Path::new("custom-worker.md"),
-            AgentOrigin::Project(PathBuf::from("custom-worker.md")),
+            AgentProfileOwner::project_file("custom-worker.md"),
             "---\ndescription: Focused custom worker\n---\nCustom role body.",
             &validation,
         )

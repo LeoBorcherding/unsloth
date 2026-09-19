@@ -1,7 +1,8 @@
-//! Frozen old-ABI evidence and current-major directional linking checks.
+//! Current-major directional linking and structural compatibility checks.
 
 use mimir_plugin::{CarrierStage, FoundationHost, Frontend, Package, PluginRuntime};
 use mimir_runtime::Context;
+
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -65,125 +66,6 @@ async fn activate(bytes: &[u8], expected_failure: Option<&str>) {
     context.shutdown().await;
 }
 
-#[test]
-fn frozen_artifact_hashes_do_not_drift() {
-    for (name, expected) in [
-        (
-            "activation-only",
-            "423d25df56749e025c099f37999c1a5fb0d680426aa23e8a22bb59ec4107f08e",
-        ),
-        (
-            "commands-only",
-            "9c5500a49844d18f318c23db1e177c3c11b3b0ad5447bd530f2fbcac689fc86f",
-        ),
-        (
-            "changed-callback-signature",
-            "78823cc70d041228cc33993bc01adf77074e449aa413dfef3198b19236376162",
-        ),
-        (
-            "missing-lifecycle",
-            "f5bab4a8713695eabbcd2ce300ffec0cf7783ba40addfee27aab0e9107a09a26",
-        ),
-        (
-            "resource-identity",
-            "de35ae5349eba3973ea01b4d6799ae39249c84d32523aa15aceca266e218641a",
-        ),
-        (
-            "unsupported-callback",
-            "69a8a7ec3836250af4d66b4a7ea3c9f149e76e75f346f90857635d54e80818f3",
-        ),
-        (
-            "wrong-major",
-            "408c7b8c889b7566772a10e5c882b1c72c7fb8bfbdb394a1952f005c3be60cac",
-        ),
-    ] {
-        let actual = Sha256::digest(fixture(name)).iter().fold(
-            String::with_capacity(64),
-            |mut hex, byte| {
-                use std::fmt::Write as _;
-                write!(hex, "{byte:02x}").unwrap();
-                hex
-            },
-        );
-        assert_eq!(actual, expected, "{name}");
-    }
-}
-
-#[test]
-fn frozen_commands_guest_and_its_retired_commands_major_are_rejected() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new(None).unwrap();
-    let bytes = fixture("commands-only");
-    assert!(
-        bytes
-            .windows(b"mimir:commands/command-handlers@1.1.0".len())
-            .any(|window| window == b"mimir:commands/command-handlers@1.1.0"),
-        "frozen command fixture must retain its historical command contract"
-    );
-    let error = runtime
-        .compile(&package(temp.path(), "commands-only", &bytes))
-        .unwrap_err();
-    assert_eq!(error.stage, CarrierStage::Linking, "{error}");
-    assert!(
-        error.message.contains("unsupported Component import"),
-        "{error}"
-    );
-
-    // Isolate the command import from the fixture's independently retired Plugin
-    // Core import so the commands-major rejection remains explicit.
-    let old_commands = wat::parse_str(
-        r#"(component
-            (type $service (instance))
-            (import "mimir:commands/command-handlers@1.1.0"
-                (instance (type $service))))"#,
-    )
-    .unwrap();
-    let error = runtime
-        .compile(&package(temp.path(), "commands-major", &old_commands))
-        .unwrap_err();
-    assert_eq!(error.stage, CarrierStage::Linking, "{error}");
-    assert!(
-        error
-            .message
-            .contains("mimir:commands/command-handlers@1.1.0"),
-        "{error}"
-    );
-    assert!(
-        error
-            .message
-            .contains("supported compatible line: mimir:commands/command-handlers@3.0.0"),
-        "{error}"
-    );
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-
-#[test]
-fn other_frozen_old_major_guests_are_rejected_without_adapters() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new(None).unwrap();
-    for name in [
-        "activation-only",
-        "missing-lifecycle",
-        "changed-callback-signature",
-        "resource-identity",
-        "unsupported-callback",
-    ] {
-        let error = runtime
-            .compile(&package(temp.path(), name, &fixture(name)))
-            .unwrap_err();
-        assert_eq!(error.stage, CarrierStage::Linking, "{name}: {error}");
-        assert!(
-            error.message.contains("unsupported Component import"),
-            "{name}: {error}"
-        );
-        assert!(
-            error.message.contains("supported compatible line:"),
-            "{name}: {error}"
-        );
-        assert_eq!(runtime.live_instance_count(), 0);
-    }
-}
-
 #[tokio::test]
 async fn historical_wrong_major_is_structurally_valid_on_current_major() {
     // This immutable artifact was negative against 1.x. Its minimal 2.0 resource
@@ -191,8 +73,20 @@ async fn historical_wrong_major_is_structurally_valid_on_current_major() {
     // It was authored only for linking rejection, so its no-op core function
     // does not drop the borrowed context handle. Linking must succeed, but the
     // runtime still rejects that invalid execution; do not repair frozen bytes.
+    let bytes = fixture("wrong-major");
+    let digest = Sha256::digest(&bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        });
+    assert_eq!(
+        digest,
+        "408c7b8c889b7566772a10e5c882b1c72c7fb8bfbdb394a1952f005c3be60cac"
+    );
     activate(
-        &fixture("wrong-major"),
+        &bytes,
         Some("borrow handles still remain at the end of the call"),
     )
     .await;

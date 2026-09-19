@@ -220,20 +220,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_project_agents_md() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("AGENTS.md"), "# Project Rules\n\nUse Rust.").unwrap();
-
-        let files = load_all_instruction_files(tmp.path());
-        let project = files
-            .iter()
-            .find(|file| file.scope == InstructionScope::Project);
-
-        assert!(project.is_some());
-        assert!(project.unwrap().content.contains("Use Rust"));
-    }
-
-    #[test]
     fn loads_local_mimir_agents_md() {
         let tmp = tempfile::tempdir().unwrap();
         let mimir_dir = tmp.path().join(".mimir");

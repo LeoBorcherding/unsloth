@@ -580,15 +580,12 @@ pub(crate) struct StreamingMarkdownCache {
     width: u16,
     stable_prefix: String,
     stable_lines: Arc<[LinkedLine]>,
-    stable_revision: u64,
-
     theme_revision: u64,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct StreamingMarkdownSegments {
-    pub(crate) stable_prefix_len: usize,
-    pub(crate) stable_revision: u64,
+    pub(crate) stable_changed: bool,
     pub(crate) stable_lines: Arc<[LinkedLine]>,
     pub(crate) unstable_lines: Vec<LinkedLine>,
 }
@@ -596,21 +593,24 @@ pub(crate) struct StreamingMarkdownSegments {
 impl StreamingMarkdownCache {
     pub(crate) fn render_segments(&mut self, text: &str, width: u16) -> StreamingMarkdownSegments {
         let theme_revision = theme::theme_revision();
+        let mut stable_changed = false;
         if self.theme_revision != theme_revision {
             self.clear_for_width(width);
             self.theme_revision = theme_revision;
+            stable_changed = true;
         }
         if self.width != width || !text.starts_with(&self.stable_prefix) {
             self.clear_for_width(width);
+            stable_changed = true;
         }
 
         let Some(stable_end) = stable_markdown_prefix_end(text) else {
             if !self.stable_prefix.is_empty() || !self.stable_lines.is_empty() {
                 self.clear_for_width(width);
+                stable_changed = true;
             }
             return StreamingMarkdownSegments {
-                stable_prefix_len: 0,
-                stable_revision: self.stable_revision,
+                stable_changed,
                 stable_lines: self.stable_lines.clone(),
                 unstable_lines: render_markdown(text, width),
             };
@@ -631,7 +631,7 @@ impl StreamingMarkdownCache {
             stable_lines.extend(extension_lines);
             self.stable_prefix.push_str(extension);
             self.stable_lines = Arc::from(stable_lines.into_boxed_slice());
-            self.stable_revision = self.stable_revision.saturating_add(1);
+            stable_changed = true;
         }
 
         let suffix = &text[self.stable_prefix.len()..];
@@ -648,8 +648,7 @@ impl StreamingMarkdownCache {
         }
 
         StreamingMarkdownSegments {
-            stable_prefix_len: self.stable_prefix.len(),
-            stable_revision: self.stable_revision,
+            stable_changed,
             stable_lines: self.stable_lines.clone(),
             unstable_lines,
         }
@@ -659,7 +658,6 @@ impl StreamingMarkdownCache {
         self.width = width;
         self.stable_prefix.clear();
         self.stable_lines = Arc::default();
-        self.stable_revision = self.stable_revision.saturating_add(1);
     }
 }
 fn stable_markdown_prefix_end(text: &str) -> Option<usize> {

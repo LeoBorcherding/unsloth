@@ -1,4 +1,4 @@
-use std::{ops::Range, path::PathBuf};
+use std::path::PathBuf;
 
 use mimir_agent::{LineRange, RunReference, RunReferenceKind};
 
@@ -45,7 +45,6 @@ impl ReferenceToken {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PromptReference {
-    pub(super) range: Range<usize>,
     pub(super) visible_path: String,
     pub(super) path: PathBuf,
     pub(super) kind: RunReferenceKind,
@@ -53,8 +52,12 @@ pub(super) struct PromptReference {
 }
 
 impl PromptReference {
-    fn to_run_reference(&self, text: &str) -> Option<RunReference> {
-        let visible_text = text.get(self.range.clone())?.to_string();
+    pub(super) fn to_run_reference(
+        &self,
+        text: &str,
+        range: std::ops::Range<usize>,
+    ) -> Option<RunReference> {
+        let visible_text = text.get(range)?.to_string();
         let mut reference = RunReference::new(visible_text, self.path.clone(), self.kind);
         if let Some(line_range) = self.line_range {
             reference = reference.with_line_range(line_range);
@@ -62,8 +65,8 @@ impl PromptReference {
         Some(reference)
     }
 
-    pub(super) fn sync_from_text(&mut self, text: &str) -> bool {
-        let Some(visible_text) = text.get(self.range.clone()) else {
+    pub(super) fn sync_from_text(&mut self, text: &str, range: std::ops::Range<usize>) -> bool {
+        let Some(visible_text) = text.get(range) else {
             return false;
         };
         let Some((visible_path, line_range)) = parse_visible_reference(visible_text) else {
@@ -161,18 +164,6 @@ fn reference_suffix_end(text: &str, offset: usize) -> usize {
         .skip(1)
         .find_map(|(index, character)| character.is_whitespace().then_some(offset + index))
         .unwrap_or(text.len())
-}
-
-pub(super) fn references_for_submission(
-    text: &str,
-    references: &[PromptReference],
-) -> Vec<RunReference> {
-    let mut references = references.iter().collect::<Vec<_>>();
-    references.sort_unstable_by_key(|reference| reference.range.start);
-    references
-        .into_iter()
-        .filter_map(|reference| reference.to_run_reference(text))
-        .collect()
 }
 
 fn parse_visible_reference(token: &str) -> Option<(String, Option<LineRange>)> {

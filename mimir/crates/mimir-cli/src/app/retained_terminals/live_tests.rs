@@ -1,7 +1,7 @@
 use super::*;
 use crate::state::{ToolCall, ToolStatus, Turn, TurnPart, TurnRole};
 use mimir_tools::{Tool, shell::ShellTool};
-use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+use ratatui::{buffer::Buffer, layout::Rect};
 use serde_json::json;
 
 fn record(app: &mut App, input: &serde_json::Value, result: &mimir_tools::ToolResult) {
@@ -29,11 +29,11 @@ fn record(app: &mut App, input: &serde_json::Value, result: &mimir_tools::ToolRe
     }
 }
 
-fn capture(app: &App, stage: &str, running: bool) {
+fn capture(app: &mut App, stage: &str, running: bool) {
     for width in [40, 80, 120] {
         let area = Rect::new(0, 0, width, 36);
         let mut buffer = Buffer::empty(area);
-        app.render(area, &mut buffer);
+        crate::ui::render_app_for_test(app, area, &mut buffer);
         let rows: Vec<_> = (0..area.height)
             .map(|y| {
                 (0..width)
@@ -115,9 +115,9 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
     }
     app.refresh_retained_terminals(true);
     assert_eq!(app.running_terminal_count(), 2);
-    capture(&app, "running", true);
+    capture(&mut app, "running", true);
     app.state.begin_stream();
-    capture(&app, "streaming", true);
+    capture(&mut app, "streaming", true);
     app.state.view.is_streaming = false;
     // Footer replacement does not hide the terminal summary above the composer.
     let owner = mimir_plugin::TuiOwner::guest("footer-probe", "test");
@@ -154,7 +154,7 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
         .unwrap();
     let area = Rect::new(0, 0, 80, 36);
     let mut buffer = Buffer::empty(area);
-    (&app).render(area, &mut buffer);
+    crate::ui::render_app_for_test(&mut app, area, &mut buffer);
     let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
     assert!(text.contains("Plugin footer"));
     assert!(text.contains("2 background terminals running · /ps to view"));
@@ -204,7 +204,7 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
         before + 2,
         "each explicit /ps appends a fresh snapshot"
     );
-    capture(&app, "inline-ps", true);
+    capture(&mut app, "inline-ps", true);
     let inspect = json!({"action":"inspect", "session_id":ids[0], "yield_time_ms":5000});
     let output = ShellTool.execute(inspect.clone(), &ctx).await;
     assert!(!output.is_error);
@@ -222,7 +222,7 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
         );
         record(&mut app, &inspect, &empty);
     }
-    capture(&app, "empty-polls", true);
+    capture(&mut app, "empty-polls", true);
     std::fs::write(dir.path().join("finish"), "").unwrap();
     // Refresh the real event-loop projection, not shell inspect. Agent is idle.
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -247,6 +247,6 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
         assert!(result.content.contains("complete"));
         record(&mut app, &input, &result);
     }
-    capture(&app, "completed", false);
+    capture(&mut app, "completed", false);
     assert_eq!(app.state.prompt.text(), "draft stays here");
 }

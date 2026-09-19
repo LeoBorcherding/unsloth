@@ -867,6 +867,21 @@ impl Component for ChainComponent {
                 push(&self.trace, "C");
             }
         }
+        let recovery_trace = self.trace.clone();
+        let label = match self.node {
+            ChainNode::A => "A:recover",
+            ChainNode::B => "B:recover",
+            ChainNode::C => "C:recover",
+        };
+        scope
+            .install(Effect::new(move |_| async move {
+                Ok::<_, BoxError>(AppliedEffect::new((), move || async move {
+                    push(&recovery_trace, label);
+                    Ok::<_, BoxError>(())
+                }))
+            }))
+            .await?;
+
         Ok(())
     }
 }
@@ -902,6 +917,40 @@ async fn representative_acyclic_mount_reorderings_converge_topologically() {
             mount.retire().await;
         }
     }
+}
+
+#[tokio::test]
+async fn provider_withdrawal_recovers_a_transitive_chain_dependent_first() {
+    let context = Context::new();
+    let trace = Trace::default();
+    let first = context
+        .mount(Arc::new(ChainComponent {
+            node: ChainNode::A,
+            trace: trace.clone(),
+        }))
+        .await
+        .expect("chain root");
+    let _second = context
+        .mount(Arc::new(ChainComponent {
+            node: ChainNode::B,
+            trace: trace.clone(),
+        }))
+        .await
+        .expect("chain middle");
+    let _third = context
+        .mount(Arc::new(ChainComponent {
+            node: ChainNode::C,
+            trace: trace.clone(),
+        }))
+        .await
+        .expect("chain leaf");
+
+    first.retire().await;
+
+    assert_eq!(
+        *trace.lock().expect("trace lock"),
+        ["A", "B", "C", "C:recover", "B:recover", "A:recover"]
+    );
 }
 
 #[derive(Default)]
@@ -1106,6 +1155,88 @@ async fn activation_error_and_panic_are_sticky_isolated_and_recover_every_effect
         sibling.retire().await;
         failed.retire().await;
     }
+}
+
+#[derive(Default)]
+struct CarrierFailureDuringActivation {
+    owner: Mutex<Option<MountId>>,
+    gate: Mutex<Option<UseGate>>,
+    reached: Notify,
+    resume: Notify,
+    recovered: Arc<Mutex<u64>>,
+}
+
+#[async_trait]
+impl Component for CarrierFailureDuringActivation {
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        *self.owner.lock().expect("owner lock") = Some(scope.owner());
+        let recovered = self.recovered.clone();
+        scope
+            .install(Effect::new(move |_| async move {
+                Ok::<_, BoxError>(AppliedEffect::new((), move || async move {
+                    *recovered.lock().expect("recovered lock") += 1;
+                    Ok::<_, BoxError>(())
+                }))
+            }))
+            .await?;
+        *self.gate.lock().expect("gate lock") = Some(scope.use_gate().await?);
+
+        self.reached.notify_one();
+        self.resume.notified().await;
+        Err(std::io::Error::other("late activation error").into())
+    }
+}
+
+#[tokio::test]
+async fn carrier_failure_during_activation_wins_over_the_late_activation_outcome() {
+    let context = Context::new();
+    let component = Arc::new(CarrierFailureDuringActivation::default());
+    let mount_context = context.clone();
+    let mounted_component = component.clone();
+    let mount_task = tokio::spawn(async move { mount_context.mount(mounted_component).await });
+    component.reached.notified().await;
+    let id = component
+        .owner
+        .lock()
+        .expect("owner lock")
+        .expect("activation owner");
+    let gate = component
+        .gate
+        .lock()
+        .expect("gate lock")
+        .clone()
+        .expect("activation use gate");
+
+    let failure_context = context.clone();
+    let failure = tokio::spawn(async move {
+        failure_context
+            .carrier_failed(id, "carrier disconnected")
+            .await;
+    });
+    wait_until_gate_closes(&gate).await;
+    component.resume.notify_one();
+
+    let mount = timeout(Duration::from_secs(2), mount_task)
+        .await
+        .expect("mount timeout")
+        .expect("mount task")
+        .expect("failed mount remains mounted");
+    timeout(Duration::from_secs(2), failure)
+        .await
+        .expect("carrier failure timeout")
+        .expect("carrier failure task");
+    let diagnostics = mount.failure().await.expect("sticky carrier failure");
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.stage() == DiagnosticStage::Carrier
+            && diagnostic.message() == "carrier disconnected"
+    }));
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message().contains("late activation error"))
+    );
+    assert_eq!(*component.recovered.lock().expect("recovered lock"), 1);
+    mount.retire().await;
 }
 
 #[derive(Default)]

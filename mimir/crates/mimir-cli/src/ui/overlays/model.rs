@@ -1,5 +1,5 @@
 use ratatui::{
-    buffer::{Buffer, CellWidth},
+    buffer::Buffer,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -13,8 +13,9 @@ use super::super::{
     theme::{accent_color, error_color, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
-    DIALOG_SELECTION_SYMBOL, empty_list_line, render_dialog_header, render_editor,
-    render_field_label, render_modal_frame, render_selectable_list, selected_row_style,
+    DIALOG_SELECTION_SYMBOL, dialog_content_row as content_row, dialog_footer_row as footer_row,
+    empty_list_line, render_dialog_header, render_editor, render_field_label, render_modal_frame,
+    render_selectable_list, selectable_row_width, selected_row_style,
 };
 
 const MODEL_DIALOG_WIDTH: u16 = 84;
@@ -37,7 +38,7 @@ pub(super) fn render_model_overlay(
     if empty_selector {
         let (lines, selected) = model_lines(
             model,
-            row_width(content_width(inner), MODEL_HIGHLIGHT_SYMBOL),
+            selectable_row_width(content_width(inner), MODEL_HIGHLIGHT_SYMBOL),
         );
         render_selectable_list(
             lines,
@@ -85,7 +86,10 @@ pub(super) fn render_model_overlay(
         content_width(inner),
         MODEL_ROWS,
     );
-    let (lines, selected) = model_lines(model, row_width(model_area.width, MODEL_HIGHLIGHT_SYMBOL));
+    let (lines, selected) = model_lines(
+        model,
+        selectable_row_width(model_area.width, MODEL_HIGHLIGHT_SYMBOL),
+    );
     render_selectable_list(
         lines,
         selected,
@@ -283,34 +287,12 @@ fn text_line(text: &str, row_width: u16, color: ratatui::style::Color) -> Line<'
     ))
 }
 
-fn content_row(inner: Rect, row: u16) -> Rect {
-    Rect::new(
-        content_x(inner),
-        inner.y.saturating_add(row),
-        content_width(inner),
-        1,
-    )
-}
-
-fn footer_row(inner: Rect) -> Rect {
-    Rect::new(
-        content_x(inner),
-        inner.bottom().saturating_sub(1),
-        content_width(inner),
-        1,
-    )
-}
-
 fn content_x(inner: Rect) -> u16 {
     inner.x.saturating_add(CONTENT_INSET_X)
 }
 
 fn content_width(inner: Rect) -> u16 {
     inner.width.saturating_sub(CONTENT_INSET_X * 2)
-}
-
-fn row_width(row_width: u16, highlight_symbol: &str) -> u16 {
-    row_width.saturating_sub(highlight_symbol.cell_width())
 }
 
 #[cfg(test)]

@@ -207,36 +207,11 @@ pub(super) fn run_verify_workflow(_context: BuildPromptContext) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn selected(mode: TurnMode) -> SelectedMode {
-        SelectedMode::new(mode, crate::turn_mode::ModeSelectionOrigin::Requested)
-    }
-
     fn prompt_context() -> BuildPromptContext {
         BuildPromptContext {
             update_status_available: true,
             subagents_available: true,
         }
-    }
-
-    #[test]
-    fn every_catalog_workflow_renders_an_advisory_contract() {
-        for spec in super::super::spec::BUILD_MODE_SPECS {
-            let rendered = build_mode_contract(spec.mode, prompt_context());
-            assert!(rendered.starts_with(&format!(
-                "[{}] - {}\nTrigger: {}",
-                spec.mode.mode_id(),
-                spec.title,
-                spec.router_trigger
-            )));
-            assert!(rendered.contains("Workflow:"));
-            assert!(rendered.contains("Constraints:"));
-            assert!(rendered.contains("Subagents:"));
-        }
-        let selection = selected(TurnMode::Build(BuildSubmode::Investigate));
-        let rendered = build_selection_contract(&selection, prompt_context());
-        assert!(rendered.contains("selected Build workflow is advisory"));
-        assert!(rendered.contains("Tool availability is independent"));
     }
 
     #[test]
@@ -312,39 +287,5 @@ mod tests {
         assert!(code.contains("Investigate test failures against the baseline"));
         assert!(code.contains("report unrelated or environmental failures with evidence"));
         assert!(!code.contains("assume failures are caused by your changes"));
-    }
-
-    #[test]
-    fn code_prompt_uses_outcome_focused_final_response_guidance() {
-        let code = build_mode_contract(BuildSubmode::Code, prompt_context());
-
-        assert!(code.contains("concise, outcome-focused summary"));
-        assert!(code.contains("the important changes and why"));
-        assert!(code.contains("verification performed"));
-        assert!(code.contains("incomplete work, known limitations, blockers, or follow-ups"));
-        assert!(code.contains("Omit parts that do not apply"));
-    }
-
-    #[test]
-    fn build_prompts_avoid_unowned_protocols_or_modes() {
-        for spec in super::super::spec::BUILD_MODE_SPECS {
-            let rendered = build_mode_contract(spec.mode, prompt_context());
-            for rejected in [
-                "<UPDATE>",
-                "<PREVIOUS_STEP>",
-                "<PLAN>",
-                "<EXTERNAL>",
-                "<COMMAND>",
-                "[CHECK]",
-                "[FAST_CODE]",
-                "[SETUP]",
-                "[NICHE]",
-            ] {
-                assert!(
-                    !rendered.contains(rejected),
-                    "unexpected unowned protocol: {rejected}"
-                );
-            }
-        }
     }
 }

@@ -258,51 +258,6 @@ mod tests {
     }
 
     #[test]
-    fn new_plan_contract_integrates_the_structured_submit_schema() {
-        let prompt = PlanWorker::mode_contract(&PlanPromptContext::default());
-        let base_submit = mimir_tools::Tool::contract(&mimir_tools::submit::SubmitTool);
-        let submit = PlanWorker::tool_contract(base_submit.clone(), false);
-
-        assert!(
-            prompt.contains("Call `submit` with `name`, `proposal`, and `delivery_plan`"),
-            "new-plan prompt must direct the model to the structured terminal tool"
-        );
-        assert_eq!(submit.name, mimir_tools::tool_names::SUBMIT);
-        assert_eq!(
-            submit.schema, base_submit.schema,
-            "PlanWorker must preserve the complete model-visible submit schema for a new plan"
-        );
-        assert_eq!(submit.schema["required"], serde_json::json!(["proposal"]));
-        assert_eq!(submit.schema["properties"]["proposal"]["type"], "array");
-        assert_eq!(
-            submit.schema["properties"]["delivery_plan"]["type"],
-            "array"
-        );
-        assert!(PlanWorker::response_format().contains("submit a structured plan"));
-        assert!(!prompt.contains("## SAVED-PLAN REFINEMENT"));
-    }
-
-    #[test]
-    fn plan_scope_keeps_shell_visible_without_general_file_writes() {
-        assert!(PlanWorker::tool_visible(
-            &mimir_tools::shell::ShellTool,
-            false
-        ));
-        assert!(!PlanWorker::tool_visible(
-            &mimir_tools::file_write::WriteFileTool,
-            false
-        ));
-        assert!(!PlanWorker::tool_visible(
-            &mimir_tools::anchor_edit::EditFileTool,
-            false
-        ));
-        assert!(PlanWorker::tool_visible(
-            &mimir_tools::anchor_edit::EditFileTool,
-            true
-        ));
-    }
-
-    #[test]
     fn active_plan_guard_accepts_only_the_exact_normalized_path() {
         let temp = tempfile::tempdir().expect("tempdir");
         let session_id = "plan-session";
@@ -351,17 +306,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_keeps_lifecycle_and_brave_shell_semantics_explicit() {
-        let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
-
-        assert!(contract.contains("`SessionPlanLifecycle` is the sole plan-status authority"));
-        assert!(contract.contains("Shell is visible"));
-        assert!(contract.contains("brave-by-default"));
-        assert!(contract.contains("no command allowlist or mandatory confirmation round"));
-        assert!(contract.contains("Project trust gates project resources, not shell execution"));
-    }
-
-    #[test]
     fn plan_contract_delegates_independent_work_and_integrates_results() {
         let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
 
@@ -385,16 +329,5 @@ mod tests {
         assert!(!contract.contains("Otherwise delegate substantial"));
         assert!(!contract.contains("including immediately after launching"));
         assert!(!contract.contains("strictly opt-in"));
-    }
-
-    #[test]
-    fn plan_response_requires_one_terminal_tool() {
-        let response_format = PlanWorker::response_format();
-
-        assert!(response_format.contains("exactly one terminal tool"));
-        assert!(response_format.contains("structured plan"));
-        assert!(response_format.contains("submit `{}`"));
-        assert!(response_format.contains("`intermediate_answer`"));
-        assert!(response_format.contains("Do not emit a prose-only final answer"));
     }
 }

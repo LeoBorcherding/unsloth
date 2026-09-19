@@ -1,6 +1,8 @@
 use mimir_provider::{
     ProviderCacheHintPolicy, ProviderCapabilities,
-    registry::{ApiFormat, HeaderSpec, ModelSpec, ThinkingLevelMap, ThinkingLevelValue},
+    registry::{
+        ApiFormat, HeaderSpec, ModelSpec, ProviderSpec, ThinkingLevelMap, ThinkingLevelValue,
+    },
 };
 use serde_json::{Map, Value};
 
@@ -9,18 +11,15 @@ use super::CatalogSource;
 const API_FORMATS: &str = "anthropic-messages, openai-chat-completions, openai-responses, chatgpt-responses, google-generative-ai";
 
 #[derive(Clone, Copy)]
-pub(super) struct ModelParseContext {
+pub(super) struct ModelParseContext<'provider> {
     pub(super) source: CatalogSource,
-    pub(super) provider_api_format: ApiFormat,
-    pub(super) cache_hints: ProviderCacheHintPolicy,
-    pub(super) cache_hints_configured: bool,
+    pub(super) provider: &'provider ProviderSpec,
     pub(super) preserve_native_transport: bool,
 }
 
 pub(super) fn parse_models(
     value: Option<&Value>,
     context: ModelParseContext,
-    base_models: &[ModelSpec],
     catalog_fallbacks: &[ModelSpec],
 ) -> Result<Option<Vec<ModelSpec>>, String> {
     let Some(value) = value else {
@@ -29,7 +28,7 @@ pub(super) fn parse_models(
     let models = value
         .as_object()
         .ok_or_else(|| "models must be an object keyed by model id".to_string())?;
-    let mut merged = base_models.to_vec();
+    let mut merged = context.provider.models.clone();
     for (model_id, model_value) in models {
         let model_id = model_id.trim();
         if model_id.is_empty() {
@@ -89,13 +88,8 @@ fn parse_model_spec(
     apply_model_limits(&mut spec, model)?;
     apply_model_input_and_request_fields(&mut spec, model, context.source)?;
 
-    let effective_api_format = spec.api_format.unwrap_or(context.provider_api_format);
-    let cache_hints = effective_cache_hints(
-        context.provider_api_format,
-        effective_api_format,
-        context.cache_hints,
-        context.cache_hints_configured,
-    );
+    let effective_api_format = spec.api_format.unwrap_or(context.provider.api_format);
+    let cache_hints = context.provider.effective_cache_hints(effective_api_format);
     apply_model_capabilities(&mut spec, model, context.source, cache_hints, base)?;
     Ok(spec)
 }
@@ -207,19 +201,6 @@ fn apply_model_input_and_request_fields(
         spec.headers = parse_headers(headers)?;
     }
     Ok(())
-}
-
-fn effective_cache_hints(
-    provider_api_format: ApiFormat,
-    model_api_format: ApiFormat,
-    cache_hints: ProviderCacheHintPolicy,
-    cache_hints_configured: bool,
-) -> ProviderCacheHintPolicy {
-    if cache_hints_configured || (cache_hints.enabled && model_api_format == provider_api_format) {
-        cache_hints
-    } else {
-        model_api_format.default_cache_hint_policy()
-    }
 }
 
 fn apply_model_capabilities(
