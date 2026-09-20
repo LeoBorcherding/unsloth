@@ -279,7 +279,7 @@ fn spinner_color(elapsed: Duration) -> ratatui::style::Color {
     }
 }
 
-fn format_duration(duration: Duration) -> String {
+pub(crate) fn format_duration(duration: Duration) -> String {
     let total_seconds = duration.as_secs();
     let seconds = total_seconds % 60;
     let total_minutes = total_seconds / 60;

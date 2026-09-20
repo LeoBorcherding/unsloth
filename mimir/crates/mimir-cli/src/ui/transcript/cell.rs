@@ -475,7 +475,12 @@ fn thinking_lines(
     let header = match state {
         ThinkingState::Streaming => streaming_thinking_header(elapsed_secs, animation_tick),
         ThinkingState::Complete => Line::from(Span::styled(
-            format!("∴︎ Thought for {elapsed_secs}s (ctrl+o to expand thinking)"),
+            format!(
+                "∴︎ Thought for {} (ctrl+o to expand thinking)",
+                crate::ui::status_band::format_duration(std::time::Duration::from_secs(
+                    elapsed_secs
+                ))
+            ),
             theme::thinking_label_style(),
         )),
     };
@@ -522,7 +527,10 @@ fn streaming_thinking_header(elapsed_secs: u64, animation_tick: u64) -> Line<'st
     }));
     spans.push(Span::styled("...", theme::thinking_label_style()));
     spans.push(Span::styled(
-        format!(" ({elapsed_secs}s) (ctrl+o to expand thinking)"),
+        format!(
+            " ({}) (ctrl+o to expand thinking)",
+            crate::ui::status_band::format_duration(std::time::Duration::from_secs(elapsed_secs))
+        ),
         theme::thinking_label_style(),
     ));
     Line::from(spans)
@@ -906,7 +914,7 @@ mod tests {
             80,
             ThinkingState::Streaming,
             false,
-            2,
+            61,
             54,
         );
         let rendered = lines
@@ -914,14 +922,16 @@ mod tests {
             .map(|line| line_text(&line.line))
             .collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["∴︎ Thinking... (2s) (ctrl+o to expand thinking)"]);
+        assert_eq!(
+            rendered,
+            ["∴︎ Thinking... (1m 01s) (ctrl+o to expand thinking)"]
+        );
         assert!(!rendered.iter().any(|line| line.contains("checking")));
         assert!(lines[0].line.spans.iter().any(|span| {
             span.style
                 .add_modifier
                 .contains(ratatui::style::Modifier::ITALIC)
         }));
-
         assert!(lines[0].line.spans.iter().all(|span| {
             !span
                 .style
@@ -1012,7 +1022,7 @@ mod tests {
             80,
             ThinkingState::Complete,
             false,
-            3,
+            3_661,
             99,
         );
         let rendered = lines
@@ -1020,7 +1030,10 @@ mod tests {
             .map(|line| line_text(&line.line))
             .collect::<Vec<_>>();
 
-        assert_eq!(rendered, ["∴︎ Thought for 3s (ctrl+o to expand thinking)"]);
+        assert_eq!(
+            rendered,
+            ["∴︎ Thought for 1h 01m 01s (ctrl+o to expand thinking)"]
+        );
         assert!(!rendered.iter().any(|line| line.contains("checked")));
     }
 
