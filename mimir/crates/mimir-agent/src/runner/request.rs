@@ -51,6 +51,7 @@ pub(super) struct CompletionRequestBundle {
     pub(super) model: String,
     pub(super) message_count: usize,
     pub(super) model_selection: mimir_provider::catalog::CatalogModel,
+    pub(super) pending_runtime_context: bool,
 
     pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
 
@@ -179,6 +180,10 @@ pub(super) fn build_completion_request_with_prompt_context(
         cache_policy,
     );
     let reasoning = *agent.model.reasoning.lock();
+    let runtime_context_update =
+        super::retained_context::pending_update(&messages, contract.runtime_context);
+    let mut messages = messages;
+    messages.extend(runtime_context_update.iter().cloned());
     let message_count = messages.len();
 
     Ok(CompletionRequestBundle {
@@ -187,7 +192,7 @@ pub(super) fn build_completion_request_with_prompt_context(
             messages,
             instructions: CompletionInstructions {
                 stable: Some(contract.stable_instructions),
-                request_local: contract.request_local_instructions,
+                request_local: None,
             },
             tools: contract.tools,
             max_tokens: agent.model.max_tokens,
@@ -207,6 +212,7 @@ pub(super) fn build_completion_request_with_prompt_context(
         model,
         message_count,
         model_selection,
+        pending_runtime_context: runtime_context_update.is_some(),
         tool_snapshot,
         prompt_context,
     })
@@ -1480,11 +1486,7 @@ mod tests {
             request.tools, expected_tools,
             "the production request must retain the exact rendered tool definitions"
         );
-        let request_local = request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let request_local = super::super::retained_context::text(&request);
         assert!(request_local.contains("### ACTIVE MODE"));
         assert!(request_local.contains("### MODE WORKFLOW"));
         assert!(request_local.contains("<response_format>"));
@@ -1578,8 +1580,8 @@ mod tests {
             .unwrap();
         let updated = request_for(&agent);
         assert_ne!(
-            initial.instructions.request_local,
-            updated.instructions.request_local
+            super::super::retained_context::text(&initial),
+            super::super::retained_context::text(&updated)
         );
         assert_eq!(initial.instructions.stable, updated.instructions.stable);
         assert_eq!(
@@ -1726,12 +1728,7 @@ mod tests {
             .stable
             .as_deref()
             .unwrap_or_default();
-        let first_local = first
-            .request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let first_local = super::super::retained_context::text(&first.request);
         assert!(first_stable.contains("stable-old"));
         assert!(!first_stable.contains("stable-new"));
         assert!(first_local.contains("request-old"));
@@ -1757,12 +1754,7 @@ mod tests {
             .stable
             .as_deref()
             .unwrap_or_default();
-        let second_local = second
-            .request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let second_local = super::super::retained_context::text(&second.request);
         assert!(second_stable.contains("stable-new"));
         assert!(!second_stable.contains("stable-old"));
         assert!(second_local.contains("request-new"));
@@ -1849,33 +1841,18 @@ mod tests {
             validate.options.cache_affinity
         );
         assert!(
-            explore
-                .instructions
-                .request_local
-                .as_deref()
-                .is_some_and(|context| {
-                    context.contains("<execution_state>")
-                        && context.contains("0s elapsed; 1m 40s remaining")
-                        && !context.contains("phase ")
-                })
+            Some(super::super::retained_context::text(&explore)).is_some_and(|context| {
+                context.contains("<execution_state>")
+                    && context.contains("0s elapsed; 1m 40s remaining")
+                    && !context.contains("phase ")
+            })
         );
         assert!(
-            validate
-                .instructions
-                .request_local
-                .as_deref()
-                .is_some_and(|context| {
-                    context.contains("1m 5s elapsed; 35s remaining") && !context.contains("phase ")
-                })
+            Some(super::super::retained_context::text(&validate)).is_some_and(|context| {
+                context.contains("1m 5s elapsed; 35s remaining") && !context.contains("phase ")
+            })
         );
-        assert!(
-            !validate
-                .instructions
-                .request_local
-                .as_deref()
-                .unwrap_or_default()
-                .contains("turn")
-        );
+        assert!(!super::super::retained_context::text(&validate).contains("turn"));
     }
     #[tokio::test]
     async fn authoritative_plan_lifecycle_is_request_local_in_build_and_plan_modes() {
@@ -1914,11 +1891,7 @@ mod tests {
                 &ExecutionController::new(None),
             )
             .request;
-            let request_local = request
-                .instructions
-                .request_local
-                .as_deref()
-                .unwrap_or_default();
+            let request_local = super::super::retained_context::text(&request);
             assert!(request_local.contains("[source: plan_lifecycle]"));
             assert!(request_local.contains(&format!(
                 "Artifact: {}",
@@ -1956,11 +1929,7 @@ mod tests {
             mimir_memory::PlanLifecycleStatus::SavedStopped
         );
         let ordinary = request_for(&agent);
-        let request_local = ordinary
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let request_local = super::super::retained_context::text(&ordinary);
         assert!(request_local.contains("Status: saved_stopped"));
         assert!(!request_local.contains("Status: review_pending"));
 
@@ -1979,10 +1948,7 @@ mod tests {
             })
             .await
             .expect("bounded lifecycle should persist");
-        let bounded = request_for(&agent)
-            .instructions
-            .request_local
-            .unwrap_or_default();
+        let bounded = super::super::retained_context::text(&request_for(&agent));
         assert!(bounded.contains(&format!("Name: {}", "x".repeat(PLAN_CONTEXT_NAME_CHARS))));
         assert!(!bounded.contains(&"x".repeat(PLAN_CONTEXT_NAME_CHARS + 1)));
     }
@@ -2004,11 +1970,7 @@ mod tests {
             .expect("Git agent should build");
 
         for request in [request_for(&non_git_agent), request_for(&non_git_agent)] {
-            let context = request
-                .instructions
-                .request_local
-                .as_deref()
-                .expect("execution state should be request-local");
+            let context = super::super::retained_context::text(&request);
             assert_eq!(
                 context
                     .matches("Git: working directory is not in a Git worktree")
@@ -2026,11 +1988,8 @@ mod tests {
         }
 
         assert!(
-            request_for(&git_agent)
-                .instructions
-                .request_local
-                .as_deref()
-                .is_some_and(|context| !context.contains("not in a Git worktree"))
+            !super::super::retained_context::text(&request_for(&git_agent))
+                .contains("not in a Git worktree")
         );
     }
 
@@ -2077,12 +2036,7 @@ mod tests {
                 mimir_tools::tool_names::SUBMIT,
             ]
         );
-        assert!(
-            plan.instructions
-                .request_local
-                .as_deref()
-                .is_some_and(|context| { context.contains("<execution_state>") })
-        );
+        assert!(super::super::retained_context::text(&plan).contains("<execution_state>"));
     }
 
     #[test]
@@ -2138,11 +2092,7 @@ mod tests {
             assert!(first.tools.iter().any(|tool| tool.name == expected));
         }
         assert_eq!(first.options.tool_choice, mimir_provider::ToolChoice::Auto);
-        let local = first
-            .instructions
-            .request_local
-            .as_deref()
-            .expect("goal state should be request-local");
+        let local = super::super::retained_context::text(&first);
         for expected in [
             "<goal_execution>",
             "[GOAL_STATE]",
@@ -2175,15 +2125,11 @@ mod tests {
         assert_eq!(first.instructions.stable, second.instructions.stable);
         assert_eq!(first.tools, second.tools);
         assert_ne!(
-            first.instructions.request_local,
-            second.instructions.request_local
+            super::super::retained_context::text(&first),
+            super::super::retained_context::text(&second)
         );
         assert!(
-            second
-                .instructions
-                .request_local
-                .as_deref()
-                .is_some_and(|text| text.contains("Waiting for a user decision"))
+            super::super::retained_context::text(&second).contains("Waiting for a user decision")
         );
     }
 
@@ -2222,14 +2168,10 @@ mod tests {
 
         assert_eq!(plain.instructions.stable, guided.instructions.stable);
         assert!(
-            guided
-                .instructions
-                .request_local
-                .as_deref()
-                .is_some_and(|context| {
-                    context.contains("<request_local_guidance>")
-                        && context.contains("selected acceptance pack")
-                })
+            Some(super::super::retained_context::text(&guided)).is_some_and(|context| {
+                context.contains("<request_local_guidance>")
+                    && context.contains("selected acceptance pack")
+            })
         );
         assert_eq!(
             plain.options.cache_affinity.prompt_cache_key,
@@ -2318,11 +2260,7 @@ mod tests {
         let agent = planning_agent();
 
         let request = request_for(&agent);
-        let system = request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let system = super::super::retained_context::text(&request);
 
         assert!(!has_tool(&request, "submit_plan"));
         assert!(!has_tool(&request, mimir_tools::tool_names::SUBMIT));
@@ -2346,11 +2284,7 @@ mod tests {
         assert!(has_tool(&request, mimir_tools::tool_names::WRITE_FILE));
         assert!(has_tool(&request, mimir_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, mimir_tools::tool_names::UPDATE_STATUS));
-        let system = request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let system = super::super::retained_context::text(&request);
         assert!(system.contains("`update_status` tool"));
         assert!(system.contains("selected Build workflow is advisory"));
     }
@@ -2388,11 +2322,8 @@ mod tests {
             }
             assert!(!has_tool(&request, mimir_tools::tool_names::SUBMIT));
             assert!(
-                request
-                    .instructions
-                    .request_local
-                    .as_deref()
-                    .is_some_and(|system| system.contains("Tool availability is independent"))
+                super::super::retained_context::text(&request)
+                    .contains("Tool availability is independent")
             );
         }
     }
@@ -2511,11 +2442,7 @@ mod tests {
         std::fs::write(&file, "changed\n").expect("external edit should be written");
 
         let request = request_for(&agent);
-        let system = request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let system = super::super::retained_context::text(&request);
 
         assert!(system.contains("[FILE_STATE_ALERT]"));
         assert!(system.contains("sample.txt"));
@@ -2563,11 +2490,7 @@ mod tests {
             .expect("history should load");
 
         let request = request_for(&agent);
-        let system = request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default();
+        let system = super::super::retained_context::text(&request);
         let reloaded = mimir_memory::JsonlSessionStore::with_cwd(&sessions, temp.path())
             .load_transcript("session-a")
             .await

@@ -855,12 +855,20 @@ impl HistoryProcessor {
                     MimirError::Other(anyhow::anyhow!("history preparation task failed: {error}"))
                 })
                 .and_then(std::convert::identity);
-            return match result {
-                Ok(prepared) => Ok(Some(prepared)),
-                Err(MimirError::Cancelled) => Err(MimirError::Cancelled),
-                Err(_) if trigger == SessionCompactionTrigger::Automatic => Ok(None),
-                Err(error) => Err(error),
-            };
+            match result {
+                Ok(prepared) => {
+                    let current = load_snapshot(memory(agent)?, agent.session_id()).await?;
+                    if prepared.source_revision == current.revision() {
+                        return Ok(Some(prepared));
+                    }
+                    // Run admission can advance the journal after background
+                    // preparation. Await a fresh checkpoint below instead of
+                    // repeatedly offering a stale revision to the commit gate.
+                }
+                Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
+                Err(_) if trigger == SessionCompactionTrigger::Automatic => return Ok(None),
+                Err(error) => return Err(error),
+            }
         }
 
         cancellation.check()?;

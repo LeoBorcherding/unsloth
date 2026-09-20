@@ -103,17 +103,21 @@ async fn recovered_terminal(retained: bool) {
             .provider(TerminalProvider(AtomicUsize::new(0)))
             .tool_catalog(catalog.view())
             .session_id(&config.id).shared_memory(host.memory.clone()).build().unwrap()));
+        let memory = host.memory.clone();
         let controller = Arc::new(SessionController::new(runtime, host, Arc::new(Mutex::new(CancellationToken::new()))));
         let mut first = None;
         for index in 0..100 {
             let mut receipt = controller.submit(RunInput::new(format!("request-{index}")), crate::runtime::controller::InputDelivery::FollowUp).await.unwrap();
-            receipt.completion.outcome().await.unwrap().unwrap();
+            receipt.completion.outcome().await.unwrap().unwrap_or_else(|error| panic!("request-{index} failed: {error:?}"));
             if first.is_none() {
                 let state = receipt.completion.snapshot();
                 let batch = controller.updates_through(state.start.unwrap().sequence, state.end.unwrap().sequence);
                 assert!(batch.entries.iter().any(|(_, update)| matches!(update, SessionUpdate::Event { event, .. } if matches!(event.as_ref(), SessionEvent::Tool(ToolEvent::Finished(_))))));
                 first = Some(receipt);
             }
+        }
+        if retained {
+            assert!(memory.load_transcript(&config.id).await.unwrap().entries.iter().any(|entry| entry.compaction().is_some()), "retained history must checkpoint without losing terminal ownership");
         }
         let first = first.unwrap();
         let state = first.completion.snapshot();

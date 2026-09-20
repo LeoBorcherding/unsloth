@@ -76,9 +76,10 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
         .iter()
         .filter_map(mimir_memory::SessionEntry::message)
         .collect::<Vec<_>>();
-    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.len(), 3);
     assert_eq!(stored[0].display_text(), "cancel during retry");
-    assert_cancelled_assistant(stored[1], "");
+    assert!(matches!(stored[1], Message::System(_)));
+    assert_cancelled_assistant(stored[2], "");
 }
 
 #[tokio::test]
@@ -202,7 +203,8 @@ async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
         .load("plan-session")
         .await
         .expect("history should load after cancel");
-    assert_eq!(stored.len(), 1);
+    assert_eq!(stored.len(), 2);
+    assert!(matches!(stored[1], Message::System(_)));
     assert_eq!(stored[0].role(), Role::User);
     assert_eq!(
         stored[0].display_text(),
@@ -353,9 +355,10 @@ async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
         .load("stream-cancel-empty")
         .await
         .expect("history should load after cancel");
-    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.len(), 3);
     assert_eq!(stored[0].display_text(), "cancel before token");
-    assert_cancelled_assistant(&stored[1], "");
+    assert!(matches!(stored[1], Message::System(_)));
+    assert_cancelled_assistant(&stored[2], "");
 }
 
 #[tokio::test]
@@ -387,7 +390,8 @@ async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
         .load("stream-cancel-open-pending")
         .await
         .expect("history should load after cancel");
-    let Message::Assistant(assistant) = &stored[1] else {
+    assert!(matches!(stored[1], Message::System(_)));
+    let Message::Assistant(assistant) = &stored[2] else {
         panic!("expected assistant cancel marker");
     };
     assert_eq!(assistant.stop_reason, Some(StopReason::Cancelled));
@@ -425,9 +429,10 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
         .load("stream-cancel-partial")
         .await
         .expect("history should load after cancel");
-    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.len(), 3);
     assert_eq!(stored[0].display_text(), "cancel mid text");
-    assert_cancelled_assistant(&stored[1], "partial answer");
+    assert!(matches!(stored[1], Message::System(_)));
+    assert_cancelled_assistant(&stored[2], "partial answer");
 }
 
 #[tokio::test]
@@ -468,9 +473,10 @@ async fn hard_cancel_mid_thinking_persists_settled_cancelled_assistant() {
         .load("hard-cancel-thinking")
         .await
         .expect("history should load after hard cancellation");
-    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.len(), 3);
+    assert!(matches!(stored[1], Message::System(_)));
     assert!(matches!(
-        stored[1].content(),
+        stored[2].content(),
         Some(MessageContent::Blocks(blocks))
             if matches!(
                 &blocks[0],

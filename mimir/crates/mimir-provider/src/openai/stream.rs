@@ -18,6 +18,15 @@ struct OpenAiStreamState {
     tool_calls: HashMap<usize, OpenAiToolCall>,
     has_tool_calls: bool,
     stop_reason: Option<StopReason>,
+    usage: OpenAiUsageSnapshot,
+}
+
+#[derive(Clone, Copy, Default)]
+struct OpenAiUsageSnapshot {
+    prompt: u64,
+    completion: u64,
+    reasoning: u64,
+    cache: CacheTokens,
 }
 
 struct OpenAiToolCall {
@@ -231,31 +240,11 @@ async fn handle_chunk(
         finish_reason.and_then(|reason| openai_stop_reason(reason, state.has_tool_calls));
 
     if let Some(usage) = json["usage"].as_object() {
-        let prompt_tokens = usage
-            .get("prompt_tokens")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let cache_tokens = cache_tokens_from_usage(usage);
-        let output_with_reasoning = usage
-            .get("completion_tokens")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let reasoning_tokens = openai_reasoning_tokens(usage);
-        let output_tokens = output_with_reasoning.saturating_sub(reasoning_tokens);
-        let total_tokens = prompt_tokens.saturating_add(output_with_reasoning);
-        let provider_usage = openai_provider_usage(usage, cache_tokens);
+        let usage = openai_usage_delta(usage, &mut state.usage);
         let _ = tx
             .send(StreamEvent::MessageDelta {
                 stop_reason: finish_reason.clone(),
-                usage: Some(Usage {
-                    input_tokens: prompt_tokens,
-                    output_tokens,
-                    reasoning_tokens,
-                    cache_read_tokens: cache_tokens.read,
-                    cache_write_tokens: cache_tokens.write,
-                    total_tokens,
-                    provider_usage,
-                }),
+                usage: Some(usage),
             })
             .await;
     }
@@ -335,10 +324,46 @@ fn reasoning_delta(delta: &serde_json::Value) -> Option<&str> {
     non_empty_str(&delta["reasoning_content"]).or_else(|| non_empty_str(&delta["reasoning"]))
 }
 
-fn openai_reasoning_tokens(usage: &serde_json::Map<String, serde_json::Value>) -> u64 {
-    reasoning_tokens_from_details(usage, "completion_tokens_details")
-        .or_else(|| reasoning_tokens_from_details(usage, "output_tokens_details"))
-        .unwrap_or(0)
+// Chat usage objects are cumulative snapshots, whereas StreamAccumulator adds
+// deltas. Preserve omitted fields and never count a repeated snapshot twice.
+fn openai_usage_delta(
+    usage: &serde_json::Map<String, serde_json::Value>,
+    state: &mut OpenAiUsageSnapshot,
+) -> Usage {
+    let previous = *state;
+    let advance = |old: u64, next: Option<u64>| old.max(next.unwrap_or(old));
+    state.prompt = advance(
+        previous.prompt,
+        usage
+            .get("prompt_tokens")
+            .and_then(serde_json::Value::as_u64),
+    );
+    state.completion = advance(
+        previous.completion,
+        usage
+            .get("completion_tokens")
+            .and_then(serde_json::Value::as_u64),
+    );
+    state.reasoning = advance(
+        previous.reasoning,
+        reasoning_tokens_from_details(usage, "completion_tokens_details")
+            .or_else(|| reasoning_tokens_from_details(usage, "output_tokens_details")),
+    );
+    let cache = cache_tokens_from_usage(usage);
+    state.cache.read = previous.cache.read.max(cache.read);
+    state.cache.write = previous.cache.write.max(cache.write);
+    let input_tokens = state.prompt - previous.prompt;
+    let completion_tokens = state.completion - previous.completion;
+    let reasoning_tokens = state.reasoning - previous.reasoning;
+    Usage {
+        input_tokens,
+        output_tokens: completion_tokens.saturating_sub(reasoning_tokens),
+        reasoning_tokens,
+        cache_read_tokens: state.cache.read - previous.cache.read,
+        cache_write_tokens: state.cache.write - previous.cache.write,
+        total_tokens: input_tokens.saturating_add(completion_tokens),
+        provider_usage: openai_provider_usage(usage, cache),
+    }
 }
 
 fn openai_provider_usage(
@@ -371,14 +396,22 @@ struct CacheTokens {
 fn cache_tokens_from_usage(usage: &serde_json::Map<String, serde_json::Value>) -> CacheTokens {
     let prompt_details = usage.get("prompt_tokens_details");
     CacheTokens {
-        read: positive_token(prompt_details.and_then(|details| details.get("cached_tokens")))
-            .or_else(|| positive_token(usage.get("prompt_cache_hit_tokens")))
-            .unwrap_or(0),
-        write: positive_token(prompt_details.and_then(|details| details.get("cache_write_tokens")))
+        read: prompt_details
+            .and_then(|details| details.get("cached_tokens"))
+            .and_then(serde_json::Value::as_u64)
             .or_else(|| {
-                positive_token(
-                    prompt_details.and_then(|details| details.get("created_cache_tokens")),
-                )
+                usage
+                    .get("prompt_cache_hit_tokens")
+                    .and_then(serde_json::Value::as_u64)
+            })
+            .unwrap_or(0),
+        write: prompt_details
+            .and_then(|details| details.get("cache_write_tokens"))
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| {
+                prompt_details
+                    .and_then(|details| details.get("created_cache_tokens"))
+                    .and_then(serde_json::Value::as_u64)
             })
             .unwrap_or(0),
     }
@@ -437,6 +470,101 @@ mod tests {
         accumulator
             .into_response()
             .expect("stream should accumulate into a response")
+    }
+
+    #[tokio::test]
+    async fn cumulative_usage_is_counted_once() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = OpenAiStreamState::default();
+        let mut total = Usage::default();
+        for (input, output, cached) in [(10, 2, 4), (10, 2, 4), (12, 3, 5)] {
+            let raw = serde_json::json!({
+                "prompt_tokens": input,
+                "completion_tokens": output,
+                "prompt_tokens_details": {"cached_tokens": cached},
+            });
+            handle_chunk(
+                &tx,
+                &serde_json::json!({"choices": [], "usage": raw}),
+                &mut state,
+            )
+            .await;
+            let StreamEvent::MessageDelta {
+                usage: Some(usage), ..
+            } = rx.recv().await.unwrap()
+            else {
+                panic!("expected usage");
+            };
+            assert_eq!(usage.provider_usage["openai"], raw);
+            total.input_tokens += usage.input_tokens;
+            total.output_tokens += usage.output_tokens;
+            total.cache_read_tokens += usage.cache_read_tokens;
+            total.total_tokens += usage.total_tokens;
+        }
+        assert_eq!(total.input_tokens, 12);
+        assert_eq!(total.output_tokens, 3);
+        assert_eq!(total.cache_read_tokens, 5);
+        assert_eq!(total.total_tokens, 15);
+    }
+
+    #[test]
+    fn usage_snapshots_preserve_absence_and_do_not_recount_regressions() {
+        let mut state = OpenAiUsageSnapshot::default();
+        for (raw, expected) in [
+            (
+                serde_json::json!({"prompt_tokens": 10, "completion_tokens": 4,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+                "prompt_tokens_details": {"cached_tokens": 5, "cache_write_tokens": 2}}),
+                (10, 2, 2, 5, 2, 14),
+            ),
+            (serde_json::json!({}), (0, 0, 0, 0, 0, 0)),
+            (
+                serde_json::json!({"prompt_tokens": null, "prompt_tokens_details": {"cached_tokens": "bad"}}),
+                (0, 0, 0, 0, 0, 0),
+            ),
+            (
+                serde_json::json!({"prompt_tokens": 8, "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 0}}),
+                (0, 0, 0, 0, 0, 0),
+            ),
+            (
+                serde_json::json!({"prompt_tokens": 10, "completion_tokens": 4,
+                "prompt_tokens_details": {"cached_tokens": 5}}),
+                (0, 0, 0, 0, 0, 0),
+            ),
+            (
+                serde_json::json!({"prompt_tokens": 12, "completion_tokens": 7,
+                "completion_tokens_details": {"reasoning_tokens": 3},
+                "prompt_tokens_details": {"cached_tokens": 6, "cache_write_tokens": 3}}),
+                (2, 2, 1, 1, 1, 5),
+            ),
+        ] {
+            let usage = openai_usage_delta(raw.as_object().unwrap(), &mut state);
+            assert_eq!(usage.provider_usage["openai"], raw);
+            assert_eq!(
+                (
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    usage.reasoning_tokens,
+                    usage.cache_read_tokens,
+                    usage.cache_write_tokens,
+                    usage.total_tokens
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_zero_cache_fields_take_precedence_over_aliases() {
+        let raw = serde_json::json!({
+            "prompt_cache_hit_tokens": 8,
+            "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0, "created_cache_tokens": 9}
+        });
+        assert_eq!(
+            cache_tokens_from_usage(raw.as_object().unwrap()),
+            CacheTokens::default()
+        );
     }
 
     #[tokio::test]

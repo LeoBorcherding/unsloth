@@ -164,9 +164,10 @@ fn semantic_content(
             Message::User(_) => Some(SessionTreeRowContent::User {
                 text: normalized_text(&message.display_text()),
             }),
-            Message::System(_) => Some(SessionTreeRowContent::System {
-                text: normalized_text(&message.display_text()),
-            }),
+            Message::System(_) => {
+                let text = normalized_text(&message.display_text());
+                (!text.is_empty()).then_some(SessionTreeRowContent::System { text })
+            }
             Message::Assistant(assistant) => {
                 let text = normalized_text(&message.display_text());
                 let is_error = assistant.stop_reason.as_ref().is_some_and(|reason| {

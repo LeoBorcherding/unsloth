@@ -233,7 +233,7 @@ async fn provider_calibration_prevents_early_compaction_and_preserves_raw_anchor
 }
 
 #[tokio::test]
-async fn accepted_plan_intent_is_request_local_system_text() {
+async fn accepted_plan_intent_is_retained_system_context() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
     let prompt_context = mimir_tools::prompt_context::PromptContextRegistry::new();
@@ -267,20 +267,15 @@ async fn accepted_plan_intent_is_request_local_system_text() {
     .expect("agent should complete");
 
     let requests = captured.requests();
-    let system = requests[0]
-        .instructions
-        .request_local
-        .as_deref()
-        .expect("accepted plan intent should be system text");
-    assert!(system.contains("base"));
+    let system = crate::runner::retained_context::text(&requests[0]);
+    assert!(requests[0].instructions.stable.as_deref().unwrap().contains("base"));
+    assert!(requests[0].instructions.request_local.is_none());
     assert!(system.contains("The user accepted the saved plan"));
     assert!(system.contains("[CURRENT_SESSION_PLAN]\n# Plan\nShip the typed plan protocol"));
     assert!(system.contains("You are operating in [CODE] mode."));
     assert!(!system.contains("Selected-mode set"));
-    assert!(agent.messages().iter().all(|message| {
-        !message
-            .display_text()
-            .contains("# Plan\nShip the typed plan protocol")
+    assert!(agent.messages().iter().any(|message| {
+        matches!(message, Message::System(_)) && message.model_text().contains("Ship the typed plan protocol")
     }));
 }
 
@@ -326,7 +321,7 @@ async fn fake_provider_leaked_minimax_control_protocol_is_terminal_error() {
 }
 
 #[tokio::test]
-async fn max_tokens_continuation_is_request_local_system_text() {
+async fn max_tokens_continuation_is_retained_system_context() {
     let provider = CapturingProvider::new([StopReason::MaxTokens, StopReason::EndTurn]);
     let captured = provider.clone();
     let agent = Agent::builder()
@@ -341,16 +336,11 @@ async fn max_tokens_continuation_is_request_local_system_text() {
     let requests = captured.requests();
     assert_eq!(requests.len(), 2);
     assert!(
-        requests[1]
-            .instructions
-            .request_local
-            .as_deref()
-            .is_some_and(|system| system.contains("Continue from exactly where you stopped."))
+        crate::runner::retained_context::text(&requests[1]).contains("Continue from exactly where you stopped.")
     );
-    assert!(agent.messages().iter().all(|message| {
-        !message
-            .display_text()
-            .contains("Continue from exactly where you stopped.")
+    assert!(requests[1].instructions.request_local.is_none());
+    assert!(agent.messages().iter().any(|message| {
+        matches!(message, Message::System(_)) && message.model_text().contains("Continue from exactly where you stopped.")
     }));
 }
 
@@ -448,6 +438,7 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
         Message::tool_result("call", "shell", "trailing output ".repeat(100), false),
     ];
     let mut bundle = request::CompletionRequestBundle {
+        pending_runtime_context: false,
         message_count: request.messages.len(),
         model: "model".to_string(),
 
@@ -595,16 +586,8 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     assert_eq!(captured.requests().len(), 2);
 
     let requests = captured.requests();
-    let first_state = requests[0]
-        .instructions
-        .request_local
-        .as_deref()
-        .unwrap_or_default();
-    let retry_state = requests[1]
-        .instructions
-        .request_local
-        .as_deref()
-        .unwrap_or_default();
+    let first_state = crate::runner::retained_context::text(&requests[0]);
+    let retry_state = crate::runner::retained_context::text(&requests[1]);
     assert!(first_state.contains("0s elapsed"));
     assert_eq!(first_state, retry_state);
     assert!(events.iter().any(|event| {
@@ -683,14 +666,15 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
         .iter()
         .filter_map(mimir_memory::SessionEntry::message)
         .collect::<Vec<_>>();
-    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.len(), 3);
     assert_eq!(stored[0].display_text(), "retry until exhausted");
-    let Message::Assistant(assistant) = stored[1] else {
+    assert!(matches!(stored[1], Message::System(_)));
+    let Message::Assistant(assistant) = stored[2] else {
         panic!("expected final failed assistant message");
     };
     assert_eq!(assistant.stop_reason, Some(StopReason::Error));
     assert!(
-        stored[1]
+        stored[2]
             .display_text()
             .contains("transient provider outage")
     );
@@ -1131,16 +1115,8 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
     assert!(!first_stable.contains("stable prompt generation two"));
     assert!(second_stable.contains("stable prompt generation two"));
     assert!(!second_stable.contains("stable prompt generation one"));
-    let first_local = requests[0]
-        .instructions
-        .request_local
-        .as_deref()
-        .unwrap_or_default();
-    let second_local = requests[1]
-        .instructions
-        .request_local
-        .as_deref()
-        .unwrap_or_default();
+    let first_local = crate::runner::retained_context::text(&requests[0]);
+    let second_local = crate::runner::retained_context::text(&requests[1]);
     assert!(first_local.contains("local prompt generation one"));
     assert!(!first_local.contains("local prompt generation two"));
     assert!(second_local.contains("local prompt generation two"));

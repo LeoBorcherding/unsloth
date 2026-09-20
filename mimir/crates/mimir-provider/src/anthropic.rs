@@ -322,7 +322,13 @@ fn anthropic_message(message: &Message) -> Option<serde_json::Value> {
             "role": "assistant",
             "content": anthropic_content(message.content()?),
         })),
-        Message::System(_) => None,
+        // Anthropic has no in-history system role. Keep host updates in their
+        // chronological position, rather than dropping them or moving them to
+        // the stable system prefix.
+        Message::System(_) => Some(serde_json::json!({
+            "role": "user",
+            "content": message.model_text(),
+        })),
         Message::ToolResult(_) => None,
     }
 }
@@ -640,6 +646,29 @@ const ANTHROPIC_RESERVED_BODY_PARAMS: &[&str] = &[
 mod tests {
     use super::*;
     use futures::StreamExt;
+
+    #[test]
+    fn retained_system_context_preserves_the_chronological_prefix() {
+        let mut history = vec![Message::user("task"), Message::system("runtime baseline")];
+        let public_text_wire = anthropic_messages(&history);
+        history[1] = Message::System(mimir_types::SystemMessage {
+            content: MessageContent::Blocks(vec![ContentBlock::ModelContext {
+                text: "runtime baseline".into(),
+            }]),
+        });
+        assert!(history[1].display_text().is_empty());
+        assert_eq!(anthropic_messages(&history), public_text_wire);
+        let first = anthropic_messages(&history);
+        history.extend([
+            Message::assistant("working"),
+            Message::system("runtime delta"),
+        ]);
+        let second = anthropic_messages(&history);
+        assert!(second.starts_with(&first));
+        assert_eq!(second[1]["role"], "user");
+        assert_eq!(second[1]["content"], "runtime baseline");
+        assert_eq!(second[3]["content"], "runtime delta");
+    }
 
     #[test]
     fn anthropic_content_preserves_image_blocks() {

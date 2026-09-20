@@ -352,11 +352,7 @@ async fn goal_runtime_natural_end_turn_starts_another_tagged_work_round() {
         "Delivered the change"
     );
     assert!(captured.requests().iter().any(|request| {
-        request
-            .instructions
-            .request_local
-            .as_deref()
-            .is_some_and(|text| text.contains("[GOAL_CONTINUATION]"))
+        crate::runner::retained_context::text(request).contains("[GOAL_CONTINUATION]")
     }));
 }
 
@@ -401,11 +397,7 @@ async fn goal_runtime_retry_continues_with_tagged_guidance_then_accepts() {
     );
     for index in [2, 3] {
         assert!(
-            requests[index]
-                .instructions
-                .request_local
-                .as_deref()
-                .unwrap()
+            crate::runner::retained_context::text(&requests[index])
                 .contains("show the focused regression")
         );
     }
@@ -416,10 +408,7 @@ async fn goal_runtime_retry_continues_with_tagged_guidance_then_accepts() {
     );
     assert!(controller.snapshot().unwrap().check_feedback.is_none());
     assert!(captured.requests().iter().any(|request| {
-        request
-            .instructions
-            .request_local
-            .as_deref()
+        Some(crate::runner::retained_context::text(request))
             .is_some_and(|text| {
                 text.contains("checkFeedback") && text.contains("show the focused regression")
             })
@@ -579,11 +568,7 @@ async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
     assert!(output.goal_completion.is_some());
     let requests = captured.requests();
     assert!(
-        requests[2]
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap()
+        crate::runner::retained_context::text(&requests[2])
             .contains("verify the entry point")
     );
     let recheck = requests[3].messages[0].display_text();
@@ -703,11 +688,7 @@ async fn goal_runtime_invalid_answer_selection_returns_concrete_feedback() {
     let requests = captured.requests();
     assert_eq!(requests.len(), 3);
     assert!(
-        requests[1]
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap()
+        crate::runner::retained_context::text(&requests[1])
             .contains("no answer text")
     );
 }
@@ -870,11 +851,7 @@ async fn hidden_goal_resume_persists_and_completes_with_retained_feedback() {
         .expect("hidden resume should persist and run");
     assert!(output.goal_completion.is_some());
     assert!(
-        captured.requests()[0]
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap()
+        crate::runner::retained_context::text(&captured.requests()[0])
             .contains("verify the entry point")
     );
     let projection = memory

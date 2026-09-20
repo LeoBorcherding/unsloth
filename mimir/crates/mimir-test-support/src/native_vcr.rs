@@ -132,10 +132,12 @@ pub fn provider(endpoint: &str, record: bool, scenario: ScenarioModel) -> Arc<dy
 pub fn options(elapsed_clock: bool) -> TransportOptions {
     let mut options = TransportOptions::default();
     if elapsed_clock {
+        // Retained section values add a JSON escape layer. Preserve every escape
+        // and normalize only the numeric elapsed seconds, not the section text.
         options.normalization_rules.push(NormalizationRule::replace(
             "agent-elapsed",
-            r"\\n- Time: \d+s elapsed; unbounded run\\n",
-            r"\n- Time: <elapsed> elapsed; unbounded run\n",
+            r"(\\+n- Time: )\d+(s elapsed; unbounded run\\+n)",
+            "${1}<elapsed>${2}",
         ));
     }
     options
@@ -207,5 +209,36 @@ where
             result.expect("bounded offline replay")
         }
         _ => panic!("MIMIR_RECORD_MODE must be record or replay"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn elapsed_clock_preserves_nested_json_and_semantic_evidence() {
+        let options = super::options(true);
+        let rule = options.normalization_rules.last().unwrap();
+        let regex = regex::Regex::new(&rule.pattern).unwrap();
+        for elapsed in [0_u64, 2, u64::MAX] {
+            let source = format!(
+                "<execution_state>\n- Time: {elapsed}s elapsed; unbounded run\n- Progress: 1 model call(s); 1 tool call(s)\n</execution_state>"
+            );
+            let expected = source.replace(&format!("{elapsed}s elapsed"), "<elapsed>s elapsed");
+            let mut source = serde_json::to_string(&source).unwrap();
+            let mut expected = serde_json::to_string(&expected).unwrap();
+            for _ in 0..3 {
+                assert_eq!(
+                    regex.replace_all(&source, rule.replacement.as_deref().unwrap()),
+                    expected
+                );
+                source = serde_json::to_string(&source).unwrap();
+                expected = serde_json::to_string(&expected).unwrap();
+            }
+        }
+        let evidence = r"tool:fixture_lookup 123ms; result: 456; Time: 9s elapsed; unbounded run";
+        assert_eq!(
+            regex.replace_all(evidence, rule.replacement.as_deref().unwrap()),
+            evidence
+        );
     }
 }

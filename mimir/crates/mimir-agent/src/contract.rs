@@ -20,7 +20,7 @@ const SKILL_DESCRIPTION_PROMPT_LINE_CHARS: usize = 180;
 const SKILL_DESCRIPTION_PROMPT_LINES: usize = 2;
 
 /// A named prompt block rendered into the contract.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ContractBlock {
     pub name: String,
     pub content: String,
@@ -148,7 +148,7 @@ impl Default for AgentContractOptions {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AgentContract {
     pub stable_instructions: String,
-    pub request_local_instructions: Option<String>,
+    pub runtime_context: Vec<ContractBlock>,
     pub tools: Vec<ToolDefinition>,
     pub request_shape: ContractRequestShape,
 }
@@ -156,10 +156,14 @@ pub struct AgentContract {
 #[cfg(test)]
 impl AgentContract {
     fn combined_instructions(&self) -> String {
-        match self.request_local_instructions.as_deref() {
-            Some(request_local) => format!("{}\n\n{request_local}", self.stable_instructions),
-            None => self.stable_instructions.clone(),
-        }
+        std::iter::once(self.stable_instructions.as_str())
+            .chain(
+                self.runtime_context
+                    .iter()
+                    .map(|block| block.content.as_str()),
+            )
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 }
 
@@ -172,7 +176,7 @@ pub struct ContractRequestShape {
 
 struct RenderedInstructions {
     stable: String,
-    request_local: Option<String>,
+    runtime_context: Vec<ContractBlock>,
 }
 
 /// Renders the exact model-facing contract.
@@ -190,7 +194,7 @@ pub fn render_agent_contract(
     let tool_json = serde_json::to_string(&tools).unwrap_or_default();
     AgentContract {
         stable_instructions: rendered.stable.clone(),
-        request_local_instructions: rendered.request_local,
+        runtime_context: rendered.runtime_context,
         tools,
         request_shape: ContractRequestShape {
             stable_prompt_hash: stable_hash(&rendered.stable),
@@ -254,23 +258,10 @@ fn render_plan_instructions(
         "Response Format",
         &response_format_block(selection),
     );
-    if !opts.request_guidance.is_empty() {
-        push_xml_block(
-            &mut dynamic_blocks,
-            "request_local_guidance",
-            &request_guidance_block(opts),
-        );
-    }
-
-    push_xml_block(
-        &mut dynamic_blocks,
-        "dynamic_context",
-        &dynamic_context_block(opts),
-    );
-    dynamic_blocks.extend(request_local_blocks(opts));
+    dynamic_blocks.extend(runtime_sections(opts));
     RenderedInstructions {
         stable: stable_blocks.join("\n\n"),
-        request_local: (!dynamic_blocks.is_empty()).then(|| dynamic_blocks.join("\n\n")),
+        runtime_context: dynamic_blocks,
     }
 }
 
@@ -281,10 +272,10 @@ fn render_build_instructions(
     let selection = opts.mode_selection;
     let build_context = build_prompt_context(tools);
     let stable_blocks = build_stable_prompt_blocks(opts, tools);
-    let dynamic_blocks = build_request_local_prompt_blocks(opts, selection, build_context);
+    let dynamic_blocks = build_runtime_sections(opts, selection, build_context);
     RenderedInstructions {
         stable: stable_blocks.join("\n\n"),
-        request_local: (!dynamic_blocks.is_empty()).then(|| dynamic_blocks.join("\n\n")),
+        runtime_context: dynamic_blocks,
     }
 }
 
@@ -333,51 +324,35 @@ fn build_stable_prompt_blocks(opts: &AgentContractOptions, tools: &[ToolContract
     stable_blocks
 }
 
-fn build_request_local_prompt_blocks(
+fn build_runtime_sections(
     opts: &AgentContractOptions,
     selection: SelectedMode,
     build_context: BuildPromptContext,
-) -> Vec<String> {
-    let mut dynamic_blocks = Vec::new();
-
+) -> Vec<ContractBlock> {
+    let mut blocks = Vec::new();
     if opts.goal {
-        push_xml_block(
-            &mut dynamic_blocks,
+        push_runtime_section(
+            &mut blocks,
             "goal_execution",
             crate::goal::prompt::GOAL_PROMPT,
         );
     }
-
-    push_xml_block(
-        &mut dynamic_blocks,
+    push_runtime_section(
+        &mut blocks,
         "active_build_mode",
         &format!(
             "{}\n\n{}",
             turn_mode_prompts::selection_contract(&selection),
-            turn_mode_prompts::build_interaction_modes_contract(&selection, build_context,)
+            turn_mode_prompts::build_interaction_modes_contract(&selection, build_context)
         ),
     );
-    push_xml_block(
-        &mut dynamic_blocks,
+    push_runtime_section(
+        &mut blocks,
         "response_format",
         &response_format_block(selection),
     );
-
-    if !opts.request_guidance.is_empty() {
-        push_xml_block(
-            &mut dynamic_blocks,
-            "request_local_guidance",
-            &request_guidance_block(opts),
-        );
-    }
-
-    push_xml_block(
-        &mut dynamic_blocks,
-        "dynamic_context",
-        &dynamic_context_block(opts),
-    );
-    dynamic_blocks.extend(request_local_blocks(opts));
-    dynamic_blocks
+    blocks.extend(runtime_sections(opts));
+    blocks
 }
 
 fn build_prompt_context(tools: &[ToolContract]) -> BuildPromptContext {
@@ -393,13 +368,6 @@ fn push_prompt_block(blocks: &mut Vec<String>, content: &str) {
         return;
     }
     blocks.push(content.trim().to_string());
-}
-
-fn push_xml_block(blocks: &mut Vec<String>, name: &str, content: &str) {
-    if content.trim().is_empty() {
-        return;
-    }
-    blocks.push(format!("<{name}>\n{}\n</{name}>", content.trim()));
 }
 
 fn push_markdown_section(blocks: &mut Vec<String>, name: &str, content: &str) {
@@ -662,14 +630,39 @@ fn response_format_block(selection: SelectedMode) -> String {
     }
 }
 
-fn request_local_blocks(opts: &AgentContractOptions) -> Vec<String> {
+fn push_runtime_section(blocks: &mut Vec<ContractBlock>, name: &str, content: &str) {
+    if !content.trim().is_empty() {
+        blocks.push(ContractBlock::new(
+            name,
+            format!("<{name}>\n{}\n</{name}>", content.trim()),
+        ));
+    }
+}
+
+fn runtime_sections(opts: &AgentContractOptions) -> Vec<ContractBlock> {
     let mut blocks = Vec::new();
-    push_xml_block(
+    push_runtime_section(
+        &mut blocks,
+        "request_local_guidance",
+        &request_guidance_block(opts),
+    );
+    // Keep each source independent: changing one small runtime fact must not
+    // append the entire prompt registry again.
+    for block in &opts.dynamic_context {
+        push_runtime_source(&mut blocks, "host", &block.name, &block.content);
+    }
+    for section in opts
+        .prompt_context
+        .sections(mimir_tools::prompt_context::PromptStability::RequestLocal)
+    {
+        push_runtime_source(&mut blocks, "registry", section.name(), section.content());
+    }
+    push_runtime_section(
         &mut blocks,
         "working_directory",
         opts.working_directory.as_deref().unwrap_or_default(),
     );
-    push_xml_block(
+    push_runtime_section(
         &mut blocks,
         "execution_state",
         opts.execution_state.as_deref().unwrap_or_default(),
@@ -677,18 +670,21 @@ fn request_local_blocks(opts: &AgentContractOptions) -> Vec<String> {
     blocks
 }
 
-fn dynamic_context_block(opts: &AgentContractOptions) -> String {
+fn push_runtime_source(
+    blocks: &mut Vec<ContractBlock>,
+    namespace: &str,
+    name: &str,
+    content: &str,
+) {
+    if content.trim().is_empty() {
+        return;
+    }
     let mut text = String::new();
-    for block in &opts.dynamic_context {
-        push_source_block(&mut text, &block.name, &block.content);
-    }
-    for section in opts
-        .prompt_context
-        .sections(mimir_tools::prompt_context::PromptStability::RequestLocal)
-    {
-        push_source_block(&mut text, section.name(), section.content());
-    }
-    text
+    push_source_block(&mut text, name, content);
+    blocks.push(ContractBlock::new(
+        format!("{namespace}/{name}"),
+        format!("<dynamic_context>\n{text}\n</dynamic_context>"),
+    ));
 }
 
 fn push_source_block(target: &mut String, name: &str, content: &str) {
@@ -859,10 +855,7 @@ mod tests {
                 contract.request_shape.tool_schema_hash,
                 baseline.request_shape.tool_schema_hash
             );
-            assert_ne!(
-                contract.request_local_instructions,
-                baseline.request_local_instructions
-            );
+            assert_ne!(contract.runtime_context, baseline.runtime_context);
         }
     }
     #[test]
@@ -1267,10 +1260,7 @@ mod tests {
         assert!(!contract.stable_instructions.contains("<execution_state>"));
         assert!(prompt.contains("<execution_state>"));
 
-        let request_context = contract
-            .request_local_instructions
-            .as_deref()
-            .expect("execution state should render as request-local context");
+        let request_context = contract.combined_instructions();
         assert!(request_context.contains("<execution_state>"));
         assert!(request_context.contains("2m elapsed; 8m remaining"));
         assert!(request_context.contains("2 model call(s); 7 tool call(s)"));

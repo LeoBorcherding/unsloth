@@ -211,19 +211,15 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
         .expect("recorded request mutex should not be poisoned")
         .take()
         .expect("completion follow-up should reach the provider");
-    let display_text = request
-        .messages
-        .iter()
-        .map(Message::display_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    for message in &request.messages {
+        assert!(message.display_text().is_empty(), "{message:?}");
+    }
     let model_text = request
         .messages
         .iter()
         .map(Message::model_text)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(display_text.is_empty(), "{display_text:?}");
     assert_eq!(
         model_text.matches("<subagent_completion>").count(),
         crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
@@ -744,8 +740,10 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
         .expect("provider request should be captured");
     let model_text = request
         .messages
-        .last()
-        .expect("request should contain the follow-up")
+        .iter()
+        .rev()
+        .find(|message| matches!(message, Message::User(_)))
+        .expect("request should contain the follow-up before retained runtime context")
         .model_text();
 
     assert!(model_text.contains("<session_workers_snapshot>"));

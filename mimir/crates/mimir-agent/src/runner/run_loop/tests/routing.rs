@@ -229,10 +229,7 @@ async fn hidden_subagent_completion_reuses_enabled_brainstorm_without_side_effec
     assert_eq!(captured_router.requests().len(), classifier_calls_before);
     assert_eq!(captured.requests().len(), 1);
     assert!(
-        captured.requests()[0]
-            .instructions.request_local
-            .as_deref()
-            .is_some_and(|system| system.contains("You are operating in [BRAINSTORM] mode."))
+        crate::runner::retained_context::text(&captured.requests()[0]).contains("You are operating in [BRAINSTORM] mode.")
     );
     assert_eq!(agent.selected_mode(), Some(selection));
     assert!(
@@ -293,10 +290,7 @@ async fn visible_continue_still_reroutes_an_active_mode() {
     assert_eq!(captured_router.requests().len(), 1);
     assert_eq!(captured.requests().len(), 1);
     assert!(
-        captured.requests()[0]
-            .instructions.request_local
-            .as_deref()
-            .is_some_and(|system| system.contains("You are operating in [CODE] mode."))
+        crate::runner::retained_context::text(&captured.requests()[0]).contains("You are operating in [CODE] mode.")
     );
     assert!(events.iter().any(|event| {
         matches!(
@@ -863,10 +857,7 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
         .collect::<Vec<_>>();
     assert!(first_tools.contains(&mimir_tools::tool_names::UPDATE_STATUS));
     assert!(
-        requests[0]
-            .instructions.request_local
-            .as_deref()
-            .is_some_and(|system| { system.contains("You are operating in [CODE] mode.") })
+        crate::runner::retained_context::text(&requests[0]).contains("You are operating in [CODE] mode.")
     );
     assert!(events.iter().any(|event| {
         matches!(
@@ -958,7 +949,7 @@ async fn matching_acceptance_pack_is_injected_only_into_request_guidance() {
     .expect("agent should complete");
 
     let request = &captured.requests()[0];
-    let request_local = request.instructions.request_local.as_deref().expect("request local");
+    let request_local = crate::runner::retained_context::text(request);
     assert!(request_local.contains("<request_local_guidance>"));
     assert!(request_local.contains("[frontend_visual_verification]"));
     assert!(
@@ -972,10 +963,9 @@ async fn matching_acceptance_pack_is_injected_only_into_request_guidance() {
             .unwrap_or_default()
             .contains("[frontend_visual_verification]")
     );
-    assert!(agent.messages().iter().all(|message| {
-        !message
-            .display_text()
-            .contains("[frontend_visual_verification]")
+    assert!(agent.messages().iter().any(|message| {
+        matches!(message, Message::System(_))
+            && message.model_text().contains("[frontend_visual_verification]")
     }));
 }
 
@@ -1170,9 +1160,10 @@ async fn plan_mode_prose_only_end_turn_does_not_retry_or_rewrite_history() {
         .load("plan-retry-session")
         .await
         .expect("history should load after run");
-    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.len(), 3);
     assert_eq!(stored[0].display_text(), "plan configurable formatting");
-    assert_eq!(stored[1].display_text(), "I am still drafting the plan.");
+    assert!(matches!(stored[1], Message::System(_)));
+    assert_eq!(stored[2].display_text(), "I am still drafting the plan.");
 }
 
 #[tokio::test]

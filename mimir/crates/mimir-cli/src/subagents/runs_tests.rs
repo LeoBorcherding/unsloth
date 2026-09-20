@@ -3031,17 +3031,27 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     let requests = observed_provider.requests();
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
-    let system = format!(
-        "{}\n{}",
-        request.instructions.stable.as_deref().unwrap_or_default(),
-        request
-            .instructions
-            .request_local
-            .as_deref()
-            .unwrap_or_default()
+    let updates = request
+        .messages
+        .iter()
+        .filter(|message| matches!(message, mimir_types::Message::System(_)))
+        .map(mimir_types::Message::model_text)
+        .filter(|text| text.starts_with("Host runtime context update (v1)."))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        updates.len(),
+        1,
+        "first child request has one context baseline"
     );
-    assert!(system.contains("You are operating in [INVESTIGATE] mode."));
-    assert!(!system.contains("[CODE] - Code Mode"));
+    let (_, json) = updates[0].split_once('\n').unwrap();
+    let context: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(context["reset"], true);
+    let mode = context["sections"]["active_build_mode"].as_str().unwrap();
+    assert!(mode.contains("You are operating in [INVESTIGATE] mode."));
+    assert!(!mode.contains("[CODE] - Code Mode"));
+    let system = request.instructions.stable.as_deref().unwrap();
+    assert!(!system.contains("You are operating in [INVESTIGATE] mode."));
+    assert!(request.instructions.request_local.is_none());
     let role = system
         .find("### YOUR ROLE\nexplore role marker")
         .expect("role block should render");

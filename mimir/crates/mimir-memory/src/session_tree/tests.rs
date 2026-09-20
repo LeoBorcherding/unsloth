@@ -771,6 +771,64 @@ fn tree_rows_include_semantic_content_and_active_path() {
 }
 
 #[test]
+fn tree_rows_hide_model_only_system_context_without_changing_history_or_navigation() {
+    let context = Message::System(mimir_types::SystemMessage {
+        content: MessageContent::Blocks(vec![mimir_types::ContentBlock::ModelContext {
+            text: "retained host runtime context".into(),
+        }]),
+    });
+    let transcript = transcript(vec![
+        message_entry("01", None, Message::user("root prompt")),
+        message_entry("02", Some("01"), context.clone()),
+        message_entry("03", Some("02"), Message::system("visible system notice")),
+        message_entry("04", Some("03"), context.clone()),
+        message_entry("05", Some("04"), Message::assistant("active answer")),
+        message_entry("06", Some("02"), Message::assistant("side answer")),
+    ]);
+    let target = SessionLeafTarget::entry("05");
+    let tree = SessionTreeSnapshot::from_transcript("session", &transcript, &target).unwrap();
+    assert_eq!(
+        tree.rows
+            .iter()
+            .map(|row| row.entry_id.as_str())
+            .collect::<Vec<_>>(),
+        ["01", "03", "05", "06"]
+    );
+    assert_eq!(tree.rows[1].parent_id.as_deref(), Some("01"));
+    assert_eq!(tree.rows[2].parent_id.as_deref(), Some("03"));
+    assert_eq!(tree.rows[3].parent_id.as_deref(), Some("01"));
+    assert_eq!(
+        tree.rows[1].content,
+        SessionTreeRowContent::System {
+            text: "visible system notice".into()
+        }
+    );
+    assert!(tree.rows[..3].iter().all(|row| row.on_active_path));
+    assert!(!tree.rows[3].on_active_path);
+    assert_eq!(tree.selected_entry_id.as_deref(), Some("05"));
+
+    let hidden_leaf = SessionLeafTarget::entry("04");
+    let tree = SessionTreeSnapshot::from_transcript("session", &transcript, &hidden_leaf).unwrap();
+    assert_eq!(tree.active_leaf, hidden_leaf);
+    assert_eq!(tree.selected_entry_id.as_deref(), Some("03"));
+    assert!(!tree.rows[2].on_active_path);
+    let projection =
+        SessionProjectionSnapshot::from_transcript("session", 1, &transcript, &hidden_leaf)
+            .unwrap();
+    assert_eq!(
+        projection.model_messages,
+        vec![
+            Message::user("root prompt"),
+            context.clone(),
+            Message::system("visible system notice"),
+            context
+        ]
+    );
+    assert_eq!(transcript.entries.len(), 6);
+    assert_eq!(transcript.entries[4].parent_id(), Some("04"));
+}
+
+#[test]
 fn tree_rows_collapse_hidden_selected_mode_parent() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),

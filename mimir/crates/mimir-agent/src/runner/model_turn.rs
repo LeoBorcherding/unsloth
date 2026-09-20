@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, ExecutionController,
-    context_analyzer::ContextAnalysis,
+    context_analyzer::{CONTEXT_SAFETY_TOKENS, ContextAnalysis},
     contract::RequestGuidance,
     events::{AgentControl, SessionEvent},
     turn_mode::SelectedMode,
@@ -26,8 +26,6 @@ use super::{
     tool_output,
     tool_state::ToolExecutionState,
 };
-
-const CONTEXT_SAFETY_TOKENS: u64 = 4_096;
 
 pub(super) fn request_input_tokens(
     request_bundle: &request::CompletionRequestBundle,
@@ -116,6 +114,7 @@ async fn activate_request_frame(
     guidance_names: Vec<String>,
 ) -> Result<()> {
     let advertised_tools = request_bundle.request.tools.clone();
+    let runtime_messages = request_bundle.request.messages.clone();
 
     let interception = agent
         .interception
@@ -159,6 +158,22 @@ async fn activate_request_frame(
         &request_bundle.model_selection.model.id,
     );
     fit_request_output_budget_or_error(request_bundle, prompt.used_prompt_tokens, context_window)?;
+    // open_stream owns graceful versus hard cancellation outcomes. Do not
+    // publish a new update when cancellation already won admission.
+    if !tool_state.tool_ctx.cancel_token.is_cancelled()
+        && let Some(update) = super::retained_context::effective_update(
+            &runtime_messages,
+            std::mem::take(&mut request_bundle.pending_runtime_context),
+            &request_bundle.request.messages,
+        )?
+    {
+        // Await the canonical append even if cancellation arrives during I/O.
+        // The store reports durable prefixes; a retry reconstructs from those,
+        // never from a speculative in-memory context cache.
+        super::history::append_messages_with_outcome(agent, vec![update], event_tx)
+            .await
+            .map_err(|failure| failure.source)?;
+    }
     tool_state.tool_snapshot = request_bundle.tool_snapshot.clone();
 
     tool_state

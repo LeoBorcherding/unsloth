@@ -196,7 +196,13 @@ fn gemini_contents(
         match message {
             Message::User(_) => push_user(message, &mut contents),
             Message::Assistant(_) => push_assistant(message, &mut contents),
-            Message::System(_) | Message::ToolResult(_) => {}
+            // Gemini only supports system instructions outside history. Host
+            // updates must retain their position after the stable prefix.
+            Message::System(_) => contents.push(serde_json::json!({
+                "role": "user",
+                "parts": [{ "text": message.model_text() }],
+            })),
+            Message::ToolResult(_) => {}
         }
         index = index.saturating_add(1);
     }
@@ -370,6 +376,32 @@ mod tests {
     use super::*;
 
     use mimir_types::ProviderMetadata;
+
+    #[test]
+    fn retained_system_context_preserves_the_chronological_prefix() {
+        let mut request = CompletionRequest::new("gemini");
+        request.instructions.stable = Some("stable instructions".into());
+        request.messages = vec![Message::user("task"), Message::system("runtime baseline")];
+        let first = build_test_body(&request);
+        request.messages.extend([
+            Message::assistant("working"),
+            Message::system("runtime delta"),
+        ]);
+        let second = build_test_body(&request);
+        assert_eq!(first["systemInstruction"], second["systemInstruction"]);
+        assert!(
+            second["contents"]
+                .as_array()
+                .unwrap()
+                .starts_with(first["contents"].as_array().unwrap())
+        );
+        assert_eq!(second["contents"][1]["role"], "user");
+        assert_eq!(
+            second["contents"][1]["parts"][0]["text"],
+            "runtime baseline"
+        );
+        assert_eq!(second["contents"][3]["parts"][0]["text"], "runtime delta");
+    }
 
     fn build_test_body(request: &CompletionRequest) -> serde_json::Value {
         build_body(request, None, false, &serde_json::Map::new())

@@ -20,6 +20,7 @@ include!("status.rs");
 include!("history.rs");
 include!("routing.rs");
 include!("model_turn.rs");
+include!("retained_context.rs");
 include!("cancellation.rs");
 include!("backpressure.rs");
 

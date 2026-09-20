@@ -174,7 +174,7 @@ async fn completed_history_stays_uncompressed_for_every_input_kind_below_pressur
 }
 
 #[tokio::test]
-async fn prepared_checkpoint_uses_cas_when_the_session_changes() {
+async fn stale_prepared_checkpoint_is_rebuilt_without_losing_session_changes() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let agent = Arc::new(
         Agent::builder()
@@ -201,13 +201,13 @@ async fn prepared_checkpoint_uses_cas_when_the_session_changes() {
         .await
         .expect("external update should persist");
 
-    let next = collect_stream_events(agent, "next prompt").await;
+    let next = collect_stream_events(Arc::clone(&agent), "next prompt").await;
     assert!(next.iter().any(|event| {
         matches!(
             event,
             SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
                 if checkpoint.trigger == mimir_memory::SessionCompactionTrigger::Automatic
-                    && checkpoint.phase == crate::HistoryCheckpointPhase::Skipped
+                    && checkpoint.phase == crate::HistoryCheckpointPhase::Applied
         )
     }));
     assert_eq!(
@@ -219,8 +219,12 @@ async fn prepared_checkpoint_uses_cas_when_the_session_changes() {
             .iter()
             .filter_map(mimir_memory::SessionEntry::compaction)
             .count(),
-        0
+        1
     );
+    assert!(agent.messages().iter().any(|message| {
+        message.model_text().contains("external session update")
+    }), "fresh preparation must preserve the intervening session update");
+
 }
 
 #[tokio::test]
@@ -618,11 +622,7 @@ async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
 
     assert_eq!(captured.requests().len(), 1);
     assert!(
-        captured.requests()[0]
-            .instructions
-            .request_local
-            .as_deref()
-            .is_some_and(|system| system.contains("You are operating in [CODE] mode."))
+        crate::runner::retained_context::text(&captured.requests()[0]).contains("You are operating in [CODE] mode.")
     );
     assert_eq!(agent.selected_mode(), Some(active_code_selection()));
     assert!(events.iter().any(|event| {

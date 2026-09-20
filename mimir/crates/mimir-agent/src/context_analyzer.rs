@@ -11,6 +11,9 @@ const APPROX_CHARS_PER_TOKEN: u64 = 4;
 // pressure useful without coupling the core analyzer to provider or model naming conventions.
 const CONSERVATIVE_IMAGE_TOKENS: u64 = 8_192;
 
+/// Reserve shared by request admission and proactive history checkpoints.
+pub(crate) const CONTEXT_SAFETY_TOKENS: u64 = 4_096;
+
 /// Identity of the local estimator used by persisted request-token anchors.
 pub const LOCAL_TOKEN_ACCOUNTING: &str = "mimir_chars4_images8192_v1";
 

@@ -2,6 +2,37 @@ use super::super::*;
 
 use super::support::*;
 
+// Replay the host's chronological patches; old plan state in history is not current.
+fn current_runtime_context(messages: &[Message]) -> String {
+    let mut sections = std::collections::BTreeMap::new();
+    let mut baseline = false;
+    for message in messages {
+        if !matches!(message, Message::System(_)) {
+            continue;
+        }
+        let text = message.model_text();
+        if !text.starts_with("Host runtime context update (v1).") {
+            continue;
+        }
+        let (_, json) = text.split_once('\n').expect("context update has a body");
+        let update: serde_json::Value = serde_json::from_str(json).unwrap();
+        if update["reset"].as_bool().unwrap() {
+            sections.clear();
+            baseline = true;
+        }
+        assert!(baseline, "context patches require a baseline");
+        for (name, value) in update["sections"].as_object().unwrap() {
+            if value.is_null() {
+                sections.remove(name);
+            } else {
+                sections.insert(name.clone(), value.as_str().unwrap().to_owned());
+            }
+        }
+    }
+    assert!(baseline, "request must contain retained runtime context");
+    sections.into_values().collect::<Vec<_>>().join("\n")
+}
+
 fn timestamped_plan_path(root: &std::path::Path, plan_slug: &str) -> Option<std::path::PathBuf> {
     let suffix = format!("-{plan_slug}.md");
     std::fs::read_dir(root.join(".mimir").join("plans"))
@@ -1257,22 +1288,11 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
             )
         });
     assert!(recorded.instructions.contains("## SAVED-PLAN REFINEMENT"));
-    assert!(
-        recorded
-            .instructions
-            .contains("Reloaded plan body from disk.")
-    );
-    assert!(
-        recorded
-            .instructions
-            .contains("related feedback refines this artifact")
-    );
+    let context = current_runtime_context(&recorded.messages);
+    assert!(context.contains("Reloaded plan body from disk."));
+    assert!(context.contains("related feedback refines this artifact"));
     assert!(recorded.instructions.contains("include_anchors=true"));
-    assert!(
-        recorded
-            .instructions
-            .contains(&document.path.display().to_string())
-    );
+    assert!(context.contains(&document.path.display().to_string()));
     let model_text = recorded
         .messages
         .iter()
@@ -1874,13 +1894,11 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .expect("request mutex should not be poisoned")
         .take()
         .expect("ordinary request should be captured");
-    assert!(
-        submitted
-            .instructions
-            .contains(&format!("Artifact: {plan_path}"))
-    );
-    assert!(submitted.instructions.contains("Name: Ship feature"));
-    assert!(submitted.instructions.contains("Status: review_pending"));
+    let submitted_context = current_runtime_context(&submitted.messages);
+    assert!(submitted_context.contains(&format!("Artifact: {plan_path}")));
+    assert!(submitted_context.contains("Name: Ship feature"));
+    assert!(submitted_context.contains("Status: review_pending"));
+    assert!(!submitted_context.contains("Status: saved_stopped"));
 
     app.set_input_mode(crate::state::InputMode::Plan).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
@@ -1903,12 +1921,10 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .expect("request mutex should not be poisoned")
         .take()
         .expect("saved-stop request should be captured");
-    assert!(
-        saved
-            .instructions
-            .contains(&format!("Artifact: {plan_path}"))
-    );
-    assert!(saved.instructions.contains("Status: saved_stopped"));
+    let saved_context = current_runtime_context(&saved.messages);
+    assert!(saved_context.contains(&format!("Artifact: {plan_path}")));
+    assert!(saved_context.contains("Status: saved_stopped"));
+    assert!(!saved_context.contains("Status: review_pending"));
 
     let projection = memory
         .project_session("session-a", mimir_memory::SessionLeafTarget::Default)
@@ -1946,16 +1962,10 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .expect("request mutex should not be poisoned")
         .take()
         .expect("restored ordinary request should be captured");
-    assert!(
-        restored_request
-            .instructions
-            .contains(&format!("Artifact: {plan_path}"))
-    );
-    assert!(
-        restored_request
-            .instructions
-            .contains("Status: saved_stopped")
-    );
+    let restored_context = current_runtime_context(&restored_request.messages);
+    assert!(restored_context.contains(&format!("Artifact: {plan_path}")));
+    assert!(restored_context.contains("Status: saved_stopped"));
+    assert!(!restored_context.contains("Status: review_pending"));
 }
 
 #[tokio::test]

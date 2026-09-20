@@ -10,6 +10,7 @@ mod model_turn;
 mod output;
 mod reference_context;
 mod request;
+mod retained_context;
 mod retry;
 mod run_lifecycle;
 mod run_loop;

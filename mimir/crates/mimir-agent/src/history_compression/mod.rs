@@ -60,19 +60,32 @@ pub(crate) fn bounded_issue_updates(authored: impl IntoIterator<Item = String>) 
 }
 
 pub(crate) const fn checkpoint_input_pressure(input_tokens: u64, context_window: u64) -> bool {
-    context_window > 0 && input_tokens >= context_window.saturating_sub(context_window / 10)
+    // Reserve admission's safety budget before applying the proactive margin.
+    // Otherwise small windows can fail admission before checkpoint pressure.
+    let usable = context_window.saturating_sub(crate::context_analyzer::CONTEXT_SAFETY_TOKENS);
+    context_window > 0 && input_tokens >= usable.saturating_sub(usable / 10)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn checkpoint_pressure_starts_at_ninety_percent_without_overflow() {
-        assert!(!super::checkpoint_input_pressure(89, 100));
-        assert!(super::checkpoint_input_pressure(90, 100));
+        assert!(!super::checkpoint_input_pressure(89_999, 104_096));
+        assert!(super::checkpoint_input_pressure(90_000, 104_096));
+        let usable = u64::MAX - crate::context_analyzer::CONTEXT_SAFETY_TOKENS;
         assert!(super::checkpoint_input_pressure(
-            u64::MAX.saturating_sub(u64::MAX / 10),
+            usable - usable / 10,
             u64::MAX
         ));
+    }
+
+    #[test]
+    fn checkpoint_pressure_respects_admission_reserve_in_small_windows() {
+        assert!(!super::checkpoint_input_pressure(25_804, 32_768));
+        assert!(super::checkpoint_input_pressure(25_805, 32_768));
+        assert!(super::checkpoint_input_pressure(28_732, 32_768));
+        assert!(!super::checkpoint_input_pressure(u64::MAX, 0));
+        assert!(super::checkpoint_input_pressure(0, 4_096));
     }
 }
 
