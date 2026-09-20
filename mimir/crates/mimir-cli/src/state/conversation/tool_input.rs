@@ -23,7 +23,18 @@ impl ToolInput {
         let search_path = string_argument(arguments, "path");
         let glob = string_argument(arguments, "glob");
         let pattern = string_argument(arguments, "pattern");
-        let query = string_argument(arguments, "query");
+        let query = arguments
+            .get("queries")
+            .and_then(Value::as_array)
+            .map(|queries| {
+                queries
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .filter(|query| !query.is_empty())
+            .or_else(|| string_argument(arguments, "query"));
         let command = string_argument(arguments, "command");
         let shell_action = string_argument(arguments, "action");
 

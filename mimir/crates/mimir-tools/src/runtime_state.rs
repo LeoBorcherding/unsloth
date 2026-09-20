@@ -27,6 +27,7 @@ pub struct ShellState {
 /// Owned state shared by tools in one agent runtime.
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
+    pub(crate) web: Arc<crate::web::WebState>,
     planning: Arc<parking_lot::Mutex<PlanningRuntimeState>>,
     shell_state: Arc<parking_lot::Mutex<ShellState>>,
 

@@ -948,7 +948,7 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         .names()
         .into_iter()
         .collect::<HashSet<_>>();
-    let mut expected_interactive = [
+    let expected_interactive = [
         mimir_tools::tool_names::READ_FILE,
         mimir_tools::tool_names::WRITE_FILE,
         mimir_tools::tool_names::EDIT_FILE,
@@ -956,6 +956,7 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         mimir_tools::tool_names::GREP,
         mimir_tools::tool_names::SHELL,
         mimir_tools::tool_names::WEB_FETCH,
+        mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::SUBMIT,
         mimir_tools::tool_names::UPDATE_GOAL,
@@ -967,10 +968,6 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     .into_iter()
     .map(str::to_string)
     .collect::<HashSet<_>>();
-    let search = mimir_tools::web_search::WebSearchTool::with_provider(session.web_search_provider);
-    if mimir_tools::Tool::is_available(&search) {
-        expected_interactive.insert(mimir_tools::tool_names::WEB_SEARCH.to_string());
-    }
     let expected_headless = expected_interactive
         .iter()
         .filter(|name| name.as_str() != mimir_tools::tool_names::ASK_USER)
@@ -1020,12 +1017,13 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         target.insert(contract.name.clone());
     }
 
-    let mut expected_compact = [
+    let expected_compact = [
         mimir_tools::tool_names::READ_FILE,
         mimir_tools::tool_names::WRITE_FILE,
         mimir_tools::tool_names::GLOB,
         mimir_tools::tool_names::GREP,
         mimir_tools::tool_names::WEB_FETCH,
+        mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         mimir_tools::tool_names::UPDATE_GOAL,
@@ -1037,10 +1035,6 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
     .into_iter()
     .map(str::to_string)
     .collect::<HashSet<_>>();
-    let search = mimir_tools::web_search::WebSearchTool::with_provider(session.web_search_provider);
-    if mimir_tools::Tool::is_available(&search) {
-        expected_compact.insert(mimir_tools::tool_names::WEB_SEARCH.to_string());
-    }
     let expected_detailed = [
         AGENT_TOOL_NAME,
         GET_SUBAGENT_RESULT_TOOL_NAME,

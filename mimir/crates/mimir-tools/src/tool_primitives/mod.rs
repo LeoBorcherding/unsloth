@@ -16,7 +16,8 @@
 //! let matches = search::grep("TODO", path, Default::default()).await?;
 //!
 //! // Fetch a URL
-//! let html = http::fetch_html("https://example.com", 50_000, Default::default()).await?;
+//! let response = http::request(reqwest::Method::GET, "https://example.com",
+//!     Default::default(), None, http::NetworkPolicy::PublicOnly, &ctx).await?;
 //!
 //! // Check git status
 //! let status = git::status(path).await?;

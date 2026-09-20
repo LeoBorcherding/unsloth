@@ -112,7 +112,7 @@ similar = "3"
 unicode-width = "0.2"
 
 # HTML processing
-html2text = "0.17"
+htmd = "0.5"
 
 # Process execution
 nix = { version = "0.31", features = ["process", "signal"] }

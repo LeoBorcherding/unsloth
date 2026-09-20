@@ -53,7 +53,7 @@ fn native_live_labels_keep_known_context() {
             &mimir_tools::web_fetch::WebFetchTool,
             json!({"url": "https://example.com"}),
             "https://example.com",
-            "Fetching URL",
+            "Reading web document",
         ),
     ] {
         let tool = ToolCall::running("live", native.name(), &input, native.presentation(&input));

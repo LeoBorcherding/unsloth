@@ -1198,18 +1198,18 @@ mod tests {
     #[test]
     fn settings_adjusts_web_search_provider_on_runtime_row() {
         let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
-            WebSearchProvider::Auto,
+            WebSearchProvider::Keyless,
             "silkcircuit-neon",
             vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
 
         assert_eq!(
             overlay.handle_input(OverlayInputAction::MoveRight),
-            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Perplexity)
+            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Exa)
         );
         assert_eq!(
             overlay.handle_input(OverlayInputAction::MoveLeft),
-            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Auto)
+            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Keyless)
         );
     }
 

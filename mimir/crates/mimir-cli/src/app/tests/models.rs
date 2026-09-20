@@ -42,7 +42,7 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
 
     let _lock = ENV_LOCK.lock().await;
     let _exa = EnvRestore::set("EXA_API_KEY", "exa-test-key");
-    let _brave = EnvRestore::set("MIMIR_SEARCH_API_KEY", "brave-test-key");
+    let _firecrawl = EnvRestore::set("FIRECRAWL_API_KEY", "firecrawl-test-key");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let mut session_config = SessionConfig::with_id(tempdir.path(), "web-search-generation");
     session_config.web_search_provider = mimir_tools::web_search::WebSearchProvider::Exa;
@@ -59,7 +59,7 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
         .expect("configured Exa generation should be advertised");
     let old_generation = old.generation();
 
-    app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Brave);
+    app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Firecrawl);
     finish_loading(&mut app).await;
 
     let fresh_snapshot = app
@@ -70,18 +70,18 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
         .snapshot();
     let fresh = fresh_snapshot
         .get(mimir_tools::tool_names::WEB_SEARCH)
-        .expect("configured Brave generation should be advertised");
+        .expect("configured Firecrawl generation should be advertised");
     assert_ne!(fresh.generation(), old_generation);
     assert_eq!(
         app.session.config.web_search_provider,
-        mimir_tools::web_search::WebSearchProvider::Brave
+        mimir_tools::web_search::WebSearchProvider::Firecrawl
     );
 
     // Make each pinned implementation report its own provider without network I/O.
     // SAFETY: this test holds ENV_LOCK until every mutation is restored.
     unsafe {
         std::env::remove_var("EXA_API_KEY");
-        std::env::remove_var("MIMIR_SEARCH_API_KEY");
+        std::env::remove_var("FIRECRAWL_API_KEY");
     }
     let context = mimir_tools::ToolContext {
         working_dir: tempdir.path().to_path_buf(),
@@ -94,13 +94,21 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
         tool_runtime: mimir_tools::ToolRuntimeState::new(),
         extensions: mimir_tools::Extensions::default(),
     };
-    let input = json!({"query": "catalog generation"});
+    let input = json!({"queries": ["catalog generation"]});
     let old_result = old.tool().execute(input.clone(), &context).await;
     let fresh_result = fresh.tool().execute(input, &context).await;
     assert!(old_result.is_error);
-    assert!(old_result.content.contains("provider \"exa\""));
+    assert!(
+        old_result
+            .content
+            .contains("web_search provider exa requires EXA_API_KEY")
+    );
     assert!(fresh_result.is_error);
-    assert!(fresh_result.content.contains("provider \"brave\""));
+    assert!(
+        fresh_result
+            .content
+            .contains("web_search provider firecrawl requires FIRECRAWL_API_KEY")
+    );
 }
 
 #[tokio::test]

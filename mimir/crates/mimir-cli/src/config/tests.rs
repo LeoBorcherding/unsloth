@@ -161,9 +161,36 @@ fn missing_settings_and_auth_load_defaults() {
     let (auth, auth_warnings) = ConfigStore::from_env().load_auth();
 
     assert_eq!(settings, MimirSettings::default());
+    assert_eq!(settings.web_search_provider, WebSearchProvider::Keyless);
     assert!(setting_warnings.is_empty());
     assert!(auth.is_empty());
     assert!(auth_warnings.is_empty());
+}
+
+#[test]
+fn removed_web_search_providers_are_invalid_settings() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_env();
+
+    for provider in ["auto", "perplexity", "brave"] {
+        fs::write(
+            store.settings_path(),
+            json!({"runtime": {"webSearchProvider": provider}}).to_string(),
+        )
+        .expect("settings should be written");
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+        assert_eq!(settings.web_search_provider, WebSearchProvider::Keyless);
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "Ignoring runtime.webSearchProvider: unknown provider {provider:?}"
+            )]
+        );
+    }
 }
 
 #[test]
@@ -183,7 +210,7 @@ fn project_settings_override_global_settings() {
     .expect("global settings should be written");
     fs::write(
         project_settings_path(&cwd),
-        r#"{"model":{"thinkingEffort":"low"},"runtime":{"webSearchProvider":"perplexity"}}"#,
+        r#"{"model":{"thinkingEffort":"low"},"runtime":{"webSearchProvider":"firecrawl"}}"#,
     )
     .expect("project settings should be written");
 
@@ -191,7 +218,7 @@ fn project_settings_override_global_settings() {
 
     assert!(warnings.is_empty());
     assert_eq!(settings.thinking_effort, ThinkingEffort::Low);
-    assert_eq!(settings.web_search_provider, WebSearchProvider::Perplexity);
+    assert_eq!(settings.web_search_provider, WebSearchProvider::Firecrawl);
 }
 
 #[test]
@@ -204,15 +231,15 @@ fn saved_web_search_provider_applies_to_session_config() {
     let store = ConfigStore::from_env();
 
     store
-        .save_global_web_search_provider(WebSearchProvider::Brave)
+        .save_global_web_search_provider(WebSearchProvider::Exa)
         .expect("settings should be saved");
 
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
     let session = crate::session::SessionConfig::for_cwd(&cwd);
 
     assert!(warnings.is_empty());
-    assert_eq!(settings.web_search_provider, WebSearchProvider::Brave);
-    assert_eq!(session.web_search_provider, WebSearchProvider::Brave);
+    assert_eq!(settings.web_search_provider, WebSearchProvider::Exa);
+    assert_eq!(session.web_search_provider, WebSearchProvider::Exa);
 }
 
 #[test]

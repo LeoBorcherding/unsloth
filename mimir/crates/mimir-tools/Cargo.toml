@@ -28,10 +28,12 @@ which = { workspace = true }
 nix = { workspace = true }
 similar = { workspace = true }
 uuid = { workspace = true, features = ["serde"] }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["form"] }
+scraper = "0.27"
+encoding_rs = "0.8"
 
 image = { workspace = true }
-html2text = { workspace = true }
+htmd = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
 sha2 = { workspace = true }

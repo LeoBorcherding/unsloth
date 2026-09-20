@@ -51,6 +51,7 @@ pub mod tool_names;
 pub mod tool_presentation;
 pub mod tool_primitives;
 pub mod view_image;
+mod web;
 pub mod web_fetch;
 pub mod web_search;
 

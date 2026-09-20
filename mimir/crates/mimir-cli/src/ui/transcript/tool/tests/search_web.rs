@@ -177,8 +177,8 @@ fn web_tools_get_specific_titles() {
     let web_search = mimir_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
-        web_search.presentation(&json!({ "query": "rust tui" })),
-        json!({ "query": "rust tui" }),
+        web_search.presentation(&json!({ "queries": ["rust tui"] })),
+        json!({ "queries": ["rust tui"] }),
         Some(search_output),
     );
 
@@ -271,8 +271,8 @@ fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
     let web_search = mimir_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
-        web_search.presentation(&json!({ "query": "rust tui" })),
-        json!({ "query": "rust tui" }),
+        web_search.presentation(&json!({ "queries": ["rust tui"] })),
+        json!({ "queries": ["rust tui"] }),
         None,
     );
     let fetch = tool_with_input_presentation(
@@ -308,8 +308,8 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
     let web_search = mimir_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
-        web_search.presentation(&json!({ "query": "unlikely query" })),
-        json!({ "query": "unlikely query" }),
+        web_search.presentation(&json!({ "queries": ["unlikely query"] })),
+        json!({ "queries": ["unlikely query"] }),
         Some("No results found"),
     );
 
