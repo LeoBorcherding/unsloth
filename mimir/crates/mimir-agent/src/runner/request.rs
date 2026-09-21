@@ -2156,7 +2156,7 @@ mod tests {
         }
         for removed in [
             "set_goal_plan",
-            "acceptance",
+            "\"acceptance\"",
             "pendingAmendments",
             "checkpoint",
         ] {

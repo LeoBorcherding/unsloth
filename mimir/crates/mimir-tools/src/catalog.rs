@@ -63,14 +63,14 @@ impl fmt::Display for ToolGeneration {
 pub struct ToolDescriptor {
     contract: ToolContract,
     validator: Arc<jsonschema::Validator>,
-    native_edit: bool,
+    normalization: crate::input_normalization::Policy,
     permission_level: PermissionLevel,
     use_scope: ToolUseScope,
 }
 
 impl PartialEq for ToolDescriptor {
     fn eq(&self, other: &Self) -> bool {
-        self.native_edit == other.native_edit
+        self.normalization == other.normalization
             && self.contract == other.contract
             && self.permission_level == other.permission_level
             && self.use_scope == other.use_scope
@@ -96,8 +96,15 @@ impl ToolDescriptor {
         })?;
         Ok(Self {
             validator: Arc::new(validator),
-            native_edit: tool.type_id()
-                == std::any::TypeId::of::<crate::anchor_edit::EditFileTool>(),
+            normalization: if tool.type_id()
+                == std::any::TypeId::of::<crate::anchor_edit::EditFileTool>()
+            {
+                crate::input_normalization::Policy::Edit
+            } else if tool.type_id() == std::any::TypeId::of::<crate::goal::FinishGoalTool>() {
+                crate::input_normalization::Policy::FinishGoal
+            } else {
+                crate::input_normalization::Policy::Schema
+            },
             contract,
             permission_level: tool.permission_level(),
             use_scope: tool.use_scope(),
@@ -126,30 +133,14 @@ impl ToolDescriptor {
             &self.validator,
             &self.contract.schema,
             input,
-            self.native_edit,
+            self.normalization,
         )
     }
 
     /// Validates one invocation input against this generation's exact schema.
     pub fn validate_input(&self, input: &serde_json::Value) -> Result<(), String> {
         self.validator.validate(input).map_err(|error| {
-            let pointer = error.instance_path().to_string();
-            let error = mimir_types::text::take_chars(&error.to_string(), 320);
-            let field = crate::input_normalization::describe_pointer(&pointer);
-            let mut diagnostic = format!("Schema validation failed at {field}: {error}");
-            let value = input.pointer(&pointer).unwrap_or(input);
-            if let Some(text) = value.as_str() {
-                if text.len() > 1024 * 1024 {
-                    diagnostic.push_str(". Repair input exceeds the 1 MiB limit");
-                } else if let Err(parse) = serde_json::from_str::<serde_json::Value>(text) {
-                    diagnostic.push_str(&format!(
-                        ". JSON parsing failed at line {}, column {}", parse.line(), parse.column()
-                    ));
-                }
-            }
-            diagnostic.push_str(". Bounded container decoding and schema-directed shape repair found no fully valid interpretation; preserve every operation and resolve conflicting fields or incomplete text");
-            diagnostic
-
+            crate::input_normalization::diagnostics::describe(&error, &self.contract)
         })
     }
 
@@ -1287,6 +1278,73 @@ mod tests {
 
     use super::*;
     use crate::{ToolContext, ToolResult};
+
+    #[test]
+    fn goal_report_repair_is_native_bounded_and_preserves_the_report() {
+        let descriptor =
+            ToolDescriptor::from_tool(&crate::goal::FinishGoalTool::new(|_| vec![])).unwrap();
+        for text in ["See the closing report in the final answer.".to_string(), "# Report\n\n| PR | Verdict |\n|---|---|\n| λ | KEEP |\n\nBraces { }, \"quotes\", \\ and JSON-looking text: [1,2]".repeat(100)] {
+            let original = serde_json::json!({"outcome":"done","verification":"observed checks","deliverable":text});
+            let (effective, repairs) = descriptor.normalize_input(original.clone());
+            assert_eq!(effective["deliverable"], serde_json::json!({"kind":"final_answer","text":text}));
+            assert_eq!(original["deliverable"], text);
+            assert_eq!(repairs.len(), 1);
+            assert!(descriptor.validate_input(&effective).is_ok());
+            assert_eq!(descriptor.normalize_input(effective.clone()), (effective, vec![]));
+        }
+        let impostor = ToolDescriptor::from_tool(&NamedTool::new("finish_goal", "plugin")).unwrap();
+        assert_eq!(
+            impostor.normalization,
+            crate::input_normalization::Policy::Schema
+        );
+        let oversized = serde_json::json!({"outcome":"done","verification":"checked","deliverable":"x".repeat(1024 * 1024)});
+        assert_eq!(
+            descriptor.normalize_input(oversized.clone()),
+            (oversized, vec![])
+        );
+    }
+
+    #[test]
+    fn goal_rejections_teach_the_shape_without_parsing_prose_or_echoing_reports() {
+        let descriptor =
+            ToolDescriptor::from_tool(&crate::goal::FinishGoalTool::new(|_| vec![])).unwrap();
+        for fields in [
+            serde_json::json!({"deliverable":"report","final_answer":"different report"}),
+            serde_json::json!({"existing_assistant":0}),
+            serde_json::json!({"deliverable":{"artifact_path":"REPORT.md","report":"text"}}),
+            serde_json::json!({"deliverable":["report"]}),
+            serde_json::json!({"deliverable":"{\"kind\":\"final_answer\",\"text\":\"truncated"}),
+            serde_json::json!({"deliverable":""}),
+        ] {
+            let mut input = serde_json::json!({"outcome":"done","verification":"checked"});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert_eq!(
+                descriptor.normalize_input(input.clone()),
+                (input.clone(), vec![])
+            );
+            let error = descriptor.validate_input(&input).unwrap_err();
+            assert!(error.contains("Canonical example:"));
+            assert!(error.contains(r#""deliverable":{"kind":"final_answer""#));
+            assert!(!error.contains("JSON parsing failed"));
+            assert!(error.len() < 1100);
+        }
+        let input = serde_json::json!({"outcome":"done","verification":"checked","deliverable":"private report text".repeat(1000)});
+        let error = descriptor.validate_input(&input).unwrap_err();
+        assert!(error.contains("kind: \"final_answer\""));
+        assert!(!error.contains("private report"));
+        for example in &descriptor.contract().examples {
+            descriptor
+                .validate_input(&serde_json::from_str(example).unwrap())
+                .unwrap();
+        }
+        let encoded = serde_json::json!({"outcome":"done","verification":"checked","deliverable":r#"{"kind":"final_answer","text":"report"}"#});
+        let (effective, repairs) = descriptor.normalize_input(encoded);
+        assert_eq!(effective["deliverable"]["text"], "report");
+        assert_eq!(repairs.len(), 1);
+    }
 
     struct NamedTool {
         name: &'static str,

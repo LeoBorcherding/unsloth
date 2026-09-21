@@ -13,7 +13,15 @@ use jsonschema::{
 };
 use serde_json::Value;
 
+pub(crate) mod diagnostics;
 mod json;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Policy {
+    Schema,
+    Edit,
+    FinishGoal,
+}
 
 /// Normalization passes before giving up. Every applied repair either
 /// removes validation errors or moves stray fields one schema level deeper,
@@ -43,7 +51,7 @@ pub(crate) fn normalize(
     validator: &Validator,
     schema: &Value,
     input: Value,
-    native_edit: bool,
+    policy: Policy,
 ) -> (Value, Vec<String>) {
     if validator.is_valid(&input) {
         return (input, Vec::new());
@@ -59,8 +67,10 @@ pub(crate) fn normalize(
             return (original, Vec::new());
         }
         let repairs_before = repairs.len();
-        if native_edit {
-            repair_edit_shape(&mut candidate, &mut repairs);
+        match policy {
+            Policy::Schema => {}
+            Policy::Edit => repair_edit_shape(&mut candidate, &mut repairs),
+            Policy::FinishGoal => repair_goal_deliverable(&mut candidate, &mut repairs),
         }
         let mut facts = ValidationFacts::default();
         for error in validator.iter_errors(&candidate) {
@@ -315,6 +325,27 @@ fn parse_single_file_fragment(fragment: &str, root_path: Option<&Value>) -> Opti
     };
     let object = file.as_object()?;
     (object.len() == 1 && object.get("edits").is_some_and(Value::is_array)).then(|| file.clone())
+}
+
+/// Only a sole prose deliverable has an unambiguous held-answer interpretation.
+/// Container-looking strings remain owned by schema-directed JSON decoding.
+fn repair_goal_deliverable(candidate: &mut Value, repairs: &mut Vec<String>) {
+    let Some(root) = candidate.as_object_mut() else {
+        return;
+    };
+    if root.contains_key("final_answer") || root.contains_key("existing_assistant") {
+        return;
+    }
+    let Some(Value::String(text)) = root.get("deliverable") else {
+        return;
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['{', '[']) || trimmed.starts_with("```") {
+        return;
+    }
+    let answer = serde_json::json!({"kind":"final_answer", "text":text});
+    root.insert("deliverable".into(), answer);
+    repairs.push("plain-text deliverable wrapped as final_answer; text preserved".into());
 }
 
 /// Native edit policy is captured by type identity in the pinned descriptor.
@@ -625,7 +656,7 @@ mod tests {
 
     fn run(schema: &Value, input: Value) -> (Value, Vec<String>) {
         let validator = jsonschema::validator_for(schema).unwrap();
-        normalize(&validator, schema, input, false)
+        normalize(&validator, schema, input, Policy::Schema)
     }
 
     #[test]
@@ -634,7 +665,8 @@ mod tests {
         let fragment = r#"[{"anchor": "Lemma§)", "edit_type": "replace", "end_anchor": "Found§)", "text": ")"}], "path": "/tmp/h3prompt/chain.py"}]"#;
         let schema = edit_shape_schema();
         let validator = jsonschema::validator_for(&schema).unwrap();
-        let (value, repairs) = normalize(&validator, &schema, json!({"files":fragment}), true);
+        let (value, repairs) =
+            normalize(&validator, &schema, json!({"files":fragment}), Policy::Edit);
         assert_eq!(
             value,
             json!({"files":[{"path":"/tmp/h3prompt/chain.py", "edits":[{"anchor":"Lemma§)","edit_type":"replace","end_anchor":"Found§)","text":")"}]}]})
@@ -663,7 +695,7 @@ mod tests {
         ] {
             let input = serde_json::json!({"path":"a", "files":fragment});
             assert_eq!(
-                normalize(&validator, &schema, input.clone(), true),
+                normalize(&validator, &schema, input.clone(), Policy::Edit),
                 (input, vec![])
             );
         }
@@ -673,13 +705,13 @@ mod tests {
             serde_json::json!({"path":7,"files":fragment}),
         ] {
             assert_eq!(
-                normalize(&validator, &schema, input.clone(), true),
+                normalize(&validator, &schema, input.clone(), Policy::Edit),
                 (input, vec![])
             );
         }
         let input = serde_json::json!({"path":"a", "files":fragment});
         assert_eq!(
-            normalize(&validator, &schema, input.clone(), false),
+            normalize(&validator, &schema, input.clone(), Policy::Schema),
             (input, vec![])
         );
     }
@@ -690,17 +722,17 @@ mod tests {
         let validator = jsonschema::validator_for(&schema).unwrap();
         let edit = json!({"anchor":"Beacon", "text":"λ braces } and ,] with \\ escapes"});
         let input = json!({"files":{"file_path":"a.rs","edits":[edit.clone()],"edits3":[edit.clone()],"edits2":[edit]}});
-        let (value, repairs) = normalize(&validator, &schema, input.clone(), true);
+        let (value, repairs) = normalize(&validator, &schema, input.clone(), Policy::Edit);
         assert!(validator.is_valid(&value));
         assert_eq!(value["files"][0]["edits"].as_array().unwrap().len(), 3);
         assert!(!repairs.is_empty());
         assert_eq!(
-            normalize(&validator, &schema, input.clone(), false).0,
+            normalize(&validator, &schema, input.clone(), Policy::Schema).0,
             input
         );
         let conflict = json!({"files":[{"path":"a", "file_path":"b","edits":[]}]});
         assert_eq!(
-            normalize(&validator, &schema, conflict.clone(), true),
+            normalize(&validator, &schema, conflict.clone(), Policy::Edit),
             (conflict, vec![])
         );
     }
@@ -871,7 +903,7 @@ mod tests {
         let input = json!({"files": json!([json!({
             "edits": "[\"{}\"]", "text": "{\"literal\":true}"
         }).to_string()]).to_string()});
-        let (value, repairs) = normalize(&validator, &schema, input, false);
+        let (value, repairs) = normalize(&validator, &schema, input, Policy::Schema);
         assert_eq!(value, expected);
         assert_eq!(
             repairs,
@@ -896,7 +928,7 @@ mod tests {
                 &validator,
                 &schema,
                 json!({"kind": "launch", "brief": "{}"}),
-                false,
+                Policy::Schema,
             );
             assert_eq!(value, json!({"kind": "launch", "brief": {}}));
             assert_eq!(
@@ -907,7 +939,7 @@ mod tests {
                 &validator,
                 &schema,
                 json!("{\"kind\":\"launch\",\"brief\":{}}"),
-                false,
+                Policy::Schema,
             );
             assert_eq!(value, json!({"kind": "launch", "brief": {}}));
             assert_eq!(
@@ -934,7 +966,7 @@ mod tests {
             json!({"items": "1"}),
             json!({"data": "{}"}),
         ] {
-            let (value, repairs) = normalize(&validator, &schema, input.clone(), false);
+            let (value, repairs) = normalize(&validator, &schema, input.clone(), Policy::Schema);
             assert_eq!(value, input);
             assert!(repairs.is_empty());
         }
@@ -942,7 +974,7 @@ mod tests {
             &validator,
             &schema,
             json!({"data": "{}", "items": "[1]"}),
-            false,
+            Policy::Schema,
         );
         assert_eq!(value, json!({"data": "{}", "items": [1]}));
         assert_eq!(

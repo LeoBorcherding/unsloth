@@ -40,13 +40,13 @@ pub(crate) fn resolve_deliverable(
             .nth(*messages_back as usize)
             .cloned()
             .ok_or_else(|| format!(
-                "No assistant message exists at messages_back={messages_back}; select an existing answer or supply final_answer text"
+                "No assistant message exists at messages_back={messages_back}; select an existing answer or provide a nested deliverable with kind=final_answer and text=report"
             ))?,
         Some(mimir_types::GoalDeliverable::FinalAnswer { text }) => Message::assistant(text.clone()),
-        None => return Err("No deliverable was selected; call finish_goal with an existing assistant answer or final_answer text".to_string()),
+        None => return Err("No deliverable was selected; call finish_goal with deliverable={kind: final_answer, text: report} or deliverable={kind: existing_assistant, messages_back: 0}".to_string()),
     };
     if message.display_text().trim().is_empty() {
-        return Err("The selected deliverable has no answer text; select an assistant answer or supply final_answer text".to_string());
+        return Err("The selected deliverable has no answer text; select an assistant message containing text or supply deliverable={kind: final_answer, text: report}".to_string());
     }
     Ok(message)
 }

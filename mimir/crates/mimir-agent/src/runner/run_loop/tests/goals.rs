@@ -668,6 +668,68 @@ async fn goal_runtime_held_answer_is_published_once_with_durable_identity() {
 }
 
 #[tokio::test]
+async fn goal_runtime_repairs_plain_report_then_verifies_and_publishes_it_once() {
+    let report = "# Review\n\nAll 10 PRs remain KEEP.\n\n| PR | Verdict |\n|---|---|\n| λ | KEEP |";
+    let provider = GoalScriptProvider::new([
+        GoalProviderStep::Tools(vec![(
+            mimir_tools::tool_names::FINISH_GOAL,
+            serde_json::json!({
+                "outcome":"reviewed","verification":"observed checks","deliverable":report
+            }),
+        )]),
+        verdict_step("accept", "report and evidence satisfy the goal"),
+    ]);
+    let captured = provider.clone();
+    let agent = goal_agent(provider);
+    let (input, controller) = goal_input();
+    let output = run_agent(&agent, input).await.unwrap();
+    assert_eq!(output.text(), report);
+    assert_eq!(
+        controller.snapshot().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
+    let calls = &output.tool_calls;
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].is_error);
+    assert_eq!(
+        calls[0]
+            .result
+            .matches("plain-text deliverable wrapped")
+            .count(),
+        1
+    );
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages[0].display_text().contains(report));
+    let history = agent.conversation.messages.lock();
+    assert_eq!(
+        history
+            .iter()
+            .filter(|message| message.role() == Role::Assistant && message.display_text() == report)
+            .count(),
+        1
+    );
+    let original = history
+        .iter()
+        .flat_map(Message::get_tool_call_blocks)
+        .find_map(|block| {
+            if let mimir_types::ContentBlock::ToolCall {
+                name, arguments, ..
+            } = block
+            {
+                (name == mimir_tools::tool_names::FINISH_GOAL).then_some(arguments)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        original["deliverable"], report,
+        "execution repair must not rewrite the accepted provider history"
+    );
+}
+
+#[tokio::test]
 async fn goal_runtime_invalid_answer_selection_returns_concrete_feedback() {
     let provider = GoalScriptProvider::new([
         GoalProviderStep::Tools(vec![(

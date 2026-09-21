@@ -1027,7 +1027,6 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         mimir_tools::tool_names::UPDATE_GOAL,
-        mimir_tools::tool_names::FINISH_GOAL,
         mimir_tools::tool_names::ASK_USER,
         mimir_tools::tool_names::SKILL,
         mimir_tools::tool_names::VIEW_IMAGE,
@@ -1036,6 +1035,7 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
     .map(str::to_string)
     .collect::<HashSet<_>>();
     let expected_detailed = [
+        mimir_tools::tool_names::FINISH_GOAL,
         AGENT_TOOL_NAME,
         GET_SUBAGENT_RESULT_TOOL_NAME,
         SEND_SUBAGENT_MESSAGE_TOOL_NAME,

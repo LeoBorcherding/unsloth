@@ -170,6 +170,7 @@ impl Tool for FinishGoalTool {
                 "outcome": {"type": "string", "minLength": 1},
                 "verification": {"type": "string", "minLength": 1},
                 "deliverable": {
+                    "description": "Tagged report selection: {kind: final_answer, text: report} or {kind: existing_assistant, messages_back: 0}.",
                     "oneOf": [
                         {
                             "type": "object",
@@ -197,9 +198,15 @@ impl Tool for FinishGoalTool {
     }
 
     fn contract(&self) -> ToolContract {
-        crate::compact_contract(
+        crate::explicit_contract(
             self,
-            "Propose completion after verifying actual behavior. Call alone with evidence (commands, observed results, artifacts) and the exact deliverable for review: the goal's closing report telling the user what was delivered, the key changes, the verification evidence, and how to run or use the result. Write it as this turn's assistant text and select it with existing_assistant: messages_back counts assistant messages backwards, 0 being the message calling this tool and 1 the preceding assistant message; all assistant messages count, including tool-only messages. Otherwise final_answer holds text for verbatim publication on acceptance. Reuse a recent answer only when it already covers the goal's final state. Acceptance ends the run without another model request; retry returns a concrete gap.",
+            "Submit the goal's closing report for evidence-based completion verification.",
+            "Call alone after verifying the full objective. Required fields are outcome, verification, and deliverable. deliverable is a tagged object: {kind: final_answer, text: report} holds the complete report for verbatim publication on acceptance; {kind: existing_assistant, messages_back: 0} selects the assistant text accompanying this call. messages_back counts every assistant message, including tool-only messages; 1 selects the preceding assistant message. Select an existing answer only if it already covers the final state. The report must say what was delivered, key changes, verification evidence, and how to use the result when relevant. Acceptance ends the run without another closing response; a retry provides a concrete gap.",
+            &[
+                r#"{"outcome":"Completed the task","verification":"Commands and observed results","deliverable":{"kind":"final_answer","text":"Full closing report, including limitations."}}"#,
+                r#"{"outcome":"Completed the task","verification":"Commands and observed results","deliverable":{"kind":"existing_assistant","messages_back":0}}"#,
+            ],
+            "Put kind and text/messages_back inside deliverable. Do not put final_answer or existing_assistant at the request root. A report string belongs in deliverable.text, not directly in deliverable. Markdown and newlines are supported in text; encode them as normal JSON string content. An artifact path is evidence, not a substitute for the closing report. Schema errors occur before verification; correct the shape without shortening or rewriting the report.",
         )
     }
 
