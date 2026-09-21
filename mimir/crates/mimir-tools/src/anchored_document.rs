@@ -182,7 +182,7 @@ pub(crate) fn resolve_anchor(
     let actual = &lines[index];
     if parsed.content != *actual {
         return Err(format!(
-            "{label} \"{}\" exists, but the provided line content does not match the current file. Expected: {:?}, Provided: {:?}.",
+            "{label} token/content mismatch: \"{}\" exists, but the provided line content does not match the current file. Expected: {:?}, Provided: {:?}. Verify the intended row; do not simply remove its content and retry the same token.",
             parsed.word, actual, parsed.content
         ));
     }

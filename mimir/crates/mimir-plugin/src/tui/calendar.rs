@@ -11,21 +11,29 @@ fn text(value: impl Into<String>) -> SceneSpan {
     }
 }
 fn cell(level: u8) -> SceneSpan {
-    let (tone, emphasis) = match level {
-        0 => (Tone::Muted, Emphasis::Dim),
-        1 => (Tone::Accent, Emphasis::Dim),
-        2 => (Tone::Muted, Emphasis::Plain),
-        3 => (Tone::Accent, Emphasis::Plain),
-        _ => (Tone::Accent, Emphasis::Bold),
-    };
     SceneSpan {
-        text: "■ ".into(),
-        tone,
-        emphasis,
+        text: match level {
+            0 => "· ",
+            1 => "░ ",
+            2 => "▒ ",
+            3 => "▓ ",
+            _ => "█ ",
+        }
+        .into(),
+        tone: if level == 0 {
+            Tone::Muted
+        } else {
+            Tone::Accent
+        },
+        emphasis: if level <= 1 {
+            Emphasis::Dim
+        } else {
+            Emphasis::Plain
+        },
     }
 }
 
-/// Fixed cells, Sunday-first weeks, month labels and an intensity legend.
+/// Fixed cells, Monday-first weeks, month labels and an intensity legend.
 /// Missing days inside the range are zero; dates outside it are blank.
 #[expect(
     clippy::cast_possible_truncation,
@@ -55,7 +63,7 @@ pub fn activity_calendar_lines(days: &[ActivityDay], width: u16) -> Vec<Vec<Scen
         return vec![];
     }
     let Some(end) = last.checked_add_signed(Duration::days(i64::from(
-        6 - last.weekday().num_days_from_sunday(),
+        6 - last.weekday().num_days_from_monday(),
     ))) else {
         return vec![];
     };
@@ -82,7 +90,7 @@ pub fn activity_calendar_lines(days: &[ActivityDay], width: u16) -> Vec<Vec<Scen
         next = col + 4;
     }
     let mut rows = vec![vec![text(header.into_iter().collect::<String>())]];
-    for (weekday, label) in ["Su ", "Mo ", "Tu ", "We ", "Th ", "Fr ", "Sa "]
+    for (weekday, label) in ["Mo ", "   ", "We ", "   ", "Fr ", "   ", "Su "]
         .iter()
         .enumerate()
     {
@@ -135,8 +143,8 @@ mod tests {
                     .all(|r| r.iter().map(|s| s.text.chars().count()).sum::<usize>()
                         <= usize::from(width))
             );
-            assert_eq!(rows[1][0].text, "Su ");
-            assert_eq!(rows[7][0].text, "Sa ");
+            assert_eq!(rows[1][0].text, "Mo ");
+            assert_eq!(rows[7][0].text, "Su ");
             assert_eq!(rows[8][0].text, "Less ");
             assert_eq!(rows[8].len(), 7);
         }

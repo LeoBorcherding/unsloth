@@ -15,6 +15,71 @@ use super::super::{
 };
 use super::shell::{render_dialog_header, render_modal_frame};
 
+fn cache_hit_label(totals: &mimir_memory::UsageTotals) -> String {
+    if totals.requests == 0 {
+        return "—".to_string();
+    }
+    if totals.cache_read_reported_requests == 0 {
+        return "Unknown".to_string();
+    }
+    let percent = cache_hit_percent(totals.cache_read_tokens, totals.cache_reported_input_tokens)
+        .unwrap_or_else(|| "—".to_string());
+    if totals.cache_read_reported_requests < totals.requests {
+        format!("{percent}*")
+    } else {
+        percent
+    }
+}
+
+fn uncached_input_label(totals: &mimir_memory::UsageTotals) -> String {
+    if totals.cache_read_reported_requests < totals.requests {
+        return "Unknown".to_string();
+    }
+    totals
+        .input_tokens
+        .checked_sub(totals.cache_read_tokens)
+        .and_then(|remaining| remaining.checked_sub(totals.cache_write_tokens))
+        .map_or_else(|| "—".to_string(), format_tokens)
+}
+
+fn cache_read_label(totals: &mimir_memory::UsageTotals) -> String {
+    if totals.requests > 0 && totals.cache_read_reported_requests == 0 {
+        return "Unknown".to_string();
+    }
+    let tokens = format_tokens(totals.cache_read_tokens);
+    if totals.cache_read_reported_requests < totals.requests {
+        format!("{tokens}*")
+    } else {
+        tokens
+    }
+}
+
+fn cache_coverage_note(totals: &mimir_memory::UsageTotals, width: u16) -> Line<'static> {
+    let note = if totals.requests == 0 {
+        String::new()
+    } else if totals.cache_read_reported_requests == 0 {
+        "Cache telemetry unavailable from these requests.".to_string()
+    } else if totals.cache_read_reported_requests < totals.requests {
+        if width < 56 {
+            format!(
+                "* {}/{} requests; reported-input %",
+                totals.cache_read_reported_requests, totals.requests
+            )
+        } else {
+            format!(
+                "* Cache: {}/{} requests reported; % uses reported input.",
+                totals.cache_read_reported_requests, totals.requests
+            )
+        }
+    } else {
+        "Cache hit = cached / total input tokens.".to_string()
+    };
+    Line::from(Span::styled(
+        truncate_to_width_with_ellipsis(&note, usize::from(width)),
+        Style::default().fg(subtle_color()),
+    ))
+}
+
 const DIALOG_WIDTH: u16 = 96;
 const DIALOG_HEIGHT: u16 = 26;
 
@@ -173,23 +238,24 @@ fn render_overview(
     } else {
         &snapshot.activity
     };
-    if area.width < 24 || area.height < 17 || activity.is_empty() {
+    if area.width < 24 || area.height < 18 || activity.is_empty() {
         render_compact_overview(snapshot, selected, area, buf);
         return;
     }
 
-    let [label, heatmap, favorite, stats] = Layout::vertical([
+    let [label, heatmap, favorite, stats, coverage] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(9),
         Constraint::Length(2),
         Constraint::Length(5),
+        Constraint::Length(1),
     ])
     .areas(area);
     Paragraph::new(Span::styled(
         if selected == StatsPeriod::Session {
-            "Activity · trailing 365 days · current root session"
+            "Recent activity · daily tokens · current session"
         } else {
-            "Activity · trailing 365 days · all sessions"
+            "Recent activity · daily tokens · all sessions"
         },
         Style::default().fg(muted_color()).bg(modal_bg()),
     ))
@@ -215,6 +281,7 @@ fn render_overview(
     .render(favorite, buf);
 
     let totals = selected.totals(&snapshot.overview);
+    Paragraph::new(cache_coverage_note(totals, coverage.width)).render(coverage, buf);
     let total_tokens = total_tokens(totals);
     let [left, _, right] = Layout::horizontal([
         Constraint::Fill(1),
@@ -224,9 +291,9 @@ fn render_overview(
     .areas(stats);
     let left_lines = vec![
         metric_row("Total tokens", total_tokens, left.width),
-        metric_row("Input (total)", totals.input_tokens, left.width),
+        metric_text_row("Input (uncached)", uncached_input_label(totals), left.width),
         metric_row("Output", totals.output_tokens, left.width),
-        metric_row("Cache read", totals.cache_read_tokens, left.width),
+        metric_text_row("Cache read", cache_read_label(totals), left.width),
         metric_row("Cache write", totals.cache_write_tokens, left.width),
     ];
     let right_lines = vec![
@@ -234,12 +301,7 @@ fn render_overview(
         metric_text_row("Sessions", totals.sessions.to_string(), right.width),
         metric_text_row("Requests", totals.requests.to_string(), right.width),
         metric_text_row("Active days", totals.active_days.to_string(), right.width),
-        metric_text_row(
-            "Cache hit",
-            cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
-                .unwrap_or_else(|| "—".to_string()),
-            right.width,
-        ),
+        metric_text_row("Cache hit", cache_hit_label(totals), right.width),
     ];
     Paragraph::new(left_lines)
         .style(Style::default().bg(modal_bg()))
@@ -263,19 +325,14 @@ fn render_compact_overview(
             metric("Requests", totals.requests.to_string()),
             Span::raw("    "),
             metric("Sessions", totals.sessions.to_string()),
-            Span::raw("    "),
-            metric(
-                "Cache hit",
-                cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
-                    .unwrap_or_else(|| "—".to_string()),
-            ),
         ]),
-        Line::default(),
+        metric_text_row("Cache hit", cache_hit_label(totals), area.width),
+        cache_coverage_note(totals, area.width),
         heading("Token breakdown"),
-        metric_row("Input (total)", totals.input_tokens, area.width),
+        metric_text_row("Input (uncached)", uncached_input_label(totals), area.width),
         metric_row("Output", totals.output_tokens, area.width),
         metric_row("Reasoning", totals.reasoning_tokens, area.width),
-        metric_row("Cache read", totals.cache_read_tokens, area.width),
+        metric_text_row("Cache read", cache_read_label(totals), area.width),
         metric_row("Cache write", totals.cache_write_tokens, area.width),
     ];
     Paragraph::new(lines)
@@ -366,6 +423,13 @@ fn render_models(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
         return;
     };
 
+    let [area, coverage] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    Paragraph::new(cache_coverage_note(
+        stats.period.totals(&snapshot.overview),
+        coverage.width,
+    ))
+    .render(coverage, buf);
     let mut models = snapshot
         .models
         .iter()
@@ -411,8 +475,7 @@ fn render_models(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
                 format!(
                     "{} tokens · {} hit · {} req",
                     format_tokens(total),
-                    cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
-                        .unwrap_or_else(|| "—".to_string()),
+                    cache_hit_label(totals),
                     totals.requests,
                 ),
                 style,
@@ -422,10 +485,9 @@ fn render_models(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
                 model_columns(
                     &name,
                     &format_tokens(total),
-                    &format_tokens(totals.input_tokens),
+                    &uncached_input_label(totals),
                     &format_tokens(totals.output_tokens),
-                    &cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
-                        .unwrap_or_else(|| "—".to_string()),
+                    &cache_hit_label(totals),
                     &totals.requests.to_string(),
                     area.width,
                 ),
@@ -445,7 +507,7 @@ fn model_header(width: u16, compact: bool) -> Line<'static> {
         model_columns(
             "Model",
             "Tokens",
-            "Input",
+            "Uncached",
             "Output",
             "Cache hit",
             "Requests",
@@ -518,6 +580,8 @@ mod tests {
                     output_tokens: 300,
                     reasoning_tokens: 100,
                     cache_read_tokens: 900,
+                    cache_read_reported_requests: 4,
+                    cache_reported_input_tokens: 1_200,
                     requests: 4,
                     sessions: 2,
                     ..UsageTotals::default()
@@ -536,6 +600,8 @@ mod tests {
                         input_tokens: 1_200,
                         output_tokens: 300,
                         cache_read_tokens: 900,
+                        cache_read_reported_requests: 4,
+                        cache_reported_input_tokens: 1_200,
                         requests: 4,
                         ..UsageTotals::default()
                     },
@@ -555,7 +621,7 @@ mod tests {
         assert!(overview.contains("Token breakdown"));
 
         assert!(overview.contains("Cache write"));
-        assert!(overview.contains("Input (total)"));
+        assert!(overview.contains("Input (uncached)"));
         assert!(overview.contains("75%"));
         assert!(overview.contains("This month"));
         assert!(overview.contains("esc close"));
@@ -579,6 +645,126 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render(&stats, area, &mut buffer);
         assert!(buffer_text(&buffer).contains("No model requests recorded for Session."));
+    }
+
+    #[test]
+    fn uncached_input_excludes_reads_and_writes_without_changing_ratio() {
+        let totals = UsageTotals {
+            input_tokens: 1000,
+            cache_read_tokens: 700,
+            cache_write_tokens: 100,
+            requests: 1,
+            cache_read_reported_requests: 1,
+            cache_reported_input_tokens: 1000,
+            ..UsageTotals::default()
+        };
+        assert_eq!(uncached_input_label(&totals), "200");
+        assert_eq!(cache_hit_label(&totals), "70%");
+        assert_eq!(cache_hit_label(&UsageTotals::default()), "—");
+    }
+
+    #[test]
+    fn overview_heatmap_keeps_coverage_and_navigation_visible() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 21).unwrap();
+        let snapshot = UsageSnapshot {
+            overview: UsagePeriods {
+                overall: UsageTotals {
+                    input_tokens: 2_000,
+                    cache_reported_input_tokens: 1_000,
+                    cache_read_tokens: 780,
+                    cache_read_reported_requests: 8,
+                    requests: 10,
+                    ..UsageTotals::default()
+                },
+                ..UsagePeriods::default()
+            },
+            activity: (0..365)
+                .map(|offset| mimir_memory::DailyUsage {
+                    date: today - chrono::Duration::days(364 - offset),
+                    tokens: if offset % 3 == 0 { 100 } else { 0 },
+                    requests: 1,
+                })
+                .collect(),
+            ..UsageSnapshot::default()
+        };
+        for width in [40, 80, 120] {
+            let area = Rect::new(0, 0, width, 30);
+            let mut buffer = Buffer::empty(area);
+            render(&StatsOverlay::loaded(snapshot.clone()), area, &mut buffer);
+            let text = buffer_text(&buffer);
+            for expected in ["78%*", "8/10", "Less", "More", "█", "·", "esc"] {
+                assert!(
+                    text.contains(expected),
+                    "missing {expected} at width {width}"
+                );
+            }
+            assert!(!text.contains('■'));
+        }
+    }
+
+    #[test]
+    fn partial_cache_percentage_excludes_unreported_input() {
+        let totals = UsageTotals {
+            input_tokens: 10_000,
+            cache_read_tokens: 700,
+            cache_reported_input_tokens: 1_000,
+            cache_read_reported_requests: 1,
+            requests: 2,
+            ..UsageTotals::default()
+        };
+        assert_eq!(cache_hit_label(&totals), "70%*");
+        assert_eq!(cache_read_label(&totals), "700*");
+        assert!(
+            cache_coverage_note(&totals, 90)
+                .to_string()
+                .contains("1/2 requests reported")
+        );
+        assert!(
+            cache_coverage_note(&totals, 38)
+                .to_string()
+                .contains("reported-input %")
+        );
+    }
+
+    #[test]
+    fn stats_renders_unknown_partial_and_explicit_zero_in_every_layout() {
+        for (reported, expected) in [(0, "Unknown"), (1, "0%*"), (2, "0%")] {
+            let totals = UsageTotals {
+                input_tokens: 100,
+                requests: 2,
+                cache_read_reported_requests: reported,
+                cache_reported_input_tokens: reported * 50,
+                ..UsageTotals::default()
+            };
+            let snapshot = UsageSnapshot {
+                overview: UsagePeriods {
+                    overall: totals.clone(),
+                    ..UsagePeriods::default()
+                },
+                models: vec![ModelUsage {
+                    provider: "ollama".into(),
+                    model: "test".into(),
+                    periods: UsagePeriods {
+                        overall: totals,
+                        ..UsagePeriods::default()
+                    },
+                }],
+                ..UsageSnapshot::default()
+            };
+            for width in [40, 80, 120] {
+                let mut stats = StatsOverlay::loaded(snapshot.clone());
+                for _ in 0..2 {
+                    let area = Rect::new(0, 0, width, 30);
+                    let mut buffer = Buffer::empty(area);
+                    render(&stats, area, &mut buffer);
+                    assert!(
+                        buffer_text(&buffer).contains(expected),
+                        "{width}: {expected}"
+                    );
+                    stats.select_next_tab();
+                }
+            }
+        }
     }
 
     #[test]

@@ -2432,7 +2432,7 @@ mod tests {
         assert!(system.contains("/repo/.mimir/plans/session-plan.md"));
         assert!(system.contains("call `submit` with an empty object: `{}`"));
         assert!(system.contains("include_anchors=true"));
-        assert!(system.contains("current full `Anchor§line`"));
+        assert!(system.contains("bare tokens from visible current `Anchor§line`"));
         assert!(system.contains("Do not pass `name`, `proposal`, or `delivery_plan`"));
         assert!(system.contains("`intermediate_answer`"));
         assert!(!system.contains("submit_plan"));

@@ -501,8 +501,8 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     }
     if has_read && has_edit {
         text.push_str(
-            "\n- Use exact current anchors (Anchor§line) from read, grep, write/edit previews, or fresh error context. Read the affected range with include_anchors=true only when usable anchors are missing.\n\
-             - Copy current full Anchor§line values exactly. Never invent anchor words or reuse stale anchors. Later reads and compression do not themselves change anchor identity; refresh source context when the relevant rows are no longer visible.",
+            "\n- Use current anchor tokens from read, grep, write/edit previews, or fresh error context. Read the affected range with include_anchors=true only when usable anchors are missing.\n\
+             - Copy only the bare token before § from the intended row. Never invent tokens or pair them with another line's text. Later reads and compression do not themselves change anchor identity; refresh source context when the relevant rows are no longer visible.",
         );
     }
     if has_plan_submit {
@@ -881,17 +881,17 @@ mod tests {
         assert!(
             contract
                 .combined_instructions()
-                .contains("exact current anchors")
+                .contains("current anchor tokens")
         );
         assert!(
             contract
                 .combined_instructions()
-                .contains("Copy current full Anchor§line values exactly")
+                .contains("Copy only the bare token before §")
         );
         assert!(
             contract
                 .combined_instructions()
-                .contains("Never invent anchor words or reuse stale anchors")
+                .contains("Never invent tokens")
         );
         assert!(
             !contract

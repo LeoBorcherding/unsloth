@@ -113,18 +113,19 @@ fn edit_writes_only(
     working_dir: &std::path::Path,
     expected_path: impl AsRef<std::path::Path>,
 ) -> bool {
-    let Some(paths) = input
-        .get("files")
-        .and_then(serde_json::Value::as_array)
-        .filter(|files| !files.is_empty())
-        .and_then(|files| {
-            files
+    let paths = match (input.get("path"), input.get("files")) {
+        (Some(serde_json::Value::String(path)), None) => vec![path.as_str()],
+        (None, Some(serde_json::Value::Array(files))) if !files.is_empty() => {
+            let Some(paths) = files
                 .iter()
                 .map(|file| file.get("path").and_then(serde_json::Value::as_str))
                 .collect::<Option<Vec<_>>>()
-        })
-    else {
-        return false;
+            else {
+                return false;
+            };
+            paths
+        }
+        _ => return false,
     };
     let expected = mimir_tools::tool_primitives::fs::resolve_path(expected_path, working_dir);
     paths
@@ -194,7 +195,7 @@ fn existing_plan_prompt(path: &str) -> String {
 The active saved plan is `{path}`. This exact path is the only writable artifact in [PLAN].
 - Follow the request context: related review feedback refines this plan; a clearly new or unrelated planning task creates a fresh plan. A saved/stopped or accepted plan is reused only when the user explicitly requests revision. Do not infer refinement merely because a saved file exists.
 - For a new task, leave this file unchanged and submit a complete structured `name`, `proposal`, and `delivery_plan`. For related refinement, preserve valid decisions while applying requested changes.
-- Use visible current full `Anchor§line` values for `{path}`, including fresh edit/error previews. Read the affected range with `include_anchors=true` only when usable anchors are missing or no longer visible.
+- Copy bare tokens from visible current `Anchor§line` rows for `{path}`, including fresh edit/error previews. Read the affected range with `include_anchors=true` only when usable anchors are missing or no longer visible.
 - Edit only `{path}`. The runtime rejects other paths and mixed-path edit batches.
 - For refinement, after editing—or after verifying that the saved plan already satisfies the feedback—call `submit` with an empty object: `{{}}`. Do not pass `name`, `proposal`, or `delivery_plan`; the runtime reads the active file.
 - For a side question that does not change requirements, design, or delivery stages, call `intermediate_answer` and leave the saved plan pending review."
@@ -250,7 +251,7 @@ mod tests {
         assert!(contract.contains("## SAVED-PLAN REFINEMENT"));
         assert!(contract.contains("The active saved plan is `.mimir/plans/change.md`"));
         assert!(contract.contains("include_anchors=true"));
-        assert!(contract.contains("current full `Anchor§line`"));
+        assert!(contract.contains("bare tokens from visible current `Anchor§line`"));
         assert!(contract.contains("call `submit` with an empty object: `{}`"));
         assert!(contract.contains("Do not pass `name`, `proposal`, or `delivery_plan`"));
         assert!(contract.contains("`intermediate_answer`"));
@@ -280,6 +281,25 @@ mod tests {
         };
         let edit = mimir_tools::anchor_edit::EditFileTool;
 
+        for (input, allowed) in [
+            (
+                serde_json::json!({"path": ".mimir/plans/active.md", "edits": [{"anchor":"Beacon", "text":"updated"}]}),
+                true,
+            ),
+            (
+                serde_json::json!({"path": "src/lib.rs", "edits": [{"anchor":"Beacon", "text":"updated"}]}),
+                false,
+            ),
+            (
+                serde_json::json!({"path": ".mimir/plans/active.md", "files": [{"path":"src/lib.rs", "edits":[]}]}),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                PlanWorker::model_tool_denial(&ctx, &edit, &input).is_none(),
+                allowed
+            );
+        }
         assert!(
             PlanWorker::model_tool_denial(
                 &ctx,

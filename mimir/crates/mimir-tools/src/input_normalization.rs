@@ -288,21 +288,33 @@ fn within_depth_budget(value: &Value) -> bool {
     true
 }
 
-/// Recognize only `[<complete edits>], "path": <complete string>}]`.
-/// The closing file/list delimiters must already be present. JSON validation
-/// rejects additional ownership fields and incomplete source strings.
-fn parse_single_file_fragment(fragment: &str) -> Option<Value> {
+/// Recover only observed single-file envelopes with complete edit values.
+/// This never closes a source string, edit object, or edits array.
+fn parse_single_file_fragment(fragment: &str, root_path: Option<&Value>) -> Option<Value> {
     let fragment = fragment.trim();
     if fragment.len() > 1024 * 1024 || !fragment.starts_with('[') {
         return None;
     }
-    let object_tail = fragment.strip_suffix(']')?;
-    let file = json::parse(&format!("{{\"edits\":{object_tail}"))?;
-    let object = file.as_object()?;
-    (object.len() == 2
+    // An intact edits array followed by an explicit path and file/list closers.
+    if let Some(tail) = fragment.strip_suffix(']')
+        && let Some(file) = json::parse(&format!("{{\"edits\":{tail}"))
+        && let Some(object) = file.as_object()
+        && object.len() == 2
         && object.get("path").is_some_and(Value::is_string)
-        && object.get("edits").is_some_and(Value::is_array))
-    .then_some(file)
+        && object.get("edits").is_some_and(Value::is_array)
+    {
+        return Some(file);
+    }
+    // [{"edits": [<complete edits>] with only the enclosing file/list left open.
+    // The separately supplied root path must be the sole possible owner.
+    root_path?.as_str()?;
+    let completed = json::parse(&format!("{fragment}}}]"))?;
+    let files = completed.as_array()?;
+    let [file] = files.as_slice() else {
+        return None;
+    };
+    let object = file.as_object()?;
+    (object.len() == 1 && object.get("edits").is_some_and(Value::is_array)).then(|| file.clone())
 }
 
 /// Native edit policy is captured by type identity in the pinned descriptor.
@@ -310,73 +322,82 @@ fn repair_edit_shape(candidate: &mut Value, repairs: &mut Vec<String>) {
     let Some(root) = candidate.as_object_mut() else {
         return;
     };
-    if !root.contains_key("path")
-        && let Some(path) = root.remove("file_path")
-    {
-        root.insert("path".into(), path);
-        repairs.push("file_path renamed to path".into());
-    }
+    rename_edit_path(root, repairs);
+    let root_path = root.get("path").cloned();
     if let Some(files) = root.get_mut("files") {
         if let Some(fragment) = files.as_str()
-            && let Some(file) = parse_single_file_fragment(fragment)
+            && let Some(file) = parse_single_file_fragment(fragment, root_path.as_ref())
         {
             *files = Value::Array(vec![file]);
-            repairs.push("files fragment reconstructed from intact edits and explicit path".into());
+            repairs.push("single-file envelope reconstructed; edit text preserved".into());
         }
         if files.is_object() {
             *files = Value::Array(vec![files.clone()]);
             repairs.push("files object wrapped in an array".into());
         }
         if let Some(files) = files.as_array_mut() {
-            for file in files {
-                let Some(file) = file.as_object_mut() else {
-                    continue;
-                };
-                if !file.contains_key("path")
-                    && let Some(path) = file.remove("file_path")
-                {
-                    file.insert("path".into(), path);
-                    repairs.push("file_path renamed to path".into());
-                }
-                let mut numbered = file
-                    .keys()
-                    .filter_map(|key| {
-                        let suffix = key.strip_prefix("edits")?;
-                        let index = suffix.parse::<usize>().ok()?;
-                        (index >= 2 && suffix == index.to_string()).then(|| (index, key.clone()))
-                    })
-                    .collect::<Vec<_>>();
-                numbered.sort();
-                if file.get("edits").is_some_and(Value::is_array)
-                    && numbered
-                        .iter()
-                        .all(|(_, key)| file.get(key).is_some_and(Value::is_array))
-                {
-                    for (_, key) in numbered {
-                        let Value::Array(extra) = file.remove(&key).unwrap() else {
-                            unreachable!()
-                        };
-                        file.get_mut("edits")
-                            .unwrap()
-                            .as_array_mut()
-                            .unwrap()
-                            .extend(extra);
-                        repairs.push(format!("{key} appended to edits"));
-                    }
-                }
-                if let Some(edits) = file.get_mut("edits").and_then(Value::as_array_mut) {
-                    for edit in edits {
-                        if let Some(edit) = edit.as_object_mut()
-                            && !edit.contains_key("edit_type")
-                            && edit.get("anchor").is_some_and(Value::is_string)
-                            && edit.get("text").is_some_and(Value::is_string)
-                        {
-                            edit.insert("edit_type".into(), "replace".into());
-                            repairs.push("missing edit_type defaulted to replace".into());
-                        }
-                    }
-                }
+            for file in files.iter_mut().filter_map(Value::as_object_mut) {
+                repair_file_shape(file, repairs);
             }
+            if let [file] = files.as_mut_slice()
+                && let Some(file) = file.as_object_mut()
+                && !file.contains_key("path")
+                && let Some(path) = root_path
+            {
+                file.insert("path".into(), path);
+                root.remove("path");
+                repairs.push("path moved from the request root into files[0]".into());
+            }
+        }
+    } else {
+        repair_file_shape(root, repairs);
+    }
+}
+
+fn rename_edit_path(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
+    if !file.contains_key("path")
+        && let Some(path) = file.remove("file_path")
+    {
+        file.insert("path".into(), path);
+        repairs.push("file_path renamed to path".into());
+    }
+}
+
+/// The same file shape is used directly at the root or inside a batch.
+fn repair_file_shape(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
+    rename_edit_path(file, repairs);
+    if !file.contains_key("edits") && file.contains_key("anchor") {
+        let edit = ["anchor", "end_anchor", "edit_type", "text"]
+            .into_iter()
+            .filter_map(|key| file.remove(key).map(|value| (key.to_string(), value)))
+            .collect::<serde_json::Map<_, _>>();
+        file.insert("edits".into(), Value::Array(vec![Value::Object(edit)]));
+        repairs.push("bare edit fields wrapped into edits".into());
+    }
+    let mut numbered = file
+        .keys()
+        .filter_map(|key| {
+            let suffix = key.strip_prefix("edits")?;
+            let index = suffix.parse::<usize>().ok()?;
+            (index >= 2 && suffix == index.to_string()).then(|| (index, key.clone()))
+        })
+        .collect::<Vec<_>>();
+    numbered.sort();
+    if file.get("edits").is_some_and(Value::is_array)
+        && numbered
+            .iter()
+            .all(|(_, key)| file.get(key).is_some_and(Value::is_array))
+    {
+        for (_, key) in numbered {
+            let Value::Array(extra) = file.remove(&key).unwrap() else {
+                unreachable!()
+            };
+            file.get_mut("edits")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .extend(extra);
+            repairs.push(format!("{key} appended to edits"));
         }
     }
 }
@@ -624,13 +645,48 @@ mod tests {
             r#"[{"anchor":"Lemma","text":"truncated}], "path":"x"}]"#,
             r#"[], "path":"a", "path":"b"}]"#,
         ] {
-            assert!(parse_single_file_fragment(invalid).is_none());
+            assert!(parse_single_file_fragment(invalid, None).is_none());
         }
     }
 
     #[test]
+    fn incomplete_envelope_repair_rejects_missing_content_and_ambiguous_ownership() {
+        let schema = crate::Tool::input_schema(&crate::anchor_edit::EditFileTool);
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        for fragment in [
+            r#"[{"edits":[{"anchor":"Beacon","text":"truncated"#,
+            r#"[{"edits":[{"anchor":"Beacon","text":"complete"#,
+            r#"[{"edits":[{"anchor":"Beacon","text":"a","text":"b"}]"#,
+            r#"[{"path":"other","edits":[{"anchor":"Beacon","text":"new"}]"#,
+            r#"[{"edits":[{"anchor":"Beacon","text":"a"}]},{"edits":[{"anchor":"Cedar","text":"b"}]"#,
+            r#"[{"edits":[{"anchor":"Beacon","text":"a","unknown_operation":true}]"#,
+        ] {
+            let input = serde_json::json!({"path":"a", "files":fragment});
+            assert_eq!(
+                normalize(&validator, &schema, input.clone(), true),
+                (input, vec![])
+            );
+        }
+        let fragment = r#"[{"edits":[{"anchor":"Beacon","text":"new"}]"#;
+        for input in [
+            serde_json::json!({"files":fragment}),
+            serde_json::json!({"path":7,"files":fragment}),
+        ] {
+            assert_eq!(
+                normalize(&validator, &schema, input.clone(), true),
+                (input, vec![])
+            );
+        }
+        let input = serde_json::json!({"path":"a", "files":fragment});
+        assert_eq!(
+            normalize(&validator, &schema, input.clone(), false),
+            (input, vec![])
+        );
+    }
+
+    #[test]
     fn native_edit_repairs_preserve_all_operations_and_reject_conflicts() {
-        let schema = edit_shape_schema();
+        let schema = crate::Tool::input_schema(&crate::anchor_edit::EditFileTool);
         let validator = jsonschema::validator_for(&schema).unwrap();
         let edit = json!({"anchor":"Beacon", "text":"λ braces } and ,] with \\ escapes"});
         let input = json!({"files":{"file_path":"a.rs","edits":[edit.clone()],"edits3":[edit.clone()],"edits2":[edit]}});

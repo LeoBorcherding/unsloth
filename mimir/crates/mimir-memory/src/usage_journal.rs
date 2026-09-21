@@ -97,6 +97,10 @@ pub struct UsageTotals {
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
     pub cache_read_tokens: u64,
+    /// Requests with an explicit cache-read count, including zero.
+    pub cache_read_reported_requests: u64,
+    /// Total input of requests with explicit cache-read telemetry; ratio denominator.
+    pub cache_reported_input_tokens: u64,
     pub cache_write_tokens: u64,
     pub requests: u64,
     pub sessions: u64,
@@ -728,6 +732,16 @@ impl TotalsAccumulator {
             .totals
             .cache_write_tokens
             .saturating_add(usage.cache_write_tokens);
+        self.totals.cache_read_reported_requests = self
+            .totals
+            .cache_read_reported_requests
+            .saturating_add(u64::from(usage.cache_read_reported()));
+        if usage.cache_read_reported() {
+            self.totals.cache_reported_input_tokens = self
+                .totals
+                .cache_reported_input_tokens
+                .saturating_add(usage.input_tokens);
+        }
         self.totals.requests = self.totals.requests.saturating_add(1);
         self.root_sessions.insert(record.root_session_id.clone());
 
@@ -918,6 +932,63 @@ mod tests {
     }
 
     #[test]
+    fn aggregation_tracks_cache_reporting_coverage_per_model_and_period() {
+        let records: Vec<_> = [
+            ("known", serde_json::json!({"openai": {"cached_tokens": 0}})),
+            ("unknown", serde_json::Value::Null),
+        ]
+        .into_iter()
+        .map(|(model, metadata)| {
+            record(
+                model,
+                "2026-04-08T10:00:00Z",
+                "root",
+                "root",
+                "ollama",
+                model,
+                UsageSource::Main,
+                Usage {
+                    input_tokens: 100,
+                    provider_usage: metadata,
+                    ..Usage::default()
+                },
+            )
+        })
+        .collect();
+        let snapshot = aggregate_usage(
+            &records,
+            utc("2026-04-08T12:00:00Z"),
+            &FixedOffset::east_opt(0).unwrap(),
+            "root",
+        );
+        for totals in [
+            &snapshot.overview.overall,
+            &snapshot.overview.session,
+            &snapshot.overview.week,
+            &snapshot.overview.month,
+        ] {
+            assert_eq!(totals.requests, 2);
+            assert_eq!(totals.cache_read_reported_requests, 1);
+            assert_eq!(totals.cache_reported_input_tokens, 100);
+            assert_eq!(totals.cache_read_tokens, 0);
+        }
+        assert_eq!(
+            snapshot.models[0]
+                .periods
+                .overall
+                .cache_read_reported_requests,
+            1
+        );
+        assert_eq!(
+            snapshot.models[1]
+                .periods
+                .overall
+                .cache_read_reported_requests,
+            0
+        );
+    }
+
+    #[test]
     fn aggregation_counts_token_categories_root_sessions_and_models() {
         let records = vec![
             record(
@@ -986,6 +1057,8 @@ mod tests {
                 output_tokens: 17,
                 reasoning_tokens: 6,
                 cache_read_tokens: 54,
+                cache_read_reported_requests: 3,
+                cache_reported_input_tokens: 170,
                 cache_write_tokens: 8,
                 requests: 3,
                 sessions: 2,

@@ -404,6 +404,11 @@ fn cache_tokens_from_usage(usage: &serde_json::Map<String, serde_json::Value>) -
                     .get("prompt_cache_hit_tokens")
                     .and_then(serde_json::Value::as_u64)
             })
+            .or_else(|| {
+                usage
+                    .get("cached_tokens")
+                    .and_then(serde_json::Value::as_u64)
+            })
             .unwrap_or(0),
         write: prompt_details
             .and_then(|details| details.get("cache_write_tokens"))
@@ -556,9 +561,26 @@ mod tests {
     }
 
     #[test]
+    fn top_level_cache_usage_is_preserved_without_recounting() {
+        let mut state = OpenAiUsageSnapshot::default();
+        let mut total = Usage::default();
+        for raw in [
+            serde_json::json!({"prompt_tokens": 100, "cached_tokens": 75}),
+            serde_json::json!({"prompt_tokens": 100, "cached_tokens": 75}),
+            serde_json::json!({"completion_tokens": 10}),
+        ] {
+            total.merge(&openai_usage_delta(raw.as_object().unwrap(), &mut state));
+        }
+        assert_eq!(total.input_tokens, 100);
+        assert_eq!(total.cache_read_tokens, 75);
+        assert!(total.cache_read_reported());
+    }
+
+    #[test]
     fn explicit_zero_cache_fields_take_precedence_over_aliases() {
         let raw = serde_json::json!({
             "prompt_cache_hit_tokens": 8,
+            "cached_tokens": 10,
             "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0, "created_cache_tokens": 9}
         });
         assert_eq!(
