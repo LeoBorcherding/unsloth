@@ -20,6 +20,12 @@ impl fmt::Debug for InstanceFactory {
 }
 
 impl InstanceFactory {
+    /// Select a host-authorized per-memory ceiling for this factory's activations.
+    #[must_use]
+    pub fn with_memory_limit(mut self, limit: super::GuestMemoryLimit) -> Self {
+        self.memory_limit = limit;
+        self
+    }
     #[must_use]
     pub fn plugin_id(&self) -> &str {
         &self.package.id
@@ -135,7 +141,12 @@ impl InstanceFactory {
         let pre = self.preinstantiate()?;
         let mut store = Store::new(
             &self.engine,
-            GuestStore::new(self.package.id.clone(), configuration, activation),
+            GuestStore::new(
+                self.package.id.clone(),
+                configuration,
+                activation,
+                self.memory_limit,
+            ),
         );
         store.data_mut().callback_exports = OptionalExports::present(&pre);
         store.limiter(|state| &mut state.limits);
@@ -305,6 +316,7 @@ impl PluginRuntime {
             counters: self.counters.clone(),
             package: package.clone(),
             fingerprint,
+            memory_limit: super::GuestMemoryLimit::default(),
             imports: imports.into(),
             activation_timeout: self.activation_timeout,
         };

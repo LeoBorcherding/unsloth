@@ -216,6 +216,7 @@ async fn prepare(
         .map_err(|diagnostic| diagnostic.attributed(frontend))?;
     let fingerprint = factory.fingerprint();
     let component = factory
+        .with_memory_limit(selected.memory_limit)
         .instantiate_with_configuration(selected.config.to_string())
         .map_err(|diagnostic| diagnostic.attributed(frontend))?;
     Ok(PreparedPlugin {

@@ -150,7 +150,33 @@ use bindings::mimir::{
 const DEFAULT_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 const GUEST_ACTOR_QUEUE_CAPACITY: usize = 64;
-const MAX_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+
+/// Host-selected ceiling for each guest linear memory, not a RAM reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(try_from = "u32")]
+pub struct GuestMemoryLimit(usize);
+
+impl Default for GuestMemoryLimit {
+    fn default() -> Self {
+        Self(DEFAULT_LINEAR_MEMORY_BYTES)
+    }
+}
+
+impl TryFrom<u32> for GuestMemoryLimit {
+    type Error = String;
+
+    fn try_from(mib: u32) -> Result<Self, Self::Error> {
+        if !(1..=4096).contains(&mib) {
+            return Err("memoryLimitMiB must be an integer between 1 and 4096".into());
+        }
+        usize::try_from(mib)
+            .ok()
+            .and_then(|n| n.checked_mul(1024 * 1024))
+            .map(Self)
+            .ok_or_else(|| "memoryLimitMiB exceeds this host's address space".into())
+    }
+}
 const MAX_TABLE_ELEMENTS: usize = 100_000;
 const MAX_CORE_INSTANCES: usize = 100;
 const MAX_MEMORIES: usize = 4;
@@ -275,6 +301,7 @@ pub struct InstanceFactory {
     counters: Arc<RuntimeCounters>,
     package: Package,
     fingerprint: [u8; 32],
+    memory_limit: GuestMemoryLimit,
     imports: Arc<[HostImport]>,
 
     activation_timeout: Option<Duration>,

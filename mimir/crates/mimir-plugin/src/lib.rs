@@ -37,7 +37,7 @@ pub use carrier::{
     AgentProfileRegistration, AgentRuntimeService, CarrierDiagnostic, CarrierStage,
     GuestAgentBackgroundHint, GuestAgentInterceptorCallback, GuestAgentIsolation,
     GuestAgentProfile, GuestAgentRequirements, GuestComponent, GuestHumanCommandCallback,
-    GuestInterceptor, GuestModelStream, GuestModelStreamNext, GuestObservation,
+    GuestInterceptor, GuestMemoryLimit, GuestModelStream, GuestModelStreamNext, GuestObservation,
     GuestObservationSource, GuestProvider, GuestProviderCallback, GuestProviderExecution,
     GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandAvailability,
     HumanCommandDescriptor, HumanCommandInvocation, HumanCommandRegistration, HumanCommandsService,

@@ -26,6 +26,7 @@ pub(crate) struct SelectedPlugin {
     pub(crate) package: Package,
     pub(crate) config: Value,
     pub(crate) usage: PluginUsageGrant,
+    pub(crate) memory_limit: mimir_plugin::GuestMemoryLimit,
 }
 
 /// Effective desired state computed from one fresh catalog and settings scan.
@@ -81,6 +82,8 @@ struct SettingsEnvelope {
     #[serde(default, deserialize_with = "deserialize_config")]
     config: ConfigOverride,
     usage: Option<PluginUsageGrant>,
+    #[serde(rename = "memoryLimitMiB")]
+    memory_limit: Option<mimir_plugin::GuestMemoryLimit>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -117,12 +120,13 @@ pub(crate) fn current_plugin_usage_grant(
     plugin_id: &str,
 ) -> PluginUsageGrant {
     let mut diagnostics = Vec::new();
-    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
+    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics, true);
     let project = if project_trusted {
         read_plugin_settings(
             &ProjectResource::Settings.path(cwd),
             frontend,
             &mut diagnostics,
+            false,
         )
     } else {
         PluginSettings::default()
@@ -176,13 +180,14 @@ pub(crate) fn select_plugins(
         .map(|diagnostic| diagnostic.attributed(frontend))
         .collect::<Vec<_>>();
 
-    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
+    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics, true);
     let project = if project_trusted && lifetime == mimir_plugin::PluginLifetime::Session {
         {
             read_plugin_settings(
                 &ProjectResource::Settings.path(cwd),
                 frontend,
                 &mut diagnostics,
+                false,
             )
         }
     } else {
@@ -280,6 +285,9 @@ pub(crate) fn select_plugins(
             ));
         } else {
             selected.push(SelectedPlugin {
+                memory_limit: global
+                    .and_then(|settings| settings.memory_limit)
+                    .unwrap_or_default(),
                 package,
                 config,
                 usage,
@@ -300,6 +308,7 @@ fn read_plugin_settings(
     path: &Path,
     frontend: Frontend,
     diagnostics: &mut Vec<String>,
+    global: bool,
 ) -> PluginSettings {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
@@ -368,6 +377,17 @@ fn read_plugin_settings(
         }
         match serde_json::from_value::<SettingsEnvelope>(value.clone()) {
             Ok(envelope) => {
+                if !global && envelope.memory_limit.is_some() {
+                    diagnostics.push(attributed(
+                        id,
+                        path,
+                        frontend,
+                        "settings",
+                        "memoryLimitMiB is host policy; set it in global settings only",
+                    ));
+                    parsed.invalid_ids.insert(id.clone());
+                    continue;
+                }
                 parsed.entries.insert(id.clone(), envelope);
             }
             Err(error) => {
@@ -376,7 +396,7 @@ fn read_plugin_settings(
                     path,
                     frontend,
                     "settings",
-                    &format!("invalid enabled/config envelope: {error}"),
+                    &format!("invalid plugin settings: {error}"),
                 ));
                 parsed.invalid_ids.insert(id.clone());
             }
@@ -506,6 +526,89 @@ mod tests {
             serde_json::json!({"array":[2],"nested":{"left":1,"right":2},"value":null})
         );
         assert!(plan.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn memory_limit_is_global_host_policy_and_not_guest_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "com.example.large", None);
+        install(&agent, "com.example.default", None);
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.large":{"memoryLimitMiB":256,"config":{"x":1}}}}"#,
+        )
+        .unwrap();
+        let select = |trusted| {
+            select_plugins(
+                &ConfigStore::from_agent_dir(&agent),
+                &cwd,
+                trusted,
+                Frontend::Headless,
+                mimir_plugin::PluginLifetime::Session,
+            )
+        };
+        let plan = select(true);
+        assert!(plan.diagnostics.is_empty());
+        let large = plan
+            .selected
+            .iter()
+            .find(|p| p.package.id == "com.example.large")
+            .unwrap();
+        assert_eq!(
+            large.memory_limit,
+            mimir_plugin::GuestMemoryLimit::try_from(256).unwrap()
+        );
+        assert_eq!(large.config, serde_json::json!({"x":1}));
+        assert_eq!(
+            plan.selected[0].memory_limit,
+            mimir_plugin::GuestMemoryLimit::default()
+        );
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"com.example.large":{"memoryLimitMiB":512}}}"#,
+        )
+        .unwrap();
+        assert_eq!(select(false).selected, plan.selected);
+        let rejected = select(true);
+        assert_eq!(rejected.selected.len(), 1);
+        assert!(
+            rejected
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("global settings only"))
+        );
+        assert!(rejected.blocks_removal("com.example.large"));
+        fs::write(agent.join("settings.json"), "{}").unwrap();
+        assert!(
+            select(false)
+                .selected
+                .iter()
+                .all(|p| p.memory_limit == mimir_plugin::GuestMemoryLimit::default())
+        );
+    }
+
+    #[test]
+    fn memory_limit_rejects_invalid_values() {
+        for value in ["0", "4097", "-1", "1.5", "\"256\"", "true"] {
+            assert!(
+                serde_json::from_str::<SettingsEnvelope>(&format!(
+                    r#"{{"memoryLimitMiB":{value}}}"#
+                ))
+                .is_err(),
+                "accepted {value}"
+            );
+        }
+        for value in [1, 64, 256, 4096] {
+            assert!(
+                serde_json::from_str::<SettingsEnvelope>(&format!(
+                    r#"{{"memoryLimitMiB":{value}}}"#
+                ))
+                .is_ok()
+            );
+        }
     }
 
     #[test]

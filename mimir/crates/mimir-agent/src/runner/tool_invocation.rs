@@ -718,30 +718,6 @@ pub(super) fn tool_presentation(
     )
 }
 
-/// Renders one schema rejection with the tool's first canonical input
-/// example so an unrepairable shape can be corrected in a single retry.
-fn schema_rejection_message(tool: &mimir_tools::PinnedTool, error: &str) -> String {
-    const EXAMPLE_BUDGET: usize = 400;
-    match tool
-        .descriptor()
-        .contract()
-        .examples
-        .first()
-        .map(|example| {
-            if example.chars().count() > EXAMPLE_BUDGET {
-                let truncated: String = example.chars().take(EXAMPLE_BUDGET - 3).collect();
-                format!("{truncated}...")
-            } else {
-                example.chars().take(EXAMPLE_BUDGET).collect::<String>()
-            }
-        }) {
-        Some(example) => format!(
-            "Tool input does not match its schema: {error}. Canonical input shape: {example}"
-        ),
-        None => format!("Tool input does not match its schema: {error}"),
-    }
-}
-
 fn invocation_guard_error(
     mode_selection: SelectedMode,
     origin: ToolInvocationOrigin,
@@ -752,7 +728,7 @@ fn invocation_guard_error(
 ) -> Option<ToolResult> {
     if let Err(error) = tool.descriptor().validate_input(input) {
         return Some(
-            ToolResult::error(schema_rejection_message(tool, &error))
+            ToolResult::error(format!("Tool input does not match its schema: {error}"))
                 .with_retry_policy(ToolRetryPolicy::ContractRejected),
         );
     }

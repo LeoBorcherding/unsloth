@@ -1027,7 +1027,23 @@ async fn activation_memory_limit_is_diagnostic_and_sibling_isolated() {
         "com.example.sibling",
         &component(VALID_COMPONENT),
     );
-    let growing = runtime.compile(&growing).unwrap().instantiate().unwrap();
+    // Guest configuration is not authority to raise the host ceiling.
+    let growing = runtime
+        .compile(&growing)
+        .unwrap()
+        .instantiate_with_configuration(r#"{"memoryLimitMiB":256}"#.into())
+        .unwrap();
+    let raised = package(
+        temp.path(),
+        "com.example.raised-memory",
+        &component(OVERSIZED_MEMORY_GROWTH),
+    );
+    let raised = runtime
+        .compile(&raised)
+        .unwrap()
+        .with_memory_limit(crate::GuestMemoryLimit::try_from(128).unwrap())
+        .instantiate()
+        .unwrap();
     let sibling = runtime.compile(&sibling).unwrap().instantiate().unwrap();
     let context = Context::new();
     context
@@ -1043,12 +1059,14 @@ async fn activation_memory_limit_is_diagnostic_and_sibling_isolated() {
 
     let failed = context.mount(Arc::new(growing)).await.unwrap();
     let sibling = context.mount(Arc::new(sibling)).await.unwrap();
+    let raised = context.mount(Arc::new(raised)).await.unwrap();
 
     let failure = failed.failure().await.unwrap();
     assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
     assert!(failure[0].message().contains("memory"));
     assert!(sibling.failure().await.is_none());
-    assert_eq!(runtime.live_instance_count(), 1);
+    assert!(raised.failure().await.is_none());
+    assert_eq!(runtime.live_instance_count(), 2);
 
     context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);

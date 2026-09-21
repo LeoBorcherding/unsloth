@@ -7,10 +7,9 @@ use super::{
 };
 use super::{
     AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestProviderCallback,
-    HashMap, HashSet, HostSystemService, HostSystemState, MAX_CORE_INSTANCES,
-    MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES, MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation,
-    ModelInference, Mutex, OperationContext, OptionalExports, Resource, StoreLimitsBuilder,
-    ToolCatalogMutation, agent_types, bindings, tui,
+    HashMap, HashSet, HostSystemService, HostSystemState, MAX_CORE_INSTANCES, MAX_MEMORIES,
+    MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation, ModelInference, Mutex, OperationContext,
+    OptionalExports, Resource, StoreLimitsBuilder, ToolCatalogMutation, agent_types, bindings, tui,
 };
 use futures::{
     FutureExt,
@@ -160,6 +159,7 @@ impl GuestStore {
         plugin_id: String,
         configuration: String,
         activation: Option<GuestActivation>,
+        memory_limit: super::GuestMemoryLimit,
     ) -> Self {
         let host_system = activation
             .as_ref()
@@ -221,7 +221,7 @@ impl GuestStore {
             next_tool_predecessor_rep: 0,
             tool_predecessors: HashMap::new(),
             limits: StoreLimitsBuilder::new()
-                .memory_size(MAX_LINEAR_MEMORY_BYTES)
+                .memory_size(memory_limit.0)
                 .table_elements(MAX_TABLE_ELEMENTS)
                 .instances(MAX_CORE_INSTANCES)
                 .memories(MAX_MEMORIES)

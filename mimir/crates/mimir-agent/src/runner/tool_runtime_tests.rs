@@ -1156,7 +1156,7 @@ mod tests {
         assert_eq!(record.input, json!({ "value": 7 }));
         assert!(record.is_error);
         assert!(record.result.contains("does not match its schema"));
-        assert!(record.result.contains("Canonical input shape"));
+        assert_eq!(record.result.matches("Canonical example:").count(), 1);
         assert!(record.result.contains(r#"{"value":"valid"}"#));
         assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
         assert_eq!(executions.load(Ordering::SeqCst), 0);
@@ -2822,7 +2822,7 @@ mod tests {
             .unwrap();
         assert!(rejected.is_error);
         assert!(rejected.result.contains("does not match its schema"));
-        assert!(rejected.result.contains("Canonical input shape"));
+        assert_eq!(rejected.result.matches("Canonical example:").count(), 1);
         assert!(rejected.result.contains(r#"{"value":"valid"}"#));
         assert_eq!(executions.load(Ordering::SeqCst), 0);
 
