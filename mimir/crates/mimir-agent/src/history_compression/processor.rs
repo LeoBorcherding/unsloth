@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{StreamExt, stream};
 use mimir_memory::{
     CompletedRun, JsonlSessionStore, ProjectedSessionEntry, RunLifecycleStatus, SessionAppendItem,
     SessionCompaction, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
@@ -28,6 +28,7 @@ use crate::{
 
 const CHECKPOINT_HEADER: &str = "History processor:";
 const SUBAGENTS: usize = 8;
+const SUBAGENT_NAMES: usize = 24;
 const COMMANDS: usize = 30;
 const VIEWED_FILES: usize = 10;
 const VIEWED_LINES: u64 = 3_000;
@@ -57,6 +58,11 @@ const ARTIFACT_SECTION_CHARS: usize = 8_000;
 const SUBAGENT_SECTION_CHARS: usize = 12_000;
 
 const TOOL_SECTION_CHARS: usize = 10_000;
+const CONVERSATION_SUMMARY_TURN_CHARS: usize = 20_000;
+const CONVERSATION_SUMMARY_CHARS: usize = 4_000;
+const DISCOVERIES: usize = 7;
+const DISCOVERY_CHARS: usize = 500;
+const CONVERSATION_SUMMARY_SYSTEM_PROMPT: &str = "You are a precise summarizer of a long-running conversation. You receive the summary produced by an earlier compression (possibly none) and the entries that are now dropping out of the verbatim history, oldest first. Produce a compact continuation of that summary: keep confirmed durable facts, replace superseded ones with the newest information, add what the new entries establish, and drop detail that no longer matters. Never invent, embellish, or editorialize; write plain prose without markdown headings. Then extract durable discoveries. Reply with exactly two sections and nothing else. First a line reading '## CONVERSATION SUMMARY' followed by the updated summary. Then a line reading '## DISCOVERIES FOR FUTURE STEPS' followed by three to seven one-line discoveries, each prefixed with '- ': non-obvious invariants, commands with their effective settings or timeouts, constraints, and pitfalls actually observed in the entries. If nothing concrete qualifies, omit the discoveries section.";
 const TOOL_SUMMARY_SYSTEM_PROMPT: &str = "Compress only the observed tool response for later continuation. For tests or scripts, report success/failure and exact failing cases or reasons; for installations, report software and version or the failure reason; otherwise preserve the few facts useful later. Do not repeat or explain the tool call, speculate, or draw conclusions. Keep exact diagnostics, paths, artifact references, and unresolved actions when they matter. Return one compact line without labels such as command, response, or summary.";
 const TRUNCATION_MARKER: &str = "...[truncated]";
 
@@ -64,6 +70,10 @@ pub(crate) const CHECKPOINT_ISSUE_UPDATES_KEY: &str = "checkpoint_issue_updates"
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
 const ACTIVE_CHECKPOINT_FOOTER: &str = "Unchanged anchors in retained visible tool output remain usable. Checkpoint summaries are not anchor sources; if exact anchors are no longer visible, reread the affected path/range with include_anchors=true.\n";
 const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
+
+const MIN_CHECKPOINT_SAVINGS_CHARS: usize = 30_000;
+const MIN_CHECKPOINT_SAVINGS_CHARS_BIG: usize = 150_000;
+const OVERSIZED_OBSERVATION_CHARS: usize = 300_000;
 
 /// Prepares completed history in the background and applies it at a stable revision.
 #[derive(Debug, Default)]
@@ -77,21 +87,32 @@ pub(crate) struct ActiveCheckpointContext<'a> {
     pub(crate) graceful_cancel: &'a CancellationToken,
     pub(crate) execution: &'a ExecutionController,
     pub(crate) cause: &'a str,
+
+    /// Require the automatic savings floor for this checkpoint. Overflow
+    /// recovery disables the floor: any reduction beats failing the retried
+    /// request.
+    pub(crate) savings_floor: bool,
 }
 
 #[derive(Debug)]
 struct PreparationTask {
+    cancellation: CancellationToken,
     handle: JoinHandle<Result<PreparedCheckpoint>>,
 }
 
 impl PreparationTask {
+    #[cfg(test)]
     fn new(handle: JoinHandle<Result<PreparedCheckpoint>>) -> Self {
-        Self { handle }
+        Self {
+            handle,
+            cancellation: CancellationToken::new(),
+        }
     }
 }
 
 impl Drop for PreparationTask {
     fn drop(&mut self) {
+        self.cancellation.cancel();
         self.handle.abort();
     }
 }
@@ -119,6 +140,7 @@ struct CompressionCancellation {
     hard: CancellationToken,
     graceful: CancellationToken,
     shutdown: CancellationToken,
+    deadline: Option<tokio::time::Instant>,
 }
 
 impl CompressionCancellation {
@@ -131,11 +153,17 @@ impl CompressionCancellation {
             hard: hard.clone(),
             graceful: graceful.clone(),
             shutdown: shutdown.clone(),
+            deadline: None,
         }
     }
 
     fn is_cancelled(&self) -> bool {
-        self.hard.is_cancelled() || self.graceful.is_cancelled() || self.shutdown.is_cancelled()
+        self.hard.is_cancelled()
+            || self.graceful.is_cancelled()
+            || self.shutdown.is_cancelled()
+            || self
+                .deadline
+                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
     }
 
     async fn cancelled(&self) {
@@ -143,6 +171,10 @@ impl CompressionCancellation {
             () = self.hard.cancelled() => {}
             () = self.graceful.cancelled() => {}
             () = self.shutdown.cancelled() => {}
+            () = async {
+                if let Some(deadline) = self.deadline { tokio::time::sleep_until(deadline).await; }
+                else { std::future::pending::<()>().await; }
+            } => {}
         }
     }
 
@@ -175,11 +207,58 @@ async fn prepare_checkpoint(
     })
 }
 
+/// Candidate state for applying a completed-run checkpoint.
+enum PreparedCandidate {
+    Ready(Box<PreparedCheckpoint>),
+    /// Pressure fired, but projected savings do not clear the automatic
+    /// floor.
+    BelowFloor(&'static str),
+    /// No eligible completed run, or preparation is unavailable.
+    NotEligible,
+}
+
+/// Applies the automatic savings floor to a prepared completed-run
+/// checkpoint. Manual compression bypasses the floor: the user explicitly
+/// requested the rewrite.
+fn completed_candidate(
+    prepared: PreparedCheckpoint,
+    current: &Arc<SessionProjectionSnapshot>,
+    trigger: SessionCompactionTrigger,
+    context_window: u64,
+) -> PreparedCandidate {
+    if trigger == SessionCompactionTrigger::Automatic {
+        let candidate_chars = message_chars(
+            std::iter::once(Message::user(
+                prepared
+                    .facts
+                    .render_for(trigger, CheckpointKind::CompletedRun),
+            ))
+            .chain(prepared.observation_messages.iter().cloned()),
+        );
+        let current_chars = message_chars(current.model_messages.iter().cloned());
+        if !checkpoint_reducing(
+            candidate_chars,
+            current_chars,
+            current.projected_entries.iter().any(|entry| {
+                let message = entry.message();
+                !prepared.observation_messages.contains(&message)
+                    && message.model_text().chars().count() > OVERSIZED_OBSERVATION_CHARS
+            }),
+            checkpoint_savings_floor(context_window),
+        ) {
+            return PreparedCandidate::BelowFloor("insufficient final savings");
+        }
+    }
+    PreparedCandidate::Ready(Box::new(prepared))
+}
+
 async fn prepare_active_checkpoint(
     snapshot: Arc<SessionProjectionSnapshot>,
     summary: &SummaryRuntime,
     cancellation: &CompressionCancellation,
     represented_observation_sequence: Option<u64>,
+    savings_floor: bool,
+    context_window: u64,
 ) -> Result<Option<PreparedCheckpoint>> {
     let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
     let raw_start = snapshot
@@ -189,11 +268,33 @@ async fn prepare_active_checkpoint(
     let checkpoint_follow_ups = retained_follow_ups(&snapshot.projected_entries[..raw_start]);
     facts.merge_retained_follow_ups(&checkpoint_follow_ups);
     let Some(cut_index) = active_tool_round_cut(raw_entries) else {
+        tracing::debug!(target: "mimir_agent", reason = "no_eligible_history", "active checkpoint preparation skipped");
         return Ok(None);
     };
-    let usage = facts
+    let dropped_chars = message_chars(
+        raw_entries[..=cut_index]
+            .iter()
+            .map(ProjectedSessionEntry::message),
+    );
+    let current_chars = message_chars(snapshot.model_messages.iter().cloned());
+    if savings_floor
+        && !checkpoint_reducing(
+            current_chars.saturating_sub(dropped_chars),
+            current_chars,
+            oversized_dropped_entry(&raw_entries[..=cut_index]),
+            checkpoint_savings_floor(context_window),
+        )
+    {
+        tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "active checkpoint preparation skipped");
+        return Ok(None);
+    }
+    let mut usage = facts
         .ingest_messages(&raw_entries[..=cut_index], summary, cancellation)
         .await?;
+    let conversation_usage = facts
+        .roll_conversation_summary(&raw_entries[..=cut_index], summary, cancellation)
+        .await?;
+    usage.merge(&conversation_usage);
 
     let retained_tail = &raw_entries[cut_index.saturating_add(1)..];
     let retained_tail_follow_ups = retained_follow_ups(retained_tail);
@@ -224,7 +325,21 @@ async fn prepare_active_checkpoint(
         .chain(observation_messages.iter().cloned()),
     );
     let current_chars = message_chars(snapshot.model_messages.iter().cloned());
-    if candidate_chars >= current_chars {
+    // Proactive mid-run cuts must clear the automatic projected-savings floor.
+    // Overflow recovery
+    // accepts any reduction: a small cut still lets the retried request fit.
+    let reducing = if savings_floor {
+        checkpoint_reducing(
+            candidate_chars,
+            current_chars,
+            oversized_dropped_entry(&raw_entries[..=cut_index]),
+            checkpoint_savings_floor(context_window),
+        )
+    } else {
+        candidate_chars < current_chars
+    };
+    if !reducing {
+        tracing::debug!(target: "mimir_agent", reason = "insufficient_final_savings", "active checkpoint skipped");
         return Ok(None);
     }
     cancellation.check()?;
@@ -442,10 +557,77 @@ fn message_chars(messages: impl IntoIterator<Item = Message>) -> usize {
         .sum()
 }
 
+/// Require meaningful projected history reduction before rewriting the prefix.
+/// Character savings are not a measurement of cache invalidation or billing.
+fn checkpoint_reducing(
+    candidate_chars: usize,
+    current_chars: usize,
+    oversized: bool,
+    floor_chars: usize,
+) -> bool {
+    tracing::debug!(target: "mimir_agent", projected_history_chars_saved = current_chars.saturating_sub(candidate_chars), savings_threshold_chars = if current_chars >= OVERSIZED_OBSERVATION_CHARS { floor_chars.max(MIN_CHECKPOINT_SAVINGS_CHARS_BIG) } else { floor_chars }, oversized_dropped_observation = oversized, "checkpoint savings decision");
+    if candidate_chars >= current_chars {
+        return false;
+    }
+    if oversized {
+        return true;
+    }
+    let floor = if current_chars >= OVERSIZED_OBSERVATION_CHARS {
+        floor_chars.max(MIN_CHECKPOINT_SAVINGS_CHARS_BIG)
+    } else {
+        floor_chars
+    };
+    current_chars - candidate_chars >= floor
+}
+
+/// Cache-aware savings floor for a context window: one eighth of the window
+/// converted from tokens to chars, capped at the initial 30k-character floor
+/// so large windows keep a fixed minimum.
+fn checkpoint_savings_floor(context_window: u64) -> usize {
+    let proportional = context_window.saturating_div(2);
+    usize::try_from(proportional)
+        .unwrap_or(MIN_CHECKPOINT_SAVINGS_CHARS)
+        .min(MIN_CHECKPOINT_SAVINGS_CHARS)
+}
+
+fn completed_possible_savings(
+    snapshot: &SessionProjectionSnapshot,
+    run: &CompletedRun,
+    window: u64,
+) -> bool {
+    let retained = message_chars(run.observation_messages.iter().cloned());
+    let current = message_chars(snapshot.model_messages.iter().cloned());
+    let oversized = snapshot.projected_entries.iter().any(|entry| {
+        let message = entry.message();
+        !run.observation_messages.contains(&message)
+            && message.model_text().chars().count() > OVERSIZED_OBSERVATION_CHARS
+    });
+    checkpoint_reducing(
+        retained,
+        current,
+        oversized,
+        checkpoint_savings_floor(window),
+    )
+}
+
+fn oversized_dropped_entry(entries: &[ProjectedSessionEntry]) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.message().model_text().chars().count() > OVERSIZED_OBSERVATION_CHARS)
+}
+
 impl HistoryProcessor {
     pub(crate) const fn new() -> Self {
         Self {
             preparation: parking_lot::Mutex::new(None),
+        }
+    }
+
+    pub(crate) async fn settle(&self) {
+        let task = self.preparation.lock().take();
+        if let Some(mut task) = task {
+            task.cancellation.cancel();
+            let _ = (&mut task.handle).await;
         }
     }
 
@@ -467,16 +649,30 @@ impl HistoryProcessor {
             return Ok(());
         };
 
+        if !completed_possible_savings(
+            &snapshot,
+            &completed_run,
+            agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
+        ) {
+            tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "checkpoint preparation skipped");
+            return Ok(());
+        }
         let mut preparation = self.preparation.lock();
         if preparation.is_some() {
             return Ok(());
         }
         let summary = Arc::clone(&agent.runtime.summary);
         let shutdown = agent.runtime.cancel_token.clone();
-        *preparation = Some(PreparationTask::new(tokio::spawn(async move {
-            let cancellation = CompressionCancellation::new(&shutdown, &shutdown, &shutdown);
-            prepare_checkpoint(snapshot, completed_run, &summary, &cancellation).await
-        })));
+        let cancellation = CancellationToken::new();
+        let task_cancel = cancellation.clone();
+        *preparation = Some(PreparationTask {
+            cancellation,
+            handle: tokio::spawn(async move {
+                let cancellation =
+                    CompressionCancellation::new(&task_cancel, &task_cancel, &shutdown);
+                prepare_checkpoint(snapshot, completed_run, &summary, &cancellation).await
+            }),
+        });
         Ok(())
     }
 
@@ -506,7 +702,7 @@ impl HistoryProcessor {
         ) {
             return Ok(());
         }
-        let cancellation =
+        let mut cancellation =
             CompressionCancellation::new(run_cancel, graceful_cancel, &agent.runtime.cancel_token);
         if run_cancel.is_cancelled() || agent.runtime.cancel_token.is_cancelled() {
             return Err(MimirError::Cancelled);
@@ -519,52 +715,75 @@ impl HistoryProcessor {
             CheckpointAdmission::Granted(grant) => Some(grant.deadline),
             CheckpointAdmission::InsufficientTime => return Ok(()),
         };
+        cancellation.deadline = deadline;
         let processing = async {
-            let Some(prepared) = self
+            match self
                 .prepared_checkpoint(agent, SessionCompactionTrigger::Automatic, &cancellation)
                 .await?
-            else {
-                return Ok(());
-            };
-            match self
-                .apply(
-                    agent,
-                    event_tx,
-                    prepared,
-                    SessionCompactionTrigger::Automatic,
-                    &cancellation,
-                    None,
-                    None,
-                )
-                .await
             {
-                Ok(_) => Ok(()),
-                Err(MimirError::Cancelled)
-                    if graceful_cancel.is_cancelled()
-                        && !run_cancel.is_cancelled()
-                        && !agent.runtime.cancel_token.is_cancelled() =>
-                {
+                PreparedCandidate::Ready(prepared) => {
+                    match self
+                        .apply(
+                            agent,
+                            event_tx,
+                            *prepared,
+                            SessionCompactionTrigger::Automatic,
+                            &cancellation,
+                            None,
+                            None,
+                        )
+                        .await
+                    {
+                        Ok(_) => Ok(()),
+                        Err(MimirError::Cancelled)
+                            if graceful_cancel.is_cancelled()
+                                && !run_cancel.is_cancelled()
+                                && !agent.runtime.cancel_token.is_cancelled() =>
+                        {
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                PreparedCandidate::BelowFloor(reason) => {
+                    emit_checkpoint(
+                        event_tx,
+                        SessionCompactionTrigger::Automatic,
+                        HistoryCheckpointPhase::Skipped,
+                        Some(reason.to_string()),
+                        None,
+                        true,
+                    );
                     Ok(())
                 }
-                Err(error) => Err(error),
+                PreparedCandidate::NotEligible => {
+                    emit_checkpoint(
+                        event_tx,
+                        SessionCompactionTrigger::Automatic,
+                        HistoryCheckpointPhase::Skipped,
+                        Some("no eligible history".into()),
+                        None,
+                        true,
+                    );
+                    Ok(())
+                }
             }
         };
-        if let Some(deadline) = deadline {
-            let Ok(result) = tokio::time::timeout_at(deadline, processing).await else {
-                emit_checkpoint(
-                    event_tx,
-                    SessionCompactionTrigger::Automatic,
-                    HistoryCheckpointPhase::Skipped,
-                    Some("checkpoint reached the hard deadline before the run".to_string()),
-                    None,
-                    true,
-                );
-                return Ok(());
-            };
-            result
-        } else {
-            processing.await
+        let result = processing.await;
+        if matches!(result, Err(MimirError::Cancelled))
+            && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+        {
+            emit_checkpoint(
+                event_tx,
+                SessionCompactionTrigger::Automatic,
+                HistoryCheckpointPhase::Skipped,
+                Some("checkpoint reached the hard deadline before the run".into()),
+                None,
+                true,
+            );
+            return Ok(());
         }
+        result
     }
 
     /// Applies a reducing checkpoint at a persisted complete tool-round boundary.
@@ -596,26 +815,26 @@ impl HistoryProcessor {
                 return Ok(crate::HistoryCompressionOutcome::TimeUnavailable);
             }
         };
-        let processing = self.process_active_run_inner(agent, &context, &diagnostics);
-        if let Some(deadline) = deadline {
-            let Ok(result) = tokio::time::timeout_at(deadline, processing).await else {
-                emit_checkpoint(
-                    context.event_tx,
-                    SessionCompactionTrigger::Automatic,
-                    HistoryCheckpointPhase::Skipped,
-                    Some(format!(
-                        "{}: checkpoint reached the hard deadline",
-                        context.cause
-                    )),
-                    Some(&diagnostics),
-                    true,
-                );
-                return Ok(crate::HistoryCompressionOutcome::TimeUnavailable);
-            };
-            result
-        } else {
-            processing.await
+        let result = self
+            .process_active_run_inner(agent, &context, &diagnostics, deadline)
+            .await;
+        if matches!(result, Err(MimirError::Cancelled))
+            && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+        {
+            emit_checkpoint(
+                context.event_tx,
+                SessionCompactionTrigger::Automatic,
+                HistoryCheckpointPhase::Skipped,
+                Some(format!(
+                    "{}: checkpoint reached the hard deadline",
+                    context.cause
+                )),
+                Some(&diagnostics),
+                true,
+            );
+            return Ok(crate::HistoryCompressionOutcome::TimeUnavailable);
         }
+        result
     }
 
     async fn process_active_run_inner(
@@ -623,15 +842,17 @@ impl HistoryProcessor {
         agent: &Agent,
         context: &ActiveCheckpointContext<'_>,
         diagnostics: &ActiveCheckpointDiagnostics<'_>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<crate::HistoryCompressionOutcome> {
         let Some(memory) = agent.integrations.memory.as_ref() else {
             return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
         };
-        let cancellation = CompressionCancellation::new(
+        let mut cancellation = CompressionCancellation::new(
             context.run_cancel,
             context.graceful_cancel,
             &agent.runtime.cancel_token,
         );
+        cancellation.deadline = deadline;
         cancellation.check()?;
         let represented_observation_sequence = agent
             .runtime
@@ -652,6 +873,8 @@ impl HistoryProcessor {
                 &agent.runtime.summary,
                 &cancellation,
                 represented_observation_sequence,
+                context.savings_floor,
+                agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
             )
             .await
         };
@@ -760,6 +983,7 @@ impl HistoryProcessor {
                         cause: cause.to_string(),
                         before_request_tokens,
                         after_request_tokens,
+
                         execution: execution.snapshot(),
                     },
                 )),
@@ -779,7 +1003,9 @@ impl HistoryProcessor {
         cancellation.check()?;
         let before = load_snapshot(memory(agent)?, agent.session_id()).await?;
         let before_tokens = projected_prompt_tokens(&before);
-        let Some(prepared) = self
+        // `completed_candidate` only returns BelowFloor for automatic
+        // checkpoints; manual compression forces the rewrite.
+        let PreparedCandidate::Ready(prepared) = self
             .prepared_checkpoint(agent, SessionCompactionTrigger::Manual, &cancellation)
             .await?
         else {
@@ -790,7 +1016,7 @@ impl HistoryProcessor {
             .apply(
                 agent,
                 &event_tx,
-                prepared,
+                *prepared,
                 SessionCompactionTrigger::Manual,
                 &cancellation,
                 None,
@@ -837,19 +1063,21 @@ impl HistoryProcessor {
         agent: &Agent,
         trigger: SessionCompactionTrigger,
         cancellation: &CompressionCancellation,
-    ) -> Result<Option<PreparedCheckpoint>> {
+    ) -> Result<PreparedCandidate> {
+        let context_window =
+            agent.model_context_window(agent.model.model.as_deref().unwrap_or_default());
         let task = self.preparation.lock().take();
         if let Some(mut task) = task {
+            let wait_started = std::time::Instant::now();
             let joined = tokio::select! {
                 result = &mut task.handle => result,
                 () = cancellation.cancelled() => {
-                    let mut preparation = self.preparation.lock();
-                    if preparation.is_none() {
-                        *preparation = Some(task);
-                    }
+                    task.cancellation.cancel();
+                            let _ = (&mut task.handle).await;
                     return Err(MimirError::Cancelled);
                 }
             };
+            tracing::debug!(target: "mimir_agent", preparation_reused = true, foreground_wait_ms = wait_started.elapsed().as_millis(), "checkpoint preparation settled");
             let result = joined
                 .map_err(|error| {
                     MimirError::Other(anyhow::anyhow!("history preparation task failed: {error}"))
@@ -859,14 +1087,22 @@ impl HistoryProcessor {
                 Ok(prepared) => {
                     let current = load_snapshot(memory(agent)?, agent.session_id()).await?;
                     if prepared.source_revision == current.revision() {
-                        return Ok(Some(prepared));
+                        return Ok(completed_candidate(
+                            prepared,
+                            &current,
+                            trigger,
+                            context_window,
+                        ));
                     }
+                    tracing::debug!(target: "mimir_agent", reason = "stale_preparation", "rebuilding checkpoint preparation");
                     // Run admission can advance the journal after background
                     // preparation. Await a fresh checkpoint below instead of
                     // repeatedly offering a stale revision to the commit gate.
                 }
                 Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
-                Err(_) if trigger == SessionCompactionTrigger::Automatic => return Ok(None),
+                Err(_) if trigger == SessionCompactionTrigger::Automatic => {
+                    return Ok(PreparedCandidate::NotEligible);
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -875,16 +1111,33 @@ impl HistoryProcessor {
         let snapshot = load_snapshot(memory(agent)?, agent.session_id()).await?;
         cancellation.check()?;
         let Some(completed_run) = checkpoint_eligible(&snapshot, trigger) else {
-            return Ok(None);
+            tracing::debug!(target: "mimir_agent", reason = "no_eligible_history", "checkpoint preparation skipped");
+            return Ok(PreparedCandidate::NotEligible);
         };
-        prepare_checkpoint(
+        if trigger == SessionCompactionTrigger::Automatic
+            && !completed_possible_savings(&snapshot, &completed_run, context_window)
+        {
+            tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "checkpoint preparation skipped");
+            return Ok(PreparedCandidate::BelowFloor(
+                "insufficient possible savings",
+            ));
+        }
+        let current = Arc::clone(&snapshot);
+        let wait_started = std::time::Instant::now();
+        let prepared = prepare_checkpoint(
             snapshot,
             completed_run,
             &agent.runtime.summary,
             cancellation,
         )
-        .await
-        .map(Some)
+        .await?;
+        tracing::debug!(target: "mimir_agent", preparation_reused = false, foreground_wait_ms = wait_started.elapsed().as_millis(), "checkpoint preparation completed");
+        Ok(completed_candidate(
+            prepared,
+            &current,
+            trigger,
+            context_window,
+        ))
     }
 
     #[expect(
@@ -928,6 +1181,10 @@ impl HistoryProcessor {
             checkpoint_details[mimir_tools::status_update::STATUS_SNAPSHOT_DETAILS_KEY] =
                 serde_json::json!(status);
 
+            checkpoint_details["subagent_ingestion_boundary"] = serde_json::json!({
+                "entry": facts.subagent_entry_boundary,
+                "command": facts.subagent_command_boundary,
+            });
             checkpoint_details[CHECKPOINT_ISSUE_UPDATES_KEY] =
                 serde_json::json!(facts.issue_updates(trigger));
             let mut messages = vec![Message::user_with_details(
@@ -1085,7 +1342,15 @@ struct CheckpointFacts {
     changes: Vec<ChangeFact>,
     artifacts: Vec<crate::RawOutputArtifact>,
     subagents: Vec<SubagentFact>,
+    subagent_entry_boundary: Option<String>,
+    subagent_command_boundary: Option<String>,
     tool_outcomes: Vec<ToolOutcomeFact>,
+    /// Rolling narrative summary of the conversation turns already compacted
+    /// away, updated by one bounded summary call per checkpoint.
+    conversation_summary: Option<String>,
+    narrative_carried_forward: bool,
+    /// Durable knowledge-transfer items extracted with the rolling summary.
+    discoveries: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1149,6 +1414,13 @@ struct SubagentFact {
     changed_files: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     omitted_changed_files: usize,
+    /// Runs folded into this fact; terminal runs with the same agent name
+    /// collapse into one folded row with their combined count.
+    #[serde(default = "default_subagent_count", skip_serializing_if = "is_one")]
+    count: usize,
+    /// Older terminal runs folded by name/status with a bounded actionable preview.
+    #[serde(default, skip_serializing_if = "is_false")]
+    folded: bool,
 }
 
 impl SubagentFact {
@@ -1164,6 +1436,8 @@ impl SubagentFact {
             result_truncated: false,
             changed_files: Vec::new(),
             omitted_changed_files: 0,
+            count: 1,
+            folded: false,
         }
     }
 
@@ -1185,6 +1459,26 @@ impl SubagentFact {
                 .map(|path| bounded(path, FIELD_CHARS))
                 .collect(),
             omitted_changed_files: completion.omitted_changed_files(),
+            count: 1,
+            folded: false,
+        }
+    }
+
+    /// Degrades a terminal fact to the compact folded tier: the agent
+    /// name, terminal status, count, and a short actionable preview survive.
+    fn folded(fact: &Self) -> Self {
+        Self {
+            agent_id: String::new(),
+            agent: fact.agent.clone(),
+            description: String::new(),
+            status: fact.status,
+            continued: false,
+            result_preview: bounded(&fact.result_preview, 256),
+            result_truncated: fact.result_truncated || fact.result_preview.chars().count() > 256,
+            changed_files: Vec::new(),
+            omitted_changed_files: 0,
+            count: fact.count,
+            folded: true,
         }
     }
 }
@@ -1202,6 +1496,18 @@ struct ToolOutcomeFact {
 )]
 fn is_zero(value: &usize) -> bool {
     *value == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip predicates require a borrowed field"
+)]
+fn is_one(value: &usize) -> bool {
+    *value == 1
+}
+
+const fn default_subagent_count() -> usize {
+    1
 }
 
 #[expect(
@@ -1304,12 +1610,122 @@ impl CheckpointFacts {
         cancellation: &CompressionCancellation,
     ) -> Result<(Self, Usage)> {
         let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
-        let usage = facts
+        let mut usage = facts
             .ingest_messages(raw_entries, summary, cancellation)
             .await?;
+        let conversation_usage = facts
+            .roll_conversation_summary(raw_entries, summary, cancellation)
+            .await?;
+        usage.merge(&conversation_usage);
         facts.ingest_subagents(snapshot);
         facts.limit();
         Ok((facts, usage))
+    }
+
+    /// Rolls the narrative conversation summary forward with one bounded
+    /// summary call: the prior recovered summary plus only the user and
+    /// assistant turns dropping out of verbatim history. Without new material
+    /// the previous narrative rolls forward unchanged; on any failure,
+    /// timeout, or invalid answer the previous narrative remains historical;
+    /// deterministic facts and newer user decisions take precedence.
+    async fn roll_conversation_summary(
+        &mut self,
+        dropped: &[ProjectedSessionEntry],
+        summary: &SummaryRuntime,
+        cancellation: &CompressionCancellation,
+    ) -> Result<Usage> {
+        let turns: Vec<String> = dropped.iter().filter_map(dropped_turn_text).collect();
+        // Trivially small deltas are already captured verbatim by the
+        // deterministic task facts; an LLM call would be pure waste, the
+        // same character bound short_response applies to tool outputs.
+        if short_turn_delta(&turns) {
+            self.narrative_carried_forward |=
+                self.conversation_summary.is_some() && !turns.is_empty();
+            return Ok(Usage::default());
+        }
+        cancellation.check()?;
+        let prior = format!(
+            "{}\nPrevious discoveries:\n{}\nObserved deterministic facts (newer facts take precedence):\n{}",
+            self.conversation_summary.as_deref().unwrap_or_default(),
+            self.discoveries.join("\n"),
+            bounded(
+                &self.render_for(
+                    SessionCompactionTrigger::Automatic,
+                    CheckpointKind::ActiveRun
+                ),
+                6000
+            )
+        );
+        self.narrative_carried_forward = true;
+        let started = std::time::Instant::now();
+        let input = conversation_summary_input(
+            Some(&prior),
+            &turns,
+            summary.input_char_budget(TOOL_SUMMARY_MAX_TOKENS),
+        );
+        let request = CompletionRequest {
+            model: String::new(),
+            messages: vec![Message::user(input)],
+            instructions: mimir_provider::CompletionInstructions {
+                stable: Some(CONVERSATION_SUMMARY_SYSTEM_PROMPT.to_string()),
+                request_local: None,
+            },
+            tools: Vec::new(),
+            max_tokens: TOOL_SUMMARY_MAX_TOKENS,
+            temperature: Some(0.0),
+            stop_sequences: Vec::new(),
+            options: ProviderOptions::default(),
+        };
+        let completion = summary
+            .complete_with_timeout(request, TOOL_SUMMARY_TIMEOUT, cancellation.cancelled())
+            .await;
+        let usage = match completion {
+            crate::summary_runtime::TimedSummaryCompletion::Completed(completion) => {
+                summary
+                    .record_usage(mimir_memory::UsageSource::Compaction, &completion.usage)
+                    .await?;
+                let (conversation_summary, discoveries) =
+                    parse_conversation_summary_output(&completion.message.display_text());
+                let valid = conversation_summary.is_some()
+                    && matches!(
+                        completion.stop_reason,
+                        mimir_types::StopReason::EndTurn | mimir_types::StopReason::StopSequence
+                    );
+                tracing::debug!(target: "mimir_agent", outcome = if valid { "completed" } else { "empty_invalid_or_exhausted" }, elapsed_ms = started.elapsed().as_millis(), model = summary.model(), provider = summary.provider_name(), usage = ?completion.usage, "rolling summary completed");
+                if valid {
+                    self.conversation_summary = conversation_summary;
+                    self.discoveries = discoveries;
+                    self.narrative_carried_forward = false;
+                }
+                completion.usage
+            }
+            crate::summary_runtime::TimedSummaryCompletion::Failed(failure) => {
+                tracing::debug!(target: "mimir_agent", outcome = "failed", elapsed_ms = started.elapsed().as_millis(), model = summary.model(), error = %failure.error, usage = ?failure.usage, "rolling summary carried forward");
+                match failure.usage {
+                    Some(usage) => {
+                        summary
+                            .record_usage(mimir_memory::UsageSource::Compaction, &usage)
+                            .await?;
+                        usage
+                    }
+                    None => Usage::default(),
+                }
+            }
+            crate::summary_runtime::TimedSummaryCompletion::TimedOut(usage) => {
+                tracing::debug!(target: "mimir_agent", outcome = "timeout", elapsed_ms = started.elapsed().as_millis(), model = summary.model(), usage = ?usage, "rolling summary carried forward");
+                match usage {
+                    Some(usage) => {
+                        summary
+                            .record_usage(mimir_memory::UsageSource::Compaction, &usage)
+                            .await?;
+                        usage
+                    }
+                    None => Usage::default(),
+                }
+            }
+        };
+        cancellation.check()?;
+        Ok(usage)
     }
 
     async fn ingest_messages(
@@ -1498,38 +1914,68 @@ impl CheckpointFacts {
     }
 
     fn ingest_subagents(&mut self, snapshot: &SessionProjectionSnapshot) {
-        for fact in snapshot.projected_entries.iter().filter_map(|entry| {
-            let Message::ToolResult(result) = entry.message() else {
-                return None;
-            };
-            let run = result.presentation.as_ref()?.subagent.as_ref()?;
-            if result.tool_name == "agent" && run.background && !run.status.is_terminal() {
-                return Some(SubagentFact::from_run(run));
-            }
-            if !run.status.is_terminal()
-                || !matches!(result.tool_name.as_str(), "agent" | "get_subagent_result")
-            {
-                return None;
-            }
-            let result_preview = sanitize_factual_text(&result.display_content_text());
-            let result_truncated = result_preview.chars().count() > FIELD_CHARS;
-            let mut fact = SubagentFact::from_run(run);
-            fact.result_preview = bounded(&result_preview, FIELD_CHARS);
-            fact.result_truncated = result_truncated;
+        let start = self
+            .subagent_entry_boundary
+            .as_ref()
+            .and_then(|id| {
+                snapshot
+                    .projected_entries
+                    .iter()
+                    .position(|entry| entry.entry_id() == id)
+            })
+            .map_or(0, |index| index + 1);
+        for fact in snapshot.projected_entries[start..]
+            .iter()
+            .filter_map(|entry| {
+                let Message::ToolResult(result) = entry.message() else {
+                    return None;
+                };
+                let run = result.presentation.as_ref()?.subagent.as_ref()?;
+                if result.tool_name == "agent" && run.background && !run.status.is_terminal() {
+                    return Some(SubagentFact::from_run(run));
+                }
+                if !run.status.is_terminal()
+                    || !matches!(result.tool_name.as_str(), "agent" | "get_subagent_result")
+                {
+                    return None;
+                }
+                let result_preview = sanitize_factual_text(&result.display_content_text());
+                let result_truncated = result_preview.chars().count() > FIELD_CHARS;
+                let mut fact = SubagentFact::from_run(run);
+                fact.result_preview = bounded(&result_preview, FIELD_CHARS);
+                fact.result_truncated = result_truncated;
 
-            Some(fact)
-        }) {
+                Some(fact)
+            })
+        {
             self.upsert_subagent(fact);
         }
 
-        for completion in snapshot
-            .prompt_commands
+        self.subagent_entry_boundary = snapshot
+            .projected_entries
+            .last()
+            .map(|entry| entry.entry_id().to_string());
+        let start = self
+            .subagent_command_boundary
+            .as_ref()
+            .and_then(|id| {
+                snapshot
+                    .prompt_commands
+                    .iter()
+                    .position(|command| &command.command_id == id)
+            })
+            .map_or(0, |index| index + 1);
+        for completion in snapshot.prompt_commands[start..]
             .iter()
             .flat_map(|command| &command.subagent_completions)
         {
             let fact = SubagentFact::from_completion(completion);
             self.upsert_subagent(fact);
         }
+        self.subagent_command_boundary = snapshot
+            .prompt_commands
+            .last()
+            .map(|command| command.command_id.clone());
     }
 
     fn upsert_subagent(&mut self, incoming: SubagentFact) {
@@ -1594,10 +2040,16 @@ impl CheckpointFacts {
         let (mut active, terminal): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subagents)
             .into_iter()
             .partition(|fact| !fact.status.is_terminal());
-        active.truncate(SUBAGENTS);
+        let (mut folded, terminal): (Vec<_>, Vec<_>) =
+            terminal.into_iter().partition(|fact| fact.folded);
         let remaining = SUBAGENTS.saturating_sub(active.len());
         let terminal_start = terminal.len().saturating_sub(remaining);
+        folded.extend_from_slice(&terminal[..terminal_start]);
+        let mut folded = fold_terminal_subagents(&folded);
+        let dropped = folded.len().saturating_sub(SUBAGENT_NAMES);
+        folded.drain(..dropped);
         active.extend(terminal.into_iter().skip(terminal_start));
+        active.extend(folded);
         self.subagents = active;
     }
 
@@ -1658,6 +2110,12 @@ impl CheckpointFacts {
             self.tool_outcomes.iter(),
             TOOL_SECTION_CHARS,
         );
+        if self.narrative_carried_forward {
+            output.push_str("\nHistorical narrative carried forward; newest material is not incorporated. Newer explicit user decisions and deterministic facts take precedence.\n");
+        }
+        push_conversation_summary_section(&mut output, self.conversation_summary.as_deref());
+        push_discoveries_section(&mut output, &self.discoveries);
+
         output.push_str(UNRESOLVED_FOOTER);
         if kind == CheckpointKind::ActiveRun {
             output.push_str(ACTIVE_CHECKPOINT_FOOTER);
@@ -1666,29 +2124,81 @@ impl CheckpointFacts {
     }
 
     fn recover(text: &str) -> Self {
-        let mut facts = Self::default();
+        let mut facts = Self {
+            narrative_carried_forward: text.contains("Historical narrative carried forward;"),
+            ..Self::default()
+        };
         let mut section = "";
+        let mut summary_lines: Vec<&str> = Vec::new();
         for line in text.lines() {
-            if let Some(heading) = line.strip_prefix("## ") {
-                section = heading;
+            if line.starts_with("Historical narrative carried forward;") {
                 continue;
             }
-            if line.is_empty() || (!line.starts_with('{') && !line.starts_with('"')) {
+            if let Some(heading) = line.strip_prefix("## ") {
+                if section != "CONVERSATION SUMMARY" || is_checkpoint_section_heading(heading) {
+                    section = heading;
+                } else {
+                    // Model-generated headings inside the narrative summary
+                    // are content, not section switches.
+                    summary_lines.push(line);
+                }
                 continue;
             }
             match section {
-                "PREVIOUS TASKS" => parse_push(line, &mut facts.tasks),
-                "COMMANDS AND RESULTS" => parse_push(line, &mut facts.commands),
-                "VIEWED CODE" => parse_push(line, &mut facts.viewed_code),
-                "CHANGES" => parse_push(line, &mut facts.changes),
-                "RAW ARTIFACTS" => parse_push(line, &mut facts.artifacts),
-                "SUBAGENTS" => parse_push(line, &mut facts.subagents),
-                "TOOL RESULTS" => parse_push(line, &mut facts.tool_outcomes),
-                _ => {}
+                "CONVERSATION SUMMARY" => summary_lines.push(line),
+                "DISCOVERIES FOR FUTURE STEPS" => {
+                    if let Some(discovery) = discovery_line(line) {
+                        facts.discoveries.push(discovery);
+                    }
+                }
+                "SUBAGENTS" => {
+                    if line.starts_with('{') {
+                        parse_push(line, &mut facts.subagents);
+                    }
+                }
+                _ => {
+                    if line.is_empty() || (!line.starts_with('{') && !line.starts_with('"')) {
+                        continue;
+                    }
+                    match section {
+                        "PREVIOUS TASKS" => parse_push(line, &mut facts.tasks),
+                        "COMMANDS AND RESULTS" => parse_push(line, &mut facts.commands),
+                        "VIEWED CODE" => parse_push(line, &mut facts.viewed_code),
+                        "CHANGES" => parse_push(line, &mut facts.changes),
+                        "RAW ARTIFACTS" => parse_push(line, &mut facts.artifacts),
+                        "TOOL RESULTS" => parse_push(line, &mut facts.tool_outcomes),
+                        _ => {}
+                    }
+                }
             }
         }
+        let summary = summary_lines.join("\n");
+        let summary = summary.trim();
+        if !summary.is_empty() {
+            facts.conversation_summary = Some(bounded(summary, CONVERSATION_SUMMARY_CHARS));
+        }
+        facts.discoveries.truncate(DISCOVERIES);
         facts
     }
+}
+
+/// Headings that bound checkpoint sections. Inside the narrative
+/// conversation summary, any other heading is model-generated content and
+/// must not switch sections.
+fn is_checkpoint_section_heading(heading: &str) -> bool {
+    matches!(
+        heading,
+        "PREVIOUS TASKS"
+            | "COMMANDS AND RESULTS"
+            | "VIEWED CODE"
+            | "CHANGES"
+            | "RAW ARTIFACTS"
+            | "SUBAGENTS"
+            | "TOOL RESULTS"
+            | "CONVERSATION SUMMARY"
+            | "DISCOVERIES FOR FUTURE STEPS"
+            | "UNRESOLVED WORK"
+    )
 }
 
 fn recover_checkpoint(
@@ -1708,6 +2218,9 @@ fn recover_checkpoint(
     };
     let mut facts = CheckpointFacts::recover(&checkpoint.message.model_text());
     if let Message::User(user) = &checkpoint.message {
+        let boundary = &user.details["subagent_ingestion_boundary"];
+        facts.subagent_entry_boundary = boundary["entry"].as_str().map(str::to_owned);
+        facts.subagent_command_boundary = boundary["command"].as_str().map(str::to_owned);
         facts.issue_updates = user
             .details
             .get(CHECKPOINT_ISSUE_UPDATES_KEY)
@@ -1858,26 +2371,75 @@ fn push_json_section<'a, T: Serialize + 'a>(
 }
 
 fn push_subagent_section(output: &mut String, subagents: &[SubagentFact]) {
-    let candidates = subagents
+    // Active run identity is lifecycle state and cannot be evicted by a text budget.
+    let mut lines = subagents
         .iter()
         .filter(|fact| !fact.status.is_terminal())
-        .chain(
-            subagents
-                .iter()
-                .rev()
-                .filter(|fact| fact.status.is_terminal()),
-        );
-    let lines = select_bounded_lines(
-        candidates.filter_map(|fact| serde_json::to_string(fact).ok()),
-        SUBAGENT_SECTION_CHARS,
+        .filter_map(|fact| serde_json::to_string(fact).ok())
+        .collect::<Vec<_>>();
+    let used: usize = lines.iter().map(|line| line.chars().count() + 1).sum();
+    lines.extend(select_bounded_lines(
+        subagents
+            .iter()
+            .rev()
+            .filter(|fact| fact.status.is_terminal())
+            .filter_map(|fact| serde_json::to_string(fact).ok()),
+        SUBAGENT_SECTION_CHARS.saturating_sub(used),
         true,
-    );
+    ));
     if lines.is_empty() {
         return;
     }
     output.push_str("\n## SUBAGENTS\n");
     for line in lines {
         output.push_str(&line);
+        output.push('\n');
+    }
+}
+
+/// Degrades older terminal subagent runs to the folded tier, folding runs
+/// with the same `agent` name into one fact with a run count. Facts are
+/// ordered by their most recent occurrence, so the newest names survive the
+/// `SUBAGENT_NAMES` cap.
+fn fold_terminal_subagents(older: &[SubagentFact]) -> Vec<SubagentFact> {
+    let mut folded: Vec<SubagentFact> = Vec::new();
+    for fact in older {
+        let Some(index) = folded
+            .iter()
+            .position(|existing| existing.agent == fact.agent && existing.status == fact.status)
+        else {
+            folded.push(SubagentFact::folded(fact));
+            continue;
+        };
+        let mut existing = folded.remove(index);
+        existing.count = existing.count.saturating_add(fact.count);
+        existing.status = fact.status;
+        folded.push(existing);
+    }
+    folded
+}
+
+fn push_conversation_summary_section(output: &mut String, summary: Option<&str>) {
+    let Some(text) = summary.map(str::trim).filter(|text| !text.is_empty()) else {
+        return;
+    };
+    output.push_str("\n## CONVERSATION SUMMARY\n");
+    output.push_str(text);
+    output.push('\n');
+}
+
+fn push_discoveries_section(output: &mut String, discoveries: &[String]) {
+    let items = discoveries
+        .iter()
+        .filter_map(|discovery| discovery_line(discovery))
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        return;
+    }
+    output.push_str("\n## DISCOVERIES FOR FUTURE STEPS\n");
+    for item in items {
+        output.push_str("- ");
+        output.push_str(&item);
         output.push('\n');
     }
 }
@@ -1990,10 +2552,14 @@ async fn summarize_jobs<T: AsRef<str> + Send>(
             }
         });
     }
+    // Settle every admitted summary even when one job is cancelled or fails.
+    // Early-returning collection would drop sibling usage and cleanup paths.
     stream::iter(pending)
         .buffered(TOOL_SUMMARY_CONCURRENCY)
-        .try_collect()
+        .collect::<Vec<_>>()
         .await
+        .into_iter()
+        .collect()
 }
 
 async fn summarize_tool_response(
@@ -2024,11 +2590,9 @@ async fn summarize_tool_response(
         stop_sequences: Vec::new(),
         options: ProviderOptions::default(),
     };
-    let completion = tokio::select! {
-        biased;
-        result = summary.complete_with_timeout(request, timeout) => result,
-        () = cancellation.cancelled() => return Err(MimirError::Cancelled),
-    };
+    let completion = summary
+        .complete_with_timeout(request, timeout, cancellation.cancelled())
+        .await;
     let completion = match completion {
         crate::summary_runtime::TimedSummaryCompletion::Completed(completion) => {
             summary
@@ -2046,6 +2610,7 @@ async fn summarize_tool_response(
                 }
                 None => Usage::default(),
             };
+            cancellation.check()?;
             return Ok((fallback, usage));
         }
         crate::summary_runtime::TimedSummaryCompletion::TimedOut(usage) => {
@@ -2058,6 +2623,7 @@ async fn summarize_tool_response(
                 }
                 None => Usage::default(),
             };
+            cancellation.check()?;
             return Ok((fallback, usage));
         }
     };
@@ -2083,6 +2649,161 @@ fn clip_summary_input(text: &str, max_chars: usize) -> String {
         "{}{TRUNCATION_MARKER}",
         text.chars().take(keep).collect::<String>()
     )
+}
+
+/// One user or assistant turn dropping out of verbatim history, as the model
+/// saw it. Tool outputs are excluded: deterministic facts already cover them.
+fn dropped_turn_text(entry: &ProjectedSessionEntry) -> Option<String> {
+    let message = match entry {
+        ProjectedSessionEntry::Message(message)
+        | ProjectedSessionEntry::BranchSummary(message)
+        | ProjectedSessionEntry::Compaction(message) => &message.message,
+    };
+    match message {
+        Message::User(user) => {
+            let text = message.model_text();
+            if message.display_text().trim().is_empty()
+                || text.trim().is_empty()
+                || text.starts_with(CHECKPOINT_HEADER)
+                || ToolOutputProjection::from_details(&user.details, text.as_str()).is_some()
+            {
+                return None;
+            }
+            Some(text)
+        }
+        Message::Assistant(_) => {
+            let text = message.display_text();
+            (!text.trim().is_empty()).then_some(text)
+        }
+        Message::ToolResult(_) | Message::System(_) => None,
+    }
+}
+
+/// Assembles the rolling summary input: the prior recovered summary plus only
+/// the turns dropping out of verbatim history. Every part is truncated
+/// head/tail and the whole input is bounded, so the newest turns win when the
+/// budget is tight.
+fn conversation_summary_input(prior: Option<&str>, turns: &[String], budget: usize) -> String {
+    let prior_block = prior
+        .filter(|prior| !prior.trim().is_empty())
+        .map(|prior| {
+            format!(
+                "\nSummary of the conversation produced by an earlier compression:\n{}\n",
+                truncate_head_tail(prior, CONVERSATION_SUMMARY_TURN_CHARS.min(budget / 2))
+            )
+        })
+        .unwrap_or_default();
+    let header = "\nEntries that are now dropping out of the verbatim history, oldest first:\n";
+    let mut remaining = budget
+        .saturating_sub(prior_block.chars().count())
+        .saturating_sub(header.chars().count());
+    let mut kept: Vec<String> = Vec::new();
+    for turn in turns.iter().rev() {
+        let text = truncate_head_tail(turn, CONVERSATION_SUMMARY_TURN_CHARS);
+        let needed = text.chars().count().saturating_add(2);
+        if needed <= remaining {
+            remaining = remaining.saturating_sub(needed);
+            kept.push(text);
+            continue;
+        }
+        if kept.is_empty() {
+            // The newest turn alone would not fit: keep a clipped fragment
+            // instead of dropping every conversational turn.
+            kept.push(truncate_head_tail(turn, remaining.saturating_sub(2)));
+        }
+        break;
+    }
+    let mut input = prior_block;
+    input.push_str(header);
+    for text in kept.into_iter().rev() {
+        input.push('\n');
+        input.push_str(&text);
+        input.push('\n');
+    }
+    input
+}
+
+/// Head/tail truncation: short texts pass through; long ones keep the
+/// head and tail halves with a marker so opening framing and newest outcome
+/// both survive.
+fn truncate_head_tail(text: &str, limit: usize) -> String {
+    const MARKER: &str = "\n...\ntruncated\n...\n";
+    let trimmed = text.trim();
+    let total = trimmed.chars().count();
+    if total <= limit {
+        return trimmed.to_string();
+    }
+    let marker_chars = MARKER.chars().count();
+    if limit <= marker_chars {
+        return bounded(trimmed, limit);
+    }
+    let half = (limit - marker_chars) / 2;
+    let head: String = trimmed.chars().take(half).collect();
+    let tail: String = trimmed.chars().skip(total.saturating_sub(half)).collect();
+    format!("{head}{MARKER}{tail}")
+}
+
+/// Requires both summary sections, tolerating heading decoration. Invalid
+/// structure never replaces the previous narrative or discoveries.
+fn parse_conversation_summary_output(output: &str) -> (Option<String>, Vec<String>) {
+    let mut summary: Option<Vec<&str>> = None;
+    let mut discoveries: Vec<String> = Vec::new();
+    let mut in_discoveries = false;
+    for line in output.lines() {
+        if matches_section_heading(line, "conversation summary") {
+            if summary.is_none() {
+                summary = Some(Vec::new());
+                in_discoveries = false;
+            }
+            continue;
+        }
+        if matches_section_heading(line, "discoveries for future steps") {
+            in_discoveries = true;
+            continue;
+        }
+        if in_discoveries {
+            if let Some(discovery) = discovery_line(line) {
+                discoveries.push(discovery);
+            }
+        } else if let Some(lines) = summary.as_mut() {
+            lines.push(line);
+        }
+    }
+    if !in_discoveries {
+        return (None, Vec::new());
+    }
+    discoveries.truncate(DISCOVERIES);
+    let conversation_summary = summary
+        .map(|lines| lines.join("\n"))
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .map(|text| bounded(&text, CONVERSATION_SUMMARY_CHARS));
+    (conversation_summary, discoveries)
+}
+
+/// Normalizes one discovery line: bullet markers are stripped, empty lines
+/// are dropped, and the item is bounded to one brief line.
+fn discovery_line(line: &str) -> Option<String> {
+    let item = line.trim();
+    let item = item.trim_start_matches(['-', '*', '•']).trim();
+    (!item.is_empty()).then(|| bounded(item, DISCOVERY_CHARS))
+}
+
+/// Case-insensitive section heading match ignoring `#` prefixes and a
+/// trailing colon, e.g. `## CONVERSATION SUMMARY` or `Summary:`.
+fn matches_section_heading(line: &str, title: &str) -> bool {
+    let heading = line.trim().trim_start_matches('#').trim();
+    let heading = heading.strip_suffix(':').unwrap_or(heading).trim();
+    heading.eq_ignore_ascii_case(title)
+}
+
+/// Conversational deltas too small to be worth a summary call: the
+/// deterministic task facts already capture them verbatim, so an LLM roll
+/// would be pure waste. Mirrors the character bound `short_response` applies
+/// to tool outputs; line counts are unusable here because turn wrappers
+/// already span several lines.
+fn short_turn_delta(turns: &[String]) -> bool {
+    turns.iter().map(|turn| turn.chars().count()).sum::<usize>() <= 100
 }
 
 fn short_response(response: &str) -> bool {
@@ -2273,7 +2994,7 @@ mod tests {
             "summary-capture"
         }
         fn context_window(&self, _: &str) -> u64 {
-            1_024
+            8_192
         }
         fn capabilities(&self, _: &str) -> ProviderCapabilities {
             ProviderCapabilities::default()
@@ -2758,13 +3479,13 @@ mod tests {
                 "Finished work",
                 SubagentRunStatus::Completed,
             ));
-            fact.result_preview = "x".repeat(FIELD_CHARS);
+            fact.result_preview = "x".repeat(16);
             facts.subagents.push(fact);
         }
 
         facts.limit();
 
-        assert_eq!(facts.subagents.len(), SUBAGENTS);
+        assert_eq!(facts.subagents.len(), SUBAGENTS + 1);
         assert_eq!(facts.subagents[0].agent_id, "active-0");
         assert_eq!(facts.subagents[2].agent_id, "active-2");
         assert_eq!(facts.subagents[3].agent_id, "terminal-3");
@@ -2773,7 +3494,141 @@ mod tests {
         assert!(rendered.contains("\"agent_id\":\"active-0\""));
         assert!(rendered.contains("\"agent_id\":\"active-2\""));
         assert!(rendered.contains("\"agent_id\":\"terminal-7\""));
-        assert!(!rendered.contains("\"agent_id\":\"terminal-3\""));
+        assert!(rendered.contains("\"agent_id\":\"terminal-3\""));
+        assert!(!rendered.contains("\"agent_id\":\"terminal-0\""));
+        // The three older same-name terminal runs fold into one folded row.
+        assert!(rendered.contains("\"agent\":\"explore\""));
+        let mut recovered = CheckpointFacts::recover(&rendered).subagents;
+        let mut expected = facts.subagents.clone();
+        recovered.sort_by_key(|fact| (fact.agent_id.clone(), fact.agent.clone()));
+        expected.sort_by_key(|fact| (fact.agent_id.clone(), fact.agent.clone()));
+        assert_eq!(recovered, expected);
+    }
+
+    #[test]
+    fn older_terminal_subagents_fold_into_folded_rows() {
+        let mut facts = CheckpointFacts::default();
+        for (index, name) in ["explore", "verify", "explore", "plan", "verify", "explore"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut fact = SubagentFact::from_run(&SubagentRunPresentation::new(
+                format!("older-{index}"),
+                name,
+                "Old work",
+                if index == 3 {
+                    SubagentRunStatus::Failed
+                } else {
+                    SubagentRunStatus::Completed
+                },
+            ));
+            fact.result_preview = "y".repeat(16);
+            facts.subagents.push(fact);
+        }
+        for index in 0..SUBAGENTS {
+            let mut fact = SubagentFact::from_run(&SubagentRunPresentation::new(
+                format!("recent-{index}"),
+                format!("recent-{index}"),
+                "Recent work",
+                SubagentRunStatus::Completed,
+            ));
+            fact.result_preview = "x".repeat(16);
+            facts.subagents.push(fact);
+        }
+
+        facts.limit();
+
+        // Full tier: the most recent terminal runs keep their previews.
+        assert_eq!(facts.subagents.len(), SUBAGENTS + 3);
+        assert!(facts.subagents[..SUBAGENTS].iter().all(|fact| !fact.folded));
+        assert_eq!(facts.subagents[0].agent_id, "recent-0");
+        assert_eq!(facts.subagents[SUBAGENTS - 1].agent_id, "recent-7");
+        // Name-only tier: same-name runs fold with counts and the newest
+        // status, ordered by their most recent occurrence.
+        let folded = &facts.subagents[SUBAGENTS..];
+        assert!(folded.iter().all(|fact| {
+            fact.folded
+                && fact.result_preview.chars().count() <= 256
+                && fact.agent_id.is_empty()
+                && fact.description.is_empty()
+        }));
+        assert_eq!(folded[0].agent, "plan");
+        assert_eq!(folded[0].count, 1);
+        assert_eq!(folded[0].status, SubagentRunStatus::Failed);
+        assert_eq!(folded[1].agent, "verify");
+        assert_eq!(folded[1].count, 2);
+        assert_eq!(folded[2].agent, "explore");
+        assert_eq!(folded[2].count, 3);
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        assert!(rendered.contains("\"agent\":\"plan\""));
+        assert!(rendered.contains("\"agent\":\"verify\""));
+        assert!(rendered.contains("\"agent\":\"explore\""));
+        let mut recovered = CheckpointFacts::recover(&rendered).subagents;
+        let mut expected = facts.subagents.clone();
+        recovered.sort_by_key(|fact| (fact.agent_id.clone(), fact.agent.clone()));
+        expected.sort_by_key(|fact| (fact.agent_id.clone(), fact.agent.clone()));
+        assert_eq!(recovered, expected);
+    }
+
+    #[test]
+    fn repeated_checkpoints_do_not_multiply_folded_counts() {
+        let mut facts = CheckpointFacts::default();
+        for index in 0..40 {
+            facts.upsert_subagent(SubagentFact::from_run(&SubagentRunPresentation::new(
+                format!("run-{index}"),
+                "worker",
+                "work",
+                SubagentRunStatus::Completed,
+            )));
+        }
+        facts.limit();
+        let count: usize = facts.subagents.iter().map(|fact| fact.count).sum();
+        for _ in 0..3 {
+            facts = CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Automatic));
+            facts.limit();
+            assert_eq!(
+                facts.subagents.iter().map(|fact| fact.count).sum::<usize>(),
+                count
+            );
+        }
+    }
+
+    #[test]
+    fn folded_tier_keeps_the_most_recent_folded_names() {
+        let mut facts = CheckpointFacts::default();
+        for index in 0..(SUBAGENTS + SUBAGENT_NAMES + 4) {
+            let mut fact = SubagentFact::from_run(&SubagentRunPresentation::new(
+                format!("run-{index}"),
+                format!("agent-{index}"),
+                "Old work",
+                SubagentRunStatus::Completed,
+            ));
+            fact.result_preview = "x".repeat(100);
+            facts.subagents.push(fact);
+        }
+
+        facts.limit();
+
+        assert_eq!(facts.subagents.len(), SUBAGENTS + SUBAGENT_NAMES);
+        // The full tier keeps the newest runs; the folded tier keeps the
+        // newest folded names and drops the oldest.
+        assert_eq!(facts.subagents[0].agent_id, "run-28");
+        assert_eq!(facts.subagents[SUBAGENTS - 1].agent_id, "run-35");
+        assert_eq!(facts.subagents[SUBAGENTS].agent_id, "");
+        assert_eq!(facts.subagents[SUBAGENTS].agent, "agent-4");
+        assert_eq!(
+            facts.subagents.last().map(|fact| fact.agent.as_str()),
+            Some("agent-27")
+        );
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        assert!(rendered.contains("\"agent\":\"agent-4\""));
+        assert!(rendered.contains("\"agent\":\"agent-27\""));
+        assert!(!rendered.contains("\"agent\":\"agent-3\""));
+        let mut recovered = CheckpointFacts::recover(&rendered).subagents;
+        let mut expected = facts.subagents.clone();
+        recovered.sort_by_key(|fact| (fact.agent_id.clone(), fact.agent.clone()));
+        expected.sort_by_key(|fact| (fact.agent_id.clone(), fact.agent.clone()));
+        assert_eq!(recovered, expected);
     }
 
     #[tokio::test]
@@ -2997,7 +3852,8 @@ mod tests {
         assert!(
             requests
                 .iter()
-                .all(|request| request.messages[0].model_text().chars().count() <= 522)
+                .all(|request| request.messages[0].model_text().chars().count()
+                    <= runtime.input_char_budget(TOOL_SUMMARY_MAX_TOKENS) + 10)
         );
     }
 
@@ -3117,6 +3973,501 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_rolls_conversation_summary_and_discoveries() {
+        let (summary, provider) = summary_capture(
+            Duration::ZERO,
+            "## CONVERSATION SUMMARY\nFixed the clipboard paste bug by correcting the WebKit guard.\n\n## DISCOVERIES FOR FUTURE STEPS\n- cargo test -p mimir-agent needs 40s; use 60s timeouts.\n- The clipboard flag only affects WebKit rendering.",
+        );
+        let entries = vec![
+            projected_message(
+                "task",
+                Message::user(
+                    "<issue_description>fix clipboard paste in the WebKit composer: the guard rejects payloads above four kilobytes, which breaks pasting long log excerpts</issue_description>",
+                ),
+            ),
+            projected_message(
+                "answer",
+                Message::assistant(
+                    "Clipboard paste is fixed and verified. The guard now streams large payloads in bounded chunks.",
+                ),
+            ),
+        ];
+        let snapshot = active_snapshot("rolling-summary", entries);
+
+        let (facts, usage) =
+            CheckpointFacts::from_snapshot(&snapshot, &summary, &test_cancellation())
+                .await
+                .expect("summary checkpoint should prepare");
+
+        // Exactly one bounded conversation-summary call per checkpoint.
+        let requests = provider.requests.lock().expect("capture lock");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].instructions.stable.as_deref(),
+            Some(CONVERSATION_SUMMARY_SYSTEM_PROMPT)
+        );
+        assert_eq!(requests[0].temperature, Some(0.0));
+        assert_eq!(requests[0].max_tokens, TOOL_SUMMARY_MAX_TOKENS);
+        let input = requests[0].messages[0].model_text();
+        assert!(
+            input.contains(
+                "Entries that are now dropping out of the verbatim history, oldest first:"
+            )
+        );
+        assert!(input.contains("fix clipboard paste"));
+        assert!(input.contains("Clipboard paste is fixed and verified."));
+        drop(requests);
+
+        assert_eq!(
+            facts.conversation_summary.as_deref(),
+            Some("Fixed the clipboard paste bug by correcting the WebKit guard.")
+        );
+        assert_eq!(
+            facts.discoveries,
+            [
+                "cargo test -p mimir-agent needs 40s; use 60s timeouts.".to_string(),
+                "The clipboard flag only affects WebKit rendering.".to_string(),
+            ]
+        );
+        assert_eq!(usage.input_tokens, 7);
+        assert_eq!(usage.output_tokens, 3);
+
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        assert!(rendered.contains("## CONVERSATION SUMMARY\nFixed the clipboard paste"));
+        assert!(rendered.contains("## DISCOVERIES FOR FUTURE STEPS\n- cargo test"));
+        assert!(rendered.contains("## UNRESOLVED WORK"));
+        let recovered = CheckpointFacts::recover(&rendered);
+        assert_eq!(recovered.conversation_summary, facts.conversation_summary);
+        assert_eq!(recovered.discoveries, facts.discoveries);
+    }
+
+    #[tokio::test]
+    async fn conversation_summary_failure_and_empty_parse_stay_deterministic() {
+        let prior = CheckpointFacts {
+            conversation_summary: Some(
+                "Earlier narrative preserved after a failed roll.".to_string(),
+            ),
+            discoveries: vec!["Earlier discovery".to_string()],
+            ..CheckpointFacts::default()
+        };
+        let checkpoint = ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
+            entry_id: "checkpoint".to_string(),
+            message: Message::user(prior.render(SessionCompactionTrigger::Automatic)),
+        });
+        let entries = vec![
+            checkpoint,
+            projected_message(
+                "task",
+                Message::user(
+                    "next request: port the remaining clipboard helpers to the streaming path and verify the suite afterwards",
+                ),
+            ),
+            projected_message(
+                "answer",
+                Message::assistant("next answer: the helpers are ported and the suite passes"),
+            ),
+        ];
+        let snapshot = active_snapshot("summary-fallback", entries);
+
+        // Provider failure preserves prior narrative as historical context.
+        let (_, provider) = summary_capture(Duration::ZERO, "unused");
+        let failing = SummaryRuntime::new(
+            Arc::new(SummaryCapture {
+                fail: true,
+                ..provider
+            }),
+            "summary-model",
+            Some(512),
+            ProviderOptions::default(),
+            "cache-scope".to_string(),
+            "session".to_string(),
+        );
+        let (facts, usage) =
+            CheckpointFacts::from_snapshot(&snapshot, &failing, &test_cancellation())
+                .await
+                .expect("failed summary roll should keep deterministic facts");
+        assert_eq!(facts.conversation_summary, prior.conversation_summary);
+        assert!(facts.narrative_carried_forward);
+        assert_eq!(facts.discoveries, prior.discoveries);
+        assert_eq!(usage, Usage::default());
+
+        // Empty completion: the same fallback, with observed usage.
+        let (empty, _) = summary_capture(Duration::ZERO, "");
+        let (facts, usage) =
+            CheckpointFacts::from_snapshot(&snapshot, &empty, &test_cancellation())
+                .await
+                .expect("empty summary roll should keep deterministic facts");
+        assert_eq!(facts.conversation_summary, prior.conversation_summary);
+        assert!(facts.narrative_carried_forward);
+        assert_eq!(facts.discoveries, prior.discoveries);
+        assert_eq!(
+            usage,
+            Usage {
+                input_tokens: 7,
+                output_tokens: 3,
+                total_tokens: 10,
+                ..Usage::default()
+            }
+        );
+
+        // Unparseable output without section headers: the same fallback.
+        let (plain, _) = summary_capture(Duration::ZERO, "just prose without sections");
+        let (facts, _) = CheckpointFacts::from_snapshot(&snapshot, &plain, &test_cancellation())
+            .await
+            .expect("unparseable summary roll should keep deterministic facts");
+        assert_eq!(facts.conversation_summary, prior.conversation_summary);
+        assert!(facts.narrative_carried_forward);
+        assert_eq!(facts.discoveries, prior.discoveries);
+    }
+
+    #[tokio::test]
+    async fn cancelled_summary_preserves_usage_before_stream_completion() {
+        let temp = tempfile::tempdir().unwrap();
+        let journal = Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
+        let (_, provider) = summary_capture(Duration::ZERO, "partial summary");
+        let observed = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let summary = SummaryRuntime::new(
+            Arc::new(SummaryCapture {
+                stall_after_usage: true,
+                ..provider
+            }),
+            "summary-model",
+            Some(512),
+            ProviderOptions::default(),
+            "cache".into(),
+            "session".into(),
+        )
+        .with_usage_recorder(crate::UsageRecorder::new(
+            Some(Arc::clone(&journal)),
+            "root".into(),
+            "session".into(),
+        ))
+        .with_usage_observation_handshake(Arc::clone(&observed), Arc::clone(&resume));
+        let token = CancellationToken::new();
+        let cancellation = CompressionCancellation::new(&token, &token, &token);
+        let response = "result facts ".repeat(100);
+        let pending = summarize_tool_response(
+            Some(&summary),
+            &response,
+            Duration::from_secs(30),
+            &cancellation,
+        );
+        tokio::pin!(pending);
+        tokio::select! {
+            () = observed.notified() => {},
+            result = &mut pending => panic!("completed before usage observation: {result:?}"),
+        }
+        token.cancel();
+        resume.notify_one();
+        assert!(matches!(pending.await, Err(MimirError::Cancelled)));
+        let records = journal.load().await.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].usage.total_tokens, 10);
+        assert_eq!(records[0].source, mimir_memory::UsageSource::Compaction);
+    }
+
+    #[tokio::test]
+    async fn conversation_summary_usage_is_recorded_under_compaction() {
+        let temp = tempfile::tempdir().expect("usage journal tempdir");
+        let journal = Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
+        let (summary, _) = summary_capture(
+            Duration::ZERO,
+            "## CONVERSATION SUMMARY\nkept\n## DISCOVERIES FOR FUTURE STEPS",
+        );
+        let summary = summary.with_usage_recorder(crate::UsageRecorder::new(
+            Some(Arc::clone(&journal)),
+            "root-session".to_string(),
+            "compaction-session".to_string(),
+        ));
+        let entries = vec![
+            projected_message(
+                "task",
+                Message::user(
+                    "summarize this conversation once the migration work completes so the next session continues seamlessly",
+                ),
+            ),
+            projected_message(
+                "answer",
+                Message::assistant("acknowledged, the migration summary is ready for review"),
+            ),
+        ];
+        let snapshot = active_snapshot("summary-usage", entries);
+
+        let (facts, usage) =
+            CheckpointFacts::from_snapshot(&snapshot, &summary, &test_cancellation())
+                .await
+                .expect("summary roll should complete");
+
+        assert_eq!(facts.conversation_summary.as_deref(), Some("kept"));
+        assert_eq!(usage.total_tokens, 10);
+        let records = journal.load().await.expect("usage journal should load");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, mimir_memory::UsageSource::Compaction);
+        assert_eq!(records[0].usage.total_tokens, 10);
+    }
+
+    #[tokio::test]
+    async fn active_checkpoint_rolls_summary_over_dropped_turns_only() {
+        let prior = CheckpointFacts {
+            conversation_summary: Some(
+                "Earlier narrative: the clipboard work started.".to_string(),
+            ),
+            discoveries: vec!["WebKit guard is fragile".to_string()],
+            ..CheckpointFacts::default()
+        };
+        let checkpoint = ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
+            entry_id: "checkpoint".to_string(),
+            message: Message::user(prior.render_for(
+                SessionCompactionTrigger::Automatic,
+                CheckpointKind::ActiveRun,
+            )),
+        });
+        let mut entries = vec![
+            checkpoint,
+            projected_message(
+                "dropped-task",
+                Message::user(
+                    "please finish the paste fix by extending the WebKit guard to streamed payloads and add the regression test",
+                ),
+            ),
+            projected_message(
+                "dropped-answer",
+                Message::assistant(
+                    "The guard is corrected. The regression test now covers streamed payloads end to end.",
+                ),
+            ),
+        ];
+        append_large_tool_rounds(&mut entries, 0..2, "dropped output");
+        let (summary, provider) = summary_capture(
+            Duration::ZERO,
+            "## CONVERSATION SUMMARY\nThe paste fix continued after the guard correction.\n\n## DISCOVERIES FOR FUTURE STEPS\n- Retained tool rounds stay verbatim.",
+        );
+        let snapshot = active_snapshot("active-rolling", entries);
+
+        let prepared = prepare_active_checkpoint(
+            snapshot,
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            128_000,
+        )
+        .await
+        .expect("forced active checkpoint preparation should succeed")
+        .expect("forced active checkpoint should reduce history");
+
+        assert_eq!(
+            prepared.facts.conversation_summary.as_deref(),
+            Some("The paste fix continued after the guard correction.")
+        );
+        assert_eq!(
+            prepared.facts.discoveries,
+            ["Retained tool rounds stay verbatim.".to_string()]
+        );
+        assert_eq!(prepared.usage.input_tokens, 7);
+
+        // Exactly one conversation-summary request, fed with the prior
+        // narrative and only the turns dropping out of verbatim history.
+        let requests = provider.requests.lock().expect("capture lock");
+        let conversation: Vec<_> = requests
+            .iter()
+            .filter(|request| {
+                request.instructions.stable.as_deref() == Some(CONVERSATION_SUMMARY_SYSTEM_PROMPT)
+            })
+            .collect();
+        assert_eq!(conversation.len(), 1);
+        let input = conversation[0].messages[0].model_text();
+        assert!(input.contains("Summary of the conversation produced by an earlier compression:"));
+        assert!(input.contains("Earlier narrative: the clipboard work started."));
+        assert!(
+            input.contains(
+                "Entries that are now dropping out of the verbatim history, oldest first:"
+            )
+        );
+        assert!(input.contains("please finish the paste fix"));
+        assert!(input.contains("The guard is corrected."));
+        // Dropped tool outputs are deterministic facts, not conversation turns.
+        assert!(!input.contains("dropped output"));
+    }
+
+    #[tokio::test]
+    async fn successive_checkpoints_roll_the_conversation_summary_forward() {
+        let (first_summary, _) = summary_capture(
+            Duration::ZERO,
+            "## CONVERSATION SUMMARY\nFirst narrative.\n\n## DISCOVERIES FOR FUTURE STEPS\n- First discovery.",
+        );
+        let entries = vec![
+            projected_message(
+                "task",
+                Message::user(
+                    "first request: audit the clipboard module and list every path that rejects large payloads",
+                ),
+            ),
+            projected_message(
+                "answer",
+                Message::assistant(
+                    "first answer: three rejection sites found in the guard and composer",
+                ),
+            ),
+        ];
+        let snapshot = active_snapshot("rolling-first", entries);
+        let (first, _) =
+            CheckpointFacts::from_snapshot(&snapshot, &first_summary, &test_cancellation())
+                .await
+                .expect("first summary roll should complete");
+        assert_eq!(
+            first.conversation_summary.as_deref(),
+            Some("First narrative.")
+        );
+        assert_eq!(first.discoveries, ["First discovery.".to_string()]);
+
+        let (second_summary, _) = summary_capture(
+            Duration::ZERO,
+            "## CONVERSATION SUMMARY\nFirst narrative plus second work.\n\n## DISCOVERIES FOR FUTURE STEPS\n- Second discovery.",
+        );
+        let checkpoint = ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
+            entry_id: "checkpoint".to_string(),
+            message: Message::user(first.render(SessionCompactionTrigger::Automatic)),
+        });
+        let entries = vec![
+            checkpoint,
+            projected_message(
+                "task2",
+                Message::user(
+                    "second request: patch the composer rejection site first and report the outcome",
+                ),
+            ),
+            projected_message(
+                "answer2",
+                Message::assistant(
+                    "second answer: the composer site is patched and covered by tests",
+                ),
+            ),
+        ];
+        let snapshot = active_snapshot("rolling-second", entries);
+        let (second, _) =
+            CheckpointFacts::from_snapshot(&snapshot, &second_summary, &test_cancellation())
+                .await
+                .expect("second summary roll should complete");
+        assert_eq!(
+            second.conversation_summary.as_deref(),
+            Some("First narrative plus second work.")
+        );
+        assert_eq!(second.discoveries, ["Second discovery.".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn trivial_turn_deltas_skip_the_summary_call() {
+        let (summary, provider) =
+            summary_capture(Duration::ZERO, "## CONVERSATION SUMMARY\nignored");
+        let prior = CheckpointFacts {
+            conversation_summary: Some("Prior narrative rolls forward.".to_string()),
+            discoveries: vec!["Prior discovery".to_string()],
+            ..CheckpointFacts::default()
+        };
+        let checkpoint = ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
+            entry_id: "checkpoint".to_string(),
+            message: Message::user(prior.render(SessionCompactionTrigger::Automatic)),
+        });
+        let entries = vec![
+            checkpoint,
+            projected_message("task", Message::user("continue")),
+            projected_message("answer", Message::assistant("done")),
+        ];
+        let snapshot = active_snapshot("trivial-delta", entries);
+
+        let (facts, usage) =
+            CheckpointFacts::from_snapshot(&snapshot, &summary, &test_cancellation())
+                .await
+                .expect("trivial delta should prepare");
+
+        assert!(provider.requests.lock().expect("capture lock").is_empty());
+        assert_eq!(
+            facts.conversation_summary.as_deref(),
+            Some("Prior narrative rolls forward.")
+        );
+        assert_eq!(facts.discoveries, ["Prior discovery".to_string()]);
+        assert_eq!(usage, Usage::default());
+    }
+
+    #[test]
+    fn conversation_summary_input_truncates_turns_head_and_tail() {
+        let turn = format!(
+            "HEAD-{}-TAIL",
+            "x".repeat(2 * CONVERSATION_SUMMARY_TURN_CHARS)
+        );
+        let truncated = truncate_head_tail(&turn, CONVERSATION_SUMMARY_TURN_CHARS);
+        assert!(truncated.chars().count() <= CONVERSATION_SUMMARY_TURN_CHARS);
+        assert!(truncated.contains("HEAD-"));
+        assert!(truncated.contains("-TAIL"));
+        assert!(truncated.contains("...\ntruncated\n...\n"));
+        assert_eq!(truncate_head_tail(" short ", 100), "short");
+
+        // A tight overall budget keeps the prior narrative and the newest
+        // turns, dropping the oldest turns first.
+        let turns: Vec<String> = (0..10)
+            .map(|index| format!("turn-{index} {}", "x".repeat(30)))
+            .collect();
+        let input = conversation_summary_input(Some("prior narrative"), &turns, 300);
+        assert!(input.contains("prior narrative"));
+        assert!(input.contains("turn-9"));
+        assert!(input.contains("turn-7"));
+        assert!(!input.contains("turn-6"));
+        assert!(!input.contains("turn-0"));
+    }
+
+    #[test]
+    fn conversation_summary_parse_is_lenient_about_delimiters() {
+        let (summary, discoveries) = parse_conversation_summary_output(
+            "Preamble noise.\n# Conversation Summary:\nkept narrative\n\n## DISCOVERIES FOR FUTURE STEPS\n* bullet one\n- bullet two\n",
+        );
+        assert_eq!(summary.as_deref(), Some("kept narrative"));
+        assert_eq!(
+            discoveries,
+            ["bullet one".to_string(), "bullet two".to_string()]
+        );
+
+        // More discoveries than the cap keeps the first DISCOVERIES items.
+        let mut over_cap = String::new();
+        for index in 0..(DISCOVERIES + 2) {
+            over_cap.push_str("- discovery ");
+            over_cap.push_str(&index.to_string());
+            over_cap.push('\n');
+        }
+        let output = format!(
+            "## CONVERSATION SUMMARY\nsummary\n## DISCOVERIES FOR FUTURE STEPS\n{over_cap}"
+        );
+        let (summary, discoveries) = parse_conversation_summary_output(&output);
+        assert_eq!(summary.as_deref(), Some("summary"));
+        assert_eq!(discoveries.len(), DISCOVERIES);
+        assert_eq!(discoveries.last().map(String::as_str), Some("discovery 6"));
+
+        // Missing sections leave both fields empty.
+        let (summary, discoveries) = parse_conversation_summary_output("no sections at all");
+        assert_eq!(summary, None);
+        assert!(discoveries.is_empty());
+    }
+
+    #[test]
+    fn recovered_summary_keeps_embedded_unknown_headings_as_content() {
+        let facts = CheckpointFacts {
+            conversation_summary: Some(
+                "Narrative with an embedded heading.\n## MODEL NOTE\nStill narrative content."
+                    .to_string(),
+            ),
+            ..CheckpointFacts::default()
+        };
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        let recovered = CheckpointFacts::recover(&rendered);
+        assert_eq!(recovered.conversation_summary, facts.conversation_summary);
+    }
+
+    #[tokio::test]
     async fn in_flight_cancellation_wakes_for_every_signal() {
         for signal in 0..3 {
             let hard = CancellationToken::new();
@@ -3147,10 +4498,15 @@ mod tests {
             .build()
             .expect("agent should build");
         let processor = &agent.runtime.history_compression;
-        *processor.preparation.lock() =
-            Some(PreparationTask::new(tokio::spawn(std::future::pending::<
-                Result<PreparedCheckpoint>,
-            >())));
+        let task_cancel = CancellationToken::new();
+        let task_signal = task_cancel.clone();
+        *processor.preparation.lock() = Some(PreparationTask {
+            cancellation: task_cancel,
+            handle: tokio::spawn(async move {
+                task_signal.cancelled().await;
+                Err(MimirError::Cancelled)
+            }),
+        });
         let run_cancel = CancellationToken::new();
         let graceful_cancel = CancellationToken::new();
         let event_tx = agent.event_emitter();
@@ -3213,20 +4569,134 @@ mod tests {
         })));
         let cancellation = test_cancellation();
 
-        assert!(
+        assert!(matches!(
             processor
                 .prepared_checkpoint(&agent, SessionCompactionTrigger::Automatic, &cancellation,)
                 .await
-                .expect("automatic preparation failures should be discarded")
-                .is_none()
-        );
-        assert!(
+                .expect("automatic preparation failures should be discarded"),
+            PreparedCandidate::NotEligible
+        ));
+        assert!(matches!(
             processor
                 .prepared_checkpoint(&agent, SessionCompactionTrigger::Automatic, &cancellation,)
                 .await
-                .expect("the next automatic processing attempt should proceed")
-                .is_none()
+                .expect("the next automatic processing attempt should proceed"),
+            PreparedCandidate::NotEligible
+        ));
+    }
+
+    #[test]
+    fn checkpoint_floor_requires_minimum_savings() {
+        let floor = MIN_CHECKPOINT_SAVINGS_CHARS;
+        assert!(!checkpoint_reducing(1_000, 1_000, false, floor));
+        assert!(!checkpoint_reducing(1_000, 1_000, true, floor));
+        assert!(!checkpoint_reducing(1_000, 1_000 + floor - 1, false, floor));
+        assert!(checkpoint_reducing(1_000, 1_000 + floor, false, floor));
+        // One oversized dropped observation qualifies any reduction.
+        assert!(checkpoint_reducing(999, 1_000, true, floor));
+        // Very large histories require a bigger win to justify the rewrite.
+        let big = 1_000 + OVERSIZED_OBSERVATION_CHARS;
+        assert!(!checkpoint_reducing(
+            big - MIN_CHECKPOINT_SAVINGS_CHARS_BIG + 1,
+            big,
+            false,
+            floor
+        ));
+        assert!(checkpoint_reducing(
+            big - MIN_CHECKPOINT_SAVINGS_CHARS_BIG,
+            big,
+            false,
+            floor
+        ));
+    }
+
+    #[test]
+    fn checkpoint_savings_floor_scales_with_context_window() {
+        assert_eq!(checkpoint_savings_floor(0), 0);
+        assert_eq!(checkpoint_savings_floor(10_000), 5_000);
+        assert_eq!(
+            checkpoint_savings_floor(60_000),
+            MIN_CHECKPOINT_SAVINGS_CHARS
         );
+        assert_eq!(
+            checkpoint_savings_floor(1_000_000),
+            MIN_CHECKPOINT_SAVINGS_CHARS
+        );
+    }
+
+    #[test]
+    fn completed_candidate_applies_floor_only_to_automatic_checkpoints() {
+        let entries = vec![projected_message("m1", Message::user("x".repeat(20_000)))];
+        let current = active_snapshot("candidate-floor", entries);
+        let prepared = || PreparedCheckpoint {
+            source_revision: current.revision(),
+            source_boundary: "boundary".to_string(),
+            observation_messages: Vec::new(),
+            facts: CheckpointFacts::default(),
+            usage: Usage::default(),
+            kind: CheckpointKind::CompletedRun,
+            status: None,
+            represented_observation_sequence: None,
+        };
+        // The checkpoint renders far below the dropped history, so automatic
+        // checkpoints refuse the marginal rewrite that would kill the warm
+        // prompt prefix cache.
+        assert!(matches!(
+            completed_candidate(
+                prepared(),
+                &current,
+                SessionCompactionTrigger::Automatic,
+                128_000
+            ),
+            PreparedCandidate::BelowFloor("insufficient final savings")
+        ));
+        // Manual compression forces the rewrite regardless of savings.
+        assert!(matches!(
+            completed_candidate(
+                prepared(),
+                &current,
+                SessionCompactionTrigger::Manual,
+                128_000
+            ),
+            PreparedCandidate::Ready(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn active_checkpoint_savings_floor_gates_proactive_cuts() {
+        // Two large rounds: cutting one keeps the other, so the projected
+        // savings stay below the floor.
+        let mut entries = Vec::new();
+        append_large_tool_rounds(&mut entries, 0..2, "floor output");
+        let (summary, _) = summary_capture(Duration::ZERO, "");
+        let snapshot = active_snapshot("active-floor", entries);
+
+        // Overflow recovery accepts any reduction.
+        let forced = prepare_active_checkpoint(
+            Arc::clone(&snapshot),
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            128_000,
+        )
+        .await
+        .expect("forced active checkpoint preparation should succeed")
+        .expect("forced active checkpoint should reduce history");
+        drop(forced);
+
+        // The proactive floor refuses the marginal cut.
+        let proactive = prepare_active_checkpoint(
+            snapshot,
+            &summary,
+            &test_cancellation(),
+            None,
+            true,
+            128_000,
+        )
+        .await
+        .expect("floor-gated active checkpoint preparation should succeed");
+        assert!(proactive.is_none());
     }
 
     #[tokio::test]
@@ -3245,7 +4715,7 @@ mod tests {
             Err(MimirError::Config("unreachable".to_string()))
         })));
 
-        assert!(
+        assert!(matches!(
             processor
                 .prepared_checkpoint(
                     &agent,
@@ -3253,9 +4723,9 @@ mod tests {
                     &test_cancellation(),
                 )
                 .await
-                .expect("automatic preparation panics should be discarded")
-                .is_none()
-        );
+                .expect("automatic preparation panics should be discarded"),
+            PreparedCandidate::NotEligible
+        ));
     }
 
     #[tokio::test]
@@ -3324,7 +4794,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_wait_preserves_background_preparation_for_retry() {
+    async fn cancelled_wait_settles_background_preparation() {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
@@ -3333,10 +4803,15 @@ mod tests {
             .build()
             .expect("agent should build");
         let processor = &agent.runtime.history_compression;
-        *processor.preparation.lock() =
-            Some(PreparationTask::new(tokio::spawn(std::future::pending::<
-                Result<PreparedCheckpoint>,
-            >())));
+        let task_cancel = CancellationToken::new();
+        let task_signal = task_cancel.clone();
+        *processor.preparation.lock() = Some(PreparationTask {
+            cancellation: task_cancel,
+            handle: tokio::spawn(async move {
+                task_signal.cancelled().await;
+                Err(MimirError::Cancelled)
+            }),
+        });
         let cancel = CancellationToken::new();
         cancel.cancel();
         let cancellation = CompressionCancellation::new(&cancel, &cancel, &cancel);
@@ -3347,12 +4822,7 @@ mod tests {
                 .await,
             Err(MimirError::Cancelled)
         ));
-        let task = processor
-            .preparation
-            .lock()
-            .take()
-            .expect("cancelled wait should preserve preparation");
-        task.handle.abort();
+        assert!(processor.preparation.lock().is_none());
     }
 
     #[tokio::test]
@@ -3512,13 +4982,15 @@ mod tests {
 
     #[test]
     fn checkpoint_recovery_skips_every_embedded_compaction_message() {
-        let summary = Message::user(
+        let summary = Message::user_with_details(
             CheckpointFacts {
                 tasks: vec![task(0)],
                 ..CheckpointFacts::default()
             }
             .render(SessionCompactionTrigger::Automatic),
+            serde_json::json!({"subagent_ingestion_boundary":{"entry":"prior-entry","command":"prior-command"}}),
         );
+        assert!(!summary.model_text().contains("prior-entry"));
         let entries = vec![
             ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
                 entry_id: "checkpoint".to_string(),
@@ -3537,6 +5009,14 @@ mod tests {
         let (facts, raw) = recover_checkpoint(&entries);
 
         assert_eq!(facts.tasks, [task(0)]);
+        assert_eq!(
+            facts.subagent_entry_boundary.as_deref(),
+            Some("prior-entry")
+        );
+        assert_eq!(
+            facts.subagent_command_boundary.as_deref(),
+            Some("prior-command")
+        );
         assert_eq!(raw.len(), 1);
         assert_eq!(raw[0].message(), Message::user("incoming task"));
     }
@@ -3818,6 +5298,7 @@ mod tests {
                         provider_metadata: ProviderMetadata::default(),
                     },
                     ContentBlock::ToolCall {
+                        raw_arguments: None,
                         invocation: None,
                         id: "call-2".to_string(),
                         name: "shell".to_string(),
@@ -3844,6 +5325,8 @@ mod tests {
             &summary,
             &test_cancellation(),
             None,
+            false,
+            128_000,
         )
         .await
         .expect("first active checkpoint should prepare")
@@ -3876,6 +5359,8 @@ mod tests {
             &summary,
             &test_cancellation(),
             None,
+            false,
+            128_000,
         )
         .await
         .expect("second active checkpoint should prepare")
@@ -4071,6 +5556,7 @@ mod tests {
 
     fn tool_call_message(id: &str, name: &str) -> Message {
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
             invocation: None,
             id: id.to_string(),
             name: name.to_string(),
@@ -4216,10 +5702,17 @@ mod tests {
         let current_chars = message_chars(snapshot.model_messages.iter().cloned());
         let (summary, _) = summary_capture(Duration::ZERO, "image evidence retained");
 
-        let prepared = prepare_active_checkpoint(snapshot, &summary, &test_cancellation(), None)
-            .await
-            .expect("active checkpoint preparation should succeed")
-            .expect("the early image must not permanently block a legal checkpoint");
+        let prepared = prepare_active_checkpoint(
+            snapshot,
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            128_000,
+        )
+        .await
+        .expect("active checkpoint preparation should succeed")
+        .expect("the early image must not permanently block a legal checkpoint");
         let checkpoint_text = prepared.facts.render_for(
             SessionCompactionTrigger::Automatic,
             CheckpointKind::ActiveRun,

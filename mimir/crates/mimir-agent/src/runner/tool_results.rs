@@ -39,12 +39,6 @@ pub(super) async fn record_tool_results(
     }
     let mut completion_events = Vec::new();
     let mut model_content_error = None;
-    history::revise_latest_tool_call_inputs(
-        agent,
-        results
-            .iter()
-            .map(|result| (result.tool_id.clone(), result.tool_input.clone())),
-    );
 
     let mut result_blocks = Vec::new();
     let transcript_group_id = transcript_group_id(agent);

@@ -131,16 +131,10 @@ fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &Se
                 continue;
             };
             for block in blocks {
-                if let mimir_types::ContentBlock::ToolCall {
-                    id,
-                    arguments,
-                    invocation,
-                    ..
-                } = block
+                if let mimir_types::ContentBlock::ToolCall { id, invocation, .. } = block
                     && id == &start.tool_call_id
                     && invocation.is_none()
                 {
-                    *arguments = start.input.clone();
                     *invocation = Some(start.invocation.clone());
                     return;
                 }

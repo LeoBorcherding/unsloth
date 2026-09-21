@@ -96,9 +96,16 @@ impl SummaryRuntime {
         let runtime = crate::model_runtime::ModelRuntime::new(catalog);
         let selection = runtime.resolve(qualified_model)?;
         Ok(Self {
-            max_output_tokens: max_output_tokens
-                .or(selection.model.max_output_tokens)
-                .filter(|tokens| *tokens > 0),
+            max_output_tokens: match (
+                max_output_tokens.filter(|tokens| *tokens > 0),
+                selection
+                    .model
+                    .max_output_tokens
+                    .filter(|tokens| *tokens > 0),
+            ) {
+                (Some(configured), Some(model)) => Some(configured.min(model)),
+                (configured, model) => configured.or(model),
+            },
             runtime,
             selection,
             _registration: None,
@@ -129,7 +136,65 @@ impl SummaryRuntime {
 
     /// Bounds a summary request by the model's known nonzero output capability.
     pub(crate) fn bounded_max_tokens(&self, target: u32) -> u32 {
-        self.max_output_tokens.map_or(target, |cap| target.min(cap))
+        let reasoning = self
+            .summary_effort()
+            .is_some_and(|effort| effort != mimir_provider::registry::ReasoningEffort::Off);
+        let requested = if reasoning {
+            4096.max(
+                self.options
+                    .thinking_budget
+                    .unwrap_or_default()
+                    .saturating_add(target),
+            )
+        } else {
+            target
+        };
+        let output = self
+            .max_output_tokens
+            .map_or(requested, |cap| requested.min(cap));
+        match self
+            .selection
+            .model
+            .context_window
+            .filter(|window| *window > 0)
+        {
+            Some(window) => output.min(
+                u32::try_from(window.saturating_sub(SUMMARY_REQUEST_OVERHEAD_TOKENS))
+                    .unwrap_or(u32::MAX),
+            ),
+            None => output,
+        }
+    }
+
+    fn summary_effort(&self) -> Option<mimir_provider::registry::ReasoningEffort> {
+        use mimir_provider::registry::{ReasoningEffort, ThinkingLevelValue};
+        if self.options.reasoning_effort.is_some() {
+            return self.options.reasoning_effort;
+        }
+        let model = &self.selection.model;
+        if !model.capabilities.thinking {
+            return None;
+        }
+        if model.thinking_toggle
+            || model
+                .thinking_level_map
+                .as_ref()
+                .is_some_and(|map| matches!(map.off, Some(ThinkingLevelValue::Label(_))))
+        {
+            return Some(ReasoningEffort::Off);
+        }
+        Some(ReasoningEffort::Low)
+    }
+
+    fn budget_failure(&self, target: u32) -> Option<crate::CompletionFailure> {
+        let allowance = self.bounded_max_tokens(target);
+        let thinking = self
+            .summary_effort()
+            .is_some_and(|effort| effort != mimir_provider::registry::ReasoningEffort::Off);
+        (allowance == 0 || (thinking && self.options.thinking_budget.is_some_and(|budget| budget >= allowance))).then(|| crate::CompletionFailure {
+            error: MimirError::Config("summary skipped: configured thinking budget does not fit model output/context allowance".into()),
+            usage: None,
+        })
     }
 
     pub(crate) fn provider_name(&self) -> &str {
@@ -196,6 +261,9 @@ impl SummaryRuntime {
         &self,
         request: CompletionRequest,
     ) -> std::result::Result<CompletionResponse, crate::CompletionFailure> {
+        if let Some(failure) = self.budget_failure(request.max_tokens) {
+            return Err(failure);
+        }
         let request = self.prepare_request(request);
         let context = self.invocation_context(None);
         let stream = self
@@ -210,19 +278,27 @@ impl SummaryRuntime {
         &self,
         request: CompletionRequest,
         timeout: Duration,
+        cancellation: impl std::future::Future<Output = ()>,
     ) -> TimedSummaryCompletion {
+        if let Some(failure) = self.budget_failure(request.max_tokens) {
+            return TimedSummaryCompletion::Failed(failure);
+        }
         let deadline = tokio::time::Instant::now() + timeout;
+        tokio::pin!(cancellation);
         let request = self.prepare_request(request);
-        let mut stream = match tokio::time::timeout_at(
+        let opening = tokio::time::timeout_at(
             deadline,
             self.runtime.complete_exact(
                 &self.selection,
                 request,
                 self.invocation_context(Some(deadline)),
             ),
-        )
-        .await
-        {
+        );
+        let mut stream = match tokio::select! {
+            biased;
+            result = opening => result,
+            () = &mut cancellation => return TimedSummaryCompletion::Failed(crate::CompletionFailure { error: MimirError::Cancelled, usage: None }),
+        } {
             Err(_) => return TimedSummaryCompletion::TimedOut(None),
             Ok(Err(error)) => {
                 return TimedSummaryCompletion::Failed(crate::CompletionFailure {
@@ -235,20 +311,22 @@ impl SummaryRuntime {
         let mut accumulator = StreamAccumulator::new();
         let mut usage_observed = false;
         loop {
-            let event = match tokio::time::timeout_at(deadline, stream.recv()).await {
-                Err(_) => {
-                    return TimedSummaryCompletion::TimedOut(
-                        usage_observed.then(|| accumulator.usage().clone()),
-                    );
-                }
-                Ok(None) => break,
-                Ok(Some(event)) => event,
+            let event = tokio::select! {
+                biased;
+                event = stream.recv() => event,
+                () = &mut cancellation => return settle_interrupted_summary(&mut stream, &accumulator, usage_observed, false).await,
+                () = tokio::time::sleep_until(deadline) => return settle_interrupted_summary(&mut stream, &accumulator, usage_observed, true).await,
+            };
+            let Some(event) = event else {
+                break;
             };
             let reports_usage = matches!(event, StreamEvent::MessageDelta { usage: Some(_), .. });
             if reports_usage {
                 usage_observed = true;
             }
             if let StreamEvent::Error { failure } = &event {
+                stream.cancel();
+                let _ = stream.finish().await;
                 return TimedSummaryCompletion::Failed(crate::CompletionFailure {
                     error: MimirError::ProviderStream {
                         failure: failure.clone(),
@@ -263,10 +341,11 @@ impl SummaryRuntime {
                 resume.notified().await;
             }
         }
-        let Ok(outcome) = tokio::time::timeout_at(deadline, stream.finish()).await else {
-            return TimedSummaryCompletion::TimedOut(
-                usage_observed.then(|| accumulator.usage().clone()),
-            );
+        let outcome = tokio::select! {
+            biased;
+            outcome = stream.finish() => outcome,
+            () = &mut cancellation => return settle_interrupted_summary(&mut stream, &accumulator, usage_observed, false).await,
+            () = tokio::time::sleep_until(deadline) => return settle_interrupted_summary(&mut stream, &accumulator, usage_observed, true).await,
         };
         let failure_usage = outcome
             .usage
@@ -287,10 +366,11 @@ impl SummaryRuntime {
     fn prepare_request(&self, mut request: CompletionRequest) -> CompletionRequest {
         request.model.clone_from(&self.selection.id);
         request.max_tokens = self.bounded_max_tokens(request.max_tokens);
-        if let Some(effort) = self.options.reasoning_effort {
-            request.options.reasoning_effort = Some(effort);
-            request.options.thinking_budget = self.options.thinking_budget;
-        }
+        request.options.reasoning_effort = self.summary_effort();
+        request.options.thinking_budget = self
+            .summary_effort()
+            .filter(|effort| *effort != mimir_provider::registry::ReasoningEffort::Off)
+            .and(self.options.thinking_budget);
         let stable_hash = crate::cache_affinity::shape_hash(
             request.instructions.stable.as_deref().unwrap_or_default(),
         );
@@ -328,6 +408,32 @@ impl SummaryRuntime {
             deadline,
             cancellation: tokio_util::sync::CancellationToken::new(),
         }
+    }
+}
+
+/// Retain usage observed before interruption and await the transport's cleanup.
+async fn settle_interrupted_summary(
+    stream: &mut mimir_provider::CompletionStream,
+    accumulator: &StreamAccumulator,
+    usage_observed: bool,
+    timed_out: bool,
+) -> TimedSummaryCompletion {
+    stream.cancel();
+    let outcome = stream.finish().await;
+    let usage = outcome
+        .usage
+        .or_else(|| usage_observed.then(|| accumulator.usage().clone()))
+        .map(|mut usage| {
+            usage.total_tokens = usage.total();
+            usage
+        });
+    if timed_out {
+        TimedSummaryCompletion::TimedOut(usage)
+    } else {
+        TimedSummaryCompletion::Failed(crate::CompletionFailure {
+            error: MimirError::Cancelled,
+            usage,
+        })
     }
 }
 
@@ -452,6 +558,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reasoning_budget_reserves_total_output_and_rejects_impossible_requests() {
+        let mut runtime = runtime(None);
+        runtime.selection.model.context_window = Some(16_384);
+        runtime.selection.model.capabilities.thinking = true;
+        assert_eq!(runtime.summary_effort(), Some(ReasoningEffort::Low));
+        assert_eq!(runtime.bounded_max_tokens(512), 4096);
+        assert_eq!(runtime.input_char_budget(512), 24_000);
+        runtime.options.thinking_budget = Some(8192);
+        runtime.options.reasoning_effort = Some(ReasoningEffort::High);
+        assert_eq!(runtime.bounded_max_tokens(512), 8704);
+        assert_eq!(runtime.input_char_budget(512), (16_384 - 8704 - 256) * 2);
+        runtime.max_output_tokens = Some(4096);
+        assert!(runtime.budget_failure(512).is_some());
+        runtime.options.reasoning_effort = Some(ReasoningEffort::Off);
+        assert_eq!(runtime.bounded_max_tokens(512), 512);
+        assert!(runtime.budget_failure(512).is_none());
+        runtime.options.reasoning_effort = None;
+        runtime.selection.model.thinking_toggle = true;
+        assert_eq!(runtime.summary_effort(), Some(ReasoningEffort::Off));
+        assert_eq!(runtime.bounded_max_tokens(512), 512);
+    }
+
     #[tokio::test]
     async fn completed_empty_response_records_zero_usage_fact() {
         let temp = tempfile::tempdir().expect("usage journal tempdir");
@@ -484,7 +613,10 @@ mod tests {
 
     #[tokio::test]
     async fn reasoning_override_preserves_unowned_request_options() {
-        let provider = Arc::new(TestProvider::default());
+        let provider = Arc::new(TestProvider {
+            context_window: Some(16_384),
+            ..TestProvider::default()
+        });
         let options = ProviderOptions {
             thinking_budget: Some(4_096),
             reasoning_effort: Some(ReasoningEffort::Medium),

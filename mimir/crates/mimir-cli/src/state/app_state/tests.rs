@@ -567,6 +567,7 @@ fn replace_history_restores_status_snapshot() {
 
     state.replace_history(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
             invocation: None,
             id: "status-1".to_string(),
             name: mimir_tools::tool_names::UPDATE_STATUS.to_string(),

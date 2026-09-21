@@ -700,6 +700,7 @@ mod tests {
                     provider_metadata: ProviderMetadata::default(),
                 },
                 PersistedContentBlock::ToolCall {
+                    raw_arguments: None,
                     id: "submit-1".to_string(),
                     name: mimir_tools::tool_names::SUBMIT.to_string(),
                     arguments: serde_json::json!({"api_key": "input-secret"}),
@@ -773,6 +774,7 @@ mod tests {
         let items = vec![
             SessionDisplayItem::Message(Message::assistant_blocks(vec![
                 PersistedContentBlock::ToolCall {
+                    raw_arguments: None,
                     id: "mcp-1".to_string(),
                     name: "mcp".to_string(),
                     arguments: serde_json::json!({"server": "docs", "action": "list_tools"}),
@@ -919,6 +921,7 @@ mod tests {
         let items = vec![
             SessionDisplayItem::Message(Message::assistant_blocks(vec![
                 PersistedContentBlock::ToolCall {
+                    raw_arguments: None,
                     id: "mcp-rich".to_string(),
                     name: "mcp".to_string(),
                     arguments: input,
@@ -990,6 +993,7 @@ mod tests {
                     data: "redacted-thinking-secret".to_string(),
                 },
                 PersistedContentBlock::ToolCall {
+                    raw_arguments: None,
                     id: "read-1".to_string(),
                     name: "read_file".to_string(),
                     arguments: serde_json::json!({"token": "tool-input-secret"}),
@@ -1220,6 +1224,7 @@ mod tests {
             ToolPresentation::new(mimir_tools::ToolDisplayKind::Web, "Plugin-owned research");
         let history = projection(vec![Message::assistant_blocks(vec![
             PersistedContentBlock::ToolCall {
+                raw_arguments: None,
                 id: "reused-provider-id".into(),
                 name: "read_file".into(),
                 arguments: serde_json::json!({}),

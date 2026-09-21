@@ -150,6 +150,22 @@ pub(crate) fn resolve_anchor(
     anchors: &[String],
     lines: &[String],
 ) -> Result<usize, String> {
+    let raw_anchor = raw_anchor
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or(raw_anchor);
+    if !raw_anchor.contains(['§', '\n', '\r']) {
+        let mut matches = anchors
+            .iter()
+            .enumerate()
+            .filter(|(_, anchor)| anchor.as_str() == raw_anchor);
+        return match (matches.next(), matches.next()) {
+            (Some((index, _)), None) => Ok(index),
+            _ => Err(format!(
+                "{label} token {raw_anchor:?} is missing or ambiguous in this file; use a current anchor from read_file."
+            )),
+        };
+    }
     if raw_anchor.contains(['\n', '\r']) {
         return Err(format!(
             "{label} contains a newline. Use exactly one full Anchor§line from read_file; for a range, put the first line in anchor and the last line in end_anchor."

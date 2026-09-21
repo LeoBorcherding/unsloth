@@ -603,6 +603,8 @@ pub(super) fn guest_cache_decision(decision: &mimir_types::CacheDecision) -> Str
         mimir_types::CacheResetReason::PreviousResponseNotFound => "previous_response_not_found",
         mimir_types::CacheResetReason::WebsocketFallback => "websocket_fallback",
         mimir_types::CacheResetReason::WebsocketRetry => "websocket_retry",
+        mimir_types::CacheResetReason::ConnectionExpired => "connection_expired",
+        mimir_types::CacheResetReason::BusySessionFallback => "busy_session_fallback",
     });
     format!(
         "transport={transport};continuation={continuation};websocket_reused={};reset={}",

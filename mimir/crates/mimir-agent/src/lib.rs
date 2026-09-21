@@ -1091,6 +1091,7 @@ impl Agent {
         let cleanup = async {
             let run_result = self.wait_for_active_run_tasks().await;
             self.wait_for_active_run_idle().await;
+            self.runtime.history_compression.settle().await;
             run_result
         };
         let cleanup = match tokio::time::timeout(timeout, cleanup).await {

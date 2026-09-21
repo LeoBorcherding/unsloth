@@ -7,7 +7,7 @@ wit_bindgen::generate!({
     inline: r#"package mimir:fixture;
         world fixture {
             include mimir:plugin/component@2.0.0;
-            export mimir:agent/tool-execution-handler@2.0.0;
+            export mimir:agent/tool-execution-handler@3.0.0;
             export mimir:commands/human-command-handler@3.0.0;
             export mimir:prompt/lazy-skill-handler@2.0.0;
         }

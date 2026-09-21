@@ -119,7 +119,7 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "src/agent_runtime_guest.wasm",
     ),
     entry(
-        "mimir:agent/agent-interception@2.0.0",
+        "mimir:agent/agent-interception@3.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
     ),
@@ -179,12 +179,12 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:agent/agent-handlers@2.0.0",
+        "mimir:agent/agent-handlers@3.0.0",
         HostImport::AgentHandlers,
         "src/agent_interceptor_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@2.0.0",
+        interface: "mimir:agent/agent-types@3.0.0",
         service: None,
         fixture: "src/agent_interceptor_guest.wasm",
     },

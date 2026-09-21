@@ -1605,6 +1605,7 @@ fn tool_call_message(calls: &[(&str, &str)]) -> Message {
         calls
             .iter()
             .map(|(id, name)| mimir_types::ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: (*id).to_string(),
                 name: (*name).to_string(),

@@ -788,6 +788,7 @@ mod tests {
     fn latest_status_from_messages_restores_enriched_tool_result_details() {
         let messages = vec![
             Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "status-1".to_string(),
                 name: crate::tool_names::UPDATE_STATUS.to_string(),
@@ -894,6 +895,7 @@ mod tests {
     fn latest_status_from_messages_requires_tool_result_details() {
         let messages = vec![
             Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "status-1".to_string(),
                 name: crate::tool_names::UPDATE_STATUS.to_string(),

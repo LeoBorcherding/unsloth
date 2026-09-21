@@ -98,10 +98,10 @@ fn session_commands() -> Vec<NativeCommand> {
         ),
         native_command(
             "compress",
-            "Compress context",
+            "Compress context (may discard some information)",
             CommandArgument::None,
             9,
-            [],
+            ["compact"],
             |_| Ok(TuiCommand::Session(SessionCommand::Compress)),
         ),
         native_command(
@@ -602,6 +602,21 @@ mod tests {
                 .await,
             Ok(CommandOutcome::Native(TuiCommand::Quit))
         );
+        for text in ["/compress", "/compact"] {
+            assert_eq!(
+                registry
+                    .snapshot()
+                    .accept(text)
+                    .unwrap()
+                    .unwrap()
+                    .dispatch()
+                    .await,
+                Ok(CommandOutcome::Native(TuiCommand::Session(
+                    SessionCommand::Compress
+                ))),
+                "{text}"
+            );
+        }
         assert_eq!(
             registry
                 .snapshot()

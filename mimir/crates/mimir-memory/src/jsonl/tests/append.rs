@@ -18,6 +18,7 @@ fn assert_authored_invocations(
             panic!("call blocks");
         };
         let mimir_types::ContentBlock::ToolCall {
+            raw_arguments: None,
             invocation: stored,
             arguments,
             ..
@@ -36,7 +37,7 @@ fn assert_authored_invocations(
         let mimir_types::ContentBlock::ToolCall { arguments, .. } = &model_blocks[0] else {
             panic!("model call");
         };
-        assert_eq!(arguments["path"], format!("effective-{index}.rs"));
+        assert_eq!(arguments["path"], "original.rs");
         assert_eq!(messages[index * 2 + 2], result);
     }
 }
@@ -72,6 +73,7 @@ async fn authored_invocations_and_rich_results_survive_cold_replay_with_reused_p
         .message();
         if let Some(mimir_types::MessageContent::Blocks(blocks)) = call.content_mut()
             && let mimir_types::ContentBlock::ToolCall {
+                raw_arguments: _,
                 invocation,
                 arguments,
                 ..
@@ -154,6 +156,7 @@ async fn cold_replay_keeps_text_beside_unadmitted_calls_without_empty_rows() {
         .await
         .unwrap();
     let call = ContentBlock::ToolCall {
+        raw_arguments: None,
         id: "provider".into(),
         name: "read_file".into(),
         arguments: serde_json::json!({"path": "original.rs"}),

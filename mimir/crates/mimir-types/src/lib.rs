@@ -151,6 +151,7 @@ mod tests {
                 provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "call_1".to_string(),
                 name: "shell".to_string(),

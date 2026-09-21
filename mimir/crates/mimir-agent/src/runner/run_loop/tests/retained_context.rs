@@ -201,6 +201,8 @@ async fn retained_context_actual_compaction_and_reopen_require_a_fresh_baseline(
         &CancellationToken::new(),
         &ExecutionController::new(None),
         "retained context regression",
+
+        false,
     )
     .await
     .unwrap()

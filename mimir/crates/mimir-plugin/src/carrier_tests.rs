@@ -474,7 +474,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             "tui-input-handler" => "tui",
             _ => "agent",
         };
-        let version = if matches!(package, "commands" | "tui") {
+        let version = if matches!(package, "commands" | "tui" | "agent") {
             "3.0.0"
         } else {
             "2.0.0"

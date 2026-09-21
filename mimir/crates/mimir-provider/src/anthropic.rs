@@ -379,12 +379,13 @@ fn anthropic_content_block(block: &ContentBlock) -> Option<serde_json::Value> {
             id,
             name,
             arguments,
+            raw_arguments,
             ..
         } => Some(serde_json::json!({
             "type": "tool_use",
             "id": id,
             "name": ProviderToolNameMapper::to_provider_name(name),
-            "input": arguments,
+            "input": crate::tool_args::tool_arguments_value(arguments, raw_arguments.as_deref()),
         })),
         ContentBlock::Thinking {
             thinking,
@@ -725,6 +726,7 @@ mod tests {
         let mut messages = anthropic_messages(&[
             Message::assistant_blocks(vec![
                 ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "tool-1".to_string(),
                     name: "read_file".to_string(),
@@ -733,6 +735,7 @@ mod tests {
                     provider_metadata: ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "tool-2".to_string(),
                     name: "search".to_string(),
@@ -778,6 +781,7 @@ mod tests {
         let messages = vec![
             Message::assistant_blocks(vec![
                 ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "tool-1".to_string(),
                     name: "read_file".to_string(),
@@ -787,6 +791,7 @@ mod tests {
                     provider_metadata: ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "tool-2".to_string(),
                     name: "search".to_string(),

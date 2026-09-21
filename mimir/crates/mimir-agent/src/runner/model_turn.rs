@@ -220,6 +220,7 @@ pub(super) async fn process_active_checkpoint(
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
     cause: &str,
+    savings_floor: bool,
 ) -> Result<Option<crate::HistoryCompressionOutcome>> {
     match agent
         .runtime
@@ -232,6 +233,7 @@ pub(super) async fn process_active_checkpoint(
                 graceful_cancel,
                 execution,
                 cause,
+                savings_floor,
             },
         )
         .await
@@ -274,6 +276,7 @@ async fn checkpoint_and_rebuild_after_overflow(
         graceful_cancel,
         execution,
         "provider context overflow",
+        false,
     )
     .await?
     else {
@@ -380,7 +383,7 @@ struct ModelTurnState {
 
     context_window: u64,
     retry_count: u32,
-    stream_attempt_retried: bool,
+    stream_retry_count: u32,
     overflow_checkpoint_attempted: bool,
 }
 
@@ -580,7 +583,7 @@ async fn prepare_model_turn(
         analysis,
         context_window,
         retry_count: 0,
-        stream_attempt_retried: false,
+        stream_retry_count: 0,
         overflow_checkpoint_attempted: false,
     };
 
@@ -593,6 +596,7 @@ async fn prepare_model_turn(
             graceful_cancel,
             execution,
             "assembled request pressure",
+            true,
         )
         .await?
         else {
@@ -816,7 +820,7 @@ async fn run_model_attempt(
 }
 fn attempt_usage_source(state: &ModelTurnState) -> mimir_memory::UsageSource {
     if state.retry_count == 0
-        && !state.stream_attempt_retried
+        && state.stream_retry_count == 0
         && !state.overflow_checkpoint_attempted
     {
         mimir_memory::UsageSource::Main
@@ -984,7 +988,7 @@ async fn recover_failed_attempt(
         &error,
         semantic_output,
         state.retry_count,
-        state.stream_attempt_retried,
+        state.stream_retry_count,
     );
     if let Some(reason) =
         retry_plan.and_then(|plan| retry::retry_refusal_reason(execution, &error, plan))
@@ -1096,7 +1100,7 @@ async fn perform_provider_retry(
         selection.session_mode(),
         &state.request_bundle.model,
         &mut state.retry_count,
-        &mut state.stream_attempt_retried,
+        &mut state.stream_retry_count,
         retry_plan,
         error,
     )

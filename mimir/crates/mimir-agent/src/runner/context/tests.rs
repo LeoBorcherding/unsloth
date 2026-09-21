@@ -38,6 +38,7 @@ impl Provider for CountingProvider {
 
 fn tool_call_message(id: &str, name: &str) -> Message {
     Message::assistant_blocks(vec![ContentBlock::ToolCall {
+        raw_arguments: None,
         invocation: None,
         id: id.to_string(),
         name: name.to_string(),

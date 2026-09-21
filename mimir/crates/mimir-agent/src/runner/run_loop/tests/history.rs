@@ -46,16 +46,16 @@ async fn checkpoint_sync_precedes_new_user_message_and_run_start_persistence() {
         .compress_history(&CancellationToken::new())
         .await
         .expect("history compression should succeed");
-    assert_eq!(agent.usage().input_tokens, 30);
-    assert_eq!(agent.usage().output_tokens, 12);
+    assert_eq!(agent.usage().input_tokens, 40);
+    assert_eq!(agent.usage().output_tokens, 17);
 
     let events = collect_stream_events(Arc::clone(&agent), "new task").await;
     assert!(matches!(
         events.last(),
         Some(SessionEvent::Run(RunEvent::Complete(_)))
     ));
-    assert_eq!(agent.usage().input_tokens, 40);
-    assert_eq!(agent.usage().output_tokens, 17);
+    assert_eq!(agent.usage().input_tokens, 50);
+    assert_eq!(agent.usage().output_tokens, 22);
     let transcript = memory
         .load_transcript("checkpoint-order")
         .await
@@ -195,7 +195,10 @@ async fn stale_prepared_checkpoint_is_rebuilt_without_losing_session_changes() {
             "automatic-cas",
             mimir_memory::SessionAppendParent::Active,
             &[mimir_memory::SessionAppendItem::Message(
-                Message::assistant("external session update"),
+                Message::assistant(format!(
+                    "external session update {}",
+                    "context ".repeat(10_000)
+                )),
             )],
         )
         .await
@@ -439,9 +442,10 @@ async fn two_automatic_processing_cycles_keep_older_and_later_task_facts() {
             .expect("agent should build"),
     );
 
-    collect_stream_events(Arc::clone(&agent), "older actionable task").await;
-    collect_stream_events(Arc::clone(&agent), "later actionable task").await;
-    collect_stream_events(agent, "third task").await;
+    let large_task = |label: &str| format!("{label} {}", "context ".repeat(10_000));
+    collect_stream_events(Arc::clone(&agent), &large_task("older actionable task")).await;
+    collect_stream_events(Arc::clone(&agent), &large_task("later actionable task")).await;
+    collect_stream_events(agent, &large_task("third task")).await;
 
     let transcript = memory
         .load_transcript("two-automatic-cycles")
@@ -697,6 +701,8 @@ async fn active_checkpoint_stops_at_hard_deadline() {
         &graceful_cancel,
         &execution,
         "timeout test",
+
+        false,
     )
     .await
     .expect("hard-deadline timeout should be contained")
@@ -785,6 +791,8 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         &CancellationToken::new(),
         &ExecutionController::new(None),
         "status preservation test",
+
+        false,
     )
     .await
     .expect("active checkpoint should succeed")
@@ -905,6 +913,8 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
                 graceful_cancel: &graceful_cancel,
                 execution: &ExecutionController::new(None),
                 cause: "later assembled request pressure",
+
+                savings_floor: false,
             },
         )
         .await
@@ -1058,6 +1068,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         .with_messages(vec![
             mimir_types::Message::user("inspect summary_runtime.rs"),
             mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "old_read".to_string(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
@@ -1076,6 +1087,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                 false,
             ),
             mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "middle_shell".to_string(),
                 name: mimir_tools::tool_names::SHELL.to_string(),
@@ -1093,6 +1105,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                 false,
             ),
             mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "latest_read".to_string(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
@@ -1245,6 +1258,7 @@ async fn request_frame_preserves_persisted_history_content() {
     let persisted = vec![
         mimir_types::Message::user("inspect summary_runtime.rs"),
         mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            raw_arguments: None,
             invocation: None,
             id: "old_read".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
@@ -1263,6 +1277,7 @@ async fn request_frame_preserves_persisted_history_content() {
             false,
         ),
         mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            raw_arguments: None,
             invocation: None,
             id: "middle_shell".to_string(),
             name: mimir_tools::tool_names::SHELL.to_string(),
@@ -1280,6 +1295,7 @@ async fn request_frame_preserves_persisted_history_content() {
             false,
         ),
         mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            raw_arguments: None,
             invocation: None,
             id: "latest_read".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
@@ -1312,10 +1328,7 @@ async fn request_frame_preserves_persisted_history_content() {
             .expect("agent should build"),
     );
 
-    collect_stream_events(agent, "continue")
-        .await
-        .into_iter()
-        .for_each(drop);
+    let _ = collect_stream_events(agent, "continue").await;
 
     let request = captured
         .requests()

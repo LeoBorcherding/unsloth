@@ -1,4 +1,6 @@
 use mimir_types::{MimirError, Result};
+
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -19,19 +21,33 @@ pub(super) struct RetryPlan {
     pub(super) max_retries: u32,
 }
 
+impl RetryPlan {
+    /// Delay before this plan's next attempt, honoring provider hints.
+    /// Stream retries resume from one second; assistant rebuilds wait from two.
+    pub(super) fn wait_delay(&self, error: &MimirError) -> Duration {
+        match self.request {
+            RetryRequest::Unchanged => request::stream_retry_wait_duration(error, self.attempt),
+            RetryRequest::Rebuild => request::assistant_retry_wait_duration(error, self.attempt),
+        }
+    }
+}
+
 pub(super) fn retry_plan(
     error: &MimirError,
     semantic_output: bool,
     retry_count: u32,
-    stream_attempt_retried: bool,
+    stream_retry_count: u32,
 ) -> Option<RetryPlan> {
     if !error.is_retryable() {
         return None;
     }
     if matches!(error, MimirError::ProviderStream { .. }) {
-        return (!stream_attempt_retried).then_some(RetryPlan {
+        // The failed attempt streamed nothing committed, so replaying the
+        // identical request repeats no tool side effects; budget exhaustion
+        // surfaces the provider error instead.
+        return request::can_retry_stream(stream_retry_count).then_some(RetryPlan {
             request: RetryRequest::Unchanged,
-            attempt: 1,
+            attempt: stream_retry_count.saturating_add(1),
             max_retries: request::STREAM_ATTEMPT_MAX_RETRIES,
         });
     }
@@ -59,7 +75,7 @@ pub(super) async fn handle_failed_provider_attempt(
     session_mode: SessionMode,
     model: &str,
     retry_count: &mut u32,
-    stream_attempt_retried: &mut bool,
+    stream_retry_count: &mut u32,
     retry_plan: Option<RetryPlan>,
     error: MimirError,
 ) -> Result<RetryRequest> {
@@ -71,7 +87,7 @@ pub(super) async fn handle_failed_provider_attempt(
     let retry_plan = retry_plan.expect("retry plan checked above");
 
     match retry_plan.request {
-        RetryRequest::Unchanged => *stream_attempt_retried = true,
+        RetryRequest::Unchanged => *stream_retry_count = retry_plan.attempt,
         RetryRequest::Rebuild => *retry_count = retry_plan.attempt,
     }
     wait_for_retry(
@@ -96,7 +112,7 @@ async fn wait_for_retry(
     retry_plan: RetryPlan,
     error: &MimirError,
 ) -> Result<()> {
-    match request::wait_before_assistant_retry(
+    match request::wait_before_provider_retry(
         agent,
         event_tx,
         control_rx,
@@ -104,6 +120,7 @@ async fn wait_for_retry(
         graceful_cancel,
         retry_plan.attempt,
         retry_plan.max_retries,
+        retry_plan.wait_delay(error),
         error,
     )
     .await
@@ -125,7 +142,7 @@ pub(super) fn retry_refusal_reason(
     error: &MimirError,
     retry_plan: RetryPlan,
 ) -> Option<String> {
-    let delay = request::assistant_retry_wait_duration(error, retry_plan.attempt);
+    let delay = retry_plan.wait_delay(error);
     (!execution.retry_fits(delay)).then(|| {
         format!(
             "Skipped provider retry {}: its {}ms delay plus the minimum attempt allowance would cross the hard deadline.",

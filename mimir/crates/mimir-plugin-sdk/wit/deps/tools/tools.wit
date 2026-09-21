@@ -5,7 +5,7 @@ interface tool-invocation {
     use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     use mimir:sessions/session-control@2.0.0.{session};
     use mimir:json/types@1.0.0.{json-value};
-    use mimir:agent/agent-types@2.0.0.{tool-result, tool-definition};
+    use mimir:agent/agent-types@3.0.0.{tool-result, tool-definition};
     /// Transient presentation update for the current admitted tool call.
     variant update {
         progress(string),

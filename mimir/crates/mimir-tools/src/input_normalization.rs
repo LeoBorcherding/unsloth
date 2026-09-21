@@ -13,6 +13,8 @@ use jsonschema::{
 };
 use serde_json::Value;
 
+mod json;
+
 /// Normalization passes before giving up. Every applied repair either
 /// removes validation errors or moves stray fields one schema level deeper,
 /// so real inputs finish far below this bound.
@@ -41,19 +43,31 @@ pub(crate) fn normalize(
     validator: &Validator,
     schema: &Value,
     input: Value,
+    native_edit: bool,
 ) -> (Value, Vec<String>) {
     if validator.is_valid(&input) {
+        return (input, Vec::new());
+    }
+    if input.to_string().len() > 1024 * 1024 || !within_depth_budget(&input) {
         return (input, Vec::new());
     }
     let original = input.clone();
     let mut candidate = input;
     let mut repairs = Vec::new();
     for _ in 0..MAX_PASSES {
+        if !within_depth_budget(&candidate) {
+            return (original, Vec::new());
+        }
+        let repairs_before = repairs.len();
+        if native_edit {
+            repair_edit_shape(&mut candidate, &mut repairs);
+        }
         let mut facts = ValidationFacts::default();
         for error in validator.iter_errors(&candidate) {
             collect_facts(&error, &mut facts);
         }
-        let mut changed = apply_repairs(schema, &facts, &mut candidate, &mut repairs);
+        let mut changed = apply_repairs(schema, &facts, &mut candidate, &mut repairs)
+            || repairs.len() != repairs_before;
         for (path, decoded) in facts.decodes {
             if let Some(value) = candidate.pointer_mut(&path)
                 && value.is_string()
@@ -82,7 +96,7 @@ pub(crate) fn normalize(
         if !changed {
             return (original, Vec::new());
         }
-        if validator.is_valid(&candidate) {
+        if within_depth_budget(&candidate) && validator.is_valid(&candidate) {
             return (candidate, repairs);
         }
     }
@@ -259,6 +273,114 @@ fn apply_repairs(
     changed
 }
 
+fn within_depth_budget(value: &Value) -> bool {
+    let mut pending = vec![(value, 0)];
+    while let Some((value, depth)) = pending.pop() {
+        if depth > 64 {
+            return false;
+        }
+        match value {
+            Value::Array(array) => pending.extend(array.iter().map(|v| (v, depth + 1))),
+            Value::Object(object) => pending.extend(object.values().map(|v| (v, depth + 1))),
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Recognize only `[<complete edits>], "path": <complete string>}]`.
+/// The closing file/list delimiters must already be present. JSON validation
+/// rejects additional ownership fields and incomplete source strings.
+fn parse_single_file_fragment(fragment: &str) -> Option<Value> {
+    let fragment = fragment.trim();
+    if fragment.len() > 1024 * 1024 || !fragment.starts_with('[') {
+        return None;
+    }
+    let object_tail = fragment.strip_suffix(']')?;
+    let file = json::parse(&format!("{{\"edits\":{object_tail}"))?;
+    let object = file.as_object()?;
+    (object.len() == 2
+        && object.get("path").is_some_and(Value::is_string)
+        && object.get("edits").is_some_and(Value::is_array))
+    .then_some(file)
+}
+
+/// Native edit policy is captured by type identity in the pinned descriptor.
+fn repair_edit_shape(candidate: &mut Value, repairs: &mut Vec<String>) {
+    let Some(root) = candidate.as_object_mut() else {
+        return;
+    };
+    if !root.contains_key("path")
+        && let Some(path) = root.remove("file_path")
+    {
+        root.insert("path".into(), path);
+        repairs.push("file_path renamed to path".into());
+    }
+    if let Some(files) = root.get_mut("files") {
+        if let Some(fragment) = files.as_str()
+            && let Some(file) = parse_single_file_fragment(fragment)
+        {
+            *files = Value::Array(vec![file]);
+            repairs.push("files fragment reconstructed from intact edits and explicit path".into());
+        }
+        if files.is_object() {
+            *files = Value::Array(vec![files.clone()]);
+            repairs.push("files object wrapped in an array".into());
+        }
+        if let Some(files) = files.as_array_mut() {
+            for file in files {
+                let Some(file) = file.as_object_mut() else {
+                    continue;
+                };
+                if !file.contains_key("path")
+                    && let Some(path) = file.remove("file_path")
+                {
+                    file.insert("path".into(), path);
+                    repairs.push("file_path renamed to path".into());
+                }
+                let mut numbered = file
+                    .keys()
+                    .filter_map(|key| {
+                        let suffix = key.strip_prefix("edits")?;
+                        let index = suffix.parse::<usize>().ok()?;
+                        (index >= 2 && suffix == index.to_string()).then(|| (index, key.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                numbered.sort();
+                if file.get("edits").is_some_and(Value::is_array)
+                    && numbered
+                        .iter()
+                        .all(|(_, key)| file.get(key).is_some_and(Value::is_array))
+                {
+                    for (_, key) in numbered {
+                        let Value::Array(extra) = file.remove(&key).unwrap() else {
+                            unreachable!()
+                        };
+                        file.get_mut("edits")
+                            .unwrap()
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(extra);
+                        repairs.push(format!("{key} appended to edits"));
+                    }
+                }
+                if let Some(edits) = file.get_mut("edits").and_then(Value::as_array_mut) {
+                    for edit in edits {
+                        if let Some(edit) = edit.as_object_mut()
+                            && !edit.contains_key("edit_type")
+                            && edit.get("anchor").is_some_and(Value::is_string)
+                            && edit.get("text").is_some_and(Value::is_string)
+                        {
+                            edit.insert("edit_type".into(), "replace".into());
+                            repairs.push("missing edit_type defaulted to replace".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn move_property(candidate: &mut Value, from: &str, to: &str, key: &str) -> bool {
     let value = candidate
         .pointer(from)
@@ -400,7 +522,7 @@ fn collect_string_repair(
     let Some(encoded) = error.instance().as_str() else {
         return;
     };
-    let Ok(decoded) = serde_json::from_str::<Value>(encoded) else {
+    let Some(decoded) = json::parse(encoded) else {
         return;
     };
     let expected = match &decoded {
@@ -442,6 +564,7 @@ mod tests {
                                     "properties": {
                                         "edit_type": {"type": "string"},
                                         "anchor": {"type": "string"},
+                                        "end_anchor": {"type": "string"},
                                         "text": {"type": "string"}
                                     },
                                     "required": ["edit_type", "anchor", "text"]
@@ -481,7 +604,49 @@ mod tests {
 
     fn run(schema: &Value, input: Value) -> (Value, Vec<String>) {
         let validator = jsonschema::validator_for(schema).unwrap();
-        normalize(&validator, schema, input)
+        normalize(&validator, schema, input, false)
+    }
+
+    #[test]
+    fn observed_single_file_fragment_preserves_every_field() {
+        // ChatGPT session 2026-09-21T07-51-12, user payload at line 114.
+        let fragment = r#"[{"anchor": "Lemma§)", "edit_type": "replace", "end_anchor": "Found§)", "text": ")"}], "path": "/tmp/h3prompt/chain.py"}]"#;
+        let schema = edit_shape_schema();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let (value, repairs) = normalize(&validator, &schema, json!({"files":fragment}), true);
+        assert_eq!(
+            value,
+            json!({"files":[{"path":"/tmp/h3prompt/chain.py", "edits":[{"anchor":"Lemma§)","edit_type":"replace","end_anchor":"Found§)","text":")"}]}]})
+        );
+        assert_eq!(repairs.len(), 1);
+        for invalid in [
+            fragment.trim_end_matches(']'),
+            r#"[{"anchor":"Lemma","text":"truncated}], "path":"x"}]"#,
+            r#"[], "path":"a", "path":"b"}]"#,
+        ] {
+            assert!(parse_single_file_fragment(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn native_edit_repairs_preserve_all_operations_and_reject_conflicts() {
+        let schema = edit_shape_schema();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let edit = json!({"anchor":"Beacon", "text":"λ braces } and ,] with \\ escapes"});
+        let input = json!({"files":{"file_path":"a.rs","edits":[edit.clone()],"edits3":[edit.clone()],"edits2":[edit]}});
+        let (value, repairs) = normalize(&validator, &schema, input.clone(), true);
+        assert!(validator.is_valid(&value));
+        assert_eq!(value["files"][0]["edits"].as_array().unwrap().len(), 3);
+        assert!(!repairs.is_empty());
+        assert_eq!(
+            normalize(&validator, &schema, input.clone(), false).0,
+            input
+        );
+        let conflict = json!({"files":[{"path":"a", "file_path":"b","edits":[]}]});
+        assert_eq!(
+            normalize(&validator, &schema, conflict.clone(), true),
+            (conflict, vec![])
+        );
     }
 
     #[test]
@@ -650,7 +815,7 @@ mod tests {
         let input = json!({"files": json!([json!({
             "edits": "[\"{}\"]", "text": "{\"literal\":true}"
         }).to_string()]).to_string()});
-        let (value, repairs) = normalize(&validator, &schema, input);
+        let (value, repairs) = normalize(&validator, &schema, input, false);
         assert_eq!(value, expected);
         assert_eq!(
             repairs,
@@ -675,6 +840,7 @@ mod tests {
                 &validator,
                 &schema,
                 json!({"kind": "launch", "brief": "{}"}),
+                false,
             );
             assert_eq!(value, json!({"kind": "launch", "brief": {}}));
             assert_eq!(
@@ -685,6 +851,7 @@ mod tests {
                 &validator,
                 &schema,
                 json!("{\"kind\":\"launch\",\"brief\":{}}"),
+                false,
             );
             assert_eq!(value, json!({"kind": "launch", "brief": {}}));
             assert_eq!(
@@ -711,12 +878,16 @@ mod tests {
             json!({"items": "1"}),
             json!({"data": "{}"}),
         ] {
-            let (value, repairs) = normalize(&validator, &schema, input.clone());
+            let (value, repairs) = normalize(&validator, &schema, input.clone(), false);
             assert_eq!(value, input);
             assert!(repairs.is_empty());
         }
-        let (value, repairs) =
-            normalize(&validator, &schema, json!({"data": "{}", "items": "[1]"}));
+        let (value, repairs) = normalize(
+            &validator,
+            &schema,
+            json!({"data": "{}", "items": "[1]"}),
+            false,
+        );
         assert_eq!(value, json!({"data": "{}", "items": [1]}));
         assert_eq!(
             repairs,

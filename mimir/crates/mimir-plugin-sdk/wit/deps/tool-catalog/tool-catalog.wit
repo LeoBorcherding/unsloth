@@ -4,7 +4,7 @@ package mimir:tool-catalog@3.0.0;
 interface tool-catalog {
     use mimir:json/types@1.0.0.{json-value};
     use mimir:presentation/types@1.0.0.{tool-presentation};
-    use mimir:agent/agent-handlers@2.0.0.{agent-interceptor};
+    use mimir:agent/agent-handlers@3.0.0.{agent-interceptor};
     use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
     enum permission-level { none, read-only, write, execute }
     enum use-scope { all-modes, plan-only, goal-only }

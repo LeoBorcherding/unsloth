@@ -209,6 +209,7 @@ mod tests {
                     provider_metadata: mimir_types::ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "t1".into(),
                     name: "Read".into(),

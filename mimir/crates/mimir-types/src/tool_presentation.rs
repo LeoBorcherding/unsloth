@@ -25,6 +25,7 @@ impl ToolInvocationStart {
     #[must_use]
     pub fn message(&self) -> crate::Message {
         crate::Message::assistant_blocks(vec![crate::ContentBlock::ToolCall {
+            raw_arguments: None,
             id: self.tool_call_id.clone(),
             name: self.tool_name.clone(),
             arguments: self.input.clone(),

@@ -677,7 +677,7 @@ async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup
 
 
 #[tokio::test]
-async fn rewritten_model_tool_input_is_authoritative_in_memory_storage_and_followup() {
+async fn repaired_execution_preserves_original_provider_history() {
     fn tool_input(messages: &[mimir_types::Message]) -> Option<serde_json::Value> {
         messages.iter().find_map(|message| {
             message.content_blocks().into_iter().find_map(|block| match block {
@@ -716,15 +716,15 @@ async fn rewritten_model_tool_input_is_authoritative_in_memory_storage_and_follo
     let effective = serde_json::json!({ "effective": true });
 
     assert_eq!(output.tool_calls[0].input, effective);
-    assert_eq!(tool_input(&agent.messages()), Some(effective.clone()));
+    assert_eq!(tool_input(&agent.messages()), Some(serde_json::json!({})));
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(tool_input(&requests[1].messages), Some(effective.clone()));
+    assert_eq!(tool_input(&requests[1].messages), Some(serde_json::json!({})));
     let stored = memory
         .load("effective-model-tool-input")
         .await
         .expect("effective history should load");
-    assert_eq!(tool_input(&stored), Some(effective));
+    assert_eq!(tool_input(&stored), Some(serde_json::json!({})));
     drop(rewrite);
 }
 

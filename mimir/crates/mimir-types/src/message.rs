@@ -97,6 +97,8 @@ pub enum ContentBlock {
         id: String,
         name: String,
         arguments: Value,
+        /// Exact provider text when the arguments were not valid JSON.
+        raw_arguments: Option<String>,
         provider_data: Value,
         provider_metadata: ProviderMetadata,
     },
@@ -151,6 +153,7 @@ impl Serialize for ContentBlock {
                 );
             }
             Self::ToolCall {
+                raw_arguments,
                 invocation,
                 id,
                 name,
@@ -162,6 +165,9 @@ impl Serialize for ContentBlock {
                 map.insert("id".into(), Value::String(id.clone()));
                 map.insert("name".into(), Value::String(name.clone()));
                 map.insert("arguments".into(), arguments.clone());
+                if let Some(raw) = raw_arguments {
+                    map.insert("rawArguments".into(), Value::String(raw.clone()));
+                }
                 if let Some(invocation) = invocation {
                     map.insert(
                         "invocation".into(),
@@ -247,6 +253,7 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 source: take_value(&mut map, "source")?,
             }),
             "toolCall" => Ok(Self::ToolCall {
+                raw_arguments: optional_value(&mut map, "rawArguments")?,
                 invocation: optional_value(&mut map, "invocation")?,
                 id: take_string(&mut map, "id")?,
                 name: take_string(&mut map, "name")?,

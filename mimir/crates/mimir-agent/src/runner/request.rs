@@ -34,8 +34,15 @@ use super::{
 use crate::turn_mode::{BuildSubmode, TurnMode};
 
 pub(super) const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
-pub(super) const STREAM_ATTEMPT_MAX_RETRIES: u32 = 1;
+/// Same-request retries for a transient provider stream failure. A failed
+/// stream attempt commits nothing, so replaying the identical request from
+/// the committed boundary repeats no tool side effects; exhaustion surfaces
+/// the provider error to the request instead.
+pub(super) const STREAM_ATTEMPT_MAX_RETRIES: u32 = 3;
 const ASSISTANT_RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
+/// Stream retries resume quickly: transient decode and transport breaks
+/// usually clear at once, so the first retry waits one second before doubling.
+const STREAM_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 const ASSISTANT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 const PLAN_CONTEXT_NAME_CHARS: usize = 500;
 
@@ -1208,6 +1215,10 @@ pub(super) fn can_retry_assistant(retry_count: u32) -> bool {
     retry_count < ASSISTANT_RETRY_MAX_RETRIES
 }
 
+pub(super) fn can_retry_stream(retry_count: u32) -> bool {
+    retry_count < STREAM_ATTEMPT_MAX_RETRIES
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "retry wait needs explicit event, cancellation, and failure context"
@@ -1216,14 +1227,15 @@ pub(super) fn can_retry_assistant(retry_count: u32) -> bool {
     clippy::result_large_err,
     reason = "attempt errors retain partial responses needed for cancellation recovery"
 )]
-pub(super) async fn wait_before_assistant_retry(
+pub(super) async fn wait_before_provider_retry(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
-    retry_count: u32,
-    max_retries: u32,
+    attempt: u32,
+    max_attempts: u32,
+    delay: Duration,
     error: &MimirError,
 ) -> std::result::Result<(), ModelAttemptError> {
     if cancel::hard_cancelled(agent, run_cancel) {
@@ -1238,21 +1250,20 @@ pub(super) async fn wait_before_assistant_retry(
             response: None,
         });
     }
-    let delay = assistant_retry_wait_duration(error, retry_count);
     tracing::warn!(
         error = %error,
-        retry_count,
-        max_retries,
+        attempt,
+        max_attempts,
         retry_delay_ms = delay.as_millis(),
-        "model attempt failed; retrying assistant turn"
+        "model attempt failed; retrying provider request"
     );
     emit_agent_event(
         agent,
         event_tx,
         SessionEvent::Run(crate::events::RunEvent::ModelRetryScheduled(
             crate::events::ModelRetryScheduled {
-                attempt: retry_count,
-                max_attempts: max_retries,
+                attempt,
+                max_attempts,
                 delay,
                 retry_after: error.retry_after(),
                 reason: error.to_string(),
@@ -1311,6 +1322,20 @@ pub(crate) fn assistant_retry_wait_duration(error: &MimirError, retry_count: u32
     )
 }
 
+fn stream_retry_delay(retry_count: u32) -> Duration {
+    let factor = 2u32.saturating_pow(retry_count.saturating_sub(1));
+    STREAM_RETRY_BASE_DELAY
+        .saturating_mul(factor)
+        .min(ASSISTANT_RETRY_MAX_DELAY)
+}
+
+pub(super) fn stream_retry_wait_duration(error: &MimirError, retry_count: u32) -> Duration {
+    error.retry_after().map_or_else(
+        || stream_retry_delay(retry_count),
+        |delay| delay.min(ASSISTANT_RETRY_MAX_DELAY),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1320,6 +1345,33 @@ mod tests {
     };
 
     use mimir_tools::Tool as _;
+
+    #[test]
+    fn stream_retry_backoff_doubles_from_one_second() {
+        assert_eq!(stream_retry_delay(1), Duration::from_secs(1));
+        assert_eq!(stream_retry_delay(2), Duration::from_secs(2));
+        assert_eq!(stream_retry_delay(3), Duration::from_secs(4));
+    }
+
+    #[test]
+    fn stream_retry_waits_honor_provider_hints_within_the_cap() {
+        let hinted = MimirError::ProviderStream {
+            failure: ProviderFailure::retryable("stream stalled", Some(Duration::from_secs(3))),
+        };
+        assert_eq!(
+            stream_retry_wait_duration(&hinted, 1),
+            Duration::from_secs(3),
+            "explicit provider hints override the exponential curve"
+        );
+        let capped = MimirError::ProviderStream {
+            failure: ProviderFailure::retryable("stream stalled", Some(Duration::from_mins(2))),
+        };
+        assert_eq!(
+            stream_retry_wait_duration(&capped, 3),
+            ASSISTANT_RETRY_MAX_DELAY,
+            "provider hints cap at the shared retry ceiling"
+        );
+    }
 
     struct CacheProvider(&'static str);
 

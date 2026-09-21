@@ -176,6 +176,7 @@ mod tests {
             MessageContent::Blocks(
                 ids.iter()
                     .map(|id| ContentBlock::ToolCall {
+                        raw_arguments: None,
                         id: (*id).into(),
                         name: "read_file".into(),
                         arguments: json!({"path": "README.md"}),

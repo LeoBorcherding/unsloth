@@ -584,6 +584,7 @@ mod tests {
                     Some("user".to_string()),
                     "2026-06-24T12:00:01.000Z".to_string(),
                     Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                        raw_arguments: None,
                         id: "call-1".to_string(),
                         name: "search_contents_by_grep".to_string(),
                         arguments: serde_json::json!({"query": "dream"}),

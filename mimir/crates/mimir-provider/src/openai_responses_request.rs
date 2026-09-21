@@ -127,12 +127,14 @@ fn assistant_block_item(block: &ContentBlock, different_model: bool) -> Option<s
             id,
             name,
             arguments,
+            raw_arguments,
             provider_metadata,
             ..
         } => Some(tool_call_item(
             id,
             name,
             arguments,
+            raw_arguments.as_deref(),
             provider_metadata,
             different_model,
         )),
@@ -179,6 +181,7 @@ fn tool_call_item(
     id: &str,
     name: &str,
     arguments: &serde_json::Value,
+    raw_arguments: Option<&str>,
     metadata: &ProviderMetadata,
     different_model: bool,
 ) -> serde_json::Value {
@@ -186,7 +189,7 @@ fn tool_call_item(
         "type": "function_call",
         "call_id": id,
         "name": ProviderToolNameMapper::to_provider_name(name),
-        "arguments": tool_arguments_json(arguments),
+        "arguments": tool_arguments_json(arguments, raw_arguments),
     });
     if let Some(item_id) = metadata
         .openai_responses

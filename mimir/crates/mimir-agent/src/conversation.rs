@@ -87,6 +87,7 @@ mod tests {
                         provider_metadata: mimir_types::ProviderMetadata::default(),
                     },
                     ContentBlock::ToolCall {
+                        raw_arguments: None,
                         invocation: None,
                         id: "call-1".to_string(),
                         name: "submit".to_string(),
@@ -103,6 +104,7 @@ mod tests {
             ),
             Message::assistant_with_metadata(
                 MessageContent::Blocks(vec![ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "call-2".to_string(),
                     name: "submit".to_string(),

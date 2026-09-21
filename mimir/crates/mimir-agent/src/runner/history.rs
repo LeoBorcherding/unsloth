@@ -7,8 +7,8 @@ use mimir_memory::{
     SessionProjectionSnapshot,
 };
 use mimir_tools::{FileContextRecord, FileContextSource};
-use mimir_types::{ContentBlock, Message, MessageContent, MimirError, Result};
-use std::{collections::BTreeMap, path::PathBuf};
+use mimir_types::{Message, MimirError, Result};
+use std::path::PathBuf;
 
 pub(super) async fn load_session_history(
     agent: &Agent,
@@ -75,32 +75,6 @@ pub(super) fn emit_session_saved(agent: &Agent, event_tx: &crate::SessionEventEm
     });
     event_tx.emit(event);
 }
-pub(super) fn revise_latest_tool_call_inputs(
-    agent: &Agent,
-    effective_inputs: impl IntoIterator<Item = (String, serde_json::Value)>,
-) {
-    let effective_inputs = effective_inputs.into_iter().collect::<BTreeMap<_, _>>();
-    let mut messages = agent.conversation.messages.lock().clone();
-    let Some(Message::Assistant(assistant)) = messages.last_mut() else {
-        return;
-    };
-    if let MessageContent::Blocks(blocks) = &mut assistant.content {
-        for block in blocks {
-            let ContentBlock::ToolCall { id, arguments, .. } = block else {
-                continue;
-            };
-            let Some(effective) = effective_inputs.get(id) else {
-                continue;
-            };
-            *arguments = effective.clone();
-        }
-    }
-
-    // Effective inputs are already durable in admission records. Rewriting
-    // this assistant entry would change its committed public identity.
-    *agent.conversation.messages.lock() = messages;
-}
-
 /// Accept and publish through the store's serialized goal transaction. Existing
 /// answers are already durable and must not receive another message identity.
 pub(super) async fn commit_goal_completion(
@@ -734,6 +708,7 @@ mod tests {
         let messages = vec![
             Message::user("create it"),
             Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "create-1".to_string(),
                 name: "write_file".to_string(),

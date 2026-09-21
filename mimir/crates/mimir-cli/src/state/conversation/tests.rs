@@ -252,6 +252,7 @@ fn turns_from_messages_restores_structured_mcp_invocation() {
     persisted_projection("connected", "connected", None).write_to_details(&mut details);
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
             id: "mcp-1".to_string(),
             name: crate::mcp::TOOL_NAME.to_string(),
             arguments,
@@ -319,6 +320,7 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
     details["transcript_group_id"] = serde_json::json!("tool-round-test");
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
             id: "ask-1".to_string(),
             name: mimir_tools::tool_names::ASK_USER.to_string(),
             arguments,
@@ -348,6 +350,7 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
 #[test]
 fn turns_from_messages_restores_dangling_mcp_invocation_as_interrupted() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
+        raw_arguments: None,
         id: "mcp-1".to_string(),
         name: crate::mcp::TOOL_NAME.to_string(),
         invocation: invocation(
@@ -390,6 +393,7 @@ fn mcp_authored_heading_omits_arbitrary_argument_preview() {
 #[test]
 fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
+        raw_arguments: None,
         id: "read-1".to_string(),
         name: mimir_tools::tool_names::READ_FILE.to_string(),
         arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
@@ -417,6 +421,7 @@ async fn mid_round_tree_selection_restores_completed_parallel_tool_statuses() {
         ["read-a", "read-b"]
             .into_iter()
             .map(|id| ContentBlock::ToolCall {
+                raw_arguments: None,
                 id: id.to_string(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({ "paths": [format!("{id}.rs")] }),
@@ -487,6 +492,7 @@ async fn mid_round_tree_selection_restores_completed_parallel_tool_statuses() {
 fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
             id: "read-1".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
@@ -516,6 +522,7 @@ fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
 fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![
         ContentBlock::ToolCall {
+            raw_arguments: None,
             id: "read-1".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/a.rs"] }),
@@ -541,6 +548,7 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             .to_string(),
         },
         ContentBlock::ToolCall {
+            raw_arguments: None,
             id: "read-2".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/b.rs"] }),
@@ -629,6 +637,7 @@ fn projection_messages(mut details: serde_json::Value, model_text: &str) -> Vec<
     details["transcript_group_id"] = serde_json::json!("tool-round-test");
     vec![
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
             id: "tool-1".to_string(),
             name: mimir_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "cargo test" }),
@@ -784,6 +793,7 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
 
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
             id: "glob-1".to_string(),
             name: mimir_tools::tool_names::GLOB.to_string(),
             arguments: serde_json::json!({ "path": "src", "pattern": "*.rs" }),
@@ -820,6 +830,7 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
 #[test]
 fn tool_input_keeps_structured_status_preview() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
+        raw_arguments: None,
         id: "status-1".to_string(),
         name: mimir_tools::tool_names::UPDATE_STATUS.to_string(),
         invocation: invocation(
@@ -996,6 +1007,7 @@ fn typed_completion_updates_the_existing_background_launch() {
         "session-a",
         &[
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
                 id: "launch-call".to_string(),
                 name: "agent".to_string(),
                 invocation: invocation("launch-call", launch_presentation.clone()),
@@ -1088,6 +1100,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
         "session-a",
         &[
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
                 id: "launch-call".to_string(),
                 name: "agent".to_string(),
                 invocation: invocation(
@@ -1117,6 +1130,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
             )),
             SessionDisplayItem::SubagentCompletions(vec![initial_completion.clone()]),
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
                 id: "continue-call".to_string(),
                 name: "agent".to_string(),
                 invocation: invocation(
@@ -1147,6 +1161,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
             SessionDisplayItem::SubagentCompletions(vec![initial_completion]),
             SessionDisplayItem::SubagentCompletions(vec![completion]),
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
                 id: "get-result".to_string(),
                 name: "get_subagent_result".to_string(),
                 arguments: serde_json::json!({"agent_id": "agent-42", "wait": true}),

@@ -90,6 +90,7 @@ struct ChatGptWebSocketPool {
 }
 
 struct ChatGptTurnState {
+    last_used: Instant,
     turn_id: String,
     value: Arc<OnceLock<String>>,
 }
@@ -130,20 +131,29 @@ impl ChatGptWebSocketPool {
             .turn_states
             .entry(session_key.to_string())
             .or_insert_with(|| ChatGptTurnState {
+                last_used: Instant::now(),
                 turn_id: turn_id.to_string(),
                 value: Arc::new(OnceLock::new()),
             });
         if entry.turn_id != turn_id {
             *entry = ChatGptTurnState {
+                last_used: Instant::now(),
                 turn_id: turn_id.to_string(),
                 value: Arc::new(OnceLock::new()),
             };
         }
+        entry.last_used = Instant::now();
         Some(Arc::clone(&entry.value))
     }
 
     fn prune(&mut self, now: Instant) {
-        self.sessions.retain(|_, session| !session.is_expired(now));
+        self.sessions
+            .retain(|key, session| self.active.contains(key) || !session.is_expired(now));
+        self.turn_states.retain(|key, state| {
+            self.active.contains(key)
+                || Arc::strong_count(&state.value) > 1
+                || now.saturating_duration_since(state.last_used) <= SESSION_WEBSOCKET_CACHE_TTL
+        });
         self.suppressed_until
             .retain(|_, suppressed_until| *suppressed_until > now);
     }
@@ -190,6 +200,9 @@ impl ChatGptWebSocketPool {
     fn release(&mut self, session_key: &str, discard_session: bool) {
         if discard_session {
             self.sessions.remove(session_key);
+        }
+        if let Some(state) = self.turn_states.get_mut(session_key) {
+            state.last_used = Instant::now();
         }
         self.active.remove(session_key);
     }
@@ -294,10 +307,23 @@ impl Provider for ChatGptResponses {
             .unwrap_or(OpenAiOauthTransport::Auto);
 
         let session_key = session_id.map(str::to_string);
-        let turn_state = self.websocket_pool.lock().await.turn_state(
-            session_key.as_deref(),
-            request.options.provider_turn_id.as_deref(),
-        );
+        let (turn_state, expired_session) = {
+            let mut pool = self.websocket_pool.lock().await;
+            let now = Instant::now();
+            let expired = session_key
+                .as_ref()
+                .and_then(|key| pool.sessions.get(key))
+                .is_some_and(|session| session.is_expired(now));
+            // HTTPS-only sessions also own turn state, so prune on every request.
+            pool.prune(now);
+            (
+                pool.turn_state(
+                    session_key.as_deref(),
+                    request.options.provider_turn_id.as_deref(),
+                ),
+                expired,
+            )
+        };
         let request_id = chatgpt_websocket_request_id();
         let use_cached_context = matches!(
             transport,
@@ -324,14 +350,14 @@ impl Provider for ChatGptResponses {
 
         let mut use_websocket = transport != OpenAiOauthTransport::Sse;
         let mut websocket_suppressed = false;
+        let mut busy_session = false;
         let mut existing_session = None;
         let active_session_key = if let Some(key) = &session_key
             && use_websocket
         {
-            let now = Instant::now();
             let mut pool = self.websocket_pool.lock().await;
-            pool.prune(now);
             if pool.active.contains(key) {
+                busy_session = true;
                 use_websocket = false;
                 None
             } else if pool.suppressed_until.contains_key(key) {
@@ -372,7 +398,11 @@ impl Provider for ChatGptResponses {
             } else {
                 mimir_types::CacheContinuation::Full
             },
-            reset_reason: if websocket_suppressed {
+            reset_reason: if busy_session {
+                Some(mimir_types::CacheResetReason::BusySessionFallback)
+            } else if expired_session {
+                Some(mimir_types::CacheResetReason::ConnectionExpired)
+            } else if websocket_suppressed {
                 Some(mimir_types::CacheResetReason::WebsocketFallback)
             } else {
                 (websocket_reused && had_continuation && !continued)
@@ -1517,6 +1547,26 @@ mod tests {
     }
 
     #[test]
+    fn inactive_turn_states_expire_but_active_operations_survive() {
+        let mut pool = ChatGptWebSocketPool::default();
+        let idle = pool.turn_state(Some("idle"), Some("turn")).unwrap();
+        drop(idle);
+        let leased = pool.turn_state(Some("leased"), Some("turn")).unwrap();
+        let active = pool.turn_state(Some("active"), Some("turn")).unwrap();
+        drop(active);
+        pool.active.insert("active".into());
+        let later = Instant::now() + SESSION_WEBSOCKET_CACHE_TTL + Duration::from_secs(1);
+        pool.prune(later);
+        assert!(!pool.turn_states.contains_key("idle"));
+        assert!(pool.turn_states.contains_key("leased"));
+        assert!(pool.turn_states.contains_key("active"));
+        drop(leased);
+        pool.active.clear();
+        pool.prune(later);
+        assert!(pool.turn_states.is_empty());
+    }
+
+    #[test]
     fn chatgpt_turn_state_resets_between_user_runs_without_resetting_the_session() {
         let mut pool = ChatGptWebSocketPool::default();
         let first = pool
@@ -1587,6 +1637,7 @@ mod tests {
                 ),
             },
             ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "call_1".to_string(),
                 name: "read_file".to_string(),

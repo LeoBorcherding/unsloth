@@ -195,9 +195,11 @@ impl StreamAccumulator {
                 })
             }
             "tool_use" => {
-                let arguments = parse_tool_arguments(&pending.json.unwrap_or_default());
+                let (arguments, raw_arguments) =
+                    parse_tool_arguments(&pending.json.unwrap_or_default());
                 let (provider_metadata, provider_data) = split_provider_data(pending.provider_data);
                 Some(ContentBlock::ToolCall {
+                    raw_arguments,
                     invocation: None,
                     id: pending
                         .tool_call_id
@@ -487,11 +489,11 @@ mod tests {
     }
 
     #[test]
-    fn malformed_tool_call_arguments_normalize_to_empty_object() {
+    fn malformed_tool_call_arguments_use_null_without_fabricating_an_object() {
         for partial_json in ["null", "{"] {
             assert_eq!(
                 tool_call_arguments_from(partial_json),
-                serde_json::json!({}),
+                serde_json::Value::Null,
                 "partial JSON: {partial_json}"
             );
         }

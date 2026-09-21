@@ -323,9 +323,14 @@ fn push_assistant(message: &Message, contents: &mut Vec<serde_json::Value>) {
                 ContentBlock::ToolCall {
                     name,
                     arguments,
+                    raw_arguments,
                     provider_data,
                     ..
-                } => parts.push(function_call_part(name, arguments, provider_data)),
+                } => parts.push(function_call_part(
+                    name,
+                    &crate::tool_args::tool_arguments_value(arguments, raw_arguments.as_deref()),
+                    provider_data,
+                )),
                 _ => {}
             }
         }
@@ -418,6 +423,7 @@ mod tests {
         request
             .messages
             .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "call-1".to_string(),
                 name: "Search-Files.v2".to_string(),
@@ -511,6 +517,7 @@ mod tests {
         let mut request = CompletionRequest::new("gemini");
         request.messages.push(Message::assistant_blocks(vec![
             ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "call-1".to_string(),
                 name: "read_file".to_string(),
@@ -520,6 +527,7 @@ mod tests {
                 provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
+                raw_arguments: None,
                 invocation: None,
                 id: "call-2".to_string(),
                 name: "grep".to_string(),

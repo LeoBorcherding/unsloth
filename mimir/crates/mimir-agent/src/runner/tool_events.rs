@@ -11,8 +11,13 @@ pub(super) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
                 id,
                 name,
                 arguments,
+                raw_arguments,
                 ..
-            } => Some((id, name, arguments)),
+            } => Some((
+                id,
+                name,
+                raw_arguments.map_or(arguments, serde_json::Value::String),
+            )),
             ContentBlock::Text { .. }
             | ContentBlock::DisplayText { .. }
             | ContentBlock::Image { .. }

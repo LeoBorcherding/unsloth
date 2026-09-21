@@ -41,6 +41,7 @@ interface agent-types {
         id: string,
         name: string,
         arguments: json-value,
+        raw-arguments: option<string>,
         provider-data: json-value,
         provider-metadata: provider-metadata,
     }
@@ -154,6 +155,8 @@ interface agent-types {
     enum cache-transport { websocket, sse }
     enum cache-continuation { full, delta }
     enum cache-reset-reason {
+        connection-expired,
+        busy-session-fallback,
         request-changed-or-history-not-append-only,
         previous-response-not-found,
         websocket-fallback,

@@ -790,6 +790,7 @@ fn content_block_to_wit(block: &ContentBlock) -> Result<wit::ContentBlock, Strin
         ContentBlock::ModelContext { text } => wit::ContentBlock::ModelContext(text.clone()),
         ContentBlock::Image { source } => wit::ContentBlock::Image(image_source_to_wit(source)),
         ContentBlock::ToolCall {
+            raw_arguments,
             invocation,
             id,
             name,
@@ -797,6 +798,7 @@ fn content_block_to_wit(block: &ContentBlock) -> Result<wit::ContentBlock, Strin
             provider_data,
             provider_metadata,
         } => wit::ContentBlock::ToolCall(wit::ToolCallBlock {
+            raw_arguments: raw_arguments.clone(),
             invocation: invocation.as_ref().map(invocation_to_wit),
             id: id.clone(),
             name: name.clone(),
@@ -834,14 +836,20 @@ fn content_block_from_wit(block: wit::ContentBlock) -> Result<ContentBlock, Stri
         wit::ContentBlock::Image(source) => ContentBlock::Image {
             source: image_source_from_wit(source),
         },
-        wit::ContentBlock::ToolCall(block) => ContentBlock::ToolCall {
-            invocation: block.invocation.map(invocation_from_wit),
-            id: block.id,
-            name: block.name,
-            arguments: json_from_wit(block.arguments)?,
-            provider_data: json_from_wit(block.provider_data)?,
-            provider_metadata: provider_metadata_from_wit(block.provider_metadata),
-        },
+        wit::ContentBlock::ToolCall(block) => {
+            let arguments = json_from_wit(block.arguments)?;
+            // An interceptor replacing parsed input supersedes its previous raw text.
+            let raw_arguments = arguments.is_null().then_some(block.raw_arguments).flatten();
+            ContentBlock::ToolCall {
+                raw_arguments,
+                invocation: block.invocation.map(invocation_from_wit),
+                id: block.id,
+                name: block.name,
+                arguments,
+                provider_data: json_from_wit(block.provider_data)?,
+                provider_metadata: provider_metadata_from_wit(block.provider_metadata),
+            }
+        }
         wit::ContentBlock::Thinking(block) => ContentBlock::Thinking {
             thinking: block.thinking,
             signature: block.signature,
@@ -1110,6 +1118,8 @@ fn cache_decision_to_wit(decision: &CacheDecision) -> wit::CacheDecision {
             }
             CacheResetReason::WebsocketFallback => wit::CacheResetReason::WebsocketFallback,
             CacheResetReason::WebsocketRetry => wit::CacheResetReason::WebsocketRetry,
+            CacheResetReason::ConnectionExpired => wit::CacheResetReason::ConnectionExpired,
+            CacheResetReason::BusySessionFallback => wit::CacheResetReason::BusySessionFallback,
         }),
     }
 }
@@ -1134,6 +1144,8 @@ fn cache_decision_from_wit(decision: wit::CacheDecision) -> CacheDecision {
             }
             wit::CacheResetReason::WebsocketFallback => CacheResetReason::WebsocketFallback,
             wit::CacheResetReason::WebsocketRetry => CacheResetReason::WebsocketRetry,
+            wit::CacheResetReason::ConnectionExpired => CacheResetReason::ConnectionExpired,
+            wit::CacheResetReason::BusySessionFallback => CacheResetReason::BusySessionFallback,
         }),
     }
 }
@@ -1312,9 +1324,10 @@ mod tests {
                 source: ImageSource::base64("image/png", "aW1hZ2U=", Some(ImageDetail::High)),
             },
             ContentBlock::ToolCall {
+                raw_arguments: Some("{\"files\":[".into()),
                 id: "call-1".into(),
                 name: "shell".into(),
-                arguments: json!({"command": "pwd", "nested": [null, true, -1, u64::MAX, 1.25]}),
+                arguments: serde_json::Value::Null,
                 invocation: Some(mimir_types::ToolInvocation {
                     id: "durable-call-1".into(),
                     start: mimir_types::ToolPresentation::new(
@@ -1514,6 +1527,7 @@ mod tests {
         let projected =
             tool_result_to_wit(&ToolResult::success("tool call").with_model_content(vec![
                 ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "call-1".to_string(),
                     name: "shell".to_string(),

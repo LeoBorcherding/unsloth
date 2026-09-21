@@ -63,7 +63,7 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
             .expect("agent should build"),
     );
 
-    let raw_task = format!("{}AUTO_RAW_TAIL", "raw history ".repeat(4_000));
+    let raw_task = format!("{}AUTO_RAW_TAIL", "raw history ".repeat(12_000));
     let first_events = collect_stream_events(Arc::clone(&agent), &raw_task).await;
 
     let first_request_context = provider
@@ -146,8 +146,9 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
         .join("\n");
     assert!(visible_context.contains("AUTO_RAW_TAIL"));
     assert!(visible_context.contains("automatic next task"));
-    assert_eq!(agent.usage().input_tokens, 232_000);
-    assert_eq!(agent.usage().output_tokens, 10);
+    // Two primary requests plus the rolling summary, including its observed spend.
+    assert_eq!(agent.usage().input_tokens, 348_000);
+    assert_eq!(agent.usage().output_tokens, 15);
 }
 #[tokio::test]
 async fn provider_calibration_prevents_early_compaction_and_preserves_raw_anchor() {
@@ -594,13 +595,14 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
         matches!(
             event,
             SessionEvent::Run(RunEvent::ModelRetryScheduled(retry))
-                if retry.attempt == 1 && retry.max_attempts == 1
+                if retry.attempt == 1 && retry.max_attempts == 3
         )
     }));
     let retries = handler_retries.lock().unwrap();
     assert_eq!(retries.len(), 1);
     assert_eq!(retries[0].attempt, 1);
-    assert_eq!(retries[0].max_attempts, 1);
+    assert_eq!(retries[0].max_attempts, 3);
+    assert_eq!(retries[0].delay, Duration::from_secs(1));
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -616,7 +618,7 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
 }
 
 #[tokio::test]
-async fn silent_stream_error_is_retried_once_then_persisted() {
+async fn silent_stream_error_exhausts_stream_retries_then_persisted() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let provider = AlwaysRetryableStreamErrorProvider::default();
     let captured = provider.clone();
@@ -650,11 +652,15 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
         .expect_err("retry budget should eventually surface provider failure");
 
     assert!(matches!(error, MimirError::ProviderStream { .. }));
-    assert_eq!(captured.requests().len(), 2);
+    assert_eq!(captured.requests().len(), 4);
     {
         let retries = retries.lock().unwrap();
-        assert_eq!(retries.len(), 1);
-        assert!(retries.iter().all(|retry| retry.max_attempts == 1));
+        assert_eq!(retries.len(), 3);
+        assert!(retries.iter().all(|retry| retry.max_attempts == 3));
+        assert_eq!(
+            retries.iter().map(|retry| retry.attempt).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
     }
 
     let transcript = memory
@@ -811,7 +817,7 @@ async fn hard_deadline_preserves_complete_prose_and_reports_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn silent_model_stream_is_retried_once_then_terminates() {
+async fn silent_model_stream_exhausts_stream_retries_then_terminates() {
     let provider = OpenPendingStreamProvider::default();
     let agent = Agent::builder()
         .provider(provider.clone())
@@ -831,10 +837,10 @@ async fn silent_model_stream_is_retried_once_then_terminates() {
     assert_eq!(
         started.elapsed(),
         request::MODEL_PROGRESS_TIMEOUT
-            .saturating_mul(2)
-            .saturating_add(Duration::from_secs(2))
+            .saturating_mul(4)
+            .saturating_add(Duration::from_secs(7))
     );
-    assert_eq!(provider.calls(), 2, "silence gets exactly one retry");
+    assert_eq!(provider.calls(), 4, "silence exhausts the stream retry budget");
 }
 
 #[tokio::test(start_paused = true)]
@@ -855,7 +861,7 @@ async fn silent_model_stream_retry_can_recover() {
     assert_eq!(provider.calls(), 2);
     assert_eq!(
         started.elapsed(),
-        request::MODEL_PROGRESS_TIMEOUT.saturating_add(Duration::from_secs(2))
+        request::MODEL_PROGRESS_TIMEOUT.saturating_add(Duration::from_secs(1))
     );
 }
 
@@ -942,6 +948,7 @@ async fn admitted_tool_use_executes_and_continues() {
         .expect("agent should build");
     let response = CompletionResponse {
         message: Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            raw_arguments: None,
             invocation: None,
             id: "boundary-tool".to_string(),
             name: "FastTool".to_string(),
@@ -1133,7 +1140,7 @@ async fn retry_refusal_reports_hard_deadline_boundary() {
     tokio::time::advance(Duration::from_secs(95)).await;
 
     let error = MimirError::Provider("HTTP 503: overloaded".to_string());
-    let plan = retry_plan(&error, false, 0, false).expect("provider error should be retryable");
+    let plan = retry_plan(&error, false, 0, 0).expect("provider error should be retryable");
     let reason = retry_refusal_reason(&execution, &error, plan).expect("retry should be refused");
 
     assert!(reason.contains("Skipped provider retry 1"));
@@ -1142,12 +1149,37 @@ async fn retry_refusal_reports_hard_deadline_boundary() {
     let stream_error = MimirError::ProviderStream {
         failure: ProviderFailure::retryable("stream stalled", None),
     };
-    let stream_plan = retry_plan(&stream_error, false, 3, false)
+    let stream_plan = retry_plan(&stream_error, false, 3, 0)
         .expect("stream-attempt budget must be independent");
     assert!(matches!(stream_plan.request, RetryRequest::Unchanged));
     assert!(
         retry_refusal_reason(&execution, &stream_error, stream_plan).is_some(),
         "stream attempts must still honor the execution boundary"
+    );
+}
+
+#[test]
+fn stream_retry_budget_bounds_identical_request_retries() {
+    let error = MimirError::ProviderStream {
+        failure: ProviderFailure::retryable("error decoding response body", None),
+    };
+    let plans = (0..3)
+        .map(|count| {
+            retry_plan(&error, true, 3, count).expect(
+                "stream failures retry the same request regardless of assistant state",
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(plans
+        .iter()
+        .all(|plan| matches!(plan.request, RetryRequest::Unchanged)));
+    assert!(plans.iter().all(|plan| plan.max_retries == 3));
+    assert_eq!(plans[0].wait_delay(&error), Duration::from_secs(1));
+    assert_eq!(plans[1].wait_delay(&error), Duration::from_secs(2));
+    assert_eq!(plans[2].wait_delay(&error), Duration::from_secs(4));
+    assert!(
+        retry_plan(&error, true, 3, 3).is_none(),
+        "exhausted stream retries surface the provider error"
     );
 }
 

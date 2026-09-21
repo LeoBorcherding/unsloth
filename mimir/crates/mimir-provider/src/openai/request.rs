@@ -316,6 +316,7 @@ fn assistant_tool_calls(content: &MessageContent) -> Vec<serde_json::Value> {
                 id,
                 name,
                 arguments,
+                raw_arguments,
                 ..
             } = block
             {
@@ -324,7 +325,7 @@ fn assistant_tool_calls(content: &MessageContent) -> Vec<serde_json::Value> {
                     "type": "function",
                     "function": {
                         "name": ProviderToolNameMapper::to_provider_name(name),
-                        "arguments": tool_arguments_json(arguments),
+                        "arguments": tool_arguments_json(arguments, raw_arguments.as_deref()),
                     }
                 }))
             } else {
@@ -417,6 +418,7 @@ mod tests {
                 ["image-1", "text-2", "image-3"]
                     .into_iter()
                     .map(|id| ContentBlock::ToolCall {
+                        raw_arguments: None,
                         id: id.to_string(),
                         name: "view_image".to_string(),
                         arguments: serde_json::json!({}),
@@ -877,9 +879,9 @@ mod tests {
     fn tool_call_replay_serializes_arguments_matrix() {
         let cases = [
             (
-                "tool_call_replay_normalizes_null_arguments",
+                "tool_call_replay_preserves_null_arguments",
                 serde_json::Value::Null,
-                serde_json::json!({}),
+                serde_json::Value::Null,
             ),
             (
                 "tool_call_replay_preserves_object_arguments",
@@ -893,6 +895,7 @@ mod tests {
             request
                 .messages
                 .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                    raw_arguments: None,
                     invocation: None,
                     id: "call-1".to_string(),
                     name: "Write".to_string(),

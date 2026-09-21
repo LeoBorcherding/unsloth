@@ -1713,6 +1713,7 @@ fn empty_completion_request() -> CompletionRequest {
 
 fn checkpoint_tool_call(id: &str, name: &str) -> Message {
     Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+        raw_arguments: None,
         invocation: None,
         id: id.to_string(),
         name: name.to_string(),

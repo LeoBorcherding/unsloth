@@ -63,13 +63,15 @@ impl fmt::Display for ToolGeneration {
 pub struct ToolDescriptor {
     contract: ToolContract,
     validator: Arc<jsonschema::Validator>,
+    native_edit: bool,
     permission_level: PermissionLevel,
     use_scope: ToolUseScope,
 }
 
 impl PartialEq for ToolDescriptor {
     fn eq(&self, other: &Self) -> bool {
-        self.contract == other.contract
+        self.native_edit == other.native_edit
+            && self.contract == other.contract
             && self.permission_level == other.permission_level
             && self.use_scope == other.use_scope
     }
@@ -94,6 +96,8 @@ impl ToolDescriptor {
         })?;
         Ok(Self {
             validator: Arc::new(validator),
+            native_edit: tool.type_id()
+                == std::any::TypeId::of::<crate::anchor_edit::EditFileTool>(),
             contract,
             permission_level: tool.permission_level(),
             use_scope: tool.use_scope(),
@@ -118,21 +122,34 @@ impl ToolDescriptor {
     /// repair produced a fully valid input.
     #[must_use]
     pub fn normalize_input(&self, input: serde_json::Value) -> (serde_json::Value, Vec<String>) {
-        crate::input_normalization::normalize(&self.validator, &self.contract.schema, input)
+        crate::input_normalization::normalize(
+            &self.validator,
+            &self.contract.schema,
+            input,
+            self.native_edit,
+        )
     }
 
     /// Validates one invocation input against this generation's exact schema.
     pub fn validate_input(&self, input: &serde_json::Value) -> Result<(), String> {
         self.validator.validate(input).map_err(|error| {
             let pointer = error.instance_path().to_string();
-            if pointer.is_empty() {
-                error.to_string()
-            } else {
-                format!(
-                    "{error} (at {})",
-                    crate::input_normalization::describe_pointer(&pointer)
-                )
+            let error = mimir_types::text::take_chars(&error.to_string(), 320);
+            let field = crate::input_normalization::describe_pointer(&pointer);
+            let mut diagnostic = format!("Schema validation failed at {field}: {error}");
+            let value = input.pointer(&pointer).unwrap_or(input);
+            if let Some(text) = value.as_str() {
+                if text.len() > 1024 * 1024 {
+                    diagnostic.push_str(". Repair input exceeds the 1 MiB limit");
+                } else if let Err(parse) = serde_json::from_str::<serde_json::Value>(text) {
+                    diagnostic.push_str(&format!(
+                        ". JSON parsing failed at line {}, column {}", parse.line(), parse.column()
+                    ));
+                }
             }
+            diagnostic.push_str(". Bounded container decoding and schema-directed shape repair found no fully valid interpretation; preserve every operation and resolve conflicting fields or incomplete text");
+            diagnostic
+
         })
     }
 

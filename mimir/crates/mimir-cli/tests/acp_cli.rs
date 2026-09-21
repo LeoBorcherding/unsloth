@@ -1221,6 +1221,14 @@ fn applied_manual_compression_refreshes_usage_before_response_and_preserves_publ
             .unwrap();
     }
     send_prompt(&mut acp, 20, &session_id, "/compress");
+    let summary = provider.request();
+    assert!(summary.body["tools"].is_null());
+    assert!(
+        summary.body["messages"]
+            .to_string()
+            .contains("CONVERSATION SUMMARY")
+    );
+    summary.respond(&text_completion("## CONVERSATION SUMMARY\nCompleted seven independent tasks and verified their results.\n## DISCOVERIES FOR FUTURE STEPS\n- Continue from the verified results."));
     let (response, updates) = acp.collect_response(20, &session_id);
     assert_prompt_end_turn(&response, 20);
     assert_cards(&updates, &[]); // Housekeeping is not a model-requested tool.
@@ -1254,7 +1262,7 @@ fn applied_manual_compression_refreshes_usage_before_response_and_preserves_publ
             .any(|update| update.to_string().contains("History processor:")),
         "private checkpoint leaked"
     );
-    // Text-only history has no tool-response summarization calls.
+    // Rolling narrative uses one auxiliary call; no primary housekeeping turn.
     provider.assert_no_request();
     acp.assert_silent();
 

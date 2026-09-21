@@ -161,7 +161,7 @@ fn schema_type_includes_object(schema_type: Option<&Value>) -> bool {
 // ─── Tool trait ──────────────────────────────────────────────────────────────
 
 #[async_trait]
-pub trait Tool: Send + Sync {
+pub trait Tool: Send + Sync + std::any::Any {
     /// Tool name (used by the model to invoke it).
     fn name(&self) -> &str;
 

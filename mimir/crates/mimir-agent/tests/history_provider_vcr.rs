@@ -88,7 +88,7 @@ async fn compression_exercise(
         .shared_summary_provider(
             native,
             GLM.model,
-            Some(512),
+            None,
             ProviderOptions {
                 reasoning_effort: Some(ReasoningEffort::Medium),
                 ..ProviderOptions::default()

@@ -18,6 +18,8 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &graceful_cancel,
         &ExecutionController::new(None),
         "test graceful cancellation",
+
+        false,
     )
     .await
     .expect("graceful cancellation should not be an error");
@@ -33,6 +35,8 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &no_graceful_cancel,
         &ExecutionController::new(None),
         "test hard cancellation",
+
+        false,
     )
     .await;
     assert!(matches!(hard, Err(MimirError::Cancelled)));

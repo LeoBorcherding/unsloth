@@ -1276,6 +1276,7 @@ mod tests {
                     Some("user".to_string()),
                     "2026-06-24T12:00:01.000Z".to_string(),
                     Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                        raw_arguments: None,
                         invocation: None,
                         id: "call-1".to_string(),
                         name: "search_contents_by_grep".to_string(),
@@ -1326,6 +1327,7 @@ mod tests {
                     Some("root".to_string()),
                     "2026-06-24T12:00:01.000Z".to_string(),
                     Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                        raw_arguments: None,
                         invocation: None,
                         id: "call-1".to_string(),
                         name: "read".to_string(),
@@ -1374,6 +1376,7 @@ mod tests {
                             provider_metadata: mimir_types::ProviderMetadata::default(),
                         },
                         ContentBlock::ToolCall {
+                            raw_arguments: None,
                             invocation: None,
                             id: "call-1".to_string(),
                             name: "read".to_string(),
@@ -1417,6 +1420,7 @@ mod tests {
                     Some("root".to_string()),
                     "2026-06-24T12:00:01.000Z".to_string(),
                     Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                        raw_arguments: None,
                         invocation: None,
                         id: "call-1".to_string(),
                         name: "read".to_string(),
@@ -1452,6 +1456,7 @@ mod tests {
                     "2026-06-24T12:00:01.000Z".to_string(),
                     Message::assistant_with_metadata(
                         MessageContent::Blocks(vec![ContentBlock::ToolCall {
+                            raw_arguments: None,
                             invocation: None,
                             id: "call-1".to_string(),
                             name: "read".to_string(),
