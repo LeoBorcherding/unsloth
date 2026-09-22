@@ -9,10 +9,13 @@ import queue
 import threading
 import subprocess
 import tarfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "target/sdk-verification"
-SDK_VERSION = "0.5.0"
+SDK_VERSION = tomllib.loads(
+    (ROOT / "crates/mimir-plugin-sdk/Cargo.toml").read_text()
+)["package"]["version"]
 
 
 def run(command, *, cwd=ROOT, env=None, capture=False):
@@ -26,6 +29,28 @@ def run(command, *, cwd=ROOT, env=None, capture=False):
         capture_output=capture,
     )
 
+
+def build_host_cli() -> Path:
+    # Resolve Cargo configuration before isolating HOME for the plugin smoke test.
+    env = dict(os.environ, CARGO_BUILD_JOBS="4")
+    metadata = json.loads(run([
+        "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+    ], env=env, capture=True).stdout)
+    env = dict(env, CARGO_TARGET_DIR=metadata["target_directory"])
+    built = run([
+        "cargo", "build", "--locked", "-p", "mimir-cli", "--message-format=json",
+    ], env=env, capture=True)
+    # Cargo knows the executable suffix and any configured build-target subdirectory.
+    for line in built.stdout.splitlines():
+        message = json.loads(line)
+        if (
+            message.get("reason") == "compiler-artifact"
+            and message["target"]["name"] == "mimir"
+            and "bin" in message["target"]["kind"]
+            and message.get("executable")
+        ):
+            return Path(message["executable"])
+    raise RuntimeError("Cargo did not report the mimir host executable")
 
 
 def acp_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
@@ -170,9 +195,15 @@ def main() -> int:
         bundle.extractall(WORK / "extracted")
     sdk = WORK / "extracted" / f"mimir-plugin-sdk-{SDK_VERSION}"
     fixture = WORK / "external-counter"
+    # Cargo excludes nested packages, so copy the standalone template separately.
     shutil.copytree(ROOT / "crates/mimir-plugin-sdk/template", fixture)
     manifest = fixture / "Cargo.toml"
     text = manifest.read_text()
+    dependency = tomllib.loads(text)["dependencies"]["mimir-plugin-sdk"]
+    if dependency != SDK_VERSION:
+        raise RuntimeError(
+            f"template SDK dependency {dependency!r} differs from package {SDK_VERSION}"
+        )
     text = text.replace(
         f'mimir-plugin-sdk = "{SDK_VERSION}"',
         f'mimir-plugin-sdk = {{ path = "{sdk}" }}',
@@ -206,6 +237,8 @@ def main() -> int:
             if checkout in path.read_text(errors="ignore"):
                 raise RuntimeError(f"source-checkout reference remains in {path}")
 
+    cli = build_host_cli()
+
     tool_home = Path.home()
 
     cli_env = dict(
@@ -215,13 +248,9 @@ def main() -> int:
         CARGO_HOME=os.environ.get("CARGO_HOME", str(tool_home / ".cargo")),
         RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(tool_home / ".rustup")),
         MIMIR_CODING_AGENT_DIR=str(WORK / "agent"),
-        CARGO_BUILD_JOBS="4",
-        CARGO_TARGET_DIR=str(ROOT / "target/build"),
     )
     Path(cli_env["HOME"]).mkdir()
     Path(cli_env["MIMIR_CODING_AGENT_DIR"]).mkdir()
-    run(["cargo", "build", "--locked", "-p", "mimir-cli"], env=cli_env)
-    cli = ROOT / "target/build/debug/mimir"
     checked = run([cli, "plugin", "check", fixture], env=cli_env, capture=True)
     if "Compatible: example.counter 0.1.0" not in checked.stdout:
         raise RuntimeError(checked.stdout + checked.stderr)

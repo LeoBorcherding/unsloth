@@ -91,9 +91,9 @@ crossbeam-channel = "0.5.15"
 base64 = "0.22"
 sha2 = "0.11"
 
-wasmtime = { version = "48.0.1", default-features = false, features = ["anyhow", "cache", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
-wasmtime-wasi = { version = "48.0.1", default-features = false, features = ["p2", "p3"] }
-wasmtime-wasi-http = { version = "48.0.1", default-features = false, features = ["default-send-request", "p3"] }
+wasmtime = { version = "49.0.0", default-features = false, features = ["anyhow", "cache", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "49.0.0", default-features = false, features = ["p2", "p3"] }
+wasmtime-wasi-http = { version = "49.0.0", default-features = false, features = ["default-send-request", "p3"] }
 wat = "1"
 
 fs2 = "0.4"
@@ -109,6 +109,7 @@ nucleo = { git = "https://github.com/helix-editor/nucleo.git", rev = "4253de9faa
 # Text processing
 similar = "3"
 
+unicode-segmentation = "1.13"
 unicode-width = "0.2"
 
 # HTML processing

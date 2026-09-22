@@ -394,8 +394,8 @@ optional_exports! {
 }
 const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@2.0.0";
 const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@2.0.0";
-const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@3.0.0";
-const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@3.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@4.0.0";
+const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@4.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
     pre.component().get_export_index(None, name).is_some()

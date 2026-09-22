@@ -239,18 +239,15 @@ impl TuiBrokerService {
                 continue;
             };
             let scene = select_scene(&scenes, class).clone();
-            let desired = scene_height(&scene)
-                .max(scene.bounds.min_height)
-                .min(scene.bounds.max_height)
-                .saturating_add(kind.chrome_size().1);
+            // Height is measured below, once the side column fixes actual widths.
             selected.push(Selected {
                 owner: stored.owner,
                 generation: stored.generation,
                 stable_id: stored.contribution.stable_id,
                 kind,
                 scene,
-                desired,
-                allocated: desired,
+                desired: 0,
+                allocated: 0,
                 placement,
 
                 inline_anchor: stored.inline_anchor,
@@ -271,6 +268,33 @@ impl TuiBrokerService {
             height,
             ..SceneRect::default()
         };
+        for surface in &mut selected {
+            let outer_width = match surface.placement {
+                Placement::Side => side_width,
+                Placement::Overlay => surface
+                    .scene
+                    .bounds
+                    .preferred_width
+                    .saturating_add(surface.kind.chrome_size().0)
+                    .min(width),
+                Placement::View if terminal => width,
+                _ => host_view.width,
+            };
+            let columns = surface
+                .kind
+                .content_area(SceneRect {
+                    width: outer_width,
+                    height,
+                    ..SceneRect::default()
+                })
+                .width;
+            surface.desired = scene_height(&surface.scene, columns)
+                .max(surface.scene.bounds.min_height)
+                .min(surface.scene.bounds.max_height)
+                .saturating_add(surface.kind.chrome_size().1);
+            surface.allocated = surface.desired;
+        }
+
         let region_height = |region, native| {
             if terminal {
                 0
@@ -487,13 +511,16 @@ impl TuiBrokerService {
     }
 }
 
-fn scene_height(scene: &SceneSnapshot) -> u16 {
+fn scene_height(scene: &SceneSnapshot, columns: u16) -> u16 {
     let height = scene
         .header
         .iter()
         .chain(&scene.blocks)
         .chain(&scene.footer)
         .map(|block| match block {
+            SceneBlock::Paragraph(spans) => {
+                super::controls::layout_paragraph(spans, columns, |_, _, _| {})
+            }
             SceneBlock::List(lines) => lines.len(),
             SceneBlock::SelectList { height, .. } | SceneBlock::Spacer(height) => {
                 usize::from(*height)

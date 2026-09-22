@@ -9,6 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 futures = "0.3"
-wit-bindgen = { version = "=0.61.1", features = ["async", "async-spawn"] }
+wit-bindgen = { version = "=0.62.0", features = ["async", "async-spawn"] }
 
 [workspace]

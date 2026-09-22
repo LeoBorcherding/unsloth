@@ -205,6 +205,7 @@ fn width(spans: &[SceneSpan]) -> usize {
 }
 
 fn clip(spans: &[SceneSpan], limit: usize) -> Vec<SceneSpan> {
+    use unicode_segmentation::UnicodeSegmentation as _;
     let mut remaining = limit;
     let mut exhausted = false;
     spans
@@ -213,9 +214,9 @@ fn clip(spans: &[SceneSpan], limit: usize) -> Vec<SceneSpan> {
             let mut result = span.clone();
             result.text = span
                 .text
-                .chars()
-                .take_while(|ch| {
-                    let columns = unicode_width::UnicodeWidthChar::width(*ch).unwrap_or(0);
+                .graphemes(true)
+                .take_while(|grapheme| {
+                    let columns = grapheme.width();
                     if exhausted || columns > remaining {
                         exhausted = true;
                         return false;
@@ -309,7 +310,7 @@ fn prepare_rows(
             SceneBlock::Line(line) => {
                 rows.push(Row::text(line.spans.clone()).callback(line.callback, columns));
             }
-            SceneBlock::Paragraph(spans) => rows.push(Row::text(spans.clone())),
+            SceneBlock::Paragraph(spans) => rows.extend(paragraph_rows(spans, columns)),
             SceneBlock::List(lines) => {
                 for line in lines {
                     let mut row = Row::text(vec![SceneSpan::plain("• ")]);
@@ -328,13 +329,7 @@ fn prepare_rows(
                 current,
                 total,
             } => {
-                let mut spans = label.clone();
-                spans.push(SceneSpan {
-                    text: format!(" {current}/{total}"),
-                    tone: Tone::Muted,
-                    emphasis: Emphasis::Plain,
-                });
-                rows.push(Row::text(spans));
+                rows.push(Row::text(progress_spans(label, *current, *total, columns)));
             }
             SceneBlock::ActivityCalendar { days } => {
                 rows.extend(activity_calendar_rows(days, columns));
@@ -348,6 +343,115 @@ fn prepare_rows(
     }
     rows
 }
+fn progress_spans(
+    label: &[SceneSpan],
+    current: u64,
+    total: Option<u64>,
+    columns: u16,
+) -> Vec<SceneSpan> {
+    let columns = usize::from(columns);
+    if columns == 0 {
+        return Vec::new();
+    }
+    let Some(total) = total.filter(|total| *total > 0) else {
+        let mut spans = vec![SceneSpan::plain(format!("⋯ {current} "))];
+        spans.extend_from_slice(label);
+        return clip(&spans, columns);
+    };
+    let count = format!(" {current}/{total}");
+    let show_count = columns >= count.len() + 4;
+    let remaining = columns - if show_count { count.len() } else { 0 };
+    let mut spans = clip(label, remaining.saturating_sub(5).min(columns / 3));
+    if !spans.is_empty() {
+        spans.push(SceneSpan::plain(" "));
+    }
+    let bar_width = remaining.saturating_sub(width(&spans));
+    // u128 keeps the multiplication exact even for u64::MAX totals.
+    let filled =
+        usize::try_from(u128::from(current.min(total)) * bar_width as u128 / u128::from(total))
+            .expect("filled columns cannot exceed the u16 viewport width");
+    spans.push(SceneSpan {
+        text: "━".repeat(filled),
+        tone: Tone::Accent,
+        emphasis: Emphasis::Plain,
+    });
+    spans.push(SceneSpan {
+        text: "─".repeat(bar_width - filled),
+        tone: Tone::Muted,
+        emphasis: Emphasis::Plain,
+    });
+    if show_count {
+        spans.push(SceneSpan::plain(count));
+    }
+    spans
+}
+
+fn paragraph_rows(spans: &[SceneSpan], columns: u16) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let height = layout_paragraph(spans, columns, |index, text, span| {
+        rows.resize_with(index + 1, Row::default);
+        let row = &mut rows[index].spans;
+        if let Some(last) = row
+            .last_mut()
+            .filter(|last| last.tone == span.tone && last.emphasis == span.emphasis)
+        {
+            last.text.push_str(text);
+        } else {
+            row.push(SceneSpan {
+                text: text.into(),
+                tone: span.tone,
+                emphasis: span.emphasis,
+            });
+        }
+    });
+    rows.resize_with(height, Row::default);
+    rows
+}
+
+/// Measurement and rendering share grapheme boundaries and wrap decisions.
+/// A cluster crossing a style boundary takes the style of its first scalar.
+/// The measuring caller need not allocate rows or individual grapheme strings.
+pub(super) fn layout_paragraph(
+    spans: &[SceneSpan],
+    columns: u16,
+    mut emit: impl FnMut(usize, &str, &SceneSpan),
+) -> usize {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    if columns == 0 {
+        return 0;
+    }
+    let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+    let mut span_index = 0;
+    let mut span_end = spans.first().map_or(0, |span| span.text.len());
+    let mut row = 0;
+    let mut occupied = 0;
+    for (offset, grapheme) in text.grapheme_indices(true) {
+        while offset >= span_end {
+            span_index += 1;
+            span_end += spans[span_index].text.len();
+        }
+        if grapheme == "\n" || grapheme == "\r\n" {
+            row += 1;
+            occupied = 0;
+            continue;
+        }
+        // An indivisible wide grapheme cannot fit a one-column allocation.
+        let grapheme = if grapheme.width() > usize::from(columns) {
+            "�"
+        } else {
+            grapheme
+        };
+        let size = grapheme.width();
+        if occupied + size > usize::from(columns) {
+            row += 1;
+            occupied = 0;
+        }
+        emit(row, grapheme, &spans[span_index]);
+        occupied += size;
+    }
+    row + 1
+}
+
 fn activity_calendar_rows(days: &[super::ActivityDay], columns: u16) -> Vec<Row> {
     super::activity_calendar_lines(days, columns)
         .into_iter()
@@ -1022,4 +1126,189 @@ fn selection(
                 value: item.id.clone(),
             })
         })
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[test]
+    fn paragraph_graphemes_cross_span_boundaries() {
+        let spans = [SceneSpan::plain("👩\u{200d}"), SceneSpan::plain("💻")];
+        let rows = paragraph_rows(&spans, 2);
+        assert_eq!(
+            rows.iter().map(|r| text(&r.spans)).collect::<Vec<_>>(),
+            ["👩‍💻"]
+        );
+    }
+
+    #[test]
+    fn paragraph_measurement_matches_rows_at_style_and_newline_boundaries() {
+        let spans = [
+            SceneSpan::plain(""),
+            SceneSpan {
+                text: "e".into(),
+                tone: Tone::Accent,
+                emphasis: Emphasis::Bold,
+            },
+            SceneSpan::plain("\u{301}鳥\r"),
+            SceneSpan::plain("\n\nlast\n"),
+        ];
+        for columns in 0..=20 {
+            let rows = paragraph_rows(&spans, columns);
+            assert_eq!(rows.len(), layout_paragraph(&spans, columns, |_, _, _| {}));
+            assert!(
+                rows.iter()
+                    .all(|row| width(&row.spans) <= usize::from(columns))
+            );
+        }
+        let rows = paragraph_rows(&spans, 8);
+        assert_eq!(
+            rows.iter().map(|r| text(&r.spans)).collect::<Vec<_>>(),
+            ["e\u{301}鳥", "", "last", ""]
+        );
+        assert_eq!(rows[0].spans[0].text, "e\u{301}");
+        assert_eq!(rows[0].spans[0].tone, Tone::Accent);
+        assert_eq!(rows[0].spans[1].tone, Tone::Normal);
+    }
+
+    #[test]
+    fn paragraph_surface_height_tracks_wrapping() {
+        use crate::{
+            HostFrame, HostRegion, ResponsiveScenes, SceneBounds, SceneSnapshot,
+            SurfaceContribution, SurfaceKind, TuiBrokerService, TuiOwner,
+        };
+        let broker = TuiBrokerService::new();
+        broker
+            .sync_owner(
+                TuiOwner::native("wrap"),
+                vec![SurfaceContribution {
+                    stable_id: "wrap".into(),
+                    author_order: 0,
+                    kind: SurfaceKind::Replacement {
+                        region: HostRegion::Header,
+                    },
+                    scenes: Some(ResponsiveScenes {
+                        wide: SceneSnapshot {
+                            bounds: SceneBounds {
+                                min_width: 1,
+                                preferred_width: 10,
+                                min_height: 1,
+                                max_height: 20,
+                            },
+                            callbacks: vec![],
+                            header: vec![],
+                            footer: vec![],
+                            blocks: vec![SceneBlock::Paragraph(vec![SceneSpan::plain(
+                                "abcdefghijABCDEFGHIJ",
+                            )])],
+                        },
+                        narrow: None,
+                        tiny: None,
+                    }),
+                }],
+            )
+            .unwrap();
+        for (columns, height) in [(10, 2), (5, 4), (20, 1)] {
+            let frame = broker.prepare(columns, 24, 0, HostFrame::default());
+            let surface = &frame.surfaces[0];
+            assert_eq!(surface.area.height, height);
+            assert_eq!(
+                surface
+                    .content
+                    .rows
+                    .iter()
+                    .map(|r| text(&r.spans))
+                    .collect::<String>(),
+                "abcdefghijABCDEFGHIJ"
+            );
+        }
+    }
+
+    fn text(spans: &[SceneSpan]) -> String {
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    #[test]
+    fn progress_bars_fit_every_width_and_do_not_overflow() {
+        let label = [SceneSpan::plain("Index 鳥 👩‍💻 files with a long label")];
+        for columns in 0..=120 {
+            for (current, total) in [
+                (0, Some(10)),
+                (5, Some(10)),
+                (10, Some(10)),
+                (u64::MAX, Some(u64::MAX)),
+                (42, None),
+            ] {
+                let spans = progress_spans(&label, current, total, columns);
+                assert!(width(&spans) <= usize::from(columns));
+            }
+        }
+        let half = text(&progress_spans(&[], 5, Some(10), 20));
+        assert!(half.contains('━') && half.contains('─'));
+        assert!(half.ends_with(" 5/10"));
+        let unknown = text(&progress_spans(&label, 42, None, 40));
+        assert!(unknown.starts_with("⋯ 42 "));
+        assert!(!unknown.contains('%'));
+        assert!(progress_spans(&label, 0, None, 0).is_empty());
+    }
+
+    #[test]
+    fn paragraphs_wrap_graphemes_and_keep_style() {
+        let spans = [SceneSpan {
+            text: "ab鳥e\u{301}👩‍💻\nnext".into(),
+            tone: Tone::Accent,
+            emphasis: Emphasis::Bold,
+        }];
+        let rows = paragraph_rows(&spans, 4);
+        assert_eq!(
+            rows.iter().map(|row| text(&row.spans)).collect::<Vec<_>>(),
+            ["ab鳥", "e\u{301}👩‍💻", "next"]
+        );
+        assert!(
+            rows.iter()
+                .flat_map(|row| &row.spans)
+                .all(|span| span.tone == Tone::Accent && span.emphasis == Emphasis::Bold)
+        );
+        assert!(paragraph_rows(&spans, 0).is_empty());
+        for columns in 1..=20 {
+            assert!(
+                paragraph_rows(&spans, columns)
+                    .iter()
+                    .all(|row| width(&row.spans) <= usize::from(columns))
+            );
+        }
+        assert_eq!(text(&clip(&[SceneSpan::plain("👩‍💻x")], 2)), "👩‍💻");
+    }
+
+    #[test]
+    fn progress_validation_accepts_unknown_but_rejects_invalid_known_totals() {
+        for (current, total, valid) in [
+            (42, None, true),
+            (0, Some(0), false),
+            (2, Some(1), false),
+            (1, Some(1), true),
+        ] {
+            let scene = super::super::SceneSnapshot {
+                bounds: super::super::SceneBounds {
+                    min_width: 1,
+                    preferred_width: 20,
+                    min_height: 1,
+                    max_height: 10,
+                },
+                callbacks: vec![],
+                header: vec![],
+                footer: vec![],
+                blocks: vec![SceneBlock::Progress {
+                    label: vec![],
+                    current,
+                    total,
+                }],
+            };
+            assert_eq!(
+                super::super::validation::validate_scene("progress", &scene).is_ok(),
+                valid
+            );
+        }
+    }
 }

@@ -177,7 +177,7 @@ fn validate_block(
             current,
             total,
         } => {
-            if *total == 0 || current > total {
+            if total.is_some_and(|total| total == 0 || *current > total) {
                 return invalid_scene(surface, "progress value is outside its total");
             }
             count_spans(label, spans, bytes);

@@ -154,12 +154,12 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
-        "mimir:tui/tui-broker@3.0.0",
+        "mimir:tui/tui-broker@4.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@3.0.0",
+        "mimir:tui/composer@4.0.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -531,7 +531,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["3.0.1", "3.1.0"] {
+        for version in ["4.0.1", "4.1.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance

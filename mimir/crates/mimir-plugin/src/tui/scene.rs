@@ -125,7 +125,7 @@ pub enum SceneBlock {
     Progress {
         label: Vec<SceneSpan>,
         current: u64,
-        total: u64,
+        total: Option<u64>,
     },
     Divider,
     Spacer(u16),
