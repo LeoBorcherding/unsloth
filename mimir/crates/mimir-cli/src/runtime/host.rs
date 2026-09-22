@@ -3,9 +3,12 @@ mod configuration;
 mod plan;
 mod process;
 
+mod configured_hooks;
+pub(crate) use configured_hooks::ConfiguredHooksSnapshot;
+
 mod plugin_reconcile;
 use attachments::{ServiceAttachment, TuiAttachment};
-pub(crate) use plugin_reconcile::ReconcileOutcome;
+pub(crate) use plugin_reconcile::{PluginLoaderSnapshot, ReconcileOutcome};
 mod agent_adapter;
 use agent_adapter::{guest_agent_profile_contribution, guest_agent_run_service};
 mod mcp;
@@ -156,8 +159,7 @@ pub(crate) struct SessionHost {
     observation_registrations: Vec<mimir_agent::ObservationRegistration>,
 
     pub(super) agent_interception: mimir_agent::AgentInterception,
-    command_interception_registrations:
-        std::sync::Mutex<Vec<mimir_agent::InterceptionRegistration>>,
+    configured_hooks: configured_hooks::ConfiguredHooks,
     pub(crate) subagents: SubagentRuns,
     pub(crate) mcp: McpRuntime,
 
@@ -345,6 +347,15 @@ fn plugin_usage_totals(value: mimir_memory::UsageTotals) -> mimir_plugin::UsageT
 }
 
 impl SessionHost {
+    /// Inspect session mounts against a fresh session-lifetime selection.
+    /// Does not acquire the controller's `host_operation` or model execution lease.
+    pub(crate) async fn plugin_snapshot(
+        &self,
+        selection: &PluginSelectionPlan,
+    ) -> PluginLoaderSnapshot {
+        self.plugin_loader.snapshot(selection).await
+    }
+
     pub(crate) fn plugin_names(&self) -> Vec<String> {
         self.plugin_loader.names()
     }
@@ -374,6 +385,36 @@ impl SessionHost {
     #[cfg(test)]
     fn plugin_mounts(&self) -> Vec<&mimir_plugin::MountedPlugin> {
         self.plugin_loader.mounts()
+    }
+
+    pub(crate) fn pending_skill_names(&self) -> std::collections::HashSet<String> {
+        self.native_prompt_context.pending_skill_names(
+            &self.session_config.cwd,
+            self.session_config.project_trusted,
+        )
+    }
+
+    /// Management view includes policy-disabled contributions and exact owners.
+    pub(crate) fn prompt_context_inventory(
+        &self,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        self.prompt_context.inventory_snapshot()
+    }
+
+    /// Refresh native skills/policy and derived child admission at the caller's
+    /// quiescent configuration boundary. Provider-free sessions still refresh
+    /// their prompt registry; model-dependent admission is rebuilt on connection.
+    pub(crate) fn refresh_extension_skills(&mut self) -> Vec<String> {
+        let session = self.session_config.clone();
+        let connection = self.connected_provider.clone();
+        let subagents = self.subagents.clone();
+        self.refresh_native_context(
+            &ConfigStore::from_agent_dir(&session.agent_dir),
+            &session,
+            connection.as_ref(),
+            self.interactive,
+            &subagents,
+        )
     }
 
     pub(crate) fn prompt_context_snapshot(
@@ -589,20 +630,17 @@ impl SessionHost {
 
         let guest_interception_service =
             crate::agent::guest_interception::service(agent_interception.clone());
-        let (configured_commands, command_warnings) = config_store.load_configured_hooks(
-            &request.session_config.cwd,
-            request.session_config.project_trusted,
-        );
-        warnings.extend(command_warnings);
-        let command_registrations = crate::agent::command_interception::register(
-            configured_commands,
+        let (configured_hooks, command_warnings) = configured_hooks::ConfiguredHooks::start(
+            config_store.hook_catalog(
+                &request.session_config.cwd,
+                request.session_config.project_trusted,
+            ),
             &agent_interception,
             &observation_broker,
-            &request.session_config.id,
-            &request.session_config.cwd,
+            &request.session_config,
         );
-        let command_interception_registrations = command_registrations.interceptions;
-        let mut observation_registrations = command_registrations.observations;
+        warnings.extend(command_warnings);
+        let mut observation_registrations = Vec::new();
 
         let guest_broker = observation_broker.clone();
         let observation_service =
@@ -892,9 +930,7 @@ impl SessionHost {
                 observation_registrations,
 
                 agent_interception,
-                command_interception_registrations: std::sync::Mutex::new(
-                    command_interception_registrations,
-                ),
+                configured_hooks,
                 subagents,
                 mcp,
 
@@ -1038,7 +1074,7 @@ impl SessionHost {
             observation_registrations,
 
             agent_interception: mimir_agent::AgentInterception::default(),
-            command_interception_registrations: std::sync::Mutex::new(Vec::new()),
+            configured_hooks: configured_hooks::ConfiguredHooks::default(),
             subagents,
             mcp,
             tool_catalog: session_tools.catalog,
@@ -1122,11 +1158,29 @@ impl SessionHost {
         interactive: bool,
         configured_subagents: &SubagentRuns,
     ) -> Vec<String> {
-        self.native_prompt_context.refresh(session_config);
+        self.refresh_native_context(
+            runtime.config_store(),
+            session_config,
+            connection,
+            interactive,
+            configured_subagents,
+        )
+    }
+
+    fn refresh_native_context(
+        &mut self,
+        store: &ConfigStore,
+        session_config: &SessionConfig,
+        connection: Option<&Connection>,
+        interactive: bool,
+        configured_subagents: &SubagentRuns,
+    ) -> Vec<String> {
+        let mut warnings = self.native_prompt_context.refresh(store, session_config);
         let Some(connection) = connection else {
-            return Vec::new();
+            return warnings;
         };
-        let (credentials, mut warnings) = runtime.config_store().load_auth();
+        let (credentials, auth_warnings) = store.load_auth();
+        warnings.extend(auth_warnings);
         warnings.extend(crate::subagents::runtime::refresh_catalog(
             configured_subagents,
             connection,
@@ -1475,14 +1529,7 @@ impl SessionHost {
             .await
             .is_ok()
         {
-            let command_registrations = std::mem::take(
-                self.command_interception_registrations
-                    .get_mut()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
-            for registration in command_registrations {
-                registration.retire().await;
-            }
+            self.configured_hooks.retire().await;
             for registration in std::mem::take(&mut self.observation_registrations) {
                 registration.retire().await;
             }

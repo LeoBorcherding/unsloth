@@ -174,6 +174,17 @@ pub(super) async fn run_tools_parallel_pinned(
             };
 
             async move {
+                let _call = match agent.runtime.tools.try_call_guard() {
+                    Ok(call) => call,
+                    Err(error) => {
+                        return (index, finish_tool_execution(
+                            request,
+                            tool_input.clone(),
+                            ToolResult::error(error),
+                            Instant::now(),
+                        ));
+                    }
+                };
                 let result = if finish_goal_index.is_some_and(|finish| finish != index) {
                     finish_tool_execution_observed(
                         request,
@@ -247,10 +258,9 @@ impl ToolInvocationBroker {
         let metadata = &self.metadata;
         let events = context.extensions.get::<crate::SessionEventEmitter>();
         let nested_artifacts = context.extensions.get::<NestedArtifactPublications>();
-        let _call = tokio::select! {
-            biased;
-            () = runtime.cancellation.cancelled() => return ToolResult::error("tool session is retiring"),
-            call = runtime.calls.read() => call,
+        let _call = match runtime.try_call_guard() {
+            Ok(call) => call,
+            Err(error) => return ToolResult::error(error),
         };
         let name = tool.name().to_string();
         let tool_id = format!("plugin-{}", uuid::Uuid::new_v4());

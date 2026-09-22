@@ -1,8 +1,7 @@
 //! Preflight and explicit package management, independent of sessions/providers.
-mod source;
 
 use crate::runtime::RuntimeHost;
-use color_eyre::eyre::{Result, bail, eyre};
+use color_eyre::eyre::{Result, eyre};
 use mimir_plugin::{CatalogScan, Frontend, InstallReceipt};
 use std::path::Path;
 
@@ -11,30 +10,7 @@ pub(crate) async fn install(
     input: &str,
     sha256: Option<&str>,
 ) -> Result<()> {
-    let resolved = source::resolve(
-        input,
-        sha256,
-        &runtime.config_store().agent_dir().join("cache"),
-    )
-    .await?;
-    let engine = runtime.plugin_engine()?;
-    let checked = engine
-        .check_package(&resolved.directory)
-        .map_err(|e| eyre!("{e}"))?;
-    if resolved
-        .expected_version
-        .as_ref()
-        .is_some_and(|version| version != &checked.package.version.to_string())
-    {
-        bail!("plugin manifest version does not match resolved npm package version");
-    }
-    let package = engine
-        .install_with_receipt(
-            &resolved.directory,
-            &runtime.config_store().agent_dir().join("plugins"),
-            Some(&resolved.receipt),
-        )
-        .map_err(|e| eyre!("{e}"))?;
+    let package = crate::extensions::plugins::install(runtime, input, sha256).await?;
     println!(
         "Installed {} {} at {}.",
         package.id,

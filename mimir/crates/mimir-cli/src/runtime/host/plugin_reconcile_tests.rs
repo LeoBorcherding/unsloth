@@ -93,6 +93,14 @@ async fn identical_failed_activation_is_retired_and_retried() {
         .await;
     let first = loader.mount("com.example.reload-health").unwrap();
     assert!(first.failure().await.is_some());
+    let snapshot = loader.snapshot(&selection(&store, temp.path())).await;
+    let entry = &snapshot.entries[0];
+    let live = entry.live.as_ref().unwrap();
+    assert_eq!(live.mount_id, first.id());
+    assert_eq!(live.retiring, Some(false));
+    assert_eq!(live.failures, first.failure().await);
+    assert!(entry.load_failure.is_none());
+    assert_eq!(entry.desired.as_ref(), Some(&live.applied));
 
     loader
         .reconcile(
@@ -167,6 +175,17 @@ async fn identical_stuck_retirement_is_settled_before_remounting() {
             .await
             .is_some()
     );
+    let snapshot = tokio::time::timeout(Duration::from_secs(1), loader.snapshot(&plan))
+        .await
+        .expect("snapshot must not wait for an outstanding activation use");
+    let live = snapshot.entries[0].live.as_ref().unwrap();
+    assert_eq!(live.mount_id, old_id);
+    assert_eq!(live.retiring, Some(true));
+    assert!(live.stuck_retiring.is_some());
+    assert!(live.failures.is_none());
+    let removed = loader.snapshot(&PluginSelectionPlan::default()).await;
+    assert!(removed.entries[0].desired.is_none());
+    assert_eq!(removed.entries[0].live.as_ref().unwrap(), live);
     drop(lease);
 
     loader
@@ -181,5 +200,227 @@ async fn identical_stuck_retirement_is_settled_before_remounting() {
     let replacement = loader.mount("com.example.reload-health").unwrap();
     assert_ne!(replacement.id(), old_id);
     assert!(replacement.failure().await.is_none());
+    let snapshot = loader.snapshot(&plan).await;
+    let live = snapshot.entries[0].live.as_ref().unwrap();
+    assert_eq!(live.mount_id, replacement.id());
+    assert_eq!(live.retiring, Some(false));
+    assert!(live.stuck_retiring.is_none());
     context.shutdown().await;
+}
+
+#[tokio::test]
+async fn snapshot_distinguishes_desired_unmounted_inactive_and_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = temp.path().join("agent");
+    install(&agent, HEALTHY_COMPONENT);
+    let store = crate::config::ConfigStore::from_agent_dir(&agent);
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+    let context = Context::new();
+    let foundation = foundation(&agent, temp.path());
+    let plan = selection(&store, temp.path());
+    let mut loader = PluginLoader::default();
+    let pending = loader.snapshot(&plan).await;
+    assert_eq!(pending.entries.len(), 1);
+    assert!(pending.entries[0].desired.is_some());
+    assert!(pending.entries[0].live.is_none());
+    assert!(pending.entries[0].load_failure.is_none());
+
+    // No Foundation is mounted, so the guest's declared requirements cannot resolve.
+    loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &plan,
+            SessionFrontend::Headless,
+        )
+        .await;
+    let snapshot = loader.snapshot(&plan).await;
+    let live = snapshot.entries[0].live.as_ref().unwrap();
+    assert_eq!(live.retiring, Some(false));
+    assert!(!live.missing_requirements.is_empty());
+    assert!(live.failures.is_none());
+    assert!(snapshot.entries[0].load_failure.is_none());
+    let mount = loader.mount("com.example.reload-health").unwrap();
+    assert_eq!(
+        live.missing_requirements,
+        mount.missing_requirements().await
+    );
+    mount.retire().await;
+    let snapshot = loader.snapshot(&plan).await;
+    assert_eq!(snapshot.entries[0].live.as_ref().unwrap().retiring, None);
+    context.shutdown().await;
+}
+
+#[tokio::test]
+async fn preparation_failure_keeps_applied_identity_separate_from_desired() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = temp.path().join("agent");
+    install(&agent, HEALTHY_COMPONENT);
+    let package = agent.join("plugins/com.example.reload-health");
+    let manifest = package.join(mimir_plugin::MANIFEST_FILE_NAME);
+    let store = crate::config::ConfigStore::from_agent_dir(&agent);
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+    let context = Context::new();
+    let foundation = foundation(&agent, temp.path());
+    context.mount(foundation.clone()).await.unwrap();
+    let mut loader = PluginLoader::default();
+    let plan = selection(&store, temp.path());
+    loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &plan,
+            SessionFrontend::Headless,
+        )
+        .await;
+    let before = loader.snapshot(&plan).await;
+    let applied = before.entries[0].live.as_ref().unwrap();
+
+    let updated = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("1.0.0", "2.0.0");
+    fs::write(&manifest, updated).unwrap();
+    fs::write(package.join("plugin.wasm"), b"invalid wasm").unwrap();
+    fs::write(
+        agent.join("settings.json"),
+        r#"{"plugins":{"com.example.reload-health":{"config":{"revision":2}}}}"#,
+    )
+    .unwrap();
+    let desired = selection(&store, temp.path());
+    let outcome = loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &desired,
+            SessionFrontend::Headless,
+        )
+        .await;
+    assert_eq!(outcome.changed, 0);
+    let snapshot = loader.snapshot(&desired).await;
+    let entry = &snapshot.entries[0];
+    assert_eq!(entry.live.as_ref().unwrap(), applied);
+    assert_eq!(entry.desired.as_ref(), desired.selected().first());
+    assert_ne!(entry.desired.as_ref().unwrap(), &applied.applied);
+    let failed = entry.load_failure.as_ref().unwrap();
+    assert_eq!(&failed.attempted, entry.desired.as_ref().unwrap());
+    assert!(outcome.diagnostics.contains(&failed.diagnostic));
+
+    // A later invalid scan keeps both the old mount and its last preparation diagnostic.
+    fs::write(&manifest, "not valid toml = [").unwrap();
+    let invalid = selection(&store, temp.path());
+    loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &invalid,
+            SessionFrontend::Headless,
+        )
+        .await;
+    let snapshot = loader.snapshot(&invalid).await;
+    let entry = &snapshot.entries[0];
+    assert!(entry.desired.is_none());
+    assert!(entry.removal_blocked);
+    assert_eq!(entry.live.as_ref().unwrap(), applied);
+    assert_eq!(entry.load_failure.as_ref(), Some(failed));
+    assert_eq!(snapshot.selection_diagnostics, invalid.diagnostics());
+
+    install(&agent, HEALTHY_COMPONENT);
+    let repaired = selection(&store, temp.path());
+    loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &repaired,
+            SessionFrontend::Headless,
+        )
+        .await;
+    let snapshot = loader.snapshot(&repaired).await;
+    let entry = &snapshot.entries[0];
+    assert!(entry.load_failure.is_none());
+    assert_eq!(
+        entry.desired.as_ref(),
+        Some(&entry.live.as_ref().unwrap().applied)
+    );
+    assert_ne!(entry.live.as_ref().unwrap().mount_id, applied.mount_id);
+    context.shutdown().await;
+}
+
+#[tokio::test]
+async fn unmounted_preparation_failure_is_retained_until_success_or_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = temp.path().join("agent");
+    install(&agent, HEALTHY_COMPONENT);
+    fs::write(
+        agent.join("plugins/com.example.reload-health/plugin.wasm"),
+        b"bad",
+    )
+    .unwrap();
+    let store = crate::config::ConfigStore::from_agent_dir(&agent);
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+    let context = Context::new();
+    let foundation = foundation(&agent, temp.path());
+    let mut loader = PluginLoader::default();
+    let plan = selection(&store, temp.path());
+    loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &plan,
+            SessionFrontend::Headless,
+        )
+        .await;
+    let snapshot = loader.snapshot(&plan).await;
+    assert!(snapshot.entries[0].live.is_none());
+    assert!(snapshot.entries[0].load_failure.is_some());
+    let empty = PluginSelectionPlan::default();
+    loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &empty,
+            SessionFrontend::Headless,
+        )
+        .await;
+    assert!(loader.snapshot(&empty).await.entries.is_empty());
+    context.shutdown().await;
+}
+
+#[tokio::test]
+async fn runtime_snapshot_does_not_acquire_plugin_operation() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        crate::config::ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let plan = PluginSelectionPlan::default();
+    assert!(runtime.process_plugin_snapshot(&plan).await.is_none());
+    runtime.start_plugins(temp.path()).await.unwrap();
+    let operation = runtime.begin_plugin_operation().await;
+    let snapshot = tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.process_plugin_snapshot(&plan),
+    )
+    .await
+    .expect("snapshot must not acquire the mutation operation lock");
+    assert!(snapshot.unwrap().entries.is_empty());
+    let recovery = runtime.process_plugins.lock().await;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            runtime.process_plugin_snapshot(&plan)
+        )
+        .await
+        .expect("inspection must not wait behind recovery")
+        .is_none()
+    );
+    drop(recovery);
+    drop(operation);
+    runtime.shutdown().await.unwrap();
 }

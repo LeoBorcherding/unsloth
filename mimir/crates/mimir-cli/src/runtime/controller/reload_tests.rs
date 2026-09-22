@@ -131,7 +131,7 @@ async fn accepted_reload_command_runs_without_owning_a_prompt_and_busy_work_is_r
         assert!(
             error
                 .to_string()
-                .contains("only be reloaded while the session is idle")
+                .contains("only be applied while the session is idle")
         );
         drop(active);
         controller.shutdown().await.unwrap();

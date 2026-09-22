@@ -5,7 +5,35 @@ use crate::commands::{
 };
 
 #[tokio::test]
-async fn busy_command_menus_offer_only_native_stats() {
+async fn mcp_commands_do_not_open_extensions_and_actions_are_awaited() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    for prompt in ["/mcp", "/mcp status"] {
+        app.submit_prompt(prompt_submission(prompt)).await;
+        assert!(matches!(app.state.view.overlay, Overlay::None));
+        assert_eq!(app.state.view.status, "Command rejected");
+        assert!(app.pending_transition.is_none());
+    }
+    for prompt in ["/mcp reload", "/mcp reconnect", "/mcp reconnect all"] {
+        app.submit_prompt(prompt_submission(prompt)).await;
+        assert!(matches!(app.state.view.overlay, Overlay::None));
+        assert!(app.pending_transition.is_some());
+        finish_loading(&mut app).await;
+        assert!(app.pending_transition.is_none());
+        assert!(matches!(app.state.view.overlay, Overlay::None));
+        assert!(
+            app.state
+                .transcript
+                .turns
+                .last()
+                .unwrap()
+                .text_content()
+                .contains("MCP")
+        );
+    }
+}
+
+#[tokio::test]
+async fn busy_command_menus_offer_native_observability_and_extensions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
@@ -26,7 +54,7 @@ async fn busy_command_menus_offer_only_native_stats() {
             .into_iter()
             .map(|item| item.name)
             .collect();
-        assert_eq!(names, ["stats"]);
+        assert_eq!(names, ["stats", "extensions"]);
     }
     app.controller().cancel();
     drain_until_idle(&mut app).await;
@@ -153,7 +181,7 @@ async fn open_command_menus_follow_busy_and_idle_transitions() {
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats"]
+            ["stats", "extensions"]
         );
         app.state.view.is_streaming = false;
         app.refresh_command_availability();
@@ -180,7 +208,7 @@ async fn busy_native_commands_cannot_be_typed_or_selected_from_idle_snapshot() {
     wait_for_active_session_entry(&mut app).await;
 
     for (generation, descriptor) in snapshot.tui_menu_commands(false) {
-        if matches!(descriptor.name.as_str(), "stats" | "quit") {
+        if matches!(descriptor.name.as_str(), "stats" | "extensions" | "quit") {
             continue;
         }
         for name in std::iter::once(&descriptor.name).chain(&descriptor.aliases) {

@@ -21,6 +21,7 @@ const SKILL_FILE_NAME: &str = "SKILL.md";
 #[derive(Debug, Clone, Default)]
 pub struct SkillCatalog {
     skills: Vec<LoadedSkill>,
+    shadowed: Vec<LoadedSkill>,
     warnings: Vec<SkillWarning>,
 }
 
@@ -52,6 +53,14 @@ struct DiskSkillFrontmatter {
 }
 
 impl SkillCatalog {
+    /// All valid definitions, including lower-precedence duplicates for management.
+    pub fn definitions(&self) -> impl Iterator<Item = (&LoadedSkill, bool)> {
+        self.skills
+            .iter()
+            .map(|skill| (skill, true))
+            .chain(self.shadowed.iter().map(|skill| (skill, false)))
+    }
+
     /// Returns loaded skills in deterministic precedence order.
     #[must_use]
     pub fn skills(&self) -> &[LoadedSkill] {
@@ -166,6 +175,7 @@ fn scan_skill_root(root: &SkillRoot, catalog: &mut SkillCatalog, seen_names: &mu
                     root.kind.label()
                 ),
             ));
+            catalog.shadowed.push(loaded);
             continue;
         }
         if seen_names.contains(&normalized_name) {
@@ -176,6 +186,7 @@ fn scan_skill_root(root: &SkillRoot, catalog: &mut SkillCatalog, seen_names: &mu
                     loaded.meta.name
                 ),
             ));
+            catalog.shadowed.push(loaded);
             continue;
         }
 
@@ -187,7 +198,15 @@ fn scan_skill_root(root: &SkillRoot, catalog: &mut SkillCatalog, seen_names: &mu
 fn load_disk_skill(skill_file: &Path) -> Result<LoadedSkill, String> {
     let content = std::fs::read_to_string(skill_file)
         .map_err(|error| format!("failed to read skill: {error}"))?;
-    let (frontmatter, body) = parse_skill_doc(&content)?;
+    parse_disk_skill(skill_file, &content)
+}
+
+/// Validate a document using exactly the discovery rules without writing it.
+///
+/// # Errors
+/// Returns a diagnostic for invalid frontmatter or a mismatched directory name.
+pub fn parse_disk_skill(skill_file: &Path, content: &str) -> Result<LoadedSkill, String> {
+    let (frontmatter, body) = parse_skill_doc(content)?;
     validate_skill_doc(&frontmatter, skill_file)?;
 
     Ok(LoadedSkill {
@@ -370,6 +389,15 @@ mod tests {
             .unwrap();
         assert_eq!(deploy.meta.description, "Mimir deploy");
         assert!(deploy.content.contains("Mimir deploy"));
+        let definitions: Vec<_> = catalog
+            .definitions()
+            .filter(|(skill, _)| skill.meta.name == "deploy")
+            .map(|(skill, selected)| (skill.meta.description.as_str(), selected))
+            .collect();
+        assert_eq!(
+            definitions,
+            [("Mimir deploy", true), ("Agent deploy", false)]
+        );
         assert!(
             catalog
                 .warnings()

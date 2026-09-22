@@ -473,7 +473,6 @@ impl App {
         self.cancel_pending_follow_ups().await;
         self.clear_stream_control();
         self.state.end_parent_agent_execution();
-        self.pending_mcp_command = None;
         self.cancel_pending_compression();
 
         let request_id = self.next_background_request_id();

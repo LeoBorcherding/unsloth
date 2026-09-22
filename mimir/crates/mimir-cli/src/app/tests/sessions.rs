@@ -91,14 +91,14 @@ async fn execution_started_refreshes_status_from_the_session_agent() {
 }
 
 #[tokio::test]
-async fn stale_mcp_completion_does_not_update_a_new_session() {
+async fn stale_extensions_completion_does_not_update_a_new_session() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/mcp")).await;
-    let Event::App(completion @ AppEvent::McpCommandFinished { .. }) =
+    app.submit_prompt(prompt_submission("/extensions")).await;
+    let Event::App(completion @ AppEvent::ExtensionsFinished { .. }) =
         app.events.next().await.unwrap()
     else {
-        panic!("expected MCP completion event");
+        panic!("expected extension completion event");
     };
     app.start_new_session();
     finish_loading(&mut app).await;

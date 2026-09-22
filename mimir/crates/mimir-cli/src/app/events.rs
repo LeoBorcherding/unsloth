@@ -25,6 +25,11 @@ pub enum Event {
 
 #[derive(Debug)]
 pub enum AppEvent {
+    ExtensionsFinished {
+        request_id: u64,
+        session_id: String,
+        result: Box<Result<super::extensions_flow::ExtensionCompletion, String>>,
+    },
     HumanCommandFinished {
         id: String,
         session: std::sync::Weak<crate::runtime::controller::SessionController>,
@@ -71,7 +76,7 @@ pub enum AppEvent {
 
     StatsLoaded {
         request_id: u64,
-        result: Result<mimir_memory::UsageSnapshot, String>,
+        result: Box<Result<mimir_memory::UsageSnapshot, String>>,
     },
 
     TransitionFinished {
@@ -93,15 +98,6 @@ pub enum AppEvent {
 
     ModelsDevCatalogRefreshed {
         result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
-    },
-
-    McpCommandFinished {
-        request_id: u64,
-        session_id: String,
-        action: &'static str,
-        reload_catalog: bool,
-        warnings: Vec<String>,
-        result: Result<Vec<crate::mcp::McpServerStatus>, String>,
     },
 
     ChatGptOAuthDeviceCodeStarted {

@@ -301,7 +301,7 @@ struct ArtifactFilesystem {
 /// Session-owned tool state and output storage, shared by model and plugin calls.
 pub struct ToolExecutionRuntime {
     cancellation: tokio_util::sync::CancellationToken,
-    calls: tokio::sync::RwLock<()>,
+    calls: Arc<tokio::sync::RwLock<()>>,
     selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
     session_id: String,
     memory: Option<Arc<JsonlSessionStore>>,
@@ -336,7 +336,7 @@ impl ToolExecutionRuntime {
             .transpose()?;
         Ok(Self {
             cancellation: tokio_util::sync::CancellationToken::new(),
-            calls: tokio::sync::RwLock::new(()),
+            calls: Arc::new(tokio::sync::RwLock::new(())),
             selected_mode: parking_lot::Mutex::new(None),
             session_id: session_id.to_string(),
             memory,
@@ -382,6 +382,37 @@ impl ToolExecutionRuntime {
             tool_runtime: self.tool_runtime.clone(),
             extensions,
         }
+    }
+
+    /// Closes tool admission only if all admitted calls have finished.
+    ///
+    /// Hold the owned guard across configuration changes; dropping it reopens
+    /// admission. This never cancels work or waits for active calls to finish.
+    /// Session shutdown must be awaited after releasing the guard.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error while calls are active, another guard is held, or the
+    /// session is retiring.
+    pub fn try_configuration_guard(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+        if self.cancellation.is_cancelled() {
+            return Err("tool session is retiring".to_string());
+        }
+        Arc::clone(&self.calls).try_write_owned().map_err(|_| {
+            "Tool calls must finish before changing configuration, and configuration changes cannot overlap"
+                .to_string()
+        })
+    }
+
+    fn try_call_guard(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, String> {
+        if self.cancellation.is_cancelled() {
+            return Err("tool session is retiring".to_string());
+        }
+        self.calls.try_read().map_err(|_| {
+            "Tool admission is closed while session configuration changes or retires".to_string()
+        })
     }
 
     pub async fn shutdown(&self) {

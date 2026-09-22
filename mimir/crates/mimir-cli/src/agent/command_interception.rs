@@ -15,8 +15,26 @@ use mimir_hooks::{
 use serde_json::{Value, json};
 
 pub(crate) struct CommandRegistrations {
-    pub(crate) interceptions: Vec<InterceptionRegistration>,
-    pub(crate) observations: Vec<ObservationRegistration>,
+    interceptions: Vec<InterceptionRegistration>,
+    observations: Vec<ObservationRegistration>,
+}
+
+impl CommandRegistrations {
+    /// Close admission to both listener families, then await all accepted calls.
+    /// The host retains this future across cancellation of its cleanup wait.
+    pub(crate) async fn retire(self) {
+        let interceptions = futures::future::join_all(
+            self.interceptions
+                .into_iter()
+                .map(InterceptionRegistration::retire),
+        );
+        let observations = futures::future::join_all(
+            self.observations
+                .into_iter()
+                .map(ObservationRegistration::retire),
+        );
+        futures::join!(interceptions, observations);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -448,6 +466,7 @@ mod tests {
         CommandProcess::from_definition_with_source(
             point,
             CommandDefinition {
+                enabled: true,
                 name: Some(name.to_string()),
                 matcher: None,
                 command,

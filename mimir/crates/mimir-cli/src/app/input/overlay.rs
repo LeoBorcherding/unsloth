@@ -24,6 +24,7 @@ impl App {
     async fn apply_overlay_effect(&mut self, effect: OverlayEffect) -> color_eyre::Result<()> {
         match effect {
             OverlayEffect::None => {}
+            OverlayEffect::Extensions(action) => self.run_extension_action(action),
             OverlayEffect::Close => {
                 self.cancel_chatgpt_oauth_login();
                 self.close_overlay();
@@ -80,6 +81,7 @@ impl App {
                         | Overlay::Settings(_)
                         | Overlay::Sessions(_)
                         | Overlay::Stats(_)
+                        | Overlay::Extensions(_)
                         | Overlay::Agents(_)
                 ) {
                     command_palette_return

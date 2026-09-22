@@ -77,11 +77,11 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
 
     std::fs::write(temp.path().join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
     assert!(app.controller().mcp.reload().await.is_empty());
-    app.submit_prompt(prompt_submission("/mcp")).await;
-    let Event::App(completion @ AppEvent::McpCommandFinished { .. }) =
+    app.submit_prompt(prompt_submission("/extensions")).await;
+    let Event::App(completion @ AppEvent::ExtensionsFinished { .. }) =
         app.events.next().await.unwrap()
     else {
-        panic!("expected MCP completion event");
+        panic!("expected extension completion event");
     };
     app.handle_app_event(completion).await.unwrap();
     assert!(app.startup_splash.mcp_server_names().is_empty());

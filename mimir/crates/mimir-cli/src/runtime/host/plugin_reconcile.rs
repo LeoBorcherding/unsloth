@@ -6,7 +6,11 @@ use std::{
 };
 
 use mimir_plugin::{FoundationHost, GuestComponent, MountedPlugin};
-use mimir_runtime::{Context, DiagnosticStage as ContextDiagnosticStage};
+use mimir_runtime::{
+    Context, ContextDiagnostic, DiagnosticStage as ContextDiagnosticStage, MountId,
+};
+
+use super::super::plugins::SelectedPlugin;
 
 use super::{PluginSelectionPlan, RuntimeHost, SessionFrontend};
 
@@ -29,9 +33,54 @@ struct PreparedPlugin {
     component: Arc<GuestComponent>,
 }
 
+/// Read-only projection for one loader root, joined to the caller's fresh selection.
+/// Selection diagnostics also cover invalid packages without a loader entry.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PluginLoaderSnapshot {
+    pub(crate) entries: Vec<PluginSnapshot>,
+    pub(crate) selection_diagnostics: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PluginSnapshot {
+    pub(crate) id: String,
+    pub(crate) desired: Option<SelectedPlugin>,
+    /// Invalid selection may retain an old mount even without a desired package.
+    pub(crate) removal_blocked: bool,
+    pub(crate) live: Option<PluginMountSnapshot>,
+    pub(crate) load_failure: Option<PluginLoadFailure>,
+}
+
+/// Exact mount observations, not an inference that a loader entry is active.
+/// Queries do not run guest code. They are individually synchronized, not an
+/// atomic lifecycle transaction: a mount can transition while being observed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PluginMountSnapshot {
+    /// Package version and configuration/policy used to create this mount.
+    /// Usage authorization is still resolved dynamically by the host.
+    pub(crate) applied: SelectedPlugin,
+    pub(crate) fingerprint: [u8; 32],
+    pub(crate) mount_id: MountId,
+    /// None means the Context has already removed this exact mount.
+    pub(crate) retiring: Option<bool>,
+    pub(crate) stuck_retiring: Option<String>,
+    pub(crate) failures: Option<Vec<ContextDiagnostic>>,
+    /// Empty does not prove activation: activation/recovery may be in flight.
+    pub(crate) missing_requirements: Vec<&'static str>,
+}
+
+/// Latest unsuccessful preparation or mount admission, with its attempted
+/// identity so it cannot be mistaken for a failure of a newer desired revision.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PluginLoadFailure {
+    pub(crate) attempted: SelectedPlugin,
+    pub(crate) diagnostic: String,
+}
+
 #[derive(Default)]
 pub(super) struct PluginLoader {
     entries: BTreeMap<String, LivePlugin>,
+    load_failures: BTreeMap<String, PluginLoadFailure>,
 }
 
 #[derive(Default)]
@@ -52,11 +101,56 @@ impl std::fmt::Debug for PluginLoader {
         formatter
             .debug_struct("PluginLoader")
             .field("entries", &self.entries.len())
+            .field("load_failures", &self.load_failures.len())
             .finish()
     }
 }
 
 impl PluginLoader {
+    /// Requires only shared loader access and short Context query locks. No
+    /// reconciliation, filesystem reads, execution lease, or guest calls occur.
+    pub(super) async fn snapshot(&self, selection: &PluginSelectionPlan) -> PluginLoaderSnapshot {
+        let desired = selection
+            .selected()
+            .iter()
+            .map(|selected| (selected.package.id.clone(), selected))
+            .collect::<BTreeMap<_, _>>();
+        let ids = desired
+            .keys()
+            .chain(self.entries.keys())
+            .chain(self.load_failures.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            let live = if let Some(entry) = self.entries.get(&id) {
+                let mount = entry.mount.mount();
+                Some(PluginMountSnapshot {
+                    applied: entry.selected.clone(),
+                    fingerprint: entry.fingerprint,
+                    mount_id: mount.id(),
+                    failures: mount.failure().await,
+                    missing_requirements: mount.missing_requirements().await,
+                    stuck_retiring: mount.stuck_retiring().await,
+                    retiring: mount.is_retiring().await,
+                })
+            } else {
+                None
+            };
+            entries.push(PluginSnapshot {
+                desired: desired.get(&id).map(|selected| (*selected).clone()),
+                removal_blocked: selection.blocks_removal(&id),
+                load_failure: self.load_failures.get(&id).cloned(),
+                id,
+                live,
+            });
+        }
+        PluginLoaderSnapshot {
+            entries,
+            selection_diagnostics: selection.diagnostics().to_vec(),
+        }
+    }
+
     pub(super) fn names(&self) -> Vec<String> {
         self.entries.keys().cloned().collect()
     }
@@ -69,6 +163,17 @@ impl PluginLoader {
     #[cfg(test)]
     pub(super) fn mounts(&self) -> Vec<&MountedPlugin> {
         self.entries.values().map(|entry| &entry.mount).collect()
+    }
+
+    fn record_load_failure(&mut self, selected: &SelectedPlugin, diagnostic: String) -> String {
+        self.load_failures.insert(
+            selected.package.id.clone(),
+            PluginLoadFailure {
+                attempted: selected.clone(),
+                diagnostic: diagnostic.clone(),
+            },
+        );
+        diagnostic
     }
 
     pub(super) async fn reconcile(
@@ -86,17 +191,14 @@ impl PluginLoader {
             .iter()
             .map(|selected| selected.package.id.clone())
             .collect::<BTreeSet<_>>();
+        self.load_failures
+            .retain(|id, _| desired_ids.contains(id) || selection.blocks_removal(id));
 
         for id in self.entries.keys().cloned().collect::<Vec<_>>() {
             if desired_ids.contains(&id) || selection.blocks_removal(&id) {
                 continue;
             }
-            let mount = self
-                .entries
-                .get(&id)
-                .expect("loader entry exists")
-                .mount
-                .mount();
+            let mount = self.entries[&id].mount.mount();
             mount.retire().await;
             if let Some(error) = mount.stuck_retiring().await {
                 diagnostics.push(format!(
@@ -118,10 +220,11 @@ impl PluginLoader {
             let prepared = match prepare(runtime, selected, frontend).await {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    diagnostics.push(error);
+                    diagnostics.push(self.record_load_failure(selected, error));
                     continue;
                 }
             };
+            self.load_failures.remove(&id);
             let unchanged = if let Some(entry) = self.entries.get(&id) {
                 entry.fingerprint == prepared.fingerprint
                     && entry.selected == prepared.selected
@@ -152,11 +255,12 @@ impl PluginLoader {
             {
                 Ok(mount) => mount,
                 Err(error) => {
-                    diagnostics.push(format!(
+                    let diagnostic = format!(
                         "plugin={id} path={} frontend={} stage=mount: {error}",
                         prepared.selected.package.package_path.display(),
                         frontend.as_str()
-                    ));
+                    );
+                    diagnostics.push(self.record_load_failure(&prepared.selected, diagnostic));
                     continue;
                 }
             };

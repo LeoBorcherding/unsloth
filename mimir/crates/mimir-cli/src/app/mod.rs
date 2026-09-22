@@ -13,6 +13,7 @@ mod session_flow;
 mod transition;
 pub(crate) use transition::resolve_and_configure_connection;
 
+mod extensions_flow;
 mod shell_flow;
 mod stats_flow;
 #[cfg(test)]
@@ -248,10 +249,10 @@ pub(crate) struct App {
 
     pending_stats_request: Option<u64>,
     stats_refresh_dirty: bool,
+    extension_tasks: HashMap<u64, tokio::task::JoinHandle<()>>,
     pending_transition: Option<transition::PendingTransition>,
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
     pending_shell_command: Option<PendingShellCommand>,
-    pending_mcp_command: Option<PendingMcpCommand>,
     pending_human_commands: std::collections::HashMap<String, tokio_util::sync::DropGuard>,
 
     pending_compression: Option<PendingCompression>,
@@ -279,11 +280,6 @@ impl std::fmt::Debug for App {
 struct PendingShellCommand {
     request_id: String,
     command: String,
-}
-#[derive(Debug)]
-struct PendingMcpCommand {
-    request_id: u64,
-    session_id: String,
 }
 
 #[derive(Debug)]
@@ -494,10 +490,10 @@ impl App {
             pending_sessions_request: None,
             pending_stats_request: None,
             stats_refresh_dirty: false,
+            extension_tasks: HashMap::new(),
             pending_transition: None,
             prepared_transcript_cache: None,
             pending_shell_command: None,
-            pending_mcp_command: None,
             pending_human_commands: std::collections::HashMap::new(),
             pending_compression: None,
             pending_clipboard_paste: None,
@@ -869,6 +865,7 @@ impl App {
             task.cancellation.cancel();
             let _ = task.handle.await;
         }
+        self.drain_extension_tasks().await;
         self.controller().detach_tui().await;
         let shutdown = self
             .attachment
@@ -1058,8 +1055,16 @@ impl App {
                 self.handle_sessions_loaded(request_id, result);
             }
 
+            AppEvent::ExtensionsFinished {
+                request_id,
+                session_id,
+                result,
+            } => {
+                self.handle_extensions_finished(request_id, &session_id, *result)
+                    .await;
+            }
             AppEvent::StatsLoaded { request_id, result } => {
-                self.handle_stats_loaded(request_id, result);
+                self.handle_stats_loaded(request_id, *result);
             }
             AppEvent::ChatGptOAuthDeviceCodeStarted { request_id, info } => {
                 self.handle_chatgpt_oauth_device_code_started(request_id, info);
@@ -1080,23 +1085,6 @@ impl App {
 
             AppEvent::ModelsDevCatalogRefreshed { result } => {
                 self.handle_models_dev_catalog_refreshed(result);
-            }
-            AppEvent::McpCommandFinished {
-                request_id,
-                session_id,
-                action,
-                reload_catalog,
-                warnings,
-                result,
-            } => {
-                self.handle_mcp_command_finished(
-                    request_id,
-                    &session_id,
-                    action,
-                    reload_catalog,
-                    &warnings,
-                    result,
-                );
             }
             AppEvent::ProviderReachabilityResolved {
                 provider_id,

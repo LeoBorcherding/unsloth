@@ -120,7 +120,13 @@ impl App {
         }
         let id = self.next_background_request_id();
         let sender = self.events.sender();
+        // The loading task owns accepted management work until it settles;
+        // rendering stays responsive and old-session teardown cannot race it.
+        let extension_tasks = std::mem::take(&mut self.extension_tasks);
         let task = tokio::spawn(async move {
+            for (_, task) in extension_tasks {
+                let _ = task.await;
+            }
             let result = operation.await;
             let _ = sender.send(Event::App(AppEvent::TransitionFinished {
                 id,
@@ -362,7 +368,6 @@ impl App {
                 self.tui_broker = broker;
                 self.plan_store = crate::plan::PlanStore::for_cwd(&self.session.config.cwd);
                 self.subagent_wait_eligible = false;
-                self.pending_mcp_command = None;
                 self.pending_clipboard_paste = None;
                 self.cancel_composer_completion();
                 let draft = std::mem::take(&mut self.state.prompt);

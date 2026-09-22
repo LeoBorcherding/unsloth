@@ -182,6 +182,20 @@ impl RuntimeHost {
         outcome
     }
 
+    /// Inspect the shared runtime root against a runtime-lifetime selection.
+    /// None means startup or reconciliation currently prevents observation.
+    /// Never waits behind recovery or acquires a session execution lease.
+    pub(crate) async fn process_plugin_snapshot(
+        &self,
+        selection: &super::PluginSelectionPlan,
+    ) -> Option<super::PluginLoaderSnapshot> {
+        let plugins = self.process_plugins.try_lock().ok()?;
+        match plugins.as_ref() {
+            Some(plugins) => Some(plugins.loader.snapshot(selection).await),
+            None => None,
+        }
+    }
+
     pub(crate) fn process_plugin_names(&self) -> Vec<String> {
         self.process_plugin_names
             .read()

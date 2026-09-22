@@ -99,6 +99,7 @@ impl App {
                         crate::state::Overlay::Commands(_)
                             | crate::state::Overlay::CommandMenu(_)
                             | crate::state::Overlay::Stats(_)
+                            | crate::state::Overlay::Extensions(_)
                     )
                 }
                 InputSurface::UserRequest => self

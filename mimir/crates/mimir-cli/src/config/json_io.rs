@@ -1,12 +1,189 @@
 use std::{
-    fs,
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+
+/// An object document and its exact on-disk revision, including absence.
+///
+/// Missing files read as empty objects without creating directories. Paths are
+/// made absolute and symlink components are rejected rather than followed or
+/// replaced. Contents are deliberately omitted from Debug (they may be secret).
+#[derive(Clone)]
+pub(crate) struct DocumentSnapshot {
+    path: PathBuf,
+    revision: Option<Vec<u8>>,
+    value: Value,
+}
+
+impl std::fmt::Debug for DocumentSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentSnapshot")
+            .field("path", &self.path)
+            .field("exists", &self.revision.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DocumentSnapshot {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        let path = std::path::absolute(path)?;
+        if path.file_name().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "configuration path needs a filename",
+            ));
+        }
+        check_document_path(&path)?;
+        let revision = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let value = match &revision {
+            Some(bytes) => serde_json::from_slice(bytes).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("failed to parse {}: {error}", path.display()),
+                )
+            })?,
+            None => Value::Object(Map::new()),
+        };
+        if !value.is_object() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} is not a JSON object", path.display()),
+            ));
+        }
+        Ok(Self {
+            path,
+            revision,
+            value,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// Serialize cooperating writers through a persistent sibling `.lock` file.
+    /// The lock is released on every return (including unwinding), never unlinked.
+    /// A stale revision returns `WouldBlock`; callers must refresh, not silently retry
+    /// a user edit. The closure runs only after validating the expected revision.
+    ///
+    /// Unknown fields survive because the closure edits the current object. New
+    /// files are private (0600 on Unix); replacements retain existing permissions.
+    /// The returned snapshot is the committed revision. Directory-sync failures
+    /// after commit are warnings, not errors that might invite a duplicate edit.
+    pub(crate) fn update(
+        &self,
+        edit: impl FnOnce(&mut Map<String, Value>) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        check_document_path(&self.path)?;
+        let parent = self
+            .path
+            .parent()
+            .expect("absolute document path has parent");
+        fs::create_dir_all(parent)?;
+        let mut lock_name = self
+            .path
+            .file_name()
+            .expect("document has filename")
+            .to_os_string();
+        lock_name.push(".lock");
+        let lock_path = parent.join(lock_name);
+        check_document_path(&lock_path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(&lock_path)?;
+        lock.lock()?;
+        check_document_path(&lock_path)?;
+
+        let mut current = Self::read(&self.path)?;
+        self.check_revision(&current)?;
+        edit(
+            current
+                .value
+                .as_object_mut()
+                .expect("validated object document"),
+        )?;
+        let bytes = json_bytes(&current.value)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all(&bytes)?;
+        // Recheck immediately before committing, catching external edits during
+        // validation. Non-cooperating writers can still race an atomic rename.
+        self.check_revision(&Self::read(&self.path)?)?;
+        if let Some(metadata) = check_document_path(&self.path)? {
+            temporary
+                .as_file()
+                .set_permissions(metadata.permissions())?;
+        }
+        temporary.as_file().sync_all()?;
+        mimir_memory::atomic_file::replace(temporary.path(), &self.path)?;
+        if let Err(error) = mimir_memory::atomic_file::sync_parent(parent) {
+            tracing::warn!(path = %self.path.display(), %error, "configuration committed but directory sync failed");
+        }
+        current.revision = Some(bytes);
+        Ok(current)
+    }
+
+    fn check_revision(&self, current: &Self) -> io::Result<()> {
+        if self.revision != current.revision {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "{} changed since it was read; refresh before saving",
+                    self.path.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Reject links (including dangling links) and non-file destinations before any
+/// read/open. Checking ancestors also prevents a missing file under a linked
+/// directory from escaping the selected configuration location.
+fn check_document_path(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    let mut document = None;
+    for component in path.ancestors() {
+        let metadata = match fs::symlink_metadata(component) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let valid = if component == path {
+            metadata.is_file()
+        } else {
+            metadata.is_dir()
+        };
+        if !valid || metadata.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a symlink or not a regular configuration path",
+                    component.display()
+                ),
+            ));
+        }
+        if component == path {
+            document = Some(metadata);
+        }
+    }
+    Ok(document)
+}
 
 pub(super) fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
     match read_optional_json_for_update(path) {
@@ -139,3 +316,6 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     fs::write(path, bytes)
 }
+
+#[cfg(test)]
+mod tests;

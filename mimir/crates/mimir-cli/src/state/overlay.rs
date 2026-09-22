@@ -1,4 +1,6 @@
 mod agents;
+mod extensions;
+pub(crate) use extensions::{ExtensionAction, ExtensionPage, ExtensionsOverlay};
 mod login;
 mod model;
 mod sessions;
@@ -38,6 +40,7 @@ pub enum Overlay {
     Sessions(Box<SessionsOverlay>),
 
     Stats(Box<StatsOverlay>),
+    Extensions(Box<ExtensionsOverlay>),
     Tree(Box<TreeOverlay>),
     Agents(Box<AgentsOverlay>),
 }
@@ -62,6 +65,7 @@ impl Overlay {
                 true
             }
             Self::Agents(agents) => agents.insert_paste_text(text),
+            Self::Extensions(extensions) => extensions.insert_paste_text(text),
             Self::Tree(tree) => tree.insert_paste_text(text),
             Self::Settings(_) | Self::Stats(_) | Self::None => false,
         }

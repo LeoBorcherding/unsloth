@@ -34,7 +34,10 @@ impl App {
                 .snapshot(&root_session_id, chrono::Utc::now(), &chrono::Local)
                 .await
                 .map_err(|error| error.to_string());
-            let _ = sender.send(Event::App(AppEvent::StatsLoaded { request_id, result }));
+            let _ = sender.send(Event::App(AppEvent::StatsLoaded {
+                request_id,
+                result: Box::new(result),
+            }));
         });
     }
 

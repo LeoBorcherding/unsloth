@@ -312,6 +312,25 @@ pub(crate) struct SubagentRuns {
     inner: Arc<SubagentRunsInner>,
 }
 
+/// Temporarily closes child admission while a quiescent session is reconfigured.
+/// Owns no mutex guard and may be held across awaited runtime recovery.
+#[must_use = "keep the guard alive until configuration changes finish"]
+#[derive(Debug)]
+pub(crate) struct SubagentConfigurationGuard {
+    runs: SubagentRuns,
+}
+
+impl Drop for SubagentConfigurationGuard {
+    fn drop(&mut self) {
+        self.runs
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .configuration_guard = false;
+    }
+}
+
 impl std::fmt::Debug for SubagentRuns {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -398,6 +417,7 @@ impl CatalogBinding {
 struct RunsState {
     inherited_reasoning: Option<crate::session::ThinkingEffort>,
     session_id: String,
+    configuration_guard: bool,
 
     next_ordinal: u64,
     max_concurrent: usize,
@@ -508,6 +528,7 @@ impl SubagentRuns {
                 state: Mutex::new(RunsState {
                     inherited_reasoning: None,
                     session_id: session_id.into(),
+                    configuration_guard: false,
 
                     next_ordinal: 0,
                     max_concurrent: max_concurrent.max(1),
@@ -1012,6 +1033,7 @@ impl SubagentRuns {
                 .state
                 .lock()
                 .expect("subagent state lock poisoned");
+            state.ensure_admission_open()?;
             let session_id = state.session_id.clone();
 
             if launch.reasoning_level.is_none() {
@@ -1157,6 +1179,7 @@ impl SubagentRuns {
                 .state
                 .lock()
                 .expect("subagent state lock poisoned");
+            state.ensure_admission_open()?;
             let session_id = state.session_id.clone();
 
             let (mut launch, agent, previous_usage) = {
@@ -1651,23 +1674,31 @@ impl SubagentRuns {
             })
     }
 
-    pub(crate) fn has_active_work(&self) -> bool {
-        let state = self
+    /// Atomically refuses active (including finalizing) or queued children and
+    /// closes launch/continuation admission until the returned guard is dropped.
+    /// Existing work is never cancelled to obtain quiescence.
+    pub(crate) fn try_configuration_guard(&self) -> Result<SubagentConfigurationGuard, String> {
+        let mut state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        state.records.keys().any(|run_id| {
-            state
-                .assignments
-                .current_attempt(run_id)
-                .is_some_and(|attempt| {
-                    matches!(
-                        attempt.status,
-                        SubagentRunStatus::Queued | SubagentRunStatus::Running
-                    )
-                })
-        })
+        state.ensure_admission_open()?;
+        if state.has_active_work() {
+            return Err(
+                "Subagents must finish before changing extension configuration".to_string(),
+            );
+        }
+        state.configuration_guard = true;
+        Ok(SubagentConfigurationGuard { runs: self.clone() })
+    }
+
+    pub(crate) fn has_active_work(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .has_active_work()
     }
 
     /// Pulls a bounded batch at a parent model boundary. Claim and outcome capture
@@ -2855,6 +2886,28 @@ impl RunsState {
 }
 
 impl RunsState {
+    fn ensure_admission_open(&self) -> Result<(), String> {
+        if self.configuration_guard {
+            return Err(
+                "Subagent admission is closed while extension configuration changes".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    fn has_active_work(&self) -> bool {
+        self.records.keys().any(|run_id| {
+            self.assignments
+                .current_attempt(run_id)
+                .is_some_and(|attempt| {
+                    matches!(
+                        attempt.status,
+                        SubagentRunStatus::Queued | SubagentRunStatus::Running
+                    )
+                })
+        })
+    }
+
     fn terminalize_queued(&mut self, run_id: String, admission: &mut Admission) {
         let (background, completion_suppressed) = {
             let record = self

@@ -1,5 +1,6 @@
 mod agents;
 mod commands;
+mod extensions;
 mod login;
 mod model;
 mod sessions;
@@ -67,6 +68,9 @@ pub(super) fn render_dialog(
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
         }
         Overlay::Stats(stats_overlay) => stats::render(stats_overlay, area, buf),
+        Overlay::Extensions(extensions) => {
+            extensions::render(extensions, area, cursor_visible, buf);
+        }
         Overlay::Tree(tree) => tree::render_tree_overlay(tree, area, buf),
         Overlay::Agents(agent_overlay) => {
             agents::render(agent_overlay, area, cursor_visible, buf);

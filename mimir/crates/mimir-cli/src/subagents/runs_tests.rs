@@ -25,6 +25,9 @@ use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use super::*;
 
+#[path = "configuration_guard_tests.rs"]
+mod configuration_guard;
+
 #[path = "completion_delivery_tests.rs"]
 mod completion_delivery;
 #[path = "continuation_tests.rs"]

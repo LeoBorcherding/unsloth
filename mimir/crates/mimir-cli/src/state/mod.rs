@@ -40,7 +40,8 @@ pub use conversation::{
 pub use history_checkpoint::{HistoryCheckpointNotice, HistoryCheckpointState};
 pub use input_mode::InputMode;
 pub(crate) use overlay::{
-    AgentsAction, AgentsOverlay, AgentsRunMode, AgentsSection, SubagentSetting,
+    AgentsAction, AgentsOverlay, AgentsRunMode, AgentsSection, ExtensionAction, ExtensionPage,
+    ExtensionsOverlay, SubagentSetting,
 };
 pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,

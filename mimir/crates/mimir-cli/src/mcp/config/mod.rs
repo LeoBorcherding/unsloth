@@ -1,18 +1,21 @@
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
+#[cfg(test)]
 use serde_json::{Map, Value};
+
+pub(crate) mod inventory;
+
+mod edit;
+mod redaction;
+pub(crate) use edit::McpEdit;
 
 mod parse;
 mod session;
 
+#[cfg(test)]
 use parse::parse_server;
 pub(crate) use session::{SessionMcpServer, SessionMcpTransport};
 
-use crate::trust::ProjectResource;
 const MAX_SERVERS: usize = 100;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -88,103 +91,25 @@ pub(super) struct LoadedConfig {
 }
 
 pub(super) fn load(source: &ConfigSource) -> LoadedConfig {
-    let paths = config_paths(source);
-    load_paths(paths.iter().map(PathBuf::as_path))
+    crate::mcp::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted)
+        .into_loaded()
 }
 
-fn config_paths(source: &ConfigSource) -> Vec<PathBuf> {
-    let mut paths = Vec::with_capacity(4);
-    if let Some(home) = dirs::home_dir() {
-        paths.push(home.join(".config").join("mcp").join("mcp.json"));
-    }
-    paths.push(source.agent_dir.join("mcp.json"));
-    if source.project_trusted {
-        paths.push(ProjectResource::RootMcp.path(&source.cwd));
-        paths.push(ProjectResource::MimirMcp.path(&source.cwd));
-    }
-    paths
-}
-
-fn load_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> LoadedConfig {
-    let mut merged = BTreeMap::<String, Map<String, Value>>::new();
-    let mut warnings = Vec::new();
-    for path in paths {
-        merge_file(path, &mut merged, &mut warnings);
-    }
-
-    let mut servers = BTreeMap::new();
-    let mut limit_reported = false;
-    for (name, raw) in merged {
-        match parse_server(&name, &raw, &mut warnings) {
-            Ok(Some(server)) => {
-                if servers.len() < MAX_SERVERS {
-                    servers.insert(name, server);
-                } else if !limit_reported {
-                    warnings.push(format!(
-                        "MCP configuration exceeds the {MAX_SERVERS}-server limit; additional valid servers were ignored"
-                    ));
-                    limit_reported = true;
-                }
-            }
-            Ok(None) => {}
-            Err(error) => warnings.push(format!("MCP server `{name}` is unavailable: {error}")),
-        }
-    }
-    LoadedConfig { servers, warnings }
-}
-
-fn merge_file(
-    path: &Path,
-    merged: &mut BTreeMap<String, Map<String, Value>>,
-    warnings: &mut Vec<String>,
-) {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => {
-            warnings.push(format!(
-                "Could not read MCP config {}: {error}",
-                path.display()
-            ));
-            return;
-        }
-    };
-    let root: Value = match serde_json::from_str(&text) {
-        Ok(root) => root,
-        Err(error) => {
-            warnings.push(format!("Invalid MCP config {}: {error}", path.display()));
-            return;
-        }
-    };
-    let Some(entries) = root.get("mcpServers").and_then(Value::as_object) else {
-        warnings.push(format!(
-            "MCP config {} must contain an `mcpServers` object",
-            path.display()
-        ));
-        return;
-    };
-
-    for (name, value) in entries {
-        if value.is_null() {
-            merged.remove(name);
-            continue;
-        }
-        let Some(fields) = value.as_object() else {
-            warnings.push(format!(
-                "MCP server `{name}` in {} must be an object",
-                path.display()
-            ));
-            continue;
-        };
-        let target = merged.entry(name.clone()).or_default();
-        for (field, value) in fields {
-            if value.is_null() {
-                target.remove(field);
-            } else {
-                target.insert(field.clone(), value.clone());
-            }
-        }
-    }
+#[cfg(test)]
+fn load_paths<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> LoadedConfig {
+    inventory::load_documents(
+        paths
+            .into_iter()
+            .map(|path| inventory::McpConfigDocument {
+                path: path.to_path_buf(),
+                scope: inventory::McpConfigScope::Global,
+                trusted: true,
+                exists: false,
+                diagnostics: Vec::new(),
+            })
+            .collect(),
+    )
+    .into_loaded()
 }
 
 #[cfg(test)]
@@ -259,17 +184,31 @@ mod tests {
             cwd: PathBuf::from("/work"),
             project_trusted: false,
         };
-        let untrusted = config_paths(&source);
-        assert_eq!(untrusted.last(), Some(&PathBuf::from("/agent/mcp.json")));
+        let untrusted = inventory::documents(&source);
+        assert_eq!(
+            untrusted
+                .iter()
+                .rfind(|doc| doc.trusted)
+                .map(|doc| &doc.path),
+            Some(&PathBuf::from("/agent/mcp.json"))
+        );
+        assert!(untrusted.iter().rev().take(2).all(|doc| !doc.trusted));
 
-        let trusted = config_paths(&ConfigSource {
+        let trusted = inventory::documents(&ConfigSource {
             project_trusted: true,
             ..source
         });
-        assert!(trusted.ends_with(&[
-            PathBuf::from("/work/.mcp.json"),
-            PathBuf::from("/work/.mimir/mcp.json"),
-        ]));
+        assert!(trusted.iter().all(|doc| doc.trusted));
+        assert!(
+            trusted
+                .iter()
+                .map(|doc| doc.path.clone())
+                .collect::<Vec<_>>()
+                .ends_with(&[
+                    PathBuf::from("/work/.mcp.json"),
+                    PathBuf::from("/work/.mimir/mcp.json"),
+                ])
+        );
     }
 
     #[test]

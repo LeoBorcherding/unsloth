@@ -154,51 +154,70 @@ pub(crate) fn select_plugins(
     frontend: Frontend,
     lifetime: mimir_plugin::PluginLifetime,
 ) -> PluginSelectionPlan {
-    let catalog_root = store.agent_dir().join("plugins");
-    let CatalogScan {
-        packages,
-        diagnostics: catalog_diagnostics,
-    } = CatalogScan::scan(&catalog_root);
-    let mut blocked_ids = catalog_diagnostics
-        .iter()
-        .filter_map(|diagnostic| {
-            diagnostic.plugin_id.clone().or_else(|| {
-                diagnostic
-                    .package_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .filter(|id| mimir_plugin::valid_plugin_id(id))
-                    .map(str::to_owned)
+    PluginSelectionPlan::from_catalog(
+        store,
+        cwd,
+        project_trusted,
+        frontend,
+        lifetime,
+        &CatalogScan::scan(&store.agent_dir().join("plugins")),
+    )
+}
+
+impl PluginSelectionPlan {
+    /// Reuse a request's package discovery for desired and live projections.
+    pub(crate) fn from_catalog(
+        store: &ConfigStore,
+        cwd: &Path,
+        project_trusted: bool,
+        frontend: Frontend,
+        lifetime: mimir_plugin::PluginLifetime,
+        catalog: &CatalogScan,
+    ) -> Self {
+        let catalog_root = store.agent_dir().join("plugins");
+        let CatalogScan {
+            packages,
+            diagnostics: catalog_diagnostics,
+        } = catalog;
+        let mut blocked_ids = catalog_diagnostics
+            .iter()
+            .filter_map(|diagnostic| {
+                diagnostic.plugin_id.clone().or_else(|| {
+                    diagnostic
+                        .package_path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .filter(|id| mimir_plugin::valid_plugin_id(id))
+                        .map(str::to_owned)
+                })
             })
-        })
-        .collect::<BTreeSet<_>>();
-    let mut block_all = catalog_diagnostics.iter().any(|diagnostic| {
-        diagnostic.plugin_id.is_none() && diagnostic.package_path == catalog_root
-    });
-    let mut diagnostics = catalog_diagnostics
-        .into_iter()
-        .map(|diagnostic| diagnostic.attributed(frontend))
-        .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
+        let mut block_all = catalog_diagnostics.iter().any(|diagnostic| {
+            diagnostic.plugin_id.is_none() && diagnostic.package_path == catalog_root
+        });
+        let mut diagnostics = catalog_diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.attributed(frontend))
+            .collect::<Vec<_>>();
 
-    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics, true);
-    let project = if project_trusted && lifetime == mimir_plugin::PluginLifetime::Session {
-        {
-            read_plugin_settings(
-                &ProjectResource::Settings.path(cwd),
-                frontend,
-                &mut diagnostics,
-                false,
-            )
-        }
-    } else {
-        PluginSettings::default()
-    };
+        let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics, true);
+        let project = if project_trusted && lifetime == mimir_plugin::PluginLifetime::Session {
+            {
+                read_plugin_settings(
+                    &ProjectResource::Settings.path(cwd),
+                    frontend,
+                    &mut diagnostics,
+                    false,
+                )
+            }
+        } else {
+            PluginSettings::default()
+        };
 
-    block_all |= global.invalid_all || project.invalid_all;
-    blocked_ids.extend(global.invalid_ids.iter().cloned());
-    blocked_ids.extend(project.invalid_ids.iter().cloned());
-    let explicitly_disabled =
-        global
+        block_all |= global.invalid_all || project.invalid_all;
+        blocked_ids.extend(global.invalid_ids.iter().cloned());
+        blocked_ids.extend(project.invalid_ids.iter().cloned());
+        let explicitly_disabled = global
             .entries
             .iter()
             .filter_map(|(id, settings)| (settings.enabled == Some(false)).then_some(id.clone()))
@@ -206,76 +225,56 @@ pub(crate) fn select_plugins(
                 (settings.enabled == Some(false)).then_some(id.clone())
             }))
             .collect::<BTreeSet<_>>();
-    for id in &explicitly_disabled {
-        blocked_ids.remove(id);
-    }
-    let installed = packages
-        .iter()
-        .map(|package| package.id.as_str())
-        .collect::<std::collections::BTreeSet<_>>();
-    for (source, settings) in [("global", &global), ("project", &project)] {
-        for id in settings
-            .entries
-            .keys()
-            .filter(|id| !installed.contains(id.as_str()))
-        {
-            diagnostics.push(attributed(
-                id,
-                &catalog_root.join(id),
-                frontend,
-                "settings",
-                &format!("{source} settings reference an absent installed plugin ID"),
-            ));
+        for id in &explicitly_disabled {
+            blocked_ids.remove(id);
         }
-    }
-
-    let mut selected = Vec::new();
-    for package in packages
-        .into_iter()
-        .filter(|package| package.lifetime == lifetime)
-    {
-        if global.invalid_for(&package.id) || project.invalid_for(&package.id) {
-            if !package.frontends.contains(&frontend) {
+        let installed = packages
+            .iter()
+            .map(|package| package.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        for (source, settings) in [("global", &global), ("project", &project)] {
+            for id in settings
+                .entries
+                .keys()
+                .filter(|id| !installed.contains(id.as_str()))
+            {
                 diagnostics.push(attributed(
-                    &package.id,
-                    &package.package_path,
+                    id,
+                    &catalog_root.join(id),
                     frontend,
-                    "selection",
-                    "package does not apply to this frontend",
+                    "settings",
+                    &format!("{source} settings reference an absent installed plugin ID"),
                 ));
             }
-            continue;
         }
-        let global = global.entries.get(&package.id);
-        let project = project.entries.get(&package.id);
 
-        let usage = project
-            .and_then(|settings| settings.usage)
-            .or_else(|| global.and_then(|settings| settings.usage))
-            .unwrap_or_default();
-        let globally_enabled = global.and_then(|settings| settings.enabled).unwrap_or(true);
-        let enabled = globally_enabled
-            && project
-                .and_then(|settings| settings.enabled)
-                .unwrap_or(true);
-        let mut config = Value::Object(Map::new());
-        if let Some(value) = global.and_then(|settings| settings.config.0.as_ref()) {
-            merge_json(&mut config, value);
+        let mut selected = packages
+            .iter()
+            .filter(|package| package.lifetime == lifetime)
+            .filter_map(|package| {
+                select_package(package, frontend, &global, &project, &mut diagnostics)
+            })
+            .collect::<Vec<_>>();
+        selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
+        diagnostics.sort();
+        PluginSelectionPlan {
+            selected,
+            diagnostics,
+            blocked_ids,
+            block_all,
         }
-        if let Some(value) = project.and_then(|settings| settings.config.0.as_ref()) {
-            merge_json(&mut config, value);
-        }
-        config.sort_all_objects();
+    }
+}
 
-        if !enabled {
-            diagnostics.push(attributed(
-                &package.id,
-                &package.package_path,
-                frontend,
-                "selection",
-                "disabled by effective settings",
-            ));
-        } else if !package.frontends.contains(&frontend) {
+fn select_package(
+    package: &Package,
+    frontend: Frontend,
+    global: &PluginSettings,
+    project: &PluginSettings,
+    diagnostics: &mut Vec<String>,
+) -> Option<SelectedPlugin> {
+    if global.invalid_for(&package.id) || project.invalid_for(&package.id) {
+        if !package.frontends.contains(&frontend) {
             diagnostics.push(attributed(
                 &package.id,
                 &package.package_path,
@@ -283,25 +282,101 @@ pub(crate) fn select_plugins(
                 "selection",
                 "package does not apply to this frontend",
             ));
-        } else {
-            selected.push(SelectedPlugin {
-                memory_limit: global
-                    .and_then(|settings| settings.memory_limit)
-                    .unwrap_or_default(),
-                package,
-                config,
-                usage,
-            });
+        }
+        return None;
+    }
+    let global = global.entries.get(&package.id);
+    let project = project.entries.get(&package.id);
+    let enabled = global.and_then(|settings| settings.enabled).unwrap_or(true)
+        && project
+            .and_then(|settings| settings.enabled)
+            .unwrap_or(true);
+    let reason = if !enabled {
+        Some("disabled by effective settings")
+    } else if !package.frontends.contains(&frontend) {
+        Some("package does not apply to this frontend")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        diagnostics.push(attributed(
+            &package.id,
+            &package.package_path,
+            frontend,
+            "selection",
+            reason,
+        ));
+        return None;
+    }
+    let mut config = Value::Object(Map::new());
+    if let Some(value) = global.and_then(|settings| settings.config.0.as_ref()) {
+        merge_json(&mut config, value);
+    }
+    if let Some(value) = project.and_then(|settings| settings.config.0.as_ref()) {
+        merge_json(&mut config, value);
+    }
+    config.sort_all_objects();
+    Some(SelectedPlugin {
+        memory_limit: global
+            .and_then(|settings| settings.memory_limit)
+            .unwrap_or_default(),
+        package: package.clone(),
+        config,
+        usage: project
+            .and_then(|settings| settings.usage)
+            .or_else(|| global.and_then(|settings| settings.usage))
+            .unwrap_or_default(),
+    })
+}
+
+/// Validate and save one source envelope, preserving unrelated settings. Policy
+/// precedence remains in `select_plugins`; saving never implies live application.
+pub(crate) fn save_plugin_settings(
+    store: &ConfigStore,
+    cwd: &Path,
+    project_trusted: bool,
+    document: &crate::config::DocumentSnapshot,
+    id: &str,
+    value: Value,
+) -> Result<(), String> {
+    if !mimir_plugin::valid_plugin_id(id) {
+        return Err("invalid plugin ID".into());
+    }
+    let global = document.path()
+        == std::path::absolute(store.settings_path()).map_err(|error| error.to_string())?;
+    if !global {
+        if !project_trusted
+            || document.path()
+                != std::path::absolute(ProjectResource::Settings.path(cwd))
+                    .map_err(|error| error.to_string())?
+        {
+            return Err("plugin policy target is not a trusted settings source".into());
+        }
+        let catalog = CatalogScan::scan(&store.agent_dir().join("plugins"));
+        if catalog.packages.iter().any(|package| {
+            package.id == id && package.lifetime == mimir_plugin::PluginLifetime::Runtime
+        }) {
+            return Err("runtime-lifetime plugin policy is global only".into());
         }
     }
-    selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
-    diagnostics.sort();
-    PluginSelectionPlan {
-        selected,
-        diagnostics,
-        blocked_ids,
-        block_all,
+    let parsed: SettingsEnvelope = serde_json::from_value(value.clone())
+        .map_err(|_| "invalid plugin settings envelope".to_string())?;
+    if !global && parsed.memory_limit.is_some() {
+        return Err("memoryLimitMiB is global only".into());
     }
+    document
+        .update(|root| {
+            let plugins = root
+                .entry("plugins")
+                .or_insert_with(|| Value::Object(Map::new()));
+            let plugins = plugins
+                .as_object_mut()
+                .ok_or_else(|| std::io::Error::other("plugins must be an object"))?;
+            plugins.insert(id.into(), value);
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 fn read_plugin_settings(
@@ -431,6 +506,70 @@ fn attributed(id: &str, path: &Path, frontend: Frontend, stage: &str, message: &
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn management_policy_preserves_settings_and_rejects_stale_or_untrusted_edits() {
+        use crate::config::DocumentSnapshot;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::from_agent_dir(dir.path());
+        let document = DocumentSnapshot::read(&store.settings_path()).unwrap();
+        document
+            .update(|root| {
+                root.insert("theme".into(), Value::String("test".into()));
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            save_plugin_settings(
+                &store,
+                dir.path(),
+                true,
+                &document,
+                "com.example.test",
+                serde_json::json!({"enabled": false})
+            )
+            .is_err()
+        );
+        let document = DocumentSnapshot::read(&store.settings_path()).unwrap();
+        save_plugin_settings(
+            &store,
+            dir.path(),
+            true,
+            &document,
+            "com.example.test",
+            serde_json::json!({"enabled": false}),
+        )
+        .unwrap();
+        let saved = DocumentSnapshot::read(&store.settings_path()).unwrap();
+        assert_eq!(saved.value()["theme"], "test");
+        assert_eq!(
+            saved.value()["plugins"]["com.example.test"]["enabled"],
+            false
+        );
+        let project = DocumentSnapshot::read(&ProjectResource::Settings.path(dir.path())).unwrap();
+        assert!(
+            save_plugin_settings(
+                &store,
+                dir.path(),
+                false,
+                &project,
+                "com.example.test",
+                serde_json::json!({"enabled": true})
+            )
+            .is_err()
+        );
+        assert!(
+            save_plugin_settings(
+                &store,
+                dir.path(),
+                true,
+                &project,
+                "com.example.test",
+                serde_json::json!({"memoryLimitMiB": 256})
+            )
+            .is_err()
+        );
+    }
+
     use super::*;
     use std::path::PathBuf;
 

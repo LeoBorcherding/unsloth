@@ -3,6 +3,7 @@ pub(crate) use commands::{
     CommandCompletion, FrontendRequest, RequestCompletion, RequestObservation,
     SessionCommandCompletion, lower_session_command, plugin_input,
 };
+mod extensions;
 mod goals;
 mod open;
 mod plan;
@@ -131,6 +132,7 @@ const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct ControllerLifecycle {
     retiring: bool,
+    configuring: bool,
     active_request: Option<String>,
 }
 
@@ -138,6 +140,9 @@ impl ControllerLifecycle {
     fn begin_prompt(&mut self, id: String) -> Result<(), String> {
         if self.retiring {
             return Err(String::from("session is retiring"));
+        }
+        if self.configuring {
+            return Err("extensions are being applied; retry when application finishes".into());
         }
         if self.active_request.is_some() {
             return Err(String::from("a prompt is already active for this session"));
@@ -499,14 +504,8 @@ impl SessionController {
         // takes the same boundary before asking controllers to close.
         let _plugin_operation = self.runtime.begin_plugin_operation().await;
         let _host_operation = self.host_operation.lock().await;
-        let active = self
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .check_config()?;
-        if active {
-            return Err("plugins can only be reloaded while the session is idle".into());
-        }
+        let _admission = self.begin_extension_application()?;
+        let _children = self.subagents().try_configuration_guard()?;
         let mut host = self.host.lock().await;
         let host = host.as_mut().ok_or("session is closed")?;
         let outcome = self.runtime.reconcile_plugins_locked(host).await;

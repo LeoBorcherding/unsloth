@@ -1,5 +1,6 @@
 mod commands;
 mod compression;
+mod extensions;
 mod input;
 mod models;
 mod plan;

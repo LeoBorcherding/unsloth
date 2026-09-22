@@ -29,6 +29,7 @@ pub(crate) enum OverlayInputAction {
 pub(crate) enum OverlayEffect {
     None,
     Close,
+    Extensions(crate::state::overlay::ExtensionAction),
     Back,
 
     OpenModel,
@@ -103,6 +104,7 @@ impl Overlay {
             Self::Sessions(sessions) => handle_sessions_key(sessions, action),
 
             Self::Stats(stats) => handle_stats_key(stats, action),
+            Self::Extensions(extensions) => extensions.handle_input(action),
             Self::Tree(tree) => handle_tree_key(tree, action),
             Self::Agents(agents) => handle_agents_key(agents, action),
         }
@@ -775,9 +777,7 @@ mod tests {
 
     use super::*;
 
-    use crate::commands::{
-        CommandOutcome, McpCommand, SessionCommand, TuiCommand, test_command_snapshot,
-    };
+    use crate::commands::{CommandOutcome, SessionCommand, TuiCommand, test_command_snapshot};
 
     fn inline_commands() -> CommandPalette {
         CommandPalette::inline(test_command_snapshot())
@@ -1130,18 +1130,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_menu_submits_mcp_subcommand_from_inline_filter() {
+    async fn command_menu_rejects_extensions_arguments_from_inline_filter() {
         let mut commands = inline_commands();
-        commands.filter.insert_str("mcp reconnect github");
+        commands.filter.insert_str("extensions plugins");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
-
-        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
-
         assert_eq!(
-            outcome,
-            Ok(CommandOutcome::Native(TuiCommand::Mcp(
-                McpCommand::Reconnect(Some("github".to_string()))
-            )))
+            execute_command(overlay.handle_input(OverlayInputAction::Activate))
+                .await
+                .unwrap_err(),
+            "Usage: /extensions (this command takes no arguments)"
         );
     }
 
@@ -1171,17 +1168,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_palette_dispatches_mcp_command_as_canonical_prompt() {
+    async fn command_palette_dispatches_extensions_command() {
         let mut commands = dialog_commands();
-        commands.filter.insert_str("mcp");
+        commands.filter.insert_str("extensions");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
         let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
 
-        assert_eq!(
-            outcome,
-            Ok(CommandOutcome::Native(TuiCommand::Mcp(McpCommand::Status)))
-        );
+        assert_eq!(outcome, Ok(CommandOutcome::Native(TuiCommand::Extensions)));
     }
 
     #[tokio::test]

@@ -93,7 +93,9 @@ fn configured_hooks_load_global_and_trusted_project_files() {
     )
     .expect("project hooks should be written");
 
-    let (hooks, warnings) = store.load_configured_hooks(&cwd, true);
+    let catalog = store.hook_catalog(&cwd, true);
+    let hooks = catalog.processes();
+    let warnings = catalog.warnings;
 
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(hooks.len(), 2);
@@ -116,7 +118,9 @@ fn configured_hooks_skip_untrusted_project_file() {
     )
     .expect("project hooks should be written");
 
-    let (hooks, warnings) = ConfigStore::from_env().load_configured_hooks(&cwd, false);
+    let catalog = ConfigStore::from_env().hook_catalog(&cwd, false);
+    let hooks = catalog.processes();
+    let warnings = catalog.warnings;
 
     assert!(hooks.is_empty());
     assert_eq!(warnings.len(), 1);
@@ -141,7 +145,9 @@ fn malformed_hooks_file_warns_without_hiding_valid_hooks() {
     )
     .expect("project hooks should be written");
 
-    let (hooks, warnings) = store.load_configured_hooks(&cwd, true);
+    let catalog = store.hook_catalog(&cwd, true);
+    let hooks = catalog.processes();
+    let warnings = catalog.warnings;
 
     assert_eq!(hooks.len(), 1);
     assert_eq!(hooks[0].name(), "project-guard");

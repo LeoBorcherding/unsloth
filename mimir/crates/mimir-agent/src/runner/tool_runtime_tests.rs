@@ -2520,6 +2520,156 @@ mod tests {
         assert_eq!(cross_session.content, "other conversation");
     }
 
+    fn session_broker(agent: &Agent) -> crate::ToolInvocationBroker {
+        crate::ToolInvocationBroker::for_session(
+            agent.tools.clone(),
+            agent.interception.clone(),
+            agent.runtime.tools.clone(),
+            crate::SelectedMode::new(
+                crate::TurnMode::Build(crate::BuildSubmode::Code),
+                crate::ModeSelectionOrigin::Requested,
+            ),
+        )
+    }
+
+    #[tokio::test]
+    async fn configuration_guard_blocks_existing_invocation_and_reopens_on_drop() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(AvailabilityTool {
+                available: Arc::new(AtomicBool::new(true)),
+                executions: executions.clone(),
+            })
+            .build()
+            .unwrap();
+        let broker = session_broker(&agent);
+        let state = tool_state(&agent);
+        let tool = broker.snapshot().get("AvailabilityTool").unwrap().clone();
+        // Construct before closing admission, like an escaped plugin handle.
+        let invocation = broker.invoke(tool.clone(), json!({}), state.tool_ctx.clone());
+        let guard = agent.runtime.tools.try_configuration_guard().unwrap();
+        assert!(agent.runtime.tools.try_configuration_guard().is_err());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), Box::pin(invocation))
+            .await
+            .expect("closed admission rejects rather than queueing the call");
+        assert!(result.is_error && result.content.contains("admission is closed"));
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert!(!state.tool_ctx.cancel_token.is_cancelled());
+        assert!(!agent.runtime.tools.cancellation.is_cancelled());
+        // An owned guard must remain Send across awaited configuration recovery.
+        tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            drop(guard);
+        })
+        .await
+        .unwrap();
+        let result = Box::pin(broker.invoke(tool, json!({}), state.tool_ctx)).await;
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+        drop(agent.runtime.tools.try_configuration_guard().unwrap());
+    }
+
+    #[tokio::test]
+    async fn configuration_guard_refuses_active_calls_without_cancelling_them() {
+        for standalone in [true, false] {
+            let started = Arc::new(tokio::sync::Semaphore::new(0));
+            let release = Arc::new(tokio::sync::Notify::new());
+            let agent = Agent::builder()
+                .provider(mimir_test_support::NoopProvider::new())
+                .tool(BlockingGenerationTool {
+                    value: "finished normally",
+                    started: started.clone(),
+                    release: release.clone(),
+                })
+                .build()
+                .unwrap();
+            let state = tool_state(&agent);
+            let broker = session_broker(&agent);
+            let invocation = async {
+                if standalone {
+                    Box::pin(broker.invoke(
+                        broker.snapshot().get("GenerationTool").unwrap().clone(),
+                        json!({}),
+                        state.tool_ctx.clone(),
+                    ))
+                    .await
+                } else {
+                    run_tools_parallel(
+                        &agent,
+                        &state.tool_ctx,
+                        &[(
+                            "model-call".to_string(),
+                            "GenerationTool".to_string(),
+                            json!({}),
+                        )],
+                        tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+                    )
+                    .await
+                    .pop()
+                    .unwrap()
+                    .result
+                }
+            };
+            tokio::pin!(invocation);
+            tokio::select! {
+                result = &mut invocation => panic!("call finished before release: {result:?}"),
+                permit = started.acquire() => permit.unwrap().forget(),
+                () = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("tool did not start"),
+            }
+            assert!(agent.runtime.tools.try_configuration_guard().is_err());
+            assert!(!agent.runtime.tools.cancellation.is_cancelled());
+            assert!(!state.tool_ctx.cancel_token.is_cancelled());
+            release.notify_one();
+            let result = tokio::time::timeout(std::time::Duration::from_secs(2), invocation)
+                .await
+                .unwrap();
+            assert!(!result.is_error, "{}", result.content);
+            assert_eq!(result.content, "finished normally");
+            drop(agent.runtime.tools.try_configuration_guard().unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn configuration_guard_blocks_model_and_user_calls_and_preserves_shutdown() {
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(TestReadTool)
+            .build()
+            .unwrap();
+        let state = tool_state(&agent);
+        let guard = agent.runtime.tools.try_configuration_guard().unwrap();
+        for origin in [ToolInvocationOrigin::Model, ToolInvocationOrigin::User] {
+            let results = run_tools_parallel(
+                &agent,
+                &state.tool_ctx,
+                &[("blocked".to_string(), "TestRead".to_string(), json!({}))],
+                tool_batch_metadata(&state, origin),
+            )
+            .await;
+            assert!(results[0].result.is_error);
+            assert!(results[0].result.content.contains("admission is closed"));
+        }
+        drop(guard);
+        agent.runtime.tools.shutdown().await;
+        assert!(
+            agent
+                .runtime
+                .tools
+                .try_configuration_guard()
+                .unwrap_err()
+                .contains("retiring")
+        );
+        let broker = session_broker(&agent);
+        let result = Box::pin(broker.invoke(
+            broker.snapshot().get("TestRead").unwrap().clone(),
+            json!({}),
+            state.tool_ctx,
+        ))
+        .await;
+        assert!(result.is_error && result.content.contains("retiring"));
+    }
+
     #[tokio::test]
     async fn providerless_tool_runtime_keeps_outputs_until_session_shutdown() {
         let temp = tempfile::tempdir().unwrap();

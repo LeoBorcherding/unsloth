@@ -1,5 +1,8 @@
 mod attachments;
 mod http;
+mod management;
+
+pub(crate) use management::{McpManagementSnapshot, McpManagementSource};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -100,6 +103,9 @@ struct RuntimeInner {
     owned_servers: RwLock<BTreeMap<String, Vec<String>>>,
     closed: AtomicBool,
     configuration: tokio::sync::Mutex<()>,
+    // Direct host-service requests are not covered by the tool execution owner.
+    // Readers span complete requests; a management writer is reversible admission.
+    direct_requests: Arc<tokio::sync::RwLock<()>>,
     servers: RwLock<BTreeMap<String, Arc<ServerState>>>,
     startup: Mutex<Option<StartupConnections>>,
 }
@@ -125,6 +131,7 @@ impl McpRuntime {
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
+                direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(BTreeMap::new()),
                 startup: Mutex::new(None),
             }),
@@ -186,6 +193,7 @@ impl McpRuntime {
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
+                direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
             }),
@@ -423,6 +431,35 @@ impl McpRuntime {
             .collect()
     }
 
+    /// Refuse, rather than cancel or wait for, an active direct MCP request.
+    /// Hold across configuration apply/reconnect. Drop reopens admission, but
+    /// never clears permanent shutdown. This does not replace lifecycle cleanup.
+    pub(crate) fn try_configuration_guard(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+        let guard = Arc::clone(&self.inner.direct_requests)
+            .try_write_owned()
+            .map_err(|_| {
+                "MCP requests or configuration work are active; retry when idle".to_string()
+            })?;
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err("MCP runtime is closing".into());
+        }
+        Ok(guard)
+    }
+
+    fn admit_direct_request(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+        let guard = Arc::clone(&self.inner.direct_requests)
+            .try_read_owned()
+            .map_err(|_| {
+                "MCP configuration is being applied; retry after it settles".to_string()
+            })?;
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err("MCP runtime is closing".into());
+        }
+        Ok(guard)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the MCP request dispatcher exhaustively covers protocol operation families"
@@ -433,6 +470,7 @@ impl McpRuntime {
         call_context: mimir_plugin::McpCallContext,
         ctx: mimir_tools::ToolContext,
     ) -> Result<mimir_plugin::McpResponse, String> {
+        let _admission = self.admit_direct_request()?;
         ctx.extensions.insert(call_context);
         match request {
             mimir_plugin::McpRequest::ListTools { server, cursor } => {
@@ -1857,6 +1895,7 @@ mod tests {
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
+                direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
             }),
@@ -1936,6 +1975,7 @@ mod tests {
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
+                direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(BTreeMap::from([("hung".to_string(), Arc::clone(&server))])),
                 startup: Mutex::new(None),
             }),

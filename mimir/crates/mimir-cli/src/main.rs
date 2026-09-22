@@ -11,6 +11,7 @@ mod app;
 mod commands;
 mod config;
 mod events;
+mod extensions;
 mod file_reference;
 mod headless;
 

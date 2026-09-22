@@ -1,3 +1,5 @@
+pub(crate) mod authoring;
+
 use std::{
     collections::BTreeMap,
     path::{Component, Path},
@@ -9,7 +11,7 @@ use mimir_tools::prompt_context::{
     PromptStability, SkillDescriptor,
 };
 
-use crate::session::SessionConfig;
+use crate::{config::ConfigStore, session::SessionConfig};
 
 const INSTRUCTIONS_OWNER: &str = "mimir.instructions";
 const SKILLS_OWNER: &str = "mimir.skills";
@@ -42,17 +44,37 @@ struct DiscoveredNativeSkill {
 }
 
 impl NativePromptContext {
-    pub(crate) fn for_session(session: &SessionConfig) -> Self {
-        Self::for_project(&session.cwd, session.project_trusted)
+    /// Compare disk candidates with the bodies actually retained by this owner.
+    pub(crate) fn pending_skill_names(
+        &self,
+        cwd: &Path,
+        trusted: bool,
+    ) -> std::collections::HashSet<String> {
+        mimir_tools::skills::discovery::discover_catalog(trusted.then_some(cwd))
+            .skills()
+            .iter()
+            .filter_map(|skill| {
+                let name = skill.meta.name.to_ascii_lowercase();
+                let unchanged = self.skills.get(&name).is_some_and(|applied| {
+                    applied.body == skill.content
+                        && applied.source_path == skill.meta.path
+                        && applied.descriptor.description == skill.meta.description
+                });
+                (!unchanged).then_some(name)
+            })
+            .collect()
     }
 
-    fn for_project(cwd: &Path, project_trusted: bool) -> Self {
+    pub(crate) fn for_session(session: &SessionConfig) -> Self {
         let mut context = Self {
             registry: PromptContextRegistry::new(),
             guideline: None,
             skills: BTreeMap::new(),
         };
-        context.refresh_project(cwd, project_trusted);
+        let store = ConfigStore::from_agent_dir(&session.agent_dir);
+        for warning in context.refresh(&store, session) {
+            tracing::warn!(%warning, "skill policy diagnostic");
+        }
         context
     }
 
@@ -60,13 +82,23 @@ impl NativePromptContext {
         self.registry.clone()
     }
 
-    pub(crate) fn refresh(&mut self, session: &SessionConfig) {
-        self.refresh_project(&session.cwd, session.project_trusted);
+    pub(crate) fn refresh(&mut self, store: &ConfigStore, session: &SessionConfig) -> Vec<String> {
+        self.refresh_guideline(crate::agent::guideline_context(&session.cwd));
+        self.refresh_skills(&session.cwd, session.project_trusted);
+        self.refresh_policy(store, &session.cwd, session.project_trusted)
     }
 
-    fn refresh_project(&mut self, cwd: &Path, project_trusted: bool) {
-        self.refresh_guideline(crate::agent::guideline_context(cwd));
-        self.refresh_skills(cwd, project_trusted);
+    /// Apply only selection policy at the caller's quiescent configuration boundary.
+    /// Existing snapshots retain their skills and exact generations.
+    fn refresh_policy(
+        &self,
+        store: &ConfigStore,
+        cwd: &Path,
+        project_trusted: bool,
+    ) -> Vec<String> {
+        let catalog = store.load_skill_policy(cwd, project_trusted);
+        self.registry.set_skill_policy(catalog.policy);
+        catalog.warnings
     }
 
     fn refresh_guideline(&mut self, content: String) {
@@ -302,6 +334,124 @@ mod tests {
             .expect("native guideline should be present")
     }
 
+    #[test]
+    fn initial_context_uses_custom_session_agent_dir_skill_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        write_skill(
+            temp.path(),
+            "custom-store-skill",
+            "custom-store-skill",
+            "body",
+        );
+        let mut session = SessionConfig::with_id(temp.path(), "custom-skill-policy");
+        session.agent_dir = temp.path().join("custom-agent");
+        session.project_trusted = true;
+        std::fs::create_dir_all(&session.agent_dir).unwrap();
+        std::fs::write(
+            session.agent_dir.join("settings.json"),
+            r#"{"skills":{"custom-store-skill":{"enabled":false}}}"#,
+        )
+        .unwrap();
+
+        let native = NativePromptContext::for_session(&session);
+        assert!(
+            native
+                .registry()
+                .inventory_snapshot()
+                .find_skill_named("custom-store-skill")
+                .is_some()
+        );
+        assert!(
+            native
+                .registry()
+                .snapshot()
+                .find_skill_named("custom-store-skill")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn policy_refresh_preserves_duplicate_winner_inventory_and_old_pin() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::config::ConfigStore::from_agent_dir(temp.path().join("settings"));
+        write_skill(
+            temp.path(),
+            "policy-duplicate",
+            "policy-duplicate",
+            "winner",
+        );
+        let lower = temp.path().join(".agents/skills/policy-duplicate");
+        std::fs::create_dir_all(&lower).unwrap();
+        std::fs::write(
+            lower.join("SKILL.md"),
+            "---\nname: policy-duplicate\ndescription: lower\n---\nshadowed",
+        )
+        .unwrap();
+        let mut session = SessionConfig::with_id(temp.path(), "policy-duplicate");
+        session.agent_dir = store.agent_dir().to_path_buf();
+        session.project_trusted = true;
+        let native = NativePromptContext::for_session(&session);
+        let old = native
+            .registry()
+            .snapshot()
+            .find_skill_named("policy-duplicate")
+            .unwrap();
+        let policy_path = temp.path().join(".mimir/settings.json");
+        let policy = crate::config::SkillPolicyDocument::read(&policy_path).unwrap();
+        policy.set_enabled("POLICY-DUPLICATE", Some(false)).unwrap();
+        assert!(native.refresh_policy(&store, temp.path(), true).is_empty());
+        assert!(
+            native
+                .registry()
+                .snapshot()
+                .find_skill_named("policy-duplicate")
+                .is_none()
+        );
+        assert_eq!(
+            native
+                .registry()
+                .inventory_snapshot()
+                .find_skill_named("policy-duplicate")
+                .unwrap()
+                .generation(),
+            old.generation()
+        );
+        let catalog = mimir_tools::skills::discovery::discover_catalog(Some(temp.path()));
+        assert_eq!(
+            catalog
+                .definitions()
+                .filter(|(skill, _)| skill.meta.name == "policy-duplicate")
+                .count(),
+            2
+        );
+        assert_eq!(
+            old.load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .await
+                .unwrap(),
+            "winner"
+        );
+        // Startup also applies workspace policy; disabling never exposes the duplicate.
+        let startup = NativePromptContext::for_session(&session);
+        assert!(
+            startup
+                .registry()
+                .snapshot()
+                .find_skill_named("policy-duplicate")
+                .is_none()
+        );
+        // Untrusted workspace policy is ignored, without withdrawing the winner.
+        native.refresh_policy(&store, temp.path(), false);
+        assert_eq!(
+            native
+                .registry()
+                .snapshot()
+                .find_skill_named("policy-duplicate")
+                .unwrap()
+                .generation(),
+            old.generation()
+        );
+    }
+
     #[tokio::test]
     #[expect(
         clippy::too_many_lines,
@@ -318,7 +468,11 @@ mod tests {
             "alpha generation one",
         );
 
-        let mut native = NativePromptContext::for_project(temp.path(), true);
+        let mut session = SessionConfig::with_id(temp.path(), "native-refresh");
+        session.agent_dir = temp.path().join("settings");
+        session.project_trusted = true;
+        let store = ConfigStore::from_agent_dir(&session.agent_dir);
+        let mut native = NativePromptContext::for_session(&session);
         let first = native.registry().snapshot();
         let first_guideline = guideline(&first);
         let first_alpha = first
@@ -351,7 +505,7 @@ mod tests {
             "issue-26-beta",
             "beta generation one",
         );
-        native.refresh_project(temp.path(), true);
+        assert!(native.refresh(&store, &session).is_empty());
 
         let second = native.registry().snapshot();
         let second_guideline = guideline(&second);
@@ -396,7 +550,7 @@ mod tests {
 
         std::fs::remove_dir_all(temp.path().join(".mimir/skills/issue-26-alpha"))
             .expect("first skill should be removed");
-        native.refresh_project(temp.path(), true);
+        assert!(native.refresh(&store, &session).is_empty());
         assert!(
             native
                 .registry()

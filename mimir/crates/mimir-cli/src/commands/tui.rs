@@ -33,7 +33,6 @@ impl CommandItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpCommand {
-    Status,
     Reload,
     Reconnect(Option<String>),
 }
@@ -48,8 +47,9 @@ pub enum TuiCommand {
     Agents,
     Tree,
     Stats,
-    Ps,
+    Extensions,
     Mcp(McpCommand),
+    Ps,
     Effort(Option<String>),
     Quit,
 }
@@ -173,16 +173,31 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
                 .availability(CommandAvailability::Any),
             |_| Ok(TuiCommand::Stats),
         ),
+        (
+            CommandDescriptor::new(
+                "extensions",
+                "Manage hooks, plugins, skills and MCP servers",
+                CommandArgument::None,
+                7,
+            )
+            .availability(CommandAvailability::Any),
+            |_| Ok(TuiCommand::Extensions),
+        ),
         native_command(
             "mcp",
-            "[reload|reconnect [server]] Manage servers",
-            CommandArgument::optional("reload|reconnect [server]"),
+            "Reload or reconnect MCP servers",
+            CommandArgument::optional("reload|reconnect [server|all]"),
             11,
             [],
-            |tail| {
-                parse_mcp_command(&tail)
-                    .map(TuiCommand::Mcp)
-                    .map_err(str::to_string)
+            |tail| match tail.split_whitespace().collect::<Vec<_>>().as_slice() {
+                ["reload"] => Ok(TuiCommand::Mcp(McpCommand::Reload)),
+                ["reconnect"] | ["reconnect", "all"] => {
+                    Ok(TuiCommand::Mcp(McpCommand::Reconnect(None)))
+                }
+                ["reconnect", server] => Ok(TuiCommand::Mcp(McpCommand::Reconnect(Some(
+                    (*server).into(),
+                )))),
+                _ => Err("Usage: /mcp reload | /mcp reconnect [server|all]".into()),
             },
         ),
         native_command(
@@ -259,16 +274,6 @@ fn native_command<const N: usize>(
         CommandDescriptor::new(name, description, argument, order).aliases(aliases),
         parse,
     )
-}
-
-fn parse_mcp_command(tail: &str) -> Result<McpCommand, &'static str> {
-    let mut parts = tail.split_whitespace();
-    match (parts.next(), parts.next(), parts.next()) {
-        (None, None, None) => Ok(McpCommand::Status),
-        (Some("reload"), None, None) => Ok(McpCommand::Reload),
-        (Some("reconnect"), server, None) => Ok(McpCommand::Reconnect(server.map(str::to_string))),
-        _ => Err("Usage: /mcp [reload|reconnect [server]]"),
-    }
 }
 
 const DESCRIPTION_MATCH_RANK: u8 = 3;
@@ -440,6 +445,35 @@ mod tests {
     }
 
     #[test]
+    fn mcp_is_an_idle_action_command_not_an_extensions_redirect() {
+        let (descriptor, parse) = tui_commands()
+            .into_iter()
+            .find(|(descriptor, _)| descriptor.name == "mcp")
+            .unwrap();
+        assert_eq!(descriptor.availability, CommandAvailability::IdleOnly);
+        for arguments in ["", "status", "reload extra", "reconnect one two"] {
+            assert_eq!(
+                parse(arguments.into()).unwrap_err(),
+                "Usage: /mcp reload | /mcp reconnect [server|all]"
+            );
+        }
+        assert_eq!(
+            parse("reload".into()).unwrap(),
+            TuiCommand::Mcp(McpCommand::Reload)
+        );
+        for arguments in ["reconnect", "reconnect all"] {
+            assert_eq!(
+                parse(arguments.into()).unwrap(),
+                TuiCommand::Mcp(McpCommand::Reconnect(None))
+            );
+        }
+        assert_eq!(
+            parse("reconnect local".into()).unwrap(),
+            TuiCommand::Mcp(McpCommand::Reconnect(Some("local".into())))
+        );
+    }
+
+    #[test]
     fn busy_palette_uses_declared_availability_and_keeps_quit_explicit() {
         let registry = tui_registry();
         registry
@@ -454,19 +488,24 @@ mod tests {
         let mut palette = CommandPalette::dialog(snapshot.clone());
         palette.selected = 10;
         assert!(palette.set_busy(true));
-        assert_eq!(palette.selected, 0);
+        assert_eq!(palette.selected, 1);
         assert_eq!(
             palette
                 .filtered_commands()
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats"]
+            ["stats", "extensions"]
         );
-        for text in ["/stats", "/quit", "/exit"] {
+        for text in ["/stats", "/extensions", "/quit", "/exit"] {
             assert!(snapshot.accept(text).unwrap().unwrap().is_available(true));
         }
-        for text in ["/test.commands:stats", "/test.commands:quit", "/ps"] {
+        for text in [
+            "/test.commands:stats",
+            "/test.commands:quit",
+            "/ps",
+            "/mcp reload",
+        ] {
             let command = snapshot.accept(text).unwrap().unwrap();
             assert!(!command.is_available(true));
             assert!(command.is_available(false));
@@ -486,6 +525,35 @@ mod tests {
                     .iter()
                     .any(|alias| alias == "help" || alias == "?")
         }));
+    }
+
+    #[tokio::test]
+    async fn extensions_is_one_no_argument_command_available_while_busy() {
+        let registry = tui_registry();
+        let snapshot = registry.snapshot();
+        assert!(
+            snapshot
+                .accept("/extensions")
+                .unwrap()
+                .unwrap()
+                .is_available(true)
+        );
+        assert_eq!(
+            snapshot
+                .accept("/extensions plugins")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap_err(),
+            "Usage: /extensions (this command takes no arguments)"
+        );
+        let (descriptor, parse) = tui_commands()
+            .into_iter()
+            .find(|(descriptor, _)| descriptor.name == "extensions")
+            .unwrap();
+        assert_eq!(descriptor.argument, CommandArgument::None);
+        assert_eq!(parse(String::new()).unwrap(), TuiCommand::Extensions);
     }
 
     #[test]

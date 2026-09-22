@@ -117,36 +117,21 @@ async fn slash_quit_exits_after_shutdown_event() {
 }
 
 #[tokio::test]
-async fn slash_mcp_status_delivers_a_terminal_app_event() {
+async fn slash_extensions_delivers_a_terminal_app_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    app.submit_prompt(prompt_submission("/mcp")).await;
-    let event = app.events.next().await.unwrap();
-    let Event::App(AppEvent::McpCommandFinished {
-        request_id,
-        session_id,
-        action,
-        reload_catalog,
-        warnings,
-        result,
-    }) = event
+    app.submit_prompt(prompt_submission("/extensions")).await;
+    let Event::App(completion @ AppEvent::ExtensionsFinished { .. }) =
+        app.events.next().await.unwrap()
     else {
-        panic!("expected MCP completion event");
+        panic!("expected extension completion event");
     };
-    assert!(warnings.is_empty());
-    assert!(result.as_ref().is_ok_and(Vec::is_empty));
-
-    app.handle_app_event(AppEvent::McpCommandFinished {
-        request_id,
-        session_id,
-        action,
-        reload_catalog,
-        warnings,
-        result,
-    })
-    .await
-    .unwrap();
-    assert_eq!(app.state.view.status, "MCP status");
+    app.handle_app_event(completion).await.unwrap();
+    let Overlay::Extensions(manager) = &app.state.view.overlay else {
+        panic!("extensions dialog");
+    };
+    assert!(manager.inventory.is_some());
+    assert!(manager.error.is_none());
+    assert_eq!(app.state.view.status, "Extensions");
 }
 
 #[tokio::test]

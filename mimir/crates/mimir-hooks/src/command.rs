@@ -189,11 +189,17 @@ pub struct CommandFile {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandDefinition {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     pub name: Option<String>,
     pub matcher: Option<String>,
     pub command: String,
     #[serde(default = "default_timeout_seconds", rename = "timeoutSeconds")]
     pub timeout_seconds: u64,
+}
+
+const fn default_enabled() -> bool {
+    true
 }
 
 fn default_timeout_seconds() -> u64 {
@@ -214,6 +220,7 @@ impl std::error::Error for CommandConfigurationError {}
 /// One validated configured process contribution.
 #[derive(Debug, Clone)]
 pub struct CommandProcess {
+    enabled: bool,
     name: String,
     point: CommandPoint,
     matcher: Option<Regex>,
@@ -259,6 +266,7 @@ impl CommandProcess {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| fallback_name(&command));
         Ok(Self {
+            enabled: definition.enabled,
             name,
             point,
             matcher,
@@ -286,7 +294,8 @@ impl CommandProcess {
     /// Runs the process protocol. Spawn, I/O, timeout, non-denial status, and
     /// malformed stdout are intentionally fail-open and return no opinion.
     pub async fn run(&self, input: &CommandInput) -> CommandOutput {
-        if self.point != input.event
+        if !self.enabled
+            || self.point != input.event
             || self
                 .matcher
                 .as_ref()
@@ -550,8 +559,31 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn disabled_definition_does_not_launch_a_process() {
+        let parsed: CommandDefinition =
+            serde_json::from_str(r#"{"command":"echo blocked; exit 2"}"#).unwrap();
+        assert!(parsed.enabled);
+        let process = CommandProcess::from_definition_with_source(
+            CommandPoint::PreToolUse,
+            CommandDefinition {
+                enabled: false,
+                ..parsed
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            process
+                .run(&CommandInput::new(CommandPoint::PreToolUse, 0, 0))
+                .await,
+            CommandOutput::default()
+        );
+    }
+
     fn definition(command: &str) -> CommandDefinition {
         CommandDefinition {
+            enabled: true,
             name: Some("test".to_string()),
             matcher: None,
             command: command.to_string(),
@@ -590,6 +622,7 @@ mod tests {
         let process = CommandProcess::from_definition_with_source(
             CommandPoint::PreToolUse,
             CommandDefinition {
+                enabled: true,
                 matcher: Some("^shell$".to_string()),
                 command: "cat >/dev/null; echo blocked >&2; exit 2".to_string(),
                 ..definition("unused")
@@ -634,6 +667,7 @@ mod tests {
         let process = CommandProcess::from_definition_with_source(
             CommandPoint::PreToolUse,
             CommandDefinition {
+                enabled: true,
                 timeout_seconds: 1,
                 ..definition("sleep 2")
             },

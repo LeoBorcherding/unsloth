@@ -13,12 +13,15 @@ use crate::{
     trust::{DefaultProjectTrust, ProjectResource},
 };
 
+pub(crate) use self::hooks::{HookCatalog, HookEdit};
+pub(crate) use self::json_io::DocumentSnapshot;
 #[cfg(test)]
 use self::json_io::read_optional_json_for_update;
 use self::json_io::{
     object_field, read_json_object_for_update, read_optional_json, write_json, write_private_json,
 };
 pub(crate) use self::models_dev::ModelsDevCatalogSnapshot;
+pub(crate) use self::skills::SkillPolicyDocument;
 
 use self::models_dev::{load_models_dev_catalog, refresh_models_dev_catalog};
 pub(crate) use self::provider_discovery::same_provider_endpoint;
@@ -33,6 +36,7 @@ mod provider_models;
 
 mod provider_discovery;
 mod settings;
+mod skills;
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 
@@ -327,40 +331,39 @@ impl ConfigStore {
     }
 
     pub fn toggle_hidden_model(&self, provider_id: &str, model: &str) -> io::Result<bool> {
-        let path = self.settings_path();
-        let mut root = read_json_object_for_update(&path)?;
-        let hidden_models = object_field(&mut root, "hiddenModels");
-        let mut models = hidden_models
-            .get(provider_id)
-            .and_then(Value::as_array)
-            .map_or_else(Vec::new, |models| {
-                models
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            });
+        self.update_global_settings(|root| {
+            let hidden_models = object_field(root, "hiddenModels");
+            let mut models = hidden_models
+                .get(provider_id)
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |models| {
+                    models
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                });
 
-        let hidden = if models.iter().any(|hidden_model| hidden_model == model) {
-            models.retain(|hidden_model| hidden_model != model);
-            false
-        } else {
-            models.push(model.to_string());
-            models.sort();
-            models.dedup();
-            true
-        };
+            let hidden = if models.iter().any(|hidden_model| hidden_model == model) {
+                models.retain(|hidden_model| hidden_model != model);
+                false
+            } else {
+                models.push(model.to_string());
+                models.sort();
+                models.dedup();
+                true
+            };
 
-        if models.is_empty() {
-            hidden_models.remove(provider_id);
-        } else {
-            hidden_models.insert(
-                provider_id.to_string(),
-                Value::Array(models.into_iter().map(Value::String).collect()),
-            );
-        }
-        write_json(&path, &Value::Object(root))?;
-        Ok(hidden)
+            if models.is_empty() {
+                hidden_models.remove(provider_id);
+            } else {
+                hidden_models.insert(
+                    provider_id.to_string(),
+                    Value::Array(models.into_iter().map(Value::String).collect()),
+                );
+            }
+            hidden
+        })
     }
 
     pub fn load_auth(&self) -> (HashMap<String, ProviderCredential>, Vec<String>) {
@@ -458,14 +461,17 @@ impl ConfigStore {
         write_json(&path, &Value::Object(root))
     }
 
-    fn update_global_settings(
+    fn update_global_settings<T>(
         &self,
-        update: impl FnOnce(&mut Map<String, Value>),
-    ) -> io::Result<()> {
-        let path = self.settings_path();
-        let mut root = read_json_object_for_update(&path)?;
-        update(&mut root);
-        write_json(&path, &Value::Object(root))
+        update: impl FnOnce(&mut Map<String, Value>) -> T,
+    ) -> io::Result<T> {
+        let snapshot = DocumentSnapshot::read(&self.settings_path())?;
+        let mut result = None;
+        snapshot.update(|root| {
+            result = Some(update(root));
+            Ok(())
+        })?;
+        Ok(result.expect("successful update ran the edit"))
     }
 }
 

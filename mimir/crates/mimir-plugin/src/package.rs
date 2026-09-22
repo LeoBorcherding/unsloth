@@ -3,8 +3,12 @@
 use crate::PluginRuntime;
 
 mod installation;
-use installation::catalog_lock;
-pub use installation::{INSTALL_RECEIPT_FILE_NAME, InstallReceipt, PackageCheck};
+#[cfg(test)]
+mod mutation_tests;
+pub use installation::{
+    INSTALL_RECEIPT_FILE_NAME, InstallReceipt, PackageCheck, RemoveConfirmation,
+};
+use installation::{catalog_lock, installed_package_path};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -142,10 +146,6 @@ struct Manifest {
 impl CatalogScan {
     /// Enumerates and validates one approved global catalog root.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "catalog scanning preserves per-package diagnostics while resolving duplicate identities as one pass"
-    )]
     pub fn scan(root: &Path) -> Self {
         let _lock = match catalog_lock(root) {
             Ok(lock) => lock,
@@ -156,6 +156,15 @@ impl CatalogScan {
                 };
             }
         };
+        Self::scan_locked(root)
+    }
+
+    /// The caller must hold the catalog lock for the entire scan and mutation.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "catalog scanning preserves per-package diagnostics while resolving duplicate identities as one pass"
+    )]
+    fn scan_locked(root: &Path) -> Self {
         let metadata = match fs::symlink_metadata(root) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
@@ -270,6 +279,8 @@ impl PluginRuntime {
     ///
     /// The caller owns global enablement settings; this operation changes only
     /// admitted package bytes, so an update preserves the existing enabled state.
+    /// Existing packages are selected by manifest identity and updated in place,
+    /// including manually placed directories whose names differ from their IDs.
     ///
     /// # Errors
     ///
@@ -294,6 +305,23 @@ impl PluginRuntime {
             .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
 
         ensure_catalog_root(catalog_root)?;
+        let installed = installed_package_path(catalog_root, &source_package.id)?;
+        let replaced = installed.is_some();
+        let target = installed.unwrap_or_else(|| catalog_root.join(&source_package.id));
+        if !replaced {
+            match fs::symlink_metadata(&target) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("cannot inspect installed package target: {error}"));
+                }
+                Ok(_) => {
+                    return Err(format!(
+                        "package target {} is occupied by unrelated bytes",
+                        target.display()
+                    ));
+                }
+            }
+        }
         let transaction = tempfile::Builder::new()
             .prefix(".mimir-plugin-install-")
             .tempdir_in(catalog_root.parent().unwrap_or_else(|| Path::new(".")))
@@ -314,21 +342,6 @@ impl PluginRuntime {
         }
         self.compile(&staged_package)
             .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
-
-        let target = catalog_root.join(&source_package.id);
-        let replaced = match fs::symlink_metadata(&target) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return Err(format!(
-                        "installed package target {} is not an ordinary directory",
-                        target.display()
-                    ));
-                }
-                true
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(format!("cannot inspect installed package target: {error}")),
-        };
 
         // Once prior installed bytes move, persist the transaction directory so
         // failed rollback can never make TempDir cleanup delete the only copy.

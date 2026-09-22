@@ -1,7 +1,7 @@
 //! Live attributed prompt-section and lazy-skill registry.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
     path::Path,
     sync::{
@@ -250,6 +250,33 @@ impl fmt::Debug for SkillRecord {
     }
 }
 
+/// Host selection policy. Names use the registry's case-insensitive effective
+/// identity; plugin skills must include their plugin qualifier. This never
+/// withdraws contributions or changes already-pinned snapshots.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SkillPolicy {
+    disabled: HashSet<String>,
+}
+
+impl SkillPolicy {
+    #[must_use]
+    pub fn from_disabled_names(names: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        Self {
+            disabled: names
+                .into_iter()
+                .map(|name| canonical_skill_name(name.as_ref()))
+                .collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_enabled(&self, effective_name: &str) -> bool {
+        !self
+            .disabled
+            .contains(&canonical_skill_name(effective_name))
+    }
+}
+
 #[derive(Default)]
 struct RegistryState {
     sections: HashMap<PromptGeneration, Arc<SectionRecord>>,
@@ -261,6 +288,7 @@ struct RegistryState {
     current_sections: HashMap<String, PromptGeneration>,
     current_skills: HashMap<String, PromptGeneration>,
     staged_publications: HashMap<PromptOwner, Arc<AtomicBool>>,
+    skill_policy: SkillPolicy,
 }
 
 impl RegistryState {
@@ -626,6 +654,30 @@ impl PromptContextRegistry {
     ///
     /// Panics if a prior registry mutation poisoned the registry lock.
     pub fn snapshot(&self) -> PromptContextSnapshot {
+        self.snapshot_selection(true)
+    }
+
+    /// Published contributions without skill enablement filtering, for management.
+    ///
+    /// # Panics
+    /// Panics if a prior mutation poisoned the registry lock.
+    #[must_use]
+    pub fn inventory_snapshot(&self) -> PromptContextSnapshot {
+        self.snapshot_selection(false)
+    }
+
+    /// Replace host policy for future snapshots, retaining all exact generations.
+    ///
+    /// # Panics
+    /// Panics if a prior mutation poisoned the registry lock.
+    pub fn set_skill_policy(&self, policy: SkillPolicy) {
+        self.state
+            .write()
+            .expect("prompt registry write lock")
+            .skill_policy = policy;
+    }
+
+    fn snapshot_selection(&self, apply_policy: bool) -> PromptContextSnapshot {
         let state = self.state.read().expect("prompt registry read lock");
         let mut sections = state
             .current_sections
@@ -639,6 +691,7 @@ impl PromptContextRegistry {
             .values()
             .filter_map(|generation| state.skills.get(generation).cloned())
             .filter(|record| is_published(record.publication.as_ref()))
+            .filter(|record| !apply_policy || state.skill_policy.is_enabled(&record.effective_name))
             .collect::<Vec<_>>();
         skills.sort_by(|left, right| skill_key(left).cmp(&skill_key(right)));
         PromptContextSnapshot { sections, skills }
@@ -881,6 +934,66 @@ mod tests {
             layer,
             order: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn policy_suppresses_effective_names_without_withdrawing_or_retargeting_pins() {
+        let registry = PromptContextRegistry::new();
+        let loader: SkillBodyLoader = Arc::new(|_, _| Box::pin(async { Ok("body".into()) }));
+        let native = registry
+            .add_skill(
+                PromptOwner::native("native"),
+                skill("Deploy", PromptLayer::User),
+                loader.clone(),
+            )
+            .unwrap();
+        registry
+            .add_skill(
+                PromptOwner::guest("acme", "mount"),
+                skill("deploy", PromptLayer::Plugin),
+                loader.clone(),
+            )
+            .unwrap();
+        let pinned = registry.snapshot();
+        registry.set_skill_policy(SkillPolicy::from_disabled_names(["DEPLOY"]));
+        assert!(registry.snapshot().find_skill_named("deploy").is_none());
+        assert!(
+            registry
+                .snapshot()
+                .find_skill_named("acme:deploy")
+                .is_some()
+        );
+        assert_eq!(registry.inventory_snapshot().skills().count(), 2);
+        assert!(matches!(
+            registry.add_skill(
+                PromptOwner::native("shadowed"),
+                skill("deploy", PromptLayer::Project),
+                loader
+            ),
+            Err(PromptRegistryError::DuplicateName(_))
+        ));
+        let old = pinned.find_skill_named("deploy").unwrap();
+        assert_eq!(old.generation(), native.generation());
+        assert_eq!(
+            old.load_body(SkillLoadContext::unbounded()).await.unwrap(),
+            "body"
+        );
+        registry.set_skill_policy(SkillPolicy::from_disabled_names(["acme:deploy"]));
+        assert!(
+            registry
+                .snapshot()
+                .find_skill_named("acme:deploy")
+                .is_none()
+        );
+        assert_eq!(
+            registry
+                .snapshot()
+                .find_skill_named("deploy")
+                .unwrap()
+                .generation(),
+            native.generation()
+        );
+        assert!(pinned.find_skill_named("acme:deploy").is_some());
     }
 
     #[test]
