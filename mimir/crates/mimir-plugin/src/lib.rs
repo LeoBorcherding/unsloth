@@ -28,8 +28,8 @@ mod usage;
 mod carrier_tests;
 
 pub use agent_runtime::{
-    AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation, AgentRunObservation,
-    AgentRunOutcome, AgentRunRequest, AgentRunStatus, AgentRunUsage,
+    AgentCapacitySnapshot, AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation,
+    AgentRunObservation, AgentRunOutcome, AgentRunRequest, AgentRunStatus, AgentRunUsage,
 };
 
 pub use carrier::{
@@ -73,8 +73,8 @@ pub use model_runtime::{
 };
 pub use state::{
     PLUGIN_STATE_KEY_BYTES, PLUGIN_STATE_NAMESPACE_BYTES, PLUGIN_STATE_VALUE_BYTES,
-    PluginStateService, StateCursor, StateEntry, StateError, StateMutation, StateMutationResult,
-    StateScope,
+    PluginStateLimit, PluginStateService, StateCursor, StateEntry, StateError, StateMutation,
+    StateMutationResult, StateScope,
 };
 
 pub use tui::{

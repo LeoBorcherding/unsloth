@@ -39,6 +39,22 @@ impl bindings::mimir::agents::agent_runtime::Host for GuestStore {
         Ok(())
     }
 
+    fn capacity(
+        &mut self,
+        call_context: super::CallContext,
+    ) -> Result<host_agent_runtime::CapacitySnapshot, String> {
+        let operation = self.call_context(&call_context)?.operation.clone();
+        let activation = self.activation().clone();
+        let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
+        let context = operation.agent_run_call(&activation.activation_id, sequence);
+        activation
+            .agent_runtime
+            .as_ref()
+            .ok_or_else(|| "Agent Runtime is unavailable".to_string())?
+            .runs
+            .capacity(&context)
+    }
+
     fn start(
         &mut self,
         call_context: super::CallContext,
@@ -310,9 +326,10 @@ impl std::fmt::Debug for AgentRuntimeService {
 
 impl AgentRuntimeService {
     #[must_use]
-    pub fn new<F, R>(
+    pub fn new<F, R, C>(
         profiles: F,
         start_run: R,
+        capacity: C,
         observations: SessionObservationService,
         interception: AgentInterceptionService,
     ) -> Self
@@ -330,10 +347,11 @@ impl AgentRuntimeService {
             + Send
             + Sync
             + 'static,
+        C: Fn() -> Result<crate::AgentCapacitySnapshot, String> + Send + Sync + 'static,
     {
         Self {
             profiles: Arc::new(profiles),
-            runs: AgentRunService::new(start_run),
+            runs: AgentRunService::new(start_run, capacity),
             observations,
             interception,
         }

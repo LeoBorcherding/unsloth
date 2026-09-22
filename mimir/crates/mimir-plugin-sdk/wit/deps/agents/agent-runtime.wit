@@ -98,6 +98,17 @@ interface agent-runtime {
         wait: async func() -> result<outcome, string>;
     }
 
+    /// A coherent snapshot of the owning session's child-agent pool, including
+    /// native and plugin-owned runs. Running includes admitted work settling its
+    /// cleanup. Counts are observations, not admission reservations; another
+    /// caller or a host limit change may consume capacity before start.
+    record capacity-snapshot {
+        max-concurrent: u64,
+        running: u64,
+        queued: u64,
+    }
+    capacity: func(context: borrow<call-context>) -> result<capacity-snapshot, string>;
+
     contribute-profile: func(profile: profile) -> result<_, string>;
     start: func(context: borrow<call-context>, request: start-request) -> result<run, string>;
 }

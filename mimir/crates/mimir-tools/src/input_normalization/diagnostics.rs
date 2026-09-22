@@ -73,26 +73,7 @@ fn expectation(error: &ValidationError<'_>, root: &Value, depth: usize) -> Strin
                 .or_else(|| schema.get("anyOf"))
                 .and_then(Value::as_array);
             if let Some(branches) = branches {
-                // A unique literal discriminator identifies intent, even when
-                // other required fields are absent or unexpected fields exist.
-                let matches: Vec<_> = branches
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, branch)| {
-                        let branch = resolve(branch, root);
-                        branch
-                            .get("properties")
-                            .and_then(Value::as_object)
-                            .is_some_and(|props| {
-                                props.iter().any(|(key, value)| {
-                                    let value = resolve(value, root);
-                                    value.get("const").is_some_and(|literal| {
-                                        error.instance().get(key) == Some(literal)
-                                    })
-                                })
-                            })
-                    })
-                    .collect();
+                let matches = diagnostic_branches(branches, root, error.instance());
                 if let [(index, branch)] = matches.as_slice() {
                     let details = contexts
                         .get(*index)
@@ -144,6 +125,56 @@ fn expectation(error: &ValidationError<'_>, root: &Value, depth: usize) -> Strin
         ),
         _ => format!("expected {}", object_shape(schema, root)),
     }
+}
+
+// Select an unambiguous intended branch for feedback only. Literal tags take
+// precedence; otherwise a uniquely present required field distinguishes untagged
+// object alternatives such as an inline record versus a manifest path.
+fn diagnostic_branches<'a>(
+    branches: &'a [Value],
+    root: &Value,
+    instance: &Value,
+) -> Vec<(usize, &'a Value)> {
+    let tagged: Vec<_> = branches
+        .iter()
+        .enumerate()
+        .filter(|(_, branch)| {
+            resolve(branch, root)
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|props| {
+                    props.iter().any(|(key, value)| {
+                        resolve(value, root)
+                            .get("const")
+                            .is_some_and(|literal| instance.get(key) == Some(literal))
+                    })
+                })
+        })
+        .collect();
+    if !tagged.is_empty() {
+        return tagged;
+    }
+    branches
+        .iter()
+        .enumerate()
+        .filter(|(index, branch)| {
+            resolve(branch, root)
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|field| {
+                    instance.get(field).is_some()
+                        && branches.iter().enumerate().all(|(other, candidate)| {
+                            other == *index
+                                || resolve(candidate, root)
+                                    .get("properties")
+                                    .is_none_or(|props| props.get(field).is_none())
+                        })
+                })
+        })
+        .collect()
 }
 
 fn branch_label(branch: &Value, root: &Value) -> String {
@@ -303,5 +334,34 @@ mod tests {
                 "{message}"
             );
         }
+    }
+    #[test]
+    fn untagged_nested_record_reports_missing_input_provenance() {
+        let schema = json!({"oneOf":[
+            {"type":"object","required":["record"],"properties":{"record":{"type":"object","required":["inputs"],"properties":{"inputs":{"type":"array"}}}}},
+            {"type":"object","required":["manifest"],"properties":{"manifest":{"type":"string"}}}
+        ]});
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let input = json!({"record":{}});
+        let error = validator.validate(&input).unwrap_err();
+        let contract = ToolContract {
+            name: "fixture".into(),
+            summary: String::new(),
+            usage: String::new(),
+            schema: schema.clone(),
+            examples: vec![],
+            recovery: String::new(),
+        };
+        let message = describe(&error, &contract);
+        assert!(message.contains("record"), "{message}");
+        assert!(
+            message.contains("missing required field \"inputs\""),
+            "{message}"
+        );
+        assert_eq!(input, json!({"record":{}}));
+        let ambiguous = json!({"record":{},"manifest":3});
+        let error = validator.validate(&ambiguous).unwrap_err();
+        let message = describe(&error, &contract);
+        assert!(message.contains("expected one of"), "{message}");
     }
 }

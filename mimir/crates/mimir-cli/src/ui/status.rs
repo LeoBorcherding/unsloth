@@ -642,6 +642,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn independent_tool_activity_does_not_leave_working_in_composer() {
+        use crate::state::{ToolStartedUpdate, finished_tool_for_test};
+        use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+
+        let mut app = App::new();
+        let presentation = ToolPresentation::new(ToolDisplayKind::Generic, "Plugin query");
+        let area = Rect::new(0, 0, 100, 1);
+        for is_error in [false, true] {
+            app.state.start_tool(ToolStartedUpdate::from_arguments(
+                "query",
+                "plugin_query",
+                &serde_json::json!({}),
+                presentation.clone(),
+            ));
+            let mut buffer = Buffer::empty(area);
+            render_composer_status(&app, area, &mut buffer);
+            assert!(!row_text(&buffer, area).contains("Working"));
+            app.state.finish_tool(&finished_tool_for_test(
+                "query",
+                "plugin_query",
+                "settled",
+                is_error,
+                ToolOutputProfile::default(),
+                presentation.clone(),
+                None,
+            ));
+            render_composer_status(&app, area, &mut buffer);
+            assert!(!row_text(&buffer, area).contains("Working"));
+            app.state.commit_assistant();
+        }
+        app.state.begin_stream();
+        let mut buffer = Buffer::empty(area);
+        render_composer_status(&app, area, &mut buffer);
+        assert!(row_text(&buffer, area).contains("Working"));
+    }
+
+    #[tokio::test]
     async fn working_lifecycle_is_animated_in_composer_status() {
         let mut app = App::new();
         app.state.begin_stream();

@@ -414,6 +414,14 @@ impl CatalogBinding {
     }
 }
 
+/// One coherent observation of the session's host-owned admission pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SubagentCapacity {
+    pub(crate) max_concurrent: usize,
+    pub(crate) running: usize,
+    pub(crate) queued: usize,
+}
+
 struct RunsState {
     inherited_reasoning: Option<crate::session::ThinkingEffort>,
     session_id: String,
@@ -899,6 +907,19 @@ impl SubagentRuns {
     #[cfg(test)]
     pub(crate) fn shares_runtime_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    pub(crate) fn capacity(&self) -> SubagentCapacity {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        SubagentCapacity {
+            max_concurrent: state.max_concurrent,
+            running: state.running,
+            queued: state.queued.len(),
+        }
     }
 
     pub(crate) fn max_concurrent(&self) -> usize {

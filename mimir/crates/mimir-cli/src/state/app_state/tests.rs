@@ -178,8 +178,89 @@ fn duplicate_tool_start_by_id_does_not_increment_stats() {
 }
 
 #[test]
+fn independent_tool_activity_never_starts_a_parent_stream() {
+    let mut state = AppState::new();
+    let presentation = ToolPresentation::new(ToolDisplayKind::Generic, "Plugin query");
+    for id in ["list", "wait"] {
+        state.start_tool(started(
+            id,
+            "query",
+            &serde_json::json!({}),
+            presentation.clone(),
+        ));
+        assert!(!state.view.is_streaming);
+        assert!(state.view.stream_started_at.is_none());
+    }
+    assert_eq!(state.stats.tool_count, 2);
+    assert!(
+        state
+            .transcript
+            .progressing_parts()
+            .iter()
+            .all(|part| tool_part(part).status == ToolStatus::Running)
+    );
+    for (id, is_error) in [("list", false), ("wait", true), ("late-result", false)] {
+        state.finish_tool(&finished(
+            id,
+            "query",
+            "settled",
+            is_error,
+            presentation.clone(),
+            None,
+        ));
+        assert!(!state.view.is_streaming);
+        assert!(state.view.stream_started_at.is_none());
+    }
+    assert_eq!(
+        tool_part(&state.transcript.progressing_parts()[0]).status,
+        ToolStatus::Done
+    );
+    assert_eq!(
+        tool_part(&state.transcript.progressing_parts()[1]).status,
+        ToolStatus::Error
+    );
+}
+
+#[test]
+fn independent_tool_completion_preserves_an_active_parent_stream() {
+    let mut state = AppState::new();
+    state.begin_stream();
+    let started_at = state.view.stream_started_at;
+    let presentation = ToolPresentation::new(ToolDisplayKind::Generic, "Plugin query");
+    state.start_tool(started(
+        "wait",
+        "query",
+        &serde_json::json!({}),
+        presentation.clone(),
+    ));
+    state.cancel_stream();
+    state.finish_tool(&finished(
+        "wait",
+        "query",
+        "cancelled",
+        true,
+        presentation.clone(),
+        None,
+    ));
+    assert!(state.view.is_cancelling_stream());
+    assert_eq!(state.view.stream_started_at, started_at);
+    state.commit_assistant();
+    state.finish_tool(&finished(
+        "late",
+        "query",
+        "done",
+        false,
+        presentation,
+        None,
+    ));
+    assert!(!state.view.is_streaming);
+    assert!(state.view.stream_started_at.is_none());
+}
+
+#[test]
 fn cancel_stream_clears_active_user_request_and_draft() {
     let mut state = AppState::new();
+    state.begin_stream();
     state.start_tool(started(
         "ask-1",
         "ask_user",

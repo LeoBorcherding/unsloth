@@ -1920,6 +1920,14 @@ async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
 #[tokio::test]
 async fn concurrency_changes_apply_without_interrupting_active_runs() {
     let (runs, mut starts) = controlled_runs(1);
+    assert_eq!(
+        runs.capacity(),
+        SubagentCapacity {
+            max_concurrent: 1,
+            running: 0,
+            queued: 0
+        }
+    );
     assert!(runs.set_max_concurrent(0).is_err());
     let first_id = runs
         .launch(launch("first", false, 5))
@@ -1931,13 +1939,37 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
         .expect("second run should queue")
         .id;
 
+    assert_eq!(
+        runs.capacity(),
+        SubagentCapacity {
+            max_concurrent: 1,
+            running: 1,
+            queued: 1
+        }
+    );
     runs.set_max_concurrent(2)
         .expect("increasing concurrency should apply immediately");
     let (second_description, _, second_release) = next_build_start(&mut starts).await;
     assert_eq!(second_description, "second");
 
+    assert_eq!(
+        runs.capacity(),
+        SubagentCapacity {
+            max_concurrent: 2,
+            running: 2,
+            queued: 0
+        }
+    );
     runs.set_max_concurrent(1)
         .expect("decreasing concurrency should preserve active runs");
+    assert_eq!(
+        runs.capacity(),
+        SubagentCapacity {
+            max_concurrent: 1,
+            running: 2,
+            queued: 0
+        }
+    );
     let third_id = runs
         .launch(launch("third", false, 5))
         .expect("third run should queue")

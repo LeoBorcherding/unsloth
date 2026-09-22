@@ -1,19 +1,39 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
-use fs2::FileExt;
-use serde::{Deserialize, Serialize};
-
 use crate::{foundation::opaque_path_id, valid_plugin_id};
+
+mod durable;
+#[cfg(test)]
+mod durable_tests;
 
 pub const PLUGIN_STATE_NAMESPACE_BYTES: u64 = 1024 * 1024;
 pub const PLUGIN_STATE_VALUE_BYTES: usize = 256 * 1024;
 pub const PLUGIN_STATE_KEY_BYTES: usize = 128;
+
+/// Host-selected ceiling for one plugin's state namespace; keys and values retain
+/// their independent fixed limits. This policy is never guest-controlled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(try_from = "u32")]
+pub struct PluginStateLimit(u64);
+
+impl Default for PluginStateLimit {
+    fn default() -> Self {
+        Self(PLUGIN_STATE_NAMESPACE_BYTES)
+    }
+}
+impl TryFrom<u32> for PluginStateLimit {
+    type Error = String;
+    fn try_from(mib: u32) -> Result<Self, Self::Error> {
+        if !(1..=256).contains(&mib) {
+            return Err("stateLimitMiB must be an integer between 1 and 256".into());
+        }
+        Ok(Self(u64::from(mib) * 1024 * 1024))
+    }
+}
 
 pub use crate::carrier::bindings::mimir::state::plugin_state::{
     Entry as StateEntry, MutationResult as StateMutationResult, StateScope,
@@ -69,7 +89,7 @@ pub enum StateError {
     InvalidPrefix,
     #[error("plugin state value exceeds 256 KiB")]
     ValueTooLarge,
-    #[error("plugin state namespace exceeds 1 MiB")]
+    #[error("plugin state namespace exceeds its host-selected quota")]
     QuotaExceeded,
     #[error(
         "plugin state revision conflict at batch operation {operation}; current revision is {current:?}"
@@ -89,6 +109,7 @@ pub struct PluginStateService {
     durable_root: Arc<PathBuf>,
     project_id: Arc<str>,
     memory: Arc<Mutex<HashMap<String, StoredNamespace>>>,
+    durable: durable::DurableState,
     namespace_bytes: u64,
     value_bytes: usize,
 }
@@ -109,9 +130,18 @@ impl PluginStateService {
             durable_root: Arc::new(durable_root),
             project_id: opaque_path_id("project", project_identity.as_ref()).into(),
             memory: Arc::new(Mutex::new(HashMap::new())),
+            durable: durable::DurableState::default(),
             namespace_bytes: PLUGIN_STATE_NAMESPACE_BYTES,
             value_bytes: PLUGIN_STATE_VALUE_BYTES,
         }
+    }
+
+    /// Apply an already authorized host policy to this activation's service view.
+    /// Storage identity, locking, key limits, and value limits remain unchanged.
+    #[must_use]
+    pub fn with_namespace_limit(mut self, limit: PluginStateLimit) -> Self {
+        self.namespace_bytes = limit.0;
+        self
     }
 
     #[cfg(test)]
@@ -253,12 +283,13 @@ impl PluginStateService {
                 }
             }
 
-            if namespace_size(&candidate) > self.namespace_bytes {
+            let candidate_size = namespace_size(&candidate);
+            if candidate_size > self.namespace_bytes && candidate_size >= namespace_size(namespace)
+            {
                 return Err(StateError::QuotaExceeded);
             }
             candidate.revision = revision;
-            *namespace = candidate;
-            Ok(results)
+            Ok((candidate, results))
         })
     }
 
@@ -293,11 +324,16 @@ impl PluginStateService {
     /// Returns an error if the namespace is invalid or its storage cannot be accessed.
     pub fn purge(&self, plugin_id: &str, scope: StateScope) -> Result<(), StateError> {
         self.with_namespace_mut(plugin_id, scope, |namespace| {
-            namespace.revision = namespace.revision.checked_add(1).ok_or_else(|| {
+            let revision = namespace.revision.checked_add(1).ok_or_else(|| {
                 StateError::Unavailable("namespace revision exhausted".to_string())
             })?;
-            namespace.entries.clear();
-            Ok(())
+            Ok((
+                StoredNamespace {
+                    revision,
+                    entries: BTreeMap::new(),
+                },
+                (),
+            ))
         })
     }
 
@@ -318,9 +354,11 @@ impl PluginStateService {
             }
             let entries = namespace
                 .entries
-                .iter()
-                .filter(|(key, _)| key.starts_with(prefix))
-                .filter(|(key, _)| after.is_none_or(|after| key.as_slice() > after))
+                .range::<[u8], _>((
+                    after.map_or(std::ops::Bound::Included(prefix), std::ops::Bound::Excluded),
+                    std::ops::Bound::Unbounded,
+                ))
+                .take_while(|(key, _)| key.starts_with(prefix))
                 .take(limit as usize)
                 .map(|(key, entry)| StateEntry {
                     key: key.clone(),
@@ -344,9 +382,9 @@ impl PluginStateService {
                 let session = self.memory.lock().expect("plugin memory state lock");
                 operation(session.get(plugin_id).unwrap_or(&StoredNamespace::EMPTY))
             }
-            StateScope::TrustedProject | StateScope::Global => {
-                self.with_durable_namespace(plugin_id, scope, operation)
-            }
+            StateScope::TrustedProject | StateScope::Global => self
+                .durable
+                .read(&self.durable_namespace_path(plugin_id, scope), operation),
         }
     }
 
@@ -354,17 +392,20 @@ impl PluginStateService {
         &self,
         plugin_id: &str,
         scope: StateScope,
-        operation: impl FnOnce(&mut StoredNamespace) -> Result<T, StateError>,
+        operation: impl FnOnce(&StoredNamespace) -> Result<(StoredNamespace, T), StateError>,
     ) -> Result<T, StateError> {
         validate_plugin_id(plugin_id)?;
         match scope {
             StateScope::Memory => {
                 let mut session = self.memory.lock().expect("plugin memory state lock");
-                operation(session.entry(plugin_id.to_string()).or_default())
+                let namespace = session.entry(plugin_id.to_string()).or_default();
+                let (candidate, result) = operation(namespace)?;
+                *namespace = candidate;
+                Ok(result)
             }
-            StateScope::TrustedProject | StateScope::Global => {
-                self.with_durable_namespace_mut(plugin_id, scope, operation)
-            }
+            StateScope::TrustedProject | StateScope::Global => self
+                .durable
+                .mutate(&self.durable_namespace_path(plugin_id, scope), operation),
         }
     }
 
@@ -378,37 +419,6 @@ impl PluginStateService {
                 .join(plugin_id),
             StateScope::Memory => unreachable!("memory state is never durable"),
         }
-    }
-
-    fn with_durable_namespace<T>(
-        &self,
-        plugin_id: &str,
-        scope: StateScope,
-        operation: impl FnOnce(&StoredNamespace) -> Result<T, StateError>,
-    ) -> Result<T, StateError> {
-        let directory = self.durable_namespace_path(plugin_id, scope);
-        fs::create_dir_all(&directory).map_err(state_io)?;
-        let lock = lock_namespace(&directory)?;
-        let namespace = read_namespace(&directory)?;
-        let result = operation(&namespace);
-        drop(lock);
-        result
-    }
-
-    fn with_durable_namespace_mut<T>(
-        &self,
-        plugin_id: &str,
-        scope: StateScope,
-        operation: impl FnOnce(&mut StoredNamespace) -> Result<T, StateError>,
-    ) -> Result<T, StateError> {
-        let directory = self.durable_namespace_path(plugin_id, scope);
-        fs::create_dir_all(&directory).map_err(state_io)?;
-        let lock = lock_namespace(&directory)?;
-        let mut namespace = read_namespace(&directory)?;
-        let result = operation(&mut namespace)?;
-        write_namespace(&directory, &namespace)?;
-        drop(lock);
-        Ok(result)
     }
 }
 
@@ -486,98 +496,6 @@ struct StoredEntry {
     value: Vec<u8>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PersistedNamespace {
-    revision: u64,
-    entries: Vec<PersistedEntry>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PersistedEntry {
-    key: Vec<u8>,
-    revision: u64,
-    value: Vec<u8>,
-}
-
-fn lock_namespace(directory: &Path) -> Result<File, StateError> {
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(directory.join("state.lock"))
-        .map_err(state_io)?;
-    lock.lock_exclusive().map_err(state_io)?;
-    Ok(lock)
-}
-
-fn read_namespace(directory: &Path) -> Result<StoredNamespace, StateError> {
-    let path = directory.join("state.json");
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(StoredNamespace::default());
-        }
-        Err(error) => return Err(state_io(error)),
-    };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(state_io)?;
-    let persisted: PersistedNamespace = serde_json::from_slice(&bytes)
-        .map_err(|error| StateError::Unavailable(error.to_string()))?;
-    let mut entries = BTreeMap::new();
-    for entry in persisted.entries {
-        validate_key(&entry.key)?;
-        if entries
-            .insert(
-                entry.key,
-                StoredEntry {
-                    revision: entry.revision,
-                    value: entry.value,
-                },
-            )
-            .is_some()
-        {
-            return Err(StateError::Unavailable(
-                "durable namespace contains duplicate keys".to_string(),
-            ));
-        }
-    }
-    Ok(StoredNamespace {
-        revision: persisted.revision,
-        entries,
-    })
-}
-
-fn write_namespace(directory: &Path, namespace: &StoredNamespace) -> Result<(), StateError> {
-    let persisted = PersistedNamespace {
-        revision: namespace.revision,
-        entries: namespace
-            .entries
-            .iter()
-            .map(|(key, entry)| PersistedEntry {
-                key: key.clone(),
-                revision: entry.revision,
-                value: entry.value.clone(),
-            })
-            .collect(),
-    };
-    let bytes = serde_json::to_vec(&persisted)
-        .map_err(|error| StateError::Unavailable(error.to_string()))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(state_io)?;
-    temporary.write_all(&bytes).map_err(state_io)?;
-    temporary.as_file().sync_all().map_err(state_io)?;
-    temporary
-        .persist(directory.join("state.json"))
-        .map_err(|error| state_io(error.error))?;
-    #[cfg(unix)]
-    File::open(directory)
-        .and_then(|directory| directory.sync_all())
-        .map_err(state_io)?;
-    Ok(())
-}
-
 #[expect(
     clippy::needless_pass_by_value,
     reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
@@ -588,12 +506,103 @@ fn state_io(error: std::io::Error) -> StateError {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Barrier};
+    use std::{
+        fs,
+        sync::{Arc, Barrier},
+    };
 
     use super::*;
 
     fn service(root: &Path, project: &str) -> PluginStateService {
         PluginStateService::new(root.to_path_buf(), project)
+    }
+
+    #[test]
+    fn host_quota_supports_retained_histories_without_widening_siblings_or_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let default = service(temp.path(), "project");
+        let selected = default
+            .clone()
+            .with_namespace_limit(PluginStateLimit::try_from(32).unwrap());
+        let plugin = "com.example.history";
+        let history: Vec<_> = (0..160)
+            .map(|index| StateMutation::Put {
+                key: format!("task-{}/review-{index}", index / 20).into_bytes(),
+                expected_revision: None,
+                value: vec![b'x'; 16 * 1024],
+            })
+            .collect();
+        assert_eq!(
+            default.batch("com.example.default", StateScope::Memory, history.clone()),
+            Err(StateError::QuotaExceeded)
+        );
+        assert_eq!(
+            default.get(
+                "com.example.default",
+                StateScope::Memory,
+                b"task-0/review-0"
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            selected
+                .batch(plugin, StateScope::Global, history)
+                .unwrap()
+                .len(),
+            160
+        );
+        let reopened = service(temp.path(), "project");
+        let key = b"task-0/review-0";
+        let first = reopened
+            .get(plugin, StateScope::Global, key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.value.len(), 16 * 1024);
+        // Lowering policy retains readable records and permits gradual cleanup,
+        // but does not allow a new write to grow an already over-quota namespace.
+        assert_eq!(
+            reopened.put(plugin, StateScope::Global, b"new".to_vec(), None, vec![0]),
+            Err(StateError::QuotaExceeded)
+        );
+        reopened
+            .delete(plugin, StateScope::Global, key.to_vec(), first.revision)
+            .unwrap();
+        assert_eq!(reopened.get(plugin, StateScope::Global, key), Ok(None));
+        assert_eq!(
+            selected.put(
+                plugin,
+                StateScope::Memory,
+                b"large".to_vec(),
+                None,
+                vec![0; PLUGIN_STATE_VALUE_BYTES + 1]
+            ),
+            Err(StateError::ValueTooLarge)
+        );
+        assert_eq!(
+            selected.put(
+                plugin,
+                StateScope::Memory,
+                vec![b'k'; PLUGIN_STATE_KEY_BYTES + 1],
+                None,
+                vec![]
+            ),
+            Err(StateError::InvalidKey)
+        );
+        let bounded = default
+            .clone()
+            .with_namespace_limit(PluginStateLimit::try_from(2).unwrap());
+        let oversize = (0..9)
+            .map(|index| StateMutation::Put {
+                key: vec![index],
+                expected_revision: None,
+                value: vec![0; PLUGIN_STATE_VALUE_BYTES],
+            })
+            .collect();
+        assert_eq!(
+            bounded.batch(plugin, StateScope::Memory, oversize),
+            Err(StateError::QuotaExceeded)
+        );
+        assert_eq!(bounded.get(plugin, StateScope::Memory, &[0]), Ok(None));
     }
 
     #[test]

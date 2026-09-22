@@ -115,6 +115,7 @@ impl RuntimeHost {
                 mimir_plugin::AgentRuntimeService::new(
                     contribute_profile,
                     |_, _| Err("agent runs are only available inside sessions".to_string()),
+                    || Err("agent capacity is only available inside sessions".to_string()),
                     mimir_plugin::SessionObservationService::new(|_, _, _| {
                         Err("session observations are only available inside sessions".to_string())
                     }),

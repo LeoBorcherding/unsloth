@@ -177,9 +177,8 @@ impl AppState {
     }
 
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) {
-        if !self.view.is_streaming {
-            self.begin_stream();
-        }
+        // Tools may run independently through a plugin's session capability.
+        // Their transcript activity does not own the parent stream lifecycle.
         if !self.transcript.start_tool(update) {
             return;
         }
@@ -192,9 +191,6 @@ impl AppState {
         tool: &FinishedTool,
         artifact_root: Option<&std::path::Path>,
     ) {
-        if !self.view.is_streaming {
-            self.begin_stream();
-        }
         if self
             .transcript
             .finish_tool_with_artifact_root(tool, artifact_root)

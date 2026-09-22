@@ -557,39 +557,52 @@ async fn cancel_drains_owned_stream_and_preserves_partial_output() {
 
 #[tokio::test]
 async fn cancel_app_event_clears_active_user_request() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
-        invocation_id: "ask-invocation-1".into(),
-        name: "ask_user".to_string(),
-        id: "ask-1".to_string(),
-        input: json!({
-            "questions": [{
-                "id": "provider",
-                "prompt": "Which provider?",
-                "options": [
-                    {"label": "Both", "description": "Cover both providers."},
-                    {"label": "RunPod", "description": "RunPod only."}
-                ]
-            }]
-        }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
-    })));
-    app.state.insert_str("draft notes");
+    for parent_stream in [false, true] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        if parent_stream {
+            app.state.begin_stream();
+        }
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            invocation_id: "ask-invocation-1".into(),
+            name: "ask_user".to_string(),
+            id: "ask-1".to_string(),
+            input: json!({
+                "questions": [{
+                    "id": "provider",
+                    "prompt": "Which provider?",
+                    "options": [
+                        {"label": "Both", "description": "Cover both providers."},
+                        {"label": "RunPod", "description": "RunPod only."}
+                    ]
+                }]
+            }),
+            presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
+        })));
+        app.state.insert_str("draft notes");
 
-    assert_eq!(
-        app.state.input_surface(),
-        crate::state::InputSurface::UserRequest
-    );
+        assert_eq!(
+            app.state.input_surface(),
+            crate::state::InputSurface::UserRequest
+        );
 
-    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+        app.handle_app_event(AppEvent::Cancel).await.unwrap();
 
-    assert!(app.state.transcript.active_user_request().is_none());
-    assert_eq!(
-        app.state.input_surface(),
-        crate::state::InputSurface::Prompt
-    );
-    assert!(app.state.prompt.is_empty());
-    assert_eq!(app.state.view.status, "Cancelling");
+        assert!(app.state.transcript.active_user_request().is_none());
+        assert_eq!(
+            app.state.input_surface(),
+            crate::state::InputSurface::Prompt
+        );
+        assert!(app.state.prompt.is_empty());
+        assert_eq!(app.state.view.is_streaming, parent_stream);
+        assert_eq!(
+            app.state.view.status,
+            if parent_stream {
+                "Cancelling"
+            } else {
+                "Operation aborted"
+            }
+        );
+    }
 }
 
 #[tokio::test]

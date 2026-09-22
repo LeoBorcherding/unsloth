@@ -35,6 +35,10 @@ impl exports::run::Guest for AgentRuntimeGuest {
     async fn run(
         context: &mimir::plugin_core::plugin_runtime::CallContext,
     ) -> Result<String, String> {
+        let capacity = agent_runtime::capacity(context)?;
+        if capacity.max_concurrent != 10 || capacity.running != 3 || capacity.queued != 2 {
+            return Err("capacity".to_string());
+        }
         let run = agent_runtime::start(
             context,
             &agent_runtime::StartRequest {

@@ -750,6 +750,17 @@ impl SessionHost {
                 mimir_plugin::AgentRuntimeService::new(
                     contribute_profile,
                     guest_agent_run_service(subagents.clone(), Arc::clone(&persistence_context)),
+                    {
+                        let subagents = subagents.clone();
+                        move || {
+                            let capacity = subagents.capacity();
+                            Ok(mimir_plugin::AgentCapacitySnapshot {
+                                max_concurrent: capacity.max_concurrent as u64,
+                                running: capacity.running as u64,
+                                queued: capacity.queued as u64,
+                            })
+                        }
+                    },
                     observation_service,
                     guest_interception_service,
                 ),

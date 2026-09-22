@@ -105,6 +105,17 @@ async fn executable_guest_round_trips_the_complete_run_resource_contract() {
                 },
             ))
         },
+        {
+            let calls = calls.clone();
+            move || {
+                calls.lock().unwrap().push("capacity");
+                Ok(crate::AgentCapacitySnapshot {
+                    max_concurrent: 10,
+                    running: 3,
+                    queued: 2,
+                })
+            }
+        },
         SessionObservationService::new(|_, _, _| Err("unused observation".into())),
         AgentInterceptionService::new(|_, _, _, _, _, _, _| Err("unused interceptor".into())),
     );
@@ -118,7 +129,8 @@ async fn executable_guest_round_trips_the_complete_run_resource_contract() {
     assert_eq!(
         *calls.lock().unwrap(),
         [
-            "start", "observe", "steer", "continue", "wait", "collect", "cancel", "cancel"
+            "capacity", "start", "observe", "steer", "continue", "wait", "collect", "cancel",
+            "cancel"
         ]
     );
     assert!(store.data().agent_runs.is_empty());

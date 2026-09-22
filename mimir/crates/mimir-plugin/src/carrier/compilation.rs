@@ -26,6 +26,12 @@ impl InstanceFactory {
         self.memory_limit = limit;
         self
     }
+    /// Select a host-authorized namespace quota for this plugin's activations.
+    #[must_use]
+    pub fn with_state_limit(mut self, limit: crate::PluginStateLimit) -> Self {
+        self.state_limit = limit;
+        self
+    }
     #[must_use]
     pub fn plugin_id(&self) -> &str {
         &self.package.id
@@ -317,6 +323,7 @@ impl PluginRuntime {
             package: package.clone(),
             fingerprint,
             memory_limit: super::GuestMemoryLimit::default(),
+            state_limit: crate::PluginStateLimit::default(),
             imports: imports.into(),
             activation_timeout: self.activation_timeout,
         };

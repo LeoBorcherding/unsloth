@@ -302,6 +302,7 @@ pub struct InstanceFactory {
     package: Package,
     fingerprint: [u8; 32],
     memory_limit: GuestMemoryLimit,
+    state_limit: crate::PluginStateLimit,
     imports: Arc<[HostImport]>,
 
     activation_timeout: Option<Duration>,

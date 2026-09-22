@@ -3,9 +3,10 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use mimir_runtime::UseGate;
 
 pub use crate::carrier::bindings::mimir::agents::agent_runtime::{
-    Brief as AgentRunBrief, Continuation as AgentRunContinuation,
-    Observation as AgentRunObservation, Outcome as AgentRunOutcome, RunStatus as AgentRunStatus,
-    StartRequest as AgentRunRequest, Usage as AgentRunUsage,
+    Brief as AgentRunBrief, CapacitySnapshot as AgentCapacitySnapshot,
+    Continuation as AgentRunContinuation, Observation as AgentRunObservation,
+    Outcome as AgentRunOutcome, RunStatus as AgentRunStatus, StartRequest as AgentRunRequest,
+    Usage as AgentRunUsage,
 };
 
 impl AgentRunStatus {
@@ -149,17 +150,21 @@ impl AgentRun {
     }
 }
 
+type ReadCapacity = dyn Fn() -> Result<AgentCapacitySnapshot, String> + Send + Sync;
+
 type StartRun =
     dyn Fn(AgentRunRequest, AgentRunCallContext) -> Result<AgentRun, String> + Send + Sync;
 
 #[derive(Clone)]
 pub(crate) struct AgentRunService {
     start: Arc<StartRun>,
+    capacity: Arc<ReadCapacity>,
 }
 
 impl AgentRunService {
-    pub(crate) fn new<F>(start: F) -> Self
+    pub(crate) fn new<F, C>(start: F, capacity: C) -> Self
     where
+        C: Fn() -> Result<AgentCapacitySnapshot, String> + Send + Sync + 'static,
         F: Fn(AgentRunRequest, AgentRunCallContext) -> Result<AgentRun, String>
             + Send
             + Sync
@@ -167,6 +172,7 @@ impl AgentRunService {
     {
         Self {
             start: Arc::new(start),
+            capacity: Arc::new(capacity),
         }
     }
 
@@ -175,17 +181,30 @@ impl AgentRunService {
         request: AgentRunRequest,
         context: AgentRunCallContext,
     ) -> Result<AgentRun, String> {
-        if context.is_cancelled() {
-            return Err("Agent Runtime operation is already cancelled".to_string());
-        }
-        if context
-            .deadline
-            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
-        {
-            return Err("Agent Runtime operation deadline has expired".to_string());
-        }
+        validate_call(&context)?;
         (self.start)(request, context)
     }
+
+    pub(crate) fn capacity(
+        &self,
+        context: &AgentRunCallContext,
+    ) -> Result<AgentCapacitySnapshot, String> {
+        validate_call(context)?;
+        (self.capacity)()
+    }
+}
+
+fn validate_call(context: &AgentRunCallContext) -> Result<(), String> {
+    if context.is_cancelled() {
+        return Err("Agent Runtime operation is already cancelled".to_string());
+    }
+    if context
+        .deadline
+        .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+    {
+        return Err("Agent Runtime operation deadline has expired".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -231,16 +250,47 @@ mod tests {
     fn cancelled_parent_prevents_run_admission() {
         let starts = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&starts);
-        let service = AgentRunService::new(move |_, _| {
-            observed.fetch_add(1, Ordering::SeqCst);
-            Err("unexpected start".to_string())
-        });
+        let service = AgentRunService::new(
+            move |_, _| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Err("unexpected start".to_string())
+            },
+            || Err("unused capacity".into()),
+        );
 
         assert_eq!(
             service.start(request(), context(true)).unwrap_err(),
             "Agent Runtime operation is already cancelled"
         );
         assert_eq!(starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn capacity_observation_is_owned_cancellable_and_does_not_start_work() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&reads);
+        let service = AgentRunService::new(
+            |_, _| panic!("capacity cannot launch a run"),
+            move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Ok(AgentCapacitySnapshot {
+                    max_concurrent: 10,
+                    running: 3,
+                    queued: 2,
+                })
+            },
+        );
+        assert!(service.capacity(&context(true)).is_err());
+        let mut expired = context(false);
+        expired.deadline = Some(tokio::time::Instant::now());
+        assert!(service.capacity(&expired).is_err());
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        let snapshot = service.capacity(&context(false)).unwrap();
+        assert_eq!(
+            (snapshot.max_concurrent, snapshot.running, snapshot.queued),
+            (10, 3, 2)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
