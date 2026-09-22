@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 use mimir_agent::events::ToolResultCompaction;
 use mimir_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
-use mimir_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionDisplayItem, SessionPlanLifecycle};
+use mimir_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionPlanLifecycle};
 #[cfg(test)]
 use mimir_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
 use mimir_tools::ask_user::{AskUserQuestion, AskUserResponse};
@@ -17,11 +17,13 @@ use mimir_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::plan::{PlanArtifactSnapshot, PlanDocument, PlanStore};
+use crate::plan::{PlanArtifactSnapshot, PlanStore};
 
 use super::HistoryCheckpointNotice;
 
 mod live_output;
+mod plan_preview;
+pub use plan_preview::PlanReadyPreview;
 mod tool_input;
 
 use live_output::OutputState;
@@ -327,19 +329,6 @@ pub(crate) fn shell_transcript_output(output: &str, terminal_status: Option<&str
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanReadyPreview {
-    pub notice_kind: PlanNoticeKind,
-    pub name: String,
-    pub section: PlanPreviewSection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanPreviewSection {
-    pub title: String,
-    pub body: String,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum SubagentAnimationOwner {
     #[default]
@@ -527,39 +516,6 @@ impl Turn {
     }
 }
 
-impl PlanReadyPreview {
-    pub(crate) fn from_document(document: &PlanDocument, notice_kind: PlanNoticeKind) -> Self {
-        let section = document
-            .sections
-            .iter()
-            .find(|section| is_delivery_preview_section(&section.title))
-            .or_else(|| document.final_section())
-            .map_or_else(
-                || PlanPreviewSection {
-                    title: "Plan".to_string(),
-                    body: document.markdown.clone(),
-                },
-                |section| PlanPreviewSection {
-                    title: section.title.clone(),
-                    body: section.body.clone(),
-                },
-            );
-
-        Self {
-            notice_kind,
-            name: document.display_name(),
-            section,
-        }
-    }
-}
-
-fn is_delivery_preview_section(title: &str) -> bool {
-    matches!(
-        title.trim().to_ascii_lowercase().as_str(),
-        "delivery plan" | "delivery steps" | "delivery_plan"
-    )
-}
-
 impl ToolCall {
     pub(crate) fn running(
         id: impl Into<String>,
@@ -730,6 +686,10 @@ impl ToolCall {
 
     pub(crate) fn set_complete_output(&mut self, output: impl Into<String>) {
         self.output.finish(output);
+    }
+
+    pub(crate) fn output_clipped(&self) -> bool {
+        self.output.is_clipped()
     }
 
     pub fn output(&self) -> Option<Cow<'_, str>> {
@@ -994,16 +954,14 @@ fn plan_ready_item_from_lifecycle(
     };
     let snapshot = PlanArtifactSnapshot::from_identity(session_id, plan_root, &lifecycle.artifact);
     let item = match PlanStore::load_artifact(&snapshot) {
-        Ok(Some(document)) => {
-            let mut preview = PlanReadyPreview::from_document(&document, lifecycle.notice_kind);
-            if !lifecycle.artifact.display_name.trim().is_empty() {
-                preview.name.clone_from(&lifecycle.artifact.display_name);
-            }
-            TranscriptItem::PlanReady(preview)
-        }
+        Ok(Some(document)) => TranscriptItem::PlanReady(PlanReadyPreview::from_document(
+            &document,
+            lifecycle.notice_kind,
+        )),
         Ok(None) => TranscriptItem::PlanArtifactError(format!(
-            "Plan unavailable · {} · file is missing",
-            lifecycle.artifact.display_name
+            "Plan unavailable · {} · {} · file is missing",
+            lifecycle.artifact.display_name,
+            snapshot.path().display()
         )),
         Err(error) => TranscriptItem::PlanArtifactError(format!(
             "Plan unavailable · {} · {error}",
@@ -1535,11 +1493,6 @@ fn apply_tool_result_message(
         tool.set_complete_output(message.display_text());
         return;
     };
-    if presentation.display_kind == ToolDisplayKind::Plan
-        && let Some(plan) = mimir_tools::submit::proposal_from_details(&tool_result.details)
-    {
-        tool.input.plan_name = Some(plan.name);
-    }
     let model_result = tool_result.display_content_text().clone();
     let Some(duration_ms) = duration_ms_from_details(&tool_result.details) else {
         tool.status = ToolStatus::Error;

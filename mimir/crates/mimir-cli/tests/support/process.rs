@@ -489,17 +489,25 @@ impl PtyProcess {
     }
 
     pub fn screen(&self) -> String {
+        self.screen_snapshot().contents()
+    }
+
+    pub fn screen_snapshot(&self) -> vt100::Screen {
         self.output
             .0
             .lock()
             .expect("lock PTY output")
             .parser
             .screen()
-            .contents()
+            .clone()
+    }
+
+    pub fn raw_bytes(&self) -> Vec<u8> {
+        self.output.0.lock().expect("lock PTY output").raw.clone()
     }
 
     pub fn raw_output(&self) -> String {
-        String::from_utf8_lossy(&self.output.0.lock().expect("lock PTY output").raw).into_owned()
+        String::from_utf8_lossy(&self.raw_bytes()).into_owned()
     }
 
     pub fn wait_for_screen(&self, needle: &str) {
@@ -509,33 +517,39 @@ impl PtyProcess {
         );
     }
 
-    pub fn wait_until(&self, predicate: impl Fn(&str) -> bool, description: &str) {
-        let deadline = Instant::now() + PROCESS_DEADLINE;
+    /// Return the exact screen that satisfied the predicate, under the reader lock.
+    pub fn wait_until(&self, predicate: impl Fn(&str) -> bool, description: &str) -> String {
+        self.wait_until_for(Duration::from_secs(30), predicate, description)
+    }
+
+    pub fn wait_until_for(
+        &self,
+        timeout: Duration,
+        predicate: impl Fn(&str) -> bool,
+        description: &str,
+    ) -> String {
+        let deadline = Instant::now() + timeout;
         let (lock, changed) = &*self.output;
         let mut output = lock.lock().expect("lock PTY output");
         loop {
             let screen = output.parser.screen().contents();
             if predicate(&screen) {
-                return;
+                return screen;
             }
-            assert!(
-                !output.closed,
-                "PTY closed before {description}; screen:\n{screen}"
-            );
             let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "deadline waiting for {description}; screen:\n{screen}"
-            );
-            let (next, timeout) = changed
+            if output.closed || remaining.is_zero() {
+                let reason = if output.closed {
+                    "PTY closed"
+                } else {
+                    "deadline"
+                };
+                drop(output);
+                panic!("{reason} waiting for {description}; screen:\n{screen}");
+            }
+            output = changed
                 .wait_timeout(output, remaining)
-                .expect("wait for PTY output");
-            output = next;
-            assert!(
-                !timeout.timed_out(),
-                "deadline waiting for {description}; screen:\n{}",
-                output.parser.screen().contents()
-            );
+                .expect("wait for PTY output")
+                .0;
         }
     }
 
@@ -549,6 +563,7 @@ impl PtyProcess {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
+        let mut output = self.output.0.lock().expect("lock PTY output");
         self.master
             .resize(PtySize {
                 rows,
@@ -557,7 +572,7 @@ impl PtyProcess {
                 pixel_height: 0,
             })
             .expect("resize PTY");
-        self.output.0.lock().expect("lock PTY output").parser = vt100::Parser::new(rows, cols, 0);
+        output.parser.screen_mut().set_size(rows, cols);
     }
 
     pub fn execute(&mut self, actions: &[PtyAction<'_>]) {
@@ -605,8 +620,21 @@ impl PtyProcess {
 impl Drop for PtyProcess {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
-            let _ = self.child.kill();
+            // Let the host settle retained shell processes even when a frame
+            // assertion panics; killing only the TUI would orphan gated fixtures.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+                let _ = self.writer.write_all(CTRL_C);
+                let _ = self.writer.flush();
+                thread::sleep(Duration::from_millis(50));
+            }
+            if self.child.try_wait().ok().flatten().is_none() {
+                let _ = self.child.kill();
+            }
             let _ = self.child.wait();
+        }
+        if let Some(task) = self.output_task.take() {
+            let _ = task.join();
         }
     }
 }
@@ -770,7 +798,7 @@ pub fn assert_durable_session_file(path: &Path, durable: &str) {
     }
 }
 
-fn canonical_session_files(sandbox: &ProcessSandbox) -> Vec<PathBuf> {
+pub fn canonical_session_files(sandbox: &ProcessSandbox) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for root in [
         sandbox.project().join(".mimir/agent/sessions"),

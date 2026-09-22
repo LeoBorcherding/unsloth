@@ -2,20 +2,20 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use mimir_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionPlanLifecycle};
-use mimir_types::PlanArtifactIdentity;
-use mimir_types::PlanProposal;
+use mimir_types::{PlanArtifactIdentity, PlanProposal};
 
-use super::frontmatter::strip_timestamp_prefix;
-use super::markdown::{parse_sections, sections_from_proposal};
+use super::markdown::sections_from_proposal;
 
+/// A current, reviewable plan. Temporary file unavailability lives outside this type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanDocument {
     pub session_id: String,
+    plan_id: String,
     pub slug: String,
     pub path: PathBuf,
     pub modified_at: Option<SystemTime>,
     pub markdown: String,
-    pub proposal: Option<PlanProposal>,
+    pub proposal: PlanProposal,
     pub sections: Vec<PlanSection>,
 }
 
@@ -26,43 +26,32 @@ pub struct PlanSection {
 }
 
 impl PlanDocument {
-    pub fn new(
-        session_id: String,
-        slug: String,
-        path: PathBuf,
-        modified_at: Option<SystemTime>,
-        markdown: String,
-    ) -> Self {
-        let sections = parse_sections(&markdown);
-        Self {
-            session_id,
-            slug,
-            path,
-            modified_at,
-            markdown,
-            proposal: None,
-            sections,
-        }
-    }
-
     pub fn from_proposal(
         session_id: String,
-        slug: String,
+        identity: PlanArtifactIdentity,
         path: PathBuf,
         modified_at: Option<SystemTime>,
         markdown: String,
-        proposal: PlanProposal,
-    ) -> Self {
+        mut proposal: PlanProposal,
+    ) -> color_eyre::Result<Self> {
+        proposal.name = identity.display_name;
+        let proposal = proposal.normalized();
+        color_eyre::eyre::ensure!(
+            proposal.is_reviewable(),
+            "plan artifact '{}' requires non-empty proposal tabs and delivery stages with titles and bodies",
+            path.display()
+        );
         let sections = sections_from_proposal(&proposal);
-        Self {
+        Ok(Self {
             session_id,
-            slug,
+            plan_id: identity.plan_id,
+            slug: identity.slug,
             path,
             modified_at,
             markdown,
-            proposal: Some(proposal),
+            proposal,
             sections,
-        }
+        })
     }
 
     pub fn lifecycle(
@@ -80,7 +69,7 @@ impl PlanDocument {
     }
 
     pub fn identity(&self) -> PlanArtifactIdentity {
-        PlanArtifactIdentity::new(self.slug.clone(), self.slug.clone(), self.display_name())
+        PlanArtifactIdentity::new(self.plan_id.clone(), self.slug.clone(), self.display_name())
     }
 
     pub fn selected_section(&self, selected: usize) -> Option<&PlanSection> {
@@ -89,24 +78,7 @@ impl PlanDocument {
             .or_else(|| self.sections.first())
     }
 
-    pub fn final_section(&self) -> Option<&PlanSection> {
-        self.sections.last()
-    }
-
     pub fn display_name(&self) -> String {
-        if let Some(proposal) = &self.proposal {
-            let name = proposal.name.trim();
-            if !name.is_empty() {
-                return name.to_string();
-            }
-        }
-
-        let slug = strip_timestamp_prefix(&self.slug);
-        let slug = slug.trim_matches('-');
-        if slug.is_empty() {
-            "plan".to_string()
-        } else {
-            slug.to_string()
-        }
+        self.proposal.name.clone()
     }
 }

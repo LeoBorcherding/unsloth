@@ -102,6 +102,14 @@ pub(super) fn tool_with_input_presentation(
     tool.status = ToolStatus::Done;
     if let Some(output) = output {
         tool.set_complete_output(output);
+        if name == mimir_tools::tool_names::SHELL
+            && tool.input.shell_action.as_deref().unwrap_or("run") == "run"
+        {
+            tool.shell_execution = mimir_tools::ShellExecutionMetadata::from_metadata(&json!({
+                "command": tool.input.command.as_deref().unwrap_or_default(),
+                "status": "completed", "exitCode": 0, "outputEmpty": output.is_empty(),
+            }));
+        }
     }
     tool
 }

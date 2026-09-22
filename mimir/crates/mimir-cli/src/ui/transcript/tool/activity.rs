@@ -6,30 +6,16 @@ use super::metadata::file_read_path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ToolActivity {
-    Read {
-        files: Vec<ReadTarget>,
-        compacted: bool,
-    },
-    ViewImage {
-        path: String,
-    },
-    Search {
-        query: String,
-        paths: Vec<String>,
-    },
-    List {
-        paths: Vec<String>,
-    },
+    Read { files: Vec<ReadTarget> },
+    ViewImage { path: String },
+    Search { query: String, paths: Vec<String> },
+    List { paths: Vec<String> },
     Edit,
     Run,
     Status,
-    WebFetch {
-        url: String,
-    },
+    WebFetch { url: String },
 
-    WebSearch {
-        query: String,
-    },
+    WebSearch { query: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,13 +46,7 @@ impl ReadTarget {
 impl ToolActivity {
     pub(super) fn summaries(&self) -> Vec<String> {
         match self {
-            Self::Read { files, compacted } => {
-                let mut summary = format!("Read {}", read_targets_summary(files));
-                if *compacted {
-                    summary.push_str(" · compacted");
-                }
-                vec![summary]
-            }
+            Self::Read { files } => vec![format!("Read {}", read_targets_summary(files))],
             Self::ViewImage { path } => vec![format!("View {}", display_path(path))],
 
             Self::Search { query, paths } => vec![search_summary(query, paths)],
@@ -128,7 +108,6 @@ fn read_activity(tool: &ToolCall) -> ToolActivity {
     {
         return ToolActivity::Read {
             files: profile.files.iter().map(ReadTarget::from_entry).collect(),
-            compacted: !tool.model_compactions.is_empty(),
         };
     }
 
@@ -144,10 +123,7 @@ fn read_activity(tool: &ToolCall) -> ToolActivity {
             .map(|path| ReadTarget::path(path.clone()))
             .collect::<Vec<_>>()
     };
-    ToolActivity::Read {
-        files,
-        compacted: !tool.model_compactions.is_empty(),
-    }
+    ToolActivity::Read { files }
 }
 
 fn search_activity(tool: &ToolCall) -> Option<ToolActivity> {
@@ -281,7 +257,6 @@ mod tests {
                     end_line: Some(9),
                 },
             ],
-            compacted: false,
         };
 
         assert_eq!(activity.summaries(), ["Read a.rs:1-5, b.rs:8-9"]);

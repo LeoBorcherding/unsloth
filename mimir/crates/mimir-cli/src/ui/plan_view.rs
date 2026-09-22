@@ -329,16 +329,41 @@ mod tests {
 
     use super::*;
 
+    fn test_document(
+        session_id: &str,
+        id: &str,
+        proposal: mimir_types::PlanProposal,
+    ) -> PlanDocument {
+        PlanDocument::from_proposal(
+            session_id.into(),
+            mimir_types::PlanArtifactIdentity::new(id, id, proposal.name.clone()),
+            "plan.md".into(),
+            None,
+            String::new(),
+            proposal,
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn selected_plan_body_reuses_rendering_on_prepare_and_scroll() {
         let mut app = App::new();
-        app.state.plan.set_document(PlanDocument::new(
-            app.session_id().into(),
-            "plan".into(),
-            "plan.md".into(),
-            None,
-            "# One\n```rust\nfn example() {}\n```\n[link](https://example.com)\n# Two\nOther"
-                .into(),
+        app.state.plan.set_document(test_document(
+            app.session_id(),
+            "plan",
+            mimir_types::PlanProposal {
+                tabs: vec![
+                    mimir_types::PlanTab {
+                        title: "One".into(),
+                        body: "```rust\nfn example() {}\n```\n[link](https://example.com)".into(),
+                    },
+                    mimir_types::PlanTab {
+                        title: "Two".into(),
+                        body: "Other".into(),
+                    },
+                ],
+                ..crate::plan::tests::proposal("Plan")
+            },
         ));
         let area = Rect::new(0, 0, 80, 24);
         let first = prepare_plan_view(&mut app, area);
@@ -390,12 +415,10 @@ mod tests {
             )
         );
         drop(other);
-        app.state.plan.set_document(PlanDocument::new(
-            app.session_id().into(),
-            "changed".into(),
-            "plan.md".into(),
-            None,
-            "# Changed\nNew body".into(),
+        app.state.plan.set_document(test_document(
+            app.session_id(),
+            "changed",
+            crate::plan::tests::proposal("Changed"),
         ));
         assert!(app.state.plan.rendered_section.borrow().is_none());
         let changed = prepare_plan_view(&mut app, area);
@@ -406,7 +429,7 @@ mod tests {
                     .plan
                     .document()
                     .unwrap()
-                    .selected_section(0)
+                    .selected_section(app.state.plan.selected_tab())
                     .unwrap(),
                 80
             )
@@ -427,12 +450,10 @@ mod tests {
     async fn plan_view_renders_tabs_and_footer() {
         let mut app = App::new();
         app.state.plan.start_session("session-a");
-        app.state.plan.set_document(PlanDocument::new(
-            "session-a".to_string(),
-            "ship-feature".to_string(),
-            "plan.md".into(),
-            None,
-            "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
+        app.state.plan.set_document(test_document(
+            "session-a",
+            "ship-feature",
+            crate::plan::tests::proposal("ship-feature"),
         ));
         app.state.plan.open_view();
         let area = Rect::new(0, 0, 80, 12);
@@ -461,14 +482,14 @@ mod tests {
     async fn plan_view_body_omits_repeated_tab_title() {
         let mut app = App::new();
         app.state.plan.start_session("session-a");
-        app.state.plan.set_document(PlanDocument::new(
-            "session-a".to_string(),
-            "ship-feature".to_string(),
-            "plan.md".into(),
-            None,
-            "# Requirements\nNeed it\n# Technical Design\n## Technical Design\nUpdate Formatter"
-                .to_string(),
-        ));
+        let mut proposal = crate::plan::tests::proposal("ship-feature");
+        proposal.tabs.push(mimir_types::PlanTab {
+            title: "Technical Design".into(),
+            body: "## Technical Design\nUpdate Formatter".into(),
+        });
+        app.state
+            .plan
+            .set_document(test_document("session-a", "ship-feature", proposal));
         app.state.plan.select_tab(1);
         app.state.plan.open_view();
         let area = Rect::new(0, 0, 80, 12);

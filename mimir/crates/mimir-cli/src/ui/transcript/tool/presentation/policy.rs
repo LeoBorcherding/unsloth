@@ -2,7 +2,7 @@ use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{SubagentToolInput, ToolCall, ToolStatus};
 
-use super::super::{metadata::file_change_profile, shell_activity::shell_activity};
+use super::super::metadata::file_change_profile;
 use super::{ToolDetailPolicy, ToolOutputMode};
 
 fn has_retrieval_rows(tool: &ToolCall) -> bool {
@@ -17,6 +17,9 @@ pub(super) fn detail_policy(
     kind: ToolDisplayKind,
     output_mode: ToolOutputMode,
 ) -> ToolDetailPolicy {
+    if tool.status.is_error() {
+        return ToolDetailPolicy::DefaultOutput;
+    }
     if kind == ToolDisplayKind::Agent
         && let Some(policy) = agent_detail_policy(tool, output_mode)
     {
@@ -63,11 +66,6 @@ fn semantic_detail_policy(
             Some(ToolDetailPolicy::Hidden)
         }
         ToolDisplayKind::UserRequest => Some(ToolDetailPolicy::Hidden),
-        ToolDisplayKind::Shell
-            if output_mode == ToolOutputMode::Preview && shell_activity(tool, kind).is_some() =>
-        {
-            Some(ToolDetailPolicy::Hidden)
-        }
         _ => None,
     }
 }
@@ -123,7 +121,7 @@ fn web_detail_policy(tool: &ToolCall, output_mode: ToolOutputMode) -> ToolDetail
 
 fn preview_or_default(tool: &ToolCall, output_mode: ToolOutputMode) -> ToolDetailPolicy {
     if output_mode == ToolOutputMode::Preview
-        && tool.status != ToolStatus::Error
+        && !tool.status.is_error()
         && tool.presentation.preview == ToolPreviewPolicy::Compact
     {
         ToolDetailPolicy::Hidden
@@ -285,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn web_and_shell_detail_policies_cover_preview_and_full_modes() {
+    fn web_detail_policies_cover_preview_and_full_modes() {
         let web_search = tool_with_input(
             "web_search",
             ToolDisplayKind::Web,
@@ -299,13 +297,6 @@ mod tests {
             ToolStatus::Done,
             ToolPreviewPolicy::Full,
             &json!({ "url": "https://example.com" }),
-        );
-        let shell = tool_with_input(
-            mimir_tools::tool_names::SHELL,
-            ToolDisplayKind::Shell,
-            ToolStatus::Done,
-            ToolPreviewPolicy::Full,
-            &json!({ "command": "ls src" }),
         );
         let cases = [
             (
@@ -328,20 +319,6 @@ mod tests {
                 ToolDisplayKind::Web,
                 ToolOutputMode::Preview,
                 ToolDetailPolicy::Hidden,
-            ),
-            (
-                "shell exploration preview",
-                &shell,
-                ToolDisplayKind::Shell,
-                ToolOutputMode::Preview,
-                ToolDetailPolicy::Hidden,
-            ),
-            (
-                "shell exploration full",
-                &shell,
-                ToolDisplayKind::Shell,
-                ToolOutputMode::Full,
-                ToolDetailPolicy::DefaultOutput,
             ),
         ];
         for (label, tool, kind, mode, expected) in cases {
@@ -377,7 +354,7 @@ mod tests {
                 ToolDisplayKind::UserRequest,
                 ToolOutputMode::Full
             ),
-            ToolDetailPolicy::Hidden
+            ToolDetailPolicy::DefaultOutput
         );
     }
 }

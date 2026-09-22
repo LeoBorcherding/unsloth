@@ -57,7 +57,7 @@ fn render_plan_action_chooser(app: &App, action: &PlanActionChooser, area: Rect,
                 && index == action.selected_index(),
         })
         .collect::<Vec<_>>();
-    render_action_chooser("Plan is ready", &options, area, buf);
+    render_action_chooser("Choose next action", &options, area, buf);
 }
 
 pub(super) fn render_plan_review_area(

@@ -68,7 +68,10 @@ impl App {
     }
 
     pub(super) fn start_agent_prompt(&mut self, prompt: SubmittedPrompt) {
-        if self.should_reload_plan_before_prompt() && !self.reload_current_plan() {
+        if self.should_reload_plan_before_prompt()
+            && !self.reload_current_plan()
+            && self.state.plan.refinable_artifact().is_none()
+        {
             return;
         }
         let input = prompt.into_agent_input();
@@ -241,7 +244,7 @@ impl App {
     fn should_reload_plan_before_prompt(&self) -> bool {
         self.session.runtime_state.is_some()
             && self.state.is_plan_mode()
-            && self.state.plan.has_document()
+            && self.state.plan.tracked_artifact().is_some()
             && !self.state.plan.is_implementing()
     }
 

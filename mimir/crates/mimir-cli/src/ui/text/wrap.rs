@@ -22,6 +22,7 @@ pub struct WrapOptions {
     initial_indent: String,
     subsequent_indent: String,
     preserve_break_spaces: bool,
+    code: bool,
 }
 
 impl WrapOptions {
@@ -31,10 +32,16 @@ impl WrapOptions {
             initial_indent: String::new(),
             subsequent_indent: String::new(),
             preserve_break_spaces: false,
+            code: false,
         }
     }
 
-    #[cfg(test)]
+    /// Greedy wrapping keeps earlier code/output rows stable as text is appended.
+    pub fn code(mut self) -> Self {
+        self.code = true;
+        self
+    }
+
     pub fn initial_indent(mut self, indent: impl Into<String>) -> Self {
         self.initial_indent = indent.into();
         self
@@ -67,8 +74,7 @@ pub fn adaptive_wrap_line_with_ranges(line: &Line<'_>, options: &WrapOptions) ->
         }];
     }
 
-    let total_width = usize::from(text.as_str().cell_width())
-        + usize::from(options.initial_indent.as_str().cell_width());
+    let total_width = line.width() + Span::raw(&options.initial_indent).width();
     if total_width <= options.width {
         return vec![WrappedLine {
             line: prefix_line(line, &options.initial_indent),
@@ -79,6 +85,12 @@ pub fn adaptive_wrap_line_with_ranges(line: &Line<'_>, options: &WrapOptions) ->
     let mut textwrap_options = Options::new(options.width)
         .initial_indent(&options.initial_indent)
         .subsequent_indent(&options.subsequent_indent);
+    if options.code {
+        textwrap_options = textwrap_options
+            .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit)
+            .word_splitter(textwrap::WordSplitter::NoHyphenation);
+    }
+
     if text_contains_url_like(&text) {
         textwrap_options = textwrap_options.word_separator(WordSeparator::AsciiSpace);
     }
@@ -169,7 +181,7 @@ fn append_preserved_tail(
     for (offset, ch, style) in styled_chars_for_range(source, tail) {
         let text = ch.to_string();
         let ch_width = usize::from(text.as_str().cell_width());
-        let current_width = lines.last().map_or(0, |wrapped| line_width(&wrapped.line));
+        let current_width = lines.last().map_or(0, |wrapped| wrapped.line.width());
         if current_width > 0 && current_width.saturating_add(ch_width) > options.width {
             if !allow_wrap {
                 break;
@@ -226,13 +238,6 @@ fn indented_line(indent: &str) -> Line<'static> {
     } else {
         Line::from(Span::raw(indent.to_string()))
     }
-}
-
-fn line_width(line: &Line<'_>) -> usize {
-    line.spans
-        .iter()
-        .map(|span| usize::from(span.content.as_ref().cell_width()))
-        .sum()
 }
 
 fn line_plain_text(line: &Line<'_>) -> String {

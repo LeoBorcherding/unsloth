@@ -3,7 +3,7 @@ use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 
 use std::time::Duration;
 
-use crate::state::{PlanPreviewSection, ToolStatus};
+use crate::state::ToolStatus;
 
 use super::*;
 
@@ -309,7 +309,7 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
 }
 
 #[test]
-fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
+fn plan_ready_preserves_resubmission_input_and_owns_the_canonical_name() {
     let mut transcript = TranscriptState::default();
     let presentation = ToolPresentation::new(ToolDisplayKind::Plan, "Submit plan");
     transcript.start_tool(started(
@@ -327,28 +327,24 @@ fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
     ));
     assert!(transcript.commit_assistant());
 
-    transcript.show_plan_ready(
-        "plan-1",
-        PlanReadyPreview {
-            notice_kind: mimir_memory::PlanNoticeKind::Submitted,
-            name: "apodex-research-backend".to_string(),
-            section: PlanPreviewSection {
-                title: "Delivery Plan".to_string(),
-                body: "Ship it".to_string(),
-            },
-        },
-    );
+    let original = tool_part(&transcript.turns[0].parts[0]).clone();
+    transcript.show_plan_ready(PlanReadyPreview {
+        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
+        name: "apodex-research-backend".to_string(),
+        overview: "Deliver the requested change.".into(),
+        steps: vec![mimir_types::PlanDeliveryStage {
+            title: "Ship it".into(),
+            body: "Verify and deliver.".into(),
+        }],
+        notes: vec![],
+        total_steps: 1,
+    });
 
-    assert_eq!(
-        tool_part(&transcript.turns[0].parts[0])
-            .input
-            .plan_name
-            .as_deref(),
-        Some("apodex-research-backend")
-    );
+    assert_eq!(tool_part(&transcript.turns[0].parts[0]), &original);
     assert!(matches!(
         transcript.turns[1].parts.as_slice(),
-        [TurnPart::PlanReady(preview)] if preview.section.title == "Delivery Plan"
+        [TurnPart::PlanReady(preview)] if preview.name == "apodex-research-backend"
+            && preview.steps[0].title == "Ship it" && preview.total_steps == 1
     ));
 }
 

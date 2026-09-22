@@ -40,7 +40,11 @@ impl ToolInput {
 
         let session_id = u32_argument(arguments, "session_id");
         let url = string_argument(arguments, "url");
-        let plan_name = string_argument(arguments, "name");
+        // Native presentation ownership depends on the exact submitted subject.
+        let plan_name = arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let status_items = status_items_argument(arguments);
         let subagent = subagent_argument(arguments);
         let summary = patch

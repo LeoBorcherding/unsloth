@@ -853,7 +853,6 @@ fn search_paths(paths: Vec<&str>, state: &ShellState) -> Vec<String> {
 fn read_activity_from_paths(paths: Vec<String>) -> ToolActivity {
     ToolActivity::Read {
         files: paths.into_iter().map(ReadTarget::path).collect(),
-        compacted: false,
     }
 }
 

@@ -1,33 +1,10 @@
 use mimir_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 
 use super::document::PlanSection;
-use super::frontmatter::strip_frontmatter;
 
-pub const DEFAULT_PLAN_BODY: &str = r"# Requirements
-
-# Technical Design
-
-# Testing
-
-# Delivery Steps
-";
-
-pub(super) fn parse_sections(markdown: &str) -> Vec<PlanSection> {
-    let body = strip_frontmatter(markdown);
-    let markdown_sections = parse_markdown_heading_sections(body);
-    if !markdown_sections.is_empty() {
-        return markdown_sections;
-    }
-
-    let body = body.trim();
-    if body.is_empty() {
-        Vec::new()
-    } else {
-        vec![PlanSection {
-            title: "Plan".to_string(),
-            body: body.to_string(),
-        }]
-    }
+/// Single-line title projection shared by the artifact writer and review card.
+pub(crate) fn display_title(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn submitted_plan_markdown(plan: &PlanProposal) -> String {
@@ -49,13 +26,17 @@ pub(crate) fn sections_from_proposal(plan: &PlanProposal) -> Vec<PlanSection> {
 }
 
 fn section_from_tab(tab: &PlanTab) -> PlanSection {
-    let (title, body) = normalize_section_title_and_body(tab.title.trim(), tab.body.trim());
-    PlanSection { title, body }
+    let (title, body) =
+        normalize_section_title_and_body(&display_title(&tab.title), tab.body.trim());
+    PlanSection {
+        title: display_title(&title),
+        body,
+    }
 }
 
 fn push_tab_section(sections: &mut Vec<String>, tab: &PlanTab) {
-    let (title, body) = normalize_section_title_and_body(tab.title.trim(), tab.body.trim());
-    sections.push(format!("# {title}\n\n{body}"));
+    let section = section_from_tab(tab);
+    sections.push(format!("# {}\n\n{}", section.title, section.body));
 }
 
 fn delivery_plan_section(stages: &[PlanDeliveryStage]) -> String {
@@ -73,53 +54,18 @@ fn delivery_plan_body(stages: &[PlanDeliveryStage]) -> String {
         if !lines.is_empty() {
             lines.push(String::new());
         }
-        lines.push(format!("{}. {}", index + 1, stage.title.trim()));
-        let body = stage.body.trim();
-        if !body.is_empty() {
-            lines.push(demote_top_level_headings(body));
-        }
+        let marker = format!("{}. ", index + 1);
+        lines.push(format!("{marker}{}", display_title(&stage.title)));
+        let indent = " ".repeat(marker.len());
+        lines.extend(
+            stage
+                .body
+                .trim()
+                .lines()
+                .map(|line| format!("{indent}{line}")),
+        );
     }
     lines.join("\n")
-}
-
-fn parse_markdown_heading_sections(body: &str) -> Vec<PlanSection> {
-    let mut sections = Vec::new();
-    let mut current_title: Option<String> = None;
-    let mut current_body = Vec::new();
-
-    for line in body.lines() {
-        if let Some(title) = line.strip_prefix("# ").map(str::trim) {
-            if let Some(previous_title) = current_title.as_deref()
-                && current_body
-                    .iter()
-                    .all(|line: &String| line.trim().is_empty())
-                && related_section_heading(previous_title, title)
-            {
-                if prefer_heading_title(previous_title, title) == title {
-                    current_title = Some(title.to_string());
-                }
-                continue;
-            }
-            if let Some(previous_title) = current_title.replace(title.to_string()) {
-                push_parsed_section(&mut sections, &previous_title, &current_body);
-                current_body.clear();
-            }
-        } else if current_title.is_some() {
-            current_body.push(line.to_string());
-        }
-    }
-
-    if let Some(title) = current_title {
-        push_parsed_section(&mut sections, &title, &current_body);
-    }
-
-    sections
-}
-
-fn push_parsed_section(sections: &mut Vec<PlanSection>, title: &str, body_lines: &[String]) {
-    let body = body_lines.join("\n").trim().to_string();
-    let (title, body) = normalize_section_title_and_body(title, &body);
-    sections.push(PlanSection { title, body });
 }
 
 fn normalize_section_title_and_body(title: &str, body: &str) -> (String, String) {
@@ -181,8 +127,21 @@ fn title_like_word(word: &str) -> bool {
 }
 
 fn demote_top_level_headings(body: &str) -> String {
+    let mut fence: Option<(char, usize)> = None;
     body.lines()
         .map(|line| {
+            let text = line.trim_start();
+            let marker = text.chars().next().unwrap_or_default();
+            let count = text.chars().take_while(|ch| *ch == marker).count();
+            if let Some((open, length)) = fence {
+                if marker == open && count >= length && text[count..].trim().is_empty() {
+                    fence = None;
+                }
+                return line.to_string();
+            }
+            if matches!(marker, '`' | '~') && count >= 3 {
+                fence = Some((marker, count));
+            }
             line.strip_prefix("# ")
                 .map_or_else(|| line.to_string(), |title| format!("## {}", title.trim()))
         })

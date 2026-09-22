@@ -1,15 +1,5 @@
-use super::markdown::DEFAULT_PLAN_BODY;
-
 pub(super) fn normalize_markdown(session_id: &str, markdown: &str) -> String {
-    let body = strip_frontmatter(markdown)
-        .trim_start()
-        .trim_end()
-        .to_string();
-    let body = if body.is_empty() {
-        DEFAULT_PLAN_BODY.trim_end().to_string()
-    } else {
-        body
-    };
+    let body = strip_frontmatter(markdown).trim();
     format!("---\nsessionId: {session_id}\n---\n\n{body}\n")
 }
 
@@ -38,25 +28,11 @@ pub(crate) fn slug_for_prompt(prompt: &str) -> String {
         slug.to_string()
     }
 }
-const PLAN_TIMESTAMP_FORMAT: &str = "%Y-%m-%dt%H-%M-%S";
 
 pub(super) fn timestamped_plan_slug(timestamp: &str, plan_slug: &str) -> String {
     format!("{timestamp}-{plan_slug}")
 }
 
-pub(super) fn strip_timestamp_prefix(slug: &str) -> &str {
-    let Some((timestamp, suffix)) = slug.split_at_checked(19) else {
-        return slug;
-    };
-    let Some(plan_slug) = suffix.strip_prefix('-') else {
-        return slug;
-    };
-    if chrono::NaiveDateTime::parse_from_str(timestamp, PLAN_TIMESTAMP_FORMAT).is_ok() {
-        plan_slug
-    } else {
-        slug
-    }
-}
 pub(crate) fn strip_frontmatter(markdown: &str) -> &str {
     let Some(rest) = markdown.strip_prefix("---\n") else {
         return markdown;

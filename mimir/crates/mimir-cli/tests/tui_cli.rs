@@ -1,6 +1,16 @@
 #[path = "support/process.rs"]
 mod process;
 
+#[path = "tui_cli/plan.rs"]
+mod plan;
+
+#[path = "tui_cli/provider.rs"]
+mod provider;
+
+#[cfg(unix)]
+#[path = "tui_cli/shell.rs"]
+mod shell;
+
 use process::{CTRL_C, ProcessSandbox, PtyAction, PtyProcess};
 
 #[test]

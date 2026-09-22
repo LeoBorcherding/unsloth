@@ -105,16 +105,12 @@ impl Tool for ShellTool {
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
         let (title, running_title) = match input.get("action").and_then(Value::as_str) {
-            Some("inspect") => ("Inspect command", "Inspecting command"),
-            Some("terminate") => ("Stop command", "Stopping command"),
+            Some("inspect") => (
+                "Wait for background terminal",
+                "Waiting for background terminal",
+            ),
+            Some("terminate") => ("Stop background terminal", "Stopping background terminal"),
             _ => ("Run command", "Running command"),
-        };
-        let title = match input.get("action").and_then(Value::as_str) {
-            Some("inspect" | "terminate") => input
-                .get("session_id")
-                .and_then(Value::as_u64)
-                .map_or_else(|| title.to_string(), |id| format!("{title} {id}")),
-            _ => title.to_string(),
         };
         ToolPresentation::new(ToolDisplayKind::Shell, title).with_running_title(running_title)
     }
@@ -1949,16 +1945,23 @@ mod tests {
                 .title,
             "Run command"
         );
-        for (action, title) in [
-            ("inspect", "Inspect command 1234"),
-            ("terminate", "Stop command 1234"),
+        for (action, title, running_title) in [
+            (
+                "inspect",
+                "Wait for background terminal",
+                "Waiting for background terminal",
+            ),
+            (
+                "terminate",
+                "Stop background terminal",
+                "Stopping background terminal",
+            ),
         ] {
-            assert_eq!(
-                ShellTool
-                    .presentation(&serde_json::json!({"action": action, "session_id": 1234}))
-                    .title,
-                title
-            );
+            let presentation = ShellTool.presentation(&serde_json::json!({
+                "action": action, "session_id": 1234, "command": "not a new command"
+            }));
+            assert_eq!(presentation.title, title);
+            assert_eq!(presentation.running_title.as_deref(), Some(running_title));
         }
     }
 

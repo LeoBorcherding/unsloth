@@ -700,17 +700,10 @@ async fn create_tree_fork(
     let mut copied_plan_path = None;
     let operation = async {
         if let Some((mut lifecycle, source_document)) = source_plan {
-            let forked_document = plan_store.copy_for_session(
-                &target_session_id,
-                &source_document,
-                &lifecycle.artifact.display_name,
-            )?;
+            let forked_document =
+                plan_store.copy_for_session(&target_session_id, &source_document)?;
             copied_plan_path = Some(forked_document.path.clone());
-            lifecycle.artifact = mimir_types::PlanArtifactIdentity::new(
-                forked_document.slug.clone(),
-                forked_document.slug.clone(),
-                lifecycle.artifact.display_name,
-            );
+            lifecycle.artifact = forked_document.identity();
             memory
                 .append_entries(
                     &target_session_id,

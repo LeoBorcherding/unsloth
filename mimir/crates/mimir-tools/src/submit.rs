@@ -379,10 +379,15 @@ pub fn proposal_from_markdown(markdown: &str, fallback_name: &str) -> Option<Pla
         return None;
     }
 
+    // The final delivery-named section is the dedicated stage section. Earlier
+    // sections with those names are ordinary tabs, including a sole proposal tab.
+    let delivery_index = sections
+        .iter()
+        .rposition(|section| is_delivery_plan_tab(&section.title));
     let mut tabs = Vec::new();
     let mut delivery_steps = Vec::new();
-    for section in sections {
-        if is_delivery_plan_tab(&section.title) {
+    for (index, section) in sections.into_iter().enumerate() {
+        if Some(index) == delivery_index {
             delivery_steps = parse_delivery_stages(&section.body);
         } else {
             tabs.push(PlanTab {
@@ -397,7 +402,9 @@ pub fn proposal_from_markdown(markdown: &str, fallback_name: &str) -> Option<Pla
         tabs,
         delivery_steps,
     };
-    repair_delivery_steps(&mut plan);
+    if plan.delivery_steps.is_empty() {
+        repair_delivery_steps(&mut plan);
+    }
     let plan = plan.normalized();
     plan.is_reviewable().then_some(plan)
 }
@@ -463,8 +470,10 @@ fn parse_heading_sections(markdown: &str, all_heading_levels: bool) -> Vec<Markd
     let mut current_title: Option<String> = None;
     let mut current_body = Vec::new();
 
-    for line in markdown.lines() {
-        let heading = if all_heading_levels {
+    for (line, outside_fence) in markdown_lines(markdown) {
+        let heading = if !outside_fence || line.starts_with(char::is_whitespace) {
+            None
+        } else if all_heading_levels {
             markdown_heading_title(line)
         } else {
             line.strip_prefix("# ")
@@ -498,59 +507,111 @@ fn push_markdown_section(sections: &mut Vec<MarkdownSection>, title: &str, body_
     }
 }
 
-fn parse_delivery_stages(body: &str) -> Vec<PlanDeliveryStage> {
-    let mut stages = Vec::new();
-    let mut current_title: Option<String> = None;
-    let mut current_body = Vec::new();
-    let numbered = body
-        .lines()
-        .any(|line| ordered_list_title(line.trim()).is_some());
-    let headings = !numbered
-        && body
-            .lines()
-            .any(|line| markdown_heading_title(line).is_some());
+// Fenced examples are opaque to both section and stage recognition. Indentation
+// is handled by the caller, so list-indented canonical fences work here too.
+fn markdown_lines(markdown: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut fence: Option<(char, usize)> = None;
+    markdown.lines().map(move |line| {
+        let text = line.trim_start();
+        let marker = text.chars().next().unwrap_or_default();
+        let count = text.chars().take_while(|ch| *ch == marker).count();
+        let was_fenced = fence.is_some();
+        if let Some((open, length)) = fence {
+            if marker == open && count >= length && text[count..].trim().is_empty() {
+                fence = None;
+            }
+        } else if matches!(marker, '`' | '~') && count >= 3 {
+            fence = Some((marker, count));
+        }
+        (line, !was_fenced && fence.is_none())
+    })
+}
 
-    for line in body.lines() {
-        let title = if numbered {
-            ordered_list_title(line.trim())
-        } else if headings {
-            markdown_heading_title(line)
+fn parse_delivery_stages(body: &str) -> Vec<PlanDeliveryStage> {
+    let lines = markdown_lines(body).collect::<Vec<_>>();
+    let numbered_indent = lines
+        .iter()
+        .filter(|(_, outside)| *outside)
+        .filter_map(|(line, _)| {
+            ordered_list_title(line.trim_start()).map(|_| line.len() - line.trim_start().len())
+        })
+        .min();
+    let headings = numbered_indent.is_none()
+        && lines.iter().any(|(line, outside)| {
+            *outside
+                && !line.starts_with(char::is_whitespace)
+                && markdown_heading_title(line).is_some()
+        });
+    let list_indent = numbered_indent.or_else(|| {
+        lines
+            .iter()
+            .filter(|(_, outside)| *outside)
+            .filter_map(|(line, _)| {
+                unordered_list_title(line.trim_start())
+                    .map(|_| line.len() - line.trim_start().len())
+            })
+            .min()
+    });
+    let mut stages = Vec::new();
+    let mut current_title = None;
+    let mut current_body = Vec::new();
+    let mut body_indent = 0;
+
+    for (line, outside_fence) in lines {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let title = if !outside_fence {
+            None
+        } else if numbered_indent == Some(indent) {
+            ordered_list_title(trimmed)
+        } else if headings && indent == 0 {
+            markdown_heading_title(line).map(|title| (title, 0))
+        } else if numbered_indent.is_none() && !headings && list_indent == Some(indent) {
+            unordered_list_title(trimmed).map(|title| (title, 2))
         } else {
-            unordered_list_title(line.trim())
+            None
         };
-        if let Some(title) = title {
+        if let Some((title, marker_width)) = title {
             if let Some(previous_title) = current_title.replace(title) {
                 push_delivery_stage(&mut stages, previous_title, &current_body);
                 current_body.clear();
             }
+            body_indent = indent + marker_width;
         } else if current_title.is_some() {
-            current_body.push(line.to_string());
+            // Remove only the list item's own indentation, not nested content.
+            let content = if line
+                .as_bytes()
+                .iter()
+                .take(body_indent)
+                .all(|byte| *byte == b' ')
+                && line.len() >= body_indent
+            {
+                &line[body_indent..]
+            } else {
+                line
+            };
+            current_body.push(content.to_string());
         }
     }
-
     if let Some(title) = current_title {
         push_delivery_stage(&mut stages, title, &current_body);
     }
-
     stages
 }
 
-fn ordered_list_title(line: &str) -> Option<String> {
-    let mut digit_end = 0usize;
-    for (index, ch) in line.char_indices() {
-        if ch.is_ascii_digit() {
-            digit_end = index + ch.len_utf8();
-            continue;
-        }
-        break;
-    }
+fn ordered_list_title(line: &str) -> Option<(String, usize)> {
+    let digit_end = line.bytes().take_while(u8::is_ascii_digit).count();
     if digit_end == 0 {
         return None;
     }
     let rest = line[digit_end..].trim_start();
-    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    let rest = rest
+        .strip_prefix('.')
+        .or_else(|| rest.strip_prefix(')'))?
+        .trim_start();
+    let marker_width = line.len() - rest.len();
     let title = strip_delivery_status_marker(rest.trim());
-    has_reviewable_text(title).then(|| title.to_string())
+    has_reviewable_text(title).then(|| (title.to_string(), marker_width))
 }
 
 fn unordered_list_title(line: &str) -> Option<String> {
@@ -818,6 +879,33 @@ The submit tool reads the edited artifact.
             assert!(!padded_result.is_error, "{}", padded_result.content);
             assert_eq!(padded_result.metadata.unwrap(), metadata);
         }
+    }
+
+    #[tokio::test]
+    async fn empty_submit_reports_invalid_body_and_recovers_the_same_artifact() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("plan.md");
+        let ctx = crate::test_support::tool_context_with_session(temp.path(), "plan-session");
+        ctx.tool_runtime.set_plan_file(crate::PlanFileArtifact::new(
+            path.clone(),
+            Some("Exact Display Name".into()),
+        ));
+        std::fs::write(&path, "---\nsessionId: plan-session\n---\ninvalid body").unwrap();
+        let invalid = SubmitTool.execute(serde_json::json!({}), &ctx).await;
+        assert!(invalid.is_error);
+        assert!(invalid.content.contains("non-empty proposal sections"));
+        assert_eq!(ctx.tool_runtime.plan_file().unwrap().path(), path);
+        std::fs::write(
+            &path,
+            "# Requirements\nKeep edits.\n# Delivery Plan\n1. Verify\n   Run tests.",
+        )
+        .unwrap();
+        let valid = SubmitTool.execute(serde_json::json!({}), &ctx).await;
+        assert!(!valid.is_error, "{}", valid.content);
+        assert_eq!(
+            valid.metadata.unwrap()["updated_artifact_path"],
+            serde_json::json!(path)
+        );
     }
 
     #[tokio::test]

@@ -413,6 +413,60 @@ fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
     );
 }
 
+#[test]
+fn restored_plan_receipts_preserve_invocation_input_and_presentation() {
+    use mimir_tools::Tool as _;
+    use serde_json::json;
+
+    for input in [
+        json!({}),
+        json!({"name": ""}),
+        json!({"name": " Original display name "}),
+    ] {
+        let presentation = mimir_tools::submit::SubmitTool.presentation(&input);
+        let mut details = json!({
+            "plan": crate::plan::tests::proposal("canonical-plan-name"),
+            "duration_ms": 0,
+            "transcript_group_id": "tool-round-test",
+        });
+        ToolOutputProfile::Generic.write_to_details(&mut details);
+        let mut projection = persisted_projection("submitted", "submitted", None);
+        projection.reductions.clear();
+        projection.retention.failure = mimir_agent::ToolFailureFacts {
+            is_error: false,
+            retry_policy: "none".into(),
+            critical_lines: vec![],
+        };
+        projection.write_to_details(&mut details);
+        let messages = vec![
+            Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                raw_arguments: None,
+                id: "plan-1".into(),
+                name: mimir_tools::tool_names::SUBMIT.into(),
+                arguments: input.clone(),
+                invocation: invocation("plan-1", presentation.clone()),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+            }]),
+            recorded_result(
+                "plan-1",
+                mimir_tools::tool_names::SUBMIT,
+                ToolResultContent::Text("submitted".into()),
+                false,
+                details,
+                Some(presentation.clone()),
+            ),
+        ];
+        let original = messages.clone();
+        let turns = turns_from_messages(&messages);
+        let tool = tool_part(&turns[0].parts[0]);
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.input.plan_name.as_deref(), input["name"].as_str());
+        assert_eq!(tool.presentation, presentation);
+        assert_eq!(messages, original);
+    }
+}
+
 #[tokio::test]
 async fn mid_round_tree_selection_restores_completed_parallel_tool_statuses() {
     let temp = tempfile::tempdir().unwrap();
@@ -1319,7 +1373,7 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
     let path = plan_root.join("plan.md");
     std::fs::write(
         &path,
-        "---\nsessionId: session-a\n---\n\n# Delivery Plan\nShip it.\n",
+        "---\nsessionId: session-a\n---\n\n# Requirements\nShip the feature.\n# Delivery Plan\n1. Ship it\n   Implement and verify.\n",
     )
     .expect("plan should be written");
     let lifecycle = SessionPlanLifecycle {
@@ -1348,8 +1402,15 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
     assert_eq!(preview.name, "Ship plan");
 
     assert_eq!(preview.notice_kind, mimir_memory::PlanNoticeKind::Updated);
-    assert_eq!(preview.section.title, "Delivery Plan");
-    assert!(preview.section.body.contains("Ship it."));
+    assert_eq!(
+        preview
+            .steps
+            .iter()
+            .map(|step| step.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Ship it"]
+    );
+    assert_eq!(preview.total_steps, 1);
 }
 
 #[test]
@@ -1376,7 +1437,7 @@ fn plan_ready_lifecycle_renders_missing_artifact_error() {
     assert_eq!(turns[0].role, TurnRole::System);
     assert_eq!(
         turns[0].text_content(),
-        "Plan unavailable · Missing plan · file is missing"
+        "Plan unavailable · Missing plan · /missing/missing.md · file is missing"
     );
 }
 
@@ -1386,41 +1447,45 @@ fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
     let plan_root = tempdir.path().join(".mimir").join("plans");
     std::fs::create_dir_all(&plan_root).expect("plan root should be created");
     let path = plan_root.join("plan.md");
-    std::fs::write(
-        &path,
-        "---\nsessionId: session-a\nstatus: review_pending\n---\n\n# Plan\nOld",
-    )
-    .expect("corrupt plan should be written");
-    let lifecycle = SessionPlanLifecycle {
-        artifact: mimir_types::PlanArtifactIdentity::new("plan", "plan", "Old plan"),
-
-        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
-        status: PlanLifecycleStatus::ReviewPending,
-        source_tool_id: None,
-    };
-
-    let turns = turns_from_display_items_with_artifact_root(
-        "session-a",
-        &[mimir_memory::SessionDisplayEntry {
-            entry_id: "plan-corrupt".into(),
-            item: SessionDisplayItem::PlanLifecycle(lifecycle),
-        }],
-        None,
-        Some(&plan_root),
-    );
-
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].role, TurnRole::System);
-    assert!(
-        turns[0]
-            .text_content()
-            .starts_with("Plan unavailable · Old plan · plan artifact")
-    );
-    assert!(
-        turns[0]
-            .text_content()
-            .contains("invalid session identity metadata")
-    );
+    for (markdown, reason) in [
+        (
+            "---\nsessionId: session-a\nstatus: review_pending\n---\n\n# Plan\nOld",
+            "invalid session identity metadata",
+        ),
+        (
+            "---\nsessionId: session-a\n---\ninvalid body",
+            "invalid body",
+        ),
+    ] {
+        std::fs::write(&path, markdown).expect("corrupt plan should be written");
+        let lifecycle = SessionPlanLifecycle {
+            artifact: mimir_types::PlanArtifactIdentity::new("durable-id", "plan", "Old plan"),
+            notice_kind: mimir_memory::PlanNoticeKind::Submitted,
+            status: PlanLifecycleStatus::ReviewPending,
+            source_tool_id: None,
+        };
+        let turns = turns_from_display_items_with_artifact_root(
+            "session-a",
+            &[mimir_memory::SessionDisplayEntry {
+                entry_id: "plan-corrupt".into(),
+                item: SessionDisplayItem::PlanLifecycle(lifecycle),
+            }],
+            None,
+            Some(&plan_root),
+        );
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].role, TurnRole::System);
+        let diagnostic = turns[0].text_content();
+        assert!(diagnostic.starts_with("Plan unavailable · Old plan · plan artifact"));
+        assert!(diagnostic.contains(path.to_str().unwrap()));
+        assert!(diagnostic.contains(reason));
+        assert!(
+            turns[0]
+                .parts
+                .iter()
+                .all(|part| !matches!(part, TurnPart::PlanReady(_)))
+        );
+    }
 }
 
 #[test]

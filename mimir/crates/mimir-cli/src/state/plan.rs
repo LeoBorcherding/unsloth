@@ -213,6 +213,21 @@ impl PlanState {
         self.session.tracked_artifact()
     }
 
+    pub(crate) fn track_artifact(&mut self, artifact: PlanArtifactSnapshot) {
+        self.start_session(artifact.session_id());
+        self.session.track_artifact(artifact);
+    }
+
+    pub(crate) fn mark_unavailable(&mut self, diagnostic: String, invalid_body: bool) -> bool {
+        self.rendered_section.get_mut().take();
+        self.view_open = false;
+        self.session.mark_unavailable(diagnostic, invalid_body)
+    }
+
+    pub(crate) fn refinable_artifact(&self) -> Option<&PlanArtifactSnapshot> {
+        self.session.refinable_artifact()
+    }
+
     pub fn set_document(&mut self, document: PlanDocument) -> bool {
         self.rendered_section.get_mut().take();
         if !self.session.set_document(document) {
@@ -349,13 +364,17 @@ mod tests {
 
     fn tab_selection_wraps() {
         let mut state = PlanState::default();
-        state.set_document(PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            None,
-            "# One\nA\n# Two\nB".to_string(),
-        ));
+        state.set_document(
+            PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                None,
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
 
         state.select_previous_tab();
         assert_eq!(state.selected_tab(), 1);
@@ -375,13 +394,17 @@ mod tests {
     fn submitted_plan_moves_to_inline_review_pending() {
         let mut state = PlanState::default();
 
-        state.review_submitted_plan(PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            None,
-            "# One\nA".to_string(),
-        ));
+        state.review_submitted_plan(
+            PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                None,
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
 
         assert!(!state.is_view_open());
         assert!(state.review_is_pending());
@@ -390,13 +413,17 @@ mod tests {
 
     fn review_transitions_track_implementation() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            None,
-            "# One\nA".to_string(),
-        ));
+        state.review_submitted_plan(
+            PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                None,
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
 
         state.set_lifecycle_status(PlanLifecycleStatus::Implementing);
         state.workflow.finish_planning();
@@ -406,13 +433,17 @@ mod tests {
 
     fn review_refinement_hides_actions_then_restores_previous_choice() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            None,
-            "# One\nA".to_string(),
-        ));
+        state.review_submitted_plan(
+            PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                None,
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
         state
             .review_action_mut()
             .expect("review action should exist")
@@ -439,13 +470,17 @@ mod tests {
 
     fn restoring_review_lifecycle_preserves_existing_choice() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            None,
-            "# One\nA".to_string(),
-        ));
+        state.review_submitted_plan(
+            PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                None,
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
         state
             .review_action_mut()
             .expect("review action should exist")
@@ -502,18 +537,23 @@ mod tests {
     fn current_document_tracks_artifact_and_clearing_resets_state() {
         let mut state = PlanState::default();
         let modified_at = SystemTime::UNIX_EPOCH;
-        state.review_submitted_plan(PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            Some(modified_at),
-            "# One\nA".to_string(),
-        ));
+        state.review_submitted_plan(
+            PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                Some(modified_at),
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
 
         let artifact = state
             .tracked_artifact()
             .expect("document with mtime should track its artifact");
-        assert_eq!(artifact.slug(), "plan");
+        assert_eq!(artifact.identity().slug, "plan");
+        assert_eq!(artifact.identity().plan_id, "plan-id");
         assert_eq!(artifact.session_id(), "session-a");
         assert_eq!(artifact.path(), Path::new("plan.md"));
 
@@ -527,13 +567,17 @@ mod tests {
     fn session_change_clears_live_plan_artifact() {
         let mut state = PlanState::default();
         state.start_session("session-a");
-        state.review_submitted_plan(PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            Some(SystemTime::UNIX_EPOCH),
-            "# One\nA".to_string(),
-        ));
+        state.review_submitted_plan(
+            PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                Some(SystemTime::UNIX_EPOCH),
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
 
         state.start_session("session-b");
 
@@ -549,13 +593,17 @@ mod tests {
         let mut state = PlanState::default();
         state.start_session("session-a");
 
-        let accepted = state.set_document(PlanDocument::new(
-            "session-b".to_string(),
-            "plan".to_string(),
-            PathBuf::from("plan.md"),
-            Some(SystemTime::UNIX_EPOCH),
-            "# One\nA".to_string(),
-        ));
+        let accepted = state.set_document(
+            PlanDocument::from_proposal(
+                "session-b".into(),
+                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
+                PathBuf::from("plan.md"),
+                Some(SystemTime::UNIX_EPOCH),
+                String::new(),
+                crate::plan::tests::proposal("Plan"),
+            )
+            .unwrap(),
+        );
 
         assert!(!accepted);
         assert_eq!(state.session_id(), Some("session-a"));

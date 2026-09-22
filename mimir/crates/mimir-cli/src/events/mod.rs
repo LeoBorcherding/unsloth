@@ -910,9 +910,7 @@ pub(crate) struct PlanEventState {
 impl PlanEventState {
     #[must_use]
     pub(crate) fn plan(&self) -> Option<&PlanProposal> {
-        self.document
-            .as_ref()
-            .and_then(|document| document.proposal.as_ref())
+        self.document.as_ref().map(|document| &document.proposal)
     }
 
     #[must_use]
@@ -1064,14 +1062,21 @@ mod tests {
             run_state.record_outcome(outcome, SessionMode::Plan);
             if let EventOutcome::PlanSubmitted(update) = outcome {
                 saw_plan = true;
-                plan_state.update(PlanDocument::from_proposal(
-                    "session-a".to_string(),
-                    "cleanup".to_string(),
-                    PathBuf::from(".mimir/plans/cleanup.md"),
-                    None,
-                    "# Cleanup".to_string(),
-                    update.plan.clone(),
-                ));
+                plan_state.update(
+                    PlanDocument::from_proposal(
+                        "session-a".to_string(),
+                        mimir_types::PlanArtifactIdentity::new(
+                            "cleanup",
+                            "cleanup",
+                            &update.plan.name,
+                        ),
+                        PathBuf::from(".mimir/plans/cleanup.md"),
+                        None,
+                        "# Cleanup".to_string(),
+                        update.plan.clone(),
+                    )
+                    .unwrap(),
+                );
             }
         }
 

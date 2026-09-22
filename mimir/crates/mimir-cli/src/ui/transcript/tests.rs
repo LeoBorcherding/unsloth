@@ -843,7 +843,7 @@ fn assert_committed_inline_reuse(mut app: App) {
 }
 
 #[tokio::test]
-async fn native_inspect_keeps_retained_command_across_background_completions() {
+async fn native_inspect_keeps_honest_waiting_label_across_background_completions() {
     use mimir_tools::shell::ShellTool;
     use serde_json::json;
 
@@ -878,8 +878,8 @@ async fn native_inspect_keeps_retained_command_across_background_completions() {
             before
         );
     }
-    // ToolStarted carries the current runtime's command (started_tool_input),
-    // unlike streamed model arguments. Historical numeric IDs are not evidence.
+    // An argument can be provider-supplied even on ToolStarted; without exact
+    // launch metadata it must not become authoritative inspection context.
     let input = json!({"action": "inspect", "session_id": 41, "command": "sleep 42"});
     app.state.start_tool(started(
         "inspect",
@@ -897,7 +897,14 @@ async fn native_inspect_keeps_retained_command_across_background_completions() {
     );
     assert!(
         rendered_text(&all_viewport_lines(&app, 80, &mut cache))
-            .contains("Inspecting command · sleep 42")
+            .contains("Waiting for background terminal")
+    );
+    assert_eq!(
+        rendered_text(&all_viewport_lines(&app, 80, &mut cache))
+            .matches("sleep 42")
+            .count(),
+        before.matches("sleep 42").count(),
+        "inspection must not reuse command context from history or untrusted arguments"
     );
 
     app.state
@@ -906,7 +913,7 @@ async fn native_inspect_keeps_retained_command_across_background_completions() {
     assert_eq!(app.state.transcript.progressing_parts()[0], running);
     assert!(
         rendered_text(&all_viewport_lines(&app, 80, &mut cache))
-            .contains("Inspecting command · sleep 42")
+            .contains("Waiting for background terminal")
     );
 
     app.state.finish_tool(&finished(
@@ -923,7 +930,7 @@ async fn native_inspect_keeps_retained_command_across_background_completions() {
         TurnPart::Tool(tool) if tool.status == crate::state::ToolStatus::Done));
     let rendered = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
     assert!(rendered.contains("Inspected command"));
-    assert!(!rendered.contains("Inspecting command"));
+    assert!(!rendered.contains("Waiting for background terminal"));
 }
 
 #[tokio::test]
@@ -1913,7 +1920,7 @@ fn turn_lines_preserves_text_tool_text_order() {
     assert!(before < tool);
     assert!(tool < after);
     assert_eq!(rendered[before], "before");
-    assert!(rendered[tool].starts_with("◆︎ Run command: echo ok"));
+    assert_eq!(rendered[tool], "◆︎ Command returned echo ok");
     assert_eq!(rendered[after], "after");
     assert_eq!(rendered[tool - 1], "");
     assert_eq!(rendered[tool + 2], "");
@@ -2379,16 +2386,16 @@ fn exploration_group_lifecycle_uses_running_and_error_states() {
         .collect::<Vec<_>>();
 
     assert_eq!(running_rendered[0], "◆︎ Exploring");
-    assert_eq!(failed_rendered[0], "◆︎ Explored");
+    assert_eq!(failed_rendered[0], "◆︎ Search contents");
     assert!(
-        !failed_rendered
+        failed_rendered
             .iter()
-            .any(|line| line.contains("command failed"))
+            .any(|line| line == "  └ command failed")
     );
 }
 
 #[test]
-fn failed_exploration_item_does_not_fail_group_title() {
+fn failed_exploration_item_has_a_separate_error_block() {
     let mut failed = search_tool("search-error", "missing", "src");
     failed.status = crate::state::ToolStatus::Error;
     failed.set_complete_output("command failed");
@@ -2413,20 +2420,15 @@ fn failed_exploration_item_does_not_fail_group_title() {
             .iter()
             .any(|line| line == "  └ Read src/lib.rs:1-2")
     );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line == "    Search missing in src")
-    );
     let failed_row = lines
         .iter()
-        .find(|line| line_text(line) == "    Search missing in src")
-        .expect("failed search row should render");
+        .find(|line| line_text(line) == "◆︎ Search contents")
+        .expect("failed search has its own heading");
     assert_eq!(
-        span_fg(failed_row, "Search"),
+        span_fg(failed_row, "Search contents"),
         crate::ui::theme::error_style().fg
     );
-    assert!(!rendered.iter().any(|line| line.contains("command failed")));
+    assert!(rendered.iter().any(|line| line == "  └ command failed"));
 }
 
 #[test]
@@ -2847,7 +2849,13 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(!normal.iter().any(|line| line.contains("line-59")));
+    assert!(normal.iter().any(|line| line == "    line-59"));
+    assert!(!normal.iter().any(|line| line == "    line-30"));
+    assert!(
+        normal
+            .iter()
+            .any(|line| line.contains("… +56 output lines (Ctrl+T to expand)"))
+    );
 
     app.state.open_latest_assistant_transcript();
     let expanded = all_viewport_lines(&app, 80, &mut cache)
@@ -2861,6 +2869,7 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
             .any(|line| line.contains("Transcript for the latest response"))
     );
     assert!(expanded.iter().any(|line| line.contains("line-59")));
+    assert!(expanded.iter().any(|line| line == "    line-30"));
 }
 
 #[tokio::test]
@@ -2882,7 +2891,7 @@ async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_out
         .join("\n");
     app.state.append_tool_output("tool-live", first.as_bytes());
     let first_preview = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
-    assert!(first_preview.contains("... +4 lines (ctrl + t to view transcript)"));
+    assert!(first_preview.contains("… +4 output lines (Ctrl+T to expand)"));
 
     let growth = (8..15)
         .map(|index| format!("line-{index}"))
@@ -2891,14 +2900,14 @@ async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_out
     app.state
         .append_tool_output("tool-live", format!("\n{growth}").as_bytes());
     let grown_preview = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
-    assert!(grown_preview.contains("... +11 lines (ctrl + t to view transcript)"));
-    assert!(!grown_preview.contains("... +4 lines (ctrl + t to view transcript)"));
+    assert!(grown_preview.contains("… +11 output lines (Ctrl+T to expand)"));
+    assert!(!grown_preview.contains("… +4 output lines (Ctrl+T to expand)"));
 
     app.state.open_latest_assistant_transcript();
     let expanded_live = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
     assert!(expanded_live.contains("line-7"));
     assert!(expanded_live.contains("line-14"));
-    assert!(!expanded_live.contains("ctrl + t to view transcript"));
+    assert!(!expanded_live.contains("Ctrl+T to expand"));
 
     let final_output = (0..21)
         .map(|index| format!("final-{index}"))
@@ -2917,7 +2926,7 @@ async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_out
     let expanded_final = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
     assert!(expanded_final.contains("authoritative-tail"));
     assert!(!expanded_final.contains("line-14"));
-    assert!(!expanded_final.contains("ctrl + t to view transcript"));
+    assert!(!expanded_final.contains("Ctrl+T to expand"));
 }
 
 #[tokio::test]
@@ -2947,7 +2956,11 @@ async fn ctrl_t_transcript_expands_full_shell_command() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(normal.iter().any(|line| line == "  … +2 lines"));
+    assert!(
+        normal
+            .iter()
+            .any(|line| line == "  │ … +2 command lines (Ctrl+T to expand)")
+    );
     assert!(!normal.iter().any(|line| line.contains("printf five")));
 
     app.state.open_latest_assistant_transcript();
@@ -2955,8 +2968,112 @@ async fn ctrl_t_transcript_expands_full_shell_command() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(expanded.iter().any(|line| line == "  printf five"));
-    assert!(!expanded.iter().any(|line| line == "  … +2 lines"));
+    assert!(expanded.iter().any(|line| line == "  │ printf five"));
+    assert!(!expanded.iter().any(|line| line.contains("command lines")));
+}
+
+#[test]
+fn plan_review_card_is_bounded_terminal_safe_and_identical_after_reload() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = crate::plan::PlanStore::for_cwd(temp.path());
+    for count in [1, 5, 6, 12] {
+        let mut proposal = crate::plan::tests::proposal(
+            "Exact plan name with a long authoritative display title that must clip at narrow widths",
+        );
+        proposal.tabs = [
+            ("Overview", "Improve review clarity.\n\nFull requirements."),
+            ("Testing", "Run lifecycle tests.\n\nFull test cases."),
+            ("Risks", "Saved plans need validation."),
+        ]
+        .into_iter()
+        .map(|(title, body)| mimir_types::PlanTab {
+            title: title.into(),
+            body: body.into(),
+        })
+        .collect();
+        proposal.delivery_steps = (1..=count)
+            .map(|index| mimir_types::PlanDeliveryStage {
+                title: format!("Step {index}\n**界面** \u{1b}[31mred\u{1b}[0m e\u{301} verify"),
+                body: format!(
+                    "Outcome {index}.\n\n{}",
+                    format!("Detailed stage body {index}.\n").repeat(24)
+                ),
+            })
+            .collect();
+        let proposal = proposal.normalized();
+        let fresh = store.save_submitted("plan-review", &proposal).unwrap();
+        let loaded = crate::plan::PlanStore::load_artifact(
+            &crate::plan::PlanArtifactSnapshot::from_document(&fresh),
+        )
+        .unwrap()
+        .unwrap();
+        for notice_kind in [
+            mimir_memory::PlanNoticeKind::Submitted,
+            mimir_memory::PlanNoticeKind::Updated,
+        ] {
+            let preview = crate::state::PlanReadyPreview::from_document(&fresh, notice_kind);
+            assert_eq!(preview.steps.len(), count.min(5));
+            assert_eq!(preview.overview, "Improve review clarity.");
+            assert_eq!(preview.steps[0].body, "Outcome 1.");
+            assert_eq!(preview.notes.len(), 2);
+            assert_eq!(preview.total_steps, count);
+            assert_eq!(
+                preview,
+                crate::state::PlanReadyPreview::from_document(&loaded, notice_kind)
+            );
+            for width in [0, 1, 2, 3, 8, 20, 40, 80, 120] {
+                let rows = TranscriptCell::PlanReady { preview: &preview }.display_lines(width);
+                assert!(rows.len() <= 8 + 2 * count.min(5) + usize::from(count > 5));
+                assert!(
+                    rows.iter()
+                        .all(|row| row.line.width() <= usize::from(width))
+                );
+                let text = rows
+                    .iter()
+                    .map(|row| line_text(&row.line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(!text.contains('\u{1b}'));
+                assert!(!text.contains("Detailed stage body"));
+                assert!(!text.contains("Ctrl+T"));
+                if width >= 80 {
+                    assert_eq!(rows.len(), 7 + 2 * count.min(5) + usize::from(count > 5));
+                    assert!(text.contains("Improve review clarity."));
+                    assert!(text.contains("Outcome 1."));
+                    assert!(text.contains("Verification: Run lifecycle tests."));
+                    assert!(text.contains("Risks: Saved plans need validation."));
+                    assert!(text.contains("1. Step 1 **界面** red e\u{301} verify"));
+                    assert!(text.contains("Ctrl+P to view full plan"));
+                    assert_eq!(text.contains("… +"), count > 5);
+                    if count > 5 {
+                        assert!(text.contains(&format!("… +{} steps", count - 5)));
+                    }
+                }
+                let parts = [TurnPart::PlanReady(preview.clone())];
+                assert_eq!(
+                    render_parts(
+                        &parts,
+                        width,
+                        ToolOutputMode::Preview,
+                        ThinkingState::Complete
+                    ),
+                    render_parts(&parts, width, ToolOutputMode::Full, ThinkingState::Complete)
+                );
+            }
+        }
+        assert!(
+            loaded
+                .sections
+                .last()
+                .unwrap()
+                .body
+                .contains(&format!("Detailed stage body {count}."))
+        );
+        assert_eq!(
+            fresh.proposal, proposal,
+            "review rendering must not mutate headless values"
+        );
+    }
 }
 
 #[test]
@@ -2964,21 +3081,22 @@ fn submitted_and_updated_plan_turns_render_only_exact_notice_card() {
     for (notice_kind, expected_notice, unexpected_notice) in [
         (
             mimir_memory::PlanNoticeKind::Submitted,
-            "Plan is ready: tui-transcript-ux-fixes",
-            "Plan is updated:",
+            "Plan ready: tui-transcript-ux-fixes",
+            "Plan updated:",
         ),
         (
             mimir_memory::PlanNoticeKind::Updated,
-            "Plan is updated: tui-transcript-ux-fixes",
-            "Plan is ready:",
+            "Plan updated: tui-transcript-ux-fixes",
+            "Plan ready:",
         ),
     ] {
+        let input = serde_json::json!({ "name": "tui-transcript-ux-fixes" });
         let submit = finished_presented_tool(
             "plan-1",
             mimir_tools::tool_names::SUBMIT,
-            &serde_json::json!({ "name": "tui-transcript-ux-fixes" }),
+            &input,
             "Plan submitted",
-            ToolPresentation::new(ToolDisplayKind::Plan, "Submitted plan"),
+            mimir_tools::submit::SubmitTool.presentation(&input),
             ToolOutputProfile::default(),
         );
         let parts = vec![
@@ -2986,10 +3104,13 @@ fn submitted_and_updated_plan_turns_render_only_exact_notice_card() {
             TurnPart::PlanReady(crate::state::PlanReadyPreview {
                 notice_kind,
                 name: "tui-transcript-ux-fixes".to_string(),
-                section: crate::state::PlanPreviewSection {
-                    title: "Delivery Plan".to_string(),
-                    body: "1. Make shell commands fully expandable".to_string(),
-                },
+                overview: "Preserve command details.".into(),
+                steps: vec![mimir_types::PlanDeliveryStage {
+                    title: "Make shell commands fully expandable".into(),
+                    body: "Keep the full command accessible.".into(),
+                }],
+                notes: vec![],
+                total_steps: 1,
             }),
         ];
 
@@ -2999,7 +3120,8 @@ fn submitted_and_updated_plan_turns_render_only_exact_notice_card() {
                 .map(line_text)
                 .collect::<Vec<_>>();
 
-            assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
+            assert!(!rendered.iter().any(|line| line.contains("Submit plan")));
+            assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
             assert_eq!(
                 rendered
                     .iter()

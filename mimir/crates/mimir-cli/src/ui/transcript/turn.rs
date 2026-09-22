@@ -501,12 +501,10 @@ fn render_group_at(
     output_mode: ToolOutputMode,
     cache: Option<&mut PartsRenderCache>,
 ) -> Option<(RenderedSegment, usize)> {
-    if output_mode == ToolOutputMode::Preview
-        && let Some((tools, next)) = super::tool::retained::group_at(parts, index)
-    {
+    if let Some((tools, next)) = super::tool::retained::group_at(parts, index) {
         return Some((
             cached_group(cache, index, &parts[index..next], || {
-                super::tool::retained::preview(&tools, width).expect("native retained group")
+                super::tool::shell_lines(&tools, width, output_mode)
             }),
             next,
         ));
@@ -608,7 +606,7 @@ fn contiguous_tool_group(
         _ => None,
     };
     while let Some(TurnPart::Tool(tool)) = parts.get(index) {
-        if !predicate(tool) {
+        if !predicate(tool) || super::tool::retained::group_at(parts, index).is_some() {
             break;
         }
         match group_id {

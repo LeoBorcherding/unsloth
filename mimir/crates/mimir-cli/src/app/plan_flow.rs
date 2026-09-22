@@ -112,24 +112,42 @@ impl App {
                 }
             }
             Ok(None) => {
-                self.state.push_system(format!(
-                    "Plan unavailable · {} · file is missing",
-                    artifact.path().display()
-                ));
-                self.clear_current_plan();
-                self.state.set_status("Plan unavailable · file missing");
+                self.plan_unavailable(
+                    format!(
+                        "Plan unavailable · {} · file is missing",
+                        artifact.path().display()
+                    ),
+                    "Plan unavailable · file missing",
+                    false,
+                );
                 false
             }
             Err(error) => {
-                self.state.push_system(format!(
-                    "Plan unavailable · {} · {error}",
-                    artifact.path().display()
-                ));
-                self.clear_current_plan();
-                self.state.set_status("Plan unavailable · file unreadable");
+                self.plan_unavailable(
+                    format!("Plan unavailable · {error}"),
+                    if error.is_invalid_body() {
+                        "Plan unavailable · invalid plan"
+                    } else {
+                        "Plan unavailable · file unreadable"
+                    },
+                    error.is_invalid_body(),
+                );
                 false
             }
         }
+    }
+
+    fn plan_unavailable(&mut self, diagnostic: String, status: &str, invalid_body: bool) {
+        if self
+            .state
+            .plan
+            .mark_unavailable(diagnostic.clone(), invalid_body)
+        {
+            self.state.push_system(diagnostic);
+        }
+        self.state.set_status(status);
+        self.sync_runtime_plan_artifact();
+        self.sync_plan_artifact_watch();
     }
 
     pub(super) fn handle_plan_artifact_changed(&mut self, generation: u64, path: &Path) {
@@ -219,7 +237,7 @@ impl App {
         self.state.plan.set_document(document);
         self.state.plan.set_finalizing_lifecycle(lifecycle);
         self.sync_runtime_plan_artifact();
-        self.state.transcript.show_plan_ready(tool_id, preview);
+        self.state.transcript.show_plan_ready(preview);
         self.sync_plan_artifact_watch();
         self.refresh_status_from_session();
         self.state.set_status("Plan finalization is finishing");
@@ -234,49 +252,22 @@ impl App {
             return;
         };
 
-        let snapshot = self
-            .plan_store
-            .artifact_snapshot(&self.session.config.id, &lifecycle.artifact);
-        let document = match crate::plan::PlanStore::load_artifact(&snapshot) {
-            Ok(Some(document)) => document,
-            Ok(None) => {
-                self.clear_current_plan();
-                self.state.push_system(format!(
-                    "Plan unavailable · {} · file is missing",
-                    lifecycle.artifact.display_name
-                ));
-                self.state.set_status("Plan unavailable · file missing");
-                return;
-            }
-            Err(error) => {
-                self.clear_current_plan();
-                self.state.push_system(format!(
-                    "Plan unavailable · {} · {error}",
-                    lifecycle.artifact.display_name
-                ));
-                self.state.set_status("Plan unavailable · file unreadable");
-                return;
-            }
-        };
-        if !self.state.plan.set_document(document) {
-            self.clear_current_plan();
-            self.state
-                .push_system("Plan unavailable · session identity mismatch");
-            self.state.set_status("Plan unavailable · session mismatch");
-            return;
-        }
-        self.state.plan.close_view();
-        self.state.request_redraw();
-        self.state.plan.restore_lifecycle(lifecycle.clone());
         if matches!(
             lifecycle.status,
             mimir_memory::PlanLifecycleStatus::Completed
                 | mimir_memory::PlanLifecycleStatus::Abandoned
         ) {
             self.clear_current_plan();
+            return;
         }
-        self.sync_runtime_plan_artifact();
-        self.sync_plan_artifact_watch();
+        let snapshot = self
+            .plan_store
+            .artifact_snapshot(&self.session.config.id, &lifecycle.artifact);
+        self.state.plan.track_artifact(snapshot);
+        self.state.plan.restore_lifecycle(lifecycle);
+        self.state.plan.close_view();
+        self.reload_current_plan();
+        self.state.request_redraw();
     }
 
     fn save_plan_and_stop(&mut self) {
@@ -308,29 +299,22 @@ impl App {
     }
 
     pub(super) fn sync_runtime_plan_artifact(&self) {
-        let Some(document) = self.state.plan.document() else {
-            if let Some(state) = &self.session.runtime_state {
-                state.clear_plan_file();
-            }
+        let Some(state) = &self.session.runtime_state else {
             return;
         };
-        if !self
-            .state
-            .plan
-            .lifecycle()
-            .is_some_and(|lifecycle| lifecycle.status.is_refinable())
-        {
-            if let Some(state) = &self.session.runtime_state {
-                state.clear_plan_file();
-            }
-            return;
-        }
-
-        if let Some(state) = &self.session.runtime_state {
+        let artifact = self.state.plan.refinable_artifact().filter(|_| {
+            self.state
+                .plan
+                .lifecycle()
+                .is_some_and(|lifecycle| lifecycle.status.is_refinable())
+        });
+        if let Some(artifact) = artifact {
             state.set_plan_file(mimir_tools::PlanFileArtifact::new(
-                document.path.clone(),
-                Some(document.display_name()),
+                artifact.path().to_path_buf(),
+                Some(artifact.identity().display_name.clone()),
             ));
+        } else {
+            state.clear_plan_file();
         }
     }
 }

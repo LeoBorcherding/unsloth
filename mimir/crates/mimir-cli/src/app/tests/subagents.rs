@@ -1048,13 +1048,23 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    assert!(app.state.plan.set_document(PlanDocument::new(
-        "current-session".to_string(),
-        "current-plan".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nKeep current plan".to_string(),
-    )));
+    assert!(
+        app.state.plan.set_document(
+            PlanDocument::from_proposal(
+                "current-session".into(),
+                mimir_types::PlanArtifactIdentity::new(
+                    "current-plan",
+                    "current-plan",
+                    "Current plan"
+                ),
+                "plan.md".into(),
+                None,
+                String::new(),
+                submitted_plan("Current plan"),
+            )
+            .unwrap()
+        )
+    );
     std::fs::write(
         tempdir.path().join("broken-session.jsonl"),
         format!(

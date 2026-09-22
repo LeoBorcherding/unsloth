@@ -1197,15 +1197,21 @@ mod tests {
         let mut app = App::new();
         app.state.set_input_mode(crate::state::InputMode::Plan);
         app.state.plan.start_session("session-a");
-        app.state
-            .plan
-            .review_submitted_plan(crate::plan::PlanDocument::new(
-                "session-a".to_string(),
-                "ship-feature".to_string(),
+        app.state.plan.review_submitted_plan(
+            crate::plan::PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new(
+                    "ship-feature",
+                    "ship-feature",
+                    "ship-feature",
+                ),
                 "plan.md".into(),
                 None,
-                "# Requirements\nNeed it".to_string(),
-            ));
+                String::new(),
+                crate::plan::tests::proposal("ship-feature"),
+            )
+            .unwrap(),
+        );
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 20);
         let mut buffer = Buffer::empty(area);
@@ -1213,7 +1219,7 @@ mod tests {
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
         let action_title_row = (area.y..area.bottom())
-            .find(|row| row_text(&buffer, area, *row).contains("Plan is ready"))
+            .find(|row| row_text(&buffer, area, *row).contains("Choose next action"))
             .expect("plan action title should render");
         let prompt_row = (area.y..area.bottom())
             .find(|row| {
@@ -1344,13 +1350,19 @@ mod tests {
         let mut app = App::new();
         app.state.insert_str("keep my draft");
         app.state.plan.start_session("session-a");
-        app.state.plan.set_document(crate::plan::PlanDocument::new(
-            "session-a".into(),
-            "saved-plan".into(),
-            "plan.md".into(),
-            None,
-            "# Requirements\nKeep the native plan".into(),
-        ));
+        let mut proposal = crate::plan::tests::proposal("Saved plan");
+        proposal.tabs[0].body = "Keep the native plan".into();
+        app.state.plan.set_document(
+            crate::plan::PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new("saved-plan", "saved-plan", "Saved plan"),
+                "plan.md".into(),
+                None,
+                String::new(),
+                proposal,
+            )
+            .unwrap(),
+        );
         app.state.plan.open_view();
         let area = Rect::new(0, 0, 80, 20);
         let mut cache = TranscriptRenderCache::default();
@@ -1418,13 +1430,21 @@ mod tests {
                 status: mimir_tools::status_update::StatusItemStatus::InProgress,
                 blocked_by: vec![],
             }]);
-        app.state.plan.set_document(crate::plan::PlanDocument::new(
-            "session-a".to_string(),
-            "ship-feature".to_string(),
-            "plan.md".into(),
-            None,
-            "# Requirements\nNeed it".to_string(),
-        ));
+        app.state.plan.set_document(
+            crate::plan::PlanDocument::from_proposal(
+                "session-a".into(),
+                mimir_types::PlanArtifactIdentity::new(
+                    "ship-feature",
+                    "ship-feature",
+                    "ship-feature",
+                ),
+                "plan.md".into(),
+                None,
+                String::new(),
+                crate::plan::tests::proposal("ship-feature"),
+            )
+            .unwrap(),
+        );
         app.state.plan.open_view();
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 12);

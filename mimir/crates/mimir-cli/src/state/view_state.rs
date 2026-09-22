@@ -155,7 +155,9 @@ impl ViewState {
         mimir_plugin::HostInputState {
             overlay: self.overlay.is_open(),
             user_request: transcript.active_user_request().is_some(),
-            plan_review: !self.is_streaming && plan.review_is_pending(),
+            plan_review: !self.is_streaming
+                && !transcript.transcript_expansion_is_open()
+                && plan.review_is_pending(),
             plan_view: plan.is_view_open(),
             transcript_expansion: transcript.transcript_expansion_is_open(),
             goal: false,
@@ -214,13 +216,15 @@ mod tests {
     use super::{InputSurface, Overlay, PlanControlFocus, PlanState, TranscriptState, ViewState};
 
     fn plan_document() -> PlanDocument {
-        PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
+        PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("plan", "plan", "Plan"),
             "plan.md".into(),
             None,
-            "# Plan\nDo it".to_string(),
+            String::new(),
+            crate::plan::tests::proposal("Plan"),
         )
+        .unwrap()
     }
 
     fn input_surface_defaults_to_prompt() {
@@ -329,6 +333,40 @@ mod tests {
                 focus: PlanControlFocus::Actions
             }
         );
+    }
+
+    #[test]
+    fn transcript_expansion_suspends_and_restores_plan_review_focus() {
+        let view = ViewState::default();
+        for focus in [PlanControlFocus::Actions, PlanControlFocus::Prompt] {
+            let mut plan = PlanState::default();
+            plan.review_submitted_plan(plan_document());
+            plan.review_action_mut().unwrap().select_index(1);
+            if focus == PlanControlFocus::Prompt {
+                plan.focus_control_prompt();
+            }
+            let prompt_empty = focus == PlanControlFocus::Actions;
+            let mut transcript = TranscriptState::default();
+            transcript.open_latest_assistant();
+
+            assert_eq!(
+                view.input_surface(&plan, &transcript, prompt_empty),
+                InputSurface::TranscriptExpansion
+            );
+            assert!(plan.review_is_pending());
+            assert_eq!(plan.control_focus(), focus);
+            assert_eq!(plan.review_action().unwrap().selected_index(), 1);
+
+            transcript.close_expansion();
+            assert_eq!(
+                view.input_surface(&plan, &transcript, prompt_empty),
+                InputSurface::PlanReview {
+                    plan_view_open: false,
+                    prompt_empty,
+                    focus,
+                }
+            );
+        }
     }
 
     fn input_surface_uses_transcript_expansion_after_plan_view() {

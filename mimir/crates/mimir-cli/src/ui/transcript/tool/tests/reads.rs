@@ -1,7 +1,7 @@
 use super::support::*;
 
 #[test]
-fn update_status_output_uses_active_item_summary() {
+fn update_status_receipt_is_hidden_but_full_history_retains_active_items() {
     let tool = tool_with_input_presentation(
         "update_status",
         mimir_tools::status_update::StatusUpdateTool.presentation(&json!({})),
@@ -27,18 +27,19 @@ fn update_status_output_uses_active_item_summary() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Update status");
+    assert!(rendered.is_empty());
     let full = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
     assert!(
         full.iter()
             .map(line_text)
             .any(|line| line.contains("Inspect Python package"))
     );
-    assert_eq!(rendered[1], "  └ ◐ Inspecting the Python package");
-    assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
-    assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
-    assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
-    assert!(!rendered.iter().any(|line| line.contains("Status updated")));
+    assert_eq!(full[0].spans[1].style.fg, theme::body_style().fg);
+    assert!(
+        full.iter()
+            .map(line_text)
+            .any(|line| line.contains("Status updated"))
+    );
 }
 
 #[test]
@@ -65,14 +66,18 @@ fn update_status_completed_output_is_compact() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Update status");
+    assert!(rendered.is_empty());
     let full = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
     assert!(
         full.iter()
             .map(line_text)
             .any(|line| line.contains("Summarize findings"))
     );
-    assert_eq!(rendered[1], "  └ ✓ Summarize findings");
+    assert!(
+        full.iter()
+            .map(line_text)
+            .any(|line| line.contains("[x] Summarize findings"))
+    );
 }
 
 #[test]
@@ -422,7 +427,7 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
     assert!(
         !rendered
             .iter()
-            .any(|line| line.contains("ctrl+t to see the full output"))
+            .any(|line| line.contains("Ctrl+T to expand"))
     );
 }
 

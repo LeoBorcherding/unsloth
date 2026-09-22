@@ -362,11 +362,7 @@ fn compact_file_write_preview_caps_large_created_file_diff() {
     );
     assert!(preview.iter().any(|line| line.contains("line-1")));
     assert!(!preview.iter().any(|line| line.contains("line-120")));
-    assert!(
-        preview
-            .iter()
-            .any(|line| line.contains("ctrl+t to see the full output"))
-    );
+    assert!(preview.iter().any(|line| line.contains("Ctrl+T to expand")));
     assert!(full.iter().any(|line| line.contains("line-120")));
 }
 

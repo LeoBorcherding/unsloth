@@ -209,13 +209,15 @@ mod tests {
     use mimir_types::PlanProposal;
 
     fn document(label: &str) -> PlanDocument {
-        PlanDocument::new(
-            "session".to_string(),
-            label.to_string(),
+        PlanDocument::from_proposal(
+            "session".into(),
+            mimir_types::PlanArtifactIdentity::new(label, label, label),
             std::path::PathBuf::from(format!("{label}.md")),
             None,
-            format!("# {label}"),
+            String::new(),
+            crate::plan::tests::proposal(label),
         )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -235,7 +237,7 @@ mod tests {
                 title: "Requirements".into(),
                 body: "Original scope".into(),
             }],
-            delivery_steps: Vec::new(),
+            delivery_steps: crate::plan::tests::proposal("first-task").delivery_steps,
         };
         let event = |id: &str, name: &str| {
             SessionEvent::Plan(PlanEvent::Submitted {
@@ -418,11 +420,7 @@ mod tests {
         let event = SessionEvent::Plan(PlanEvent::Submitted {
             id: "plan-call".to_string(),
             session_id: "session".to_string(),
-            plan: PlanProposal {
-                name: "Diagnostic only".to_string(),
-                tabs: Vec::new(),
-                delivery_steps: Vec::new(),
-            },
+            plan: crate::plan::tests::proposal("Diagnostic only"),
         });
         let mut persistence = SessionEventPersistence::default();
         let receipt = persistence.plan_outcome_receipt("plan-call");
@@ -432,7 +430,10 @@ mod tests {
             .await
             .expect_err("the observer should report its attributed persistence failure");
 
-        assert!(!error.to_string().is_empty());
+        assert!(
+            error.downcast_ref::<std::io::Error>().is_some(),
+            "must reach the filesystem failure: {error}"
+        );
         assert_eq!(receipt.await.unwrap(), None);
         assert!(!persistence.plan_waiters.contains_key("plan-call"));
     }
@@ -449,11 +450,7 @@ mod tests {
         let event = SessionEvent::Plan(PlanEvent::Submitted {
             id: "plan-call".to_string(),
             session_id: "session".to_string(),
-            plan: PlanProposal {
-                name: "Diagnostic only".to_string(),
-                tabs: Vec::new(),
-                delivery_steps: Vec::new(),
-            },
+            plan: crate::plan::tests::proposal("Diagnostic only"),
         });
         let mut persistence = SessionEventPersistence::default();
 

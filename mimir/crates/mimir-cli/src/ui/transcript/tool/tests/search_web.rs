@@ -92,7 +92,7 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("ctrl+t to see the full output"))
+            .any(|line| line.contains("Ctrl+T to expand"))
     );
 }
 
@@ -152,7 +152,7 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("ctrl+t to see the full output"))
+            .any(|line| line.contains("Ctrl+T to expand"))
     );
 }
 
@@ -366,6 +366,6 @@ fn truncated_tool_preview_gets_footer_line() {
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("ctrl+t to see the full output"))
+            .any(|line| line.contains("Ctrl+T to expand"))
     );
 }

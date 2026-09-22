@@ -95,6 +95,11 @@ fn tool_body_render<'a>(
     kind: ToolDisplayKind,
     content: &str,
 ) -> ToolBodyRender<'a> {
+    if tool.status.is_error() && file_change_profile(tool).is_none() {
+        return ToolBodyRender::Plain {
+            style: theme::muted_style(),
+        };
+    }
     match kind {
         ToolDisplayKind::FileRead => ToolBodyRender::Read {
             path: file_read_path(tool),
@@ -110,12 +115,11 @@ fn tool_body_render<'a>(
         ToolDisplayKind::Status => ToolBodyRender::Plain {
             style: tool_lead_style(),
         },
-        ToolDisplayKind::Shell => ToolBodyRender::Plain {
-            style: theme::shell_output_style(),
-        },
-        ToolDisplayKind::Agent | ToolDisplayKind::Mcp => ToolBodyRender::Plain {
-            style: theme::muted_style(),
-        },
+        ToolDisplayKind::Generic | ToolDisplayKind::Agent | ToolDisplayKind::Mcp => {
+            ToolBodyRender::Plain {
+                style: theme::muted_style(),
+            }
+        }
         _ => ToolBodyRender::Plain {
             style: theme::body_style(),
         },

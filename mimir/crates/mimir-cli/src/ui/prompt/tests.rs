@@ -499,15 +499,17 @@ async fn plan_review_actions_render_above_prompt_editor() {
     let mut app = App::new();
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state
-        .plan
-        .review_submitted_plan(crate::plan::PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
+    app.state.plan.review_submitted_plan(
+        crate::plan::PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("plan", "plan", "Plan"),
             "plan.md".into(),
             None,
-            "# Plan\nDo it".to_string(),
-        ));
+            String::new(),
+            crate::plan::tests::proposal("Plan"),
+        )
+        .unwrap(),
+    );
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
 
@@ -518,7 +520,7 @@ async fn plan_review_actions_render_above_prompt_editor() {
     assert!(row_is_blank(&buffer, area, 0));
     assert_eq!(
         row_text(&buffer, area, 1).trim_start().trim_end(),
-        "Plan is ready"
+        "Choose next action"
     );
     assert!(row_is_blank(&buffer, area, 2));
     let implement_row = row_text(&buffer, area, 3);
@@ -548,15 +550,17 @@ async fn plan_review_action_highlight_only_shows_while_actions_are_focused() {
     let mut app = App::new();
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state
-        .plan
-        .review_submitted_plan(crate::plan::PlanDocument::new(
-            "session-a".to_string(),
-            "plan".to_string(),
+    app.state.plan.review_submitted_plan(
+        crate::plan::PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("plan", "plan", "Plan"),
             "plan.md".into(),
             None,
-            "# Plan\nDo it".to_string(),
-        ));
+            String::new(),
+            crate::plan::tests::proposal("Plan"),
+        )
+        .unwrap(),
+    );
     app.state.plan.focus_control_prompt();
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
@@ -573,13 +577,17 @@ async fn plan_review_action_highlight_only_shows_while_actions_are_focused() {
 async fn plan_view_control_renders_above_prompt_editor() {
     let mut app = App::new();
     app.state.plan.start_session("session-a");
-    app.state.plan.set_document(crate::plan::PlanDocument::new(
-        "session-a".to_string(),
-        "plan".to_string(),
-        "plan.md".into(),
-        None,
-        "# Plan\nDo it".to_string(),
-    ));
+    app.state.plan.set_document(
+        crate::plan::PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("plan", "plan", "Plan"),
+            "plan.md".into(),
+            None,
+            String::new(),
+            crate::plan::tests::proposal("Plan"),
+        )
+        .unwrap(),
+    );
     app.state.plan.open_view();
     let area = Rect::new(0, 0, 100, 8);
     let mut buffer = Buffer::empty(area);

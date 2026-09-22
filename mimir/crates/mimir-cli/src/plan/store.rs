@@ -36,26 +36,6 @@ impl PlanStore {
         PlanArtifactSnapshot::from_identity(session_id, &self.root, identity)
     }
 
-    pub fn save(
-        &self,
-        session_id: &str,
-        slug: &str,
-        markdown: &str,
-    ) -> color_eyre::Result<PlanDocument> {
-        std::fs::create_dir_all(&self.root)?;
-        let markdown = normalize_markdown(session_id, markdown);
-        let path = self.path_for_slug(slug);
-        std::fs::write(&path, &markdown)?;
-        let modified_at = file_modified_at(&path);
-        Ok(PlanDocument::new(
-            session_id.to_string(),
-            slug.to_string(),
-            path,
-            modified_at,
-            markdown,
-        ))
-    }
-
     pub fn save_submitted(
         &self,
         session_id: &str,
@@ -65,7 +45,8 @@ impl PlanStore {
         let scoped_slug =
             self.available_submitted_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
         let path = self.path_for_slug(&scoped_slug);
-        self.save_submitted_at(session_id, scoped_slug, path, plan)
+        let identity = PlanArtifactIdentity::new(&scoped_slug, &scoped_slug, &plan.name);
+        self.save_submitted_at(session_id, identity, path, plan)
     }
 
     fn available_submitted_slug(&self, base_slug: &str) -> String {
@@ -88,7 +69,10 @@ impl PlanStore {
     ) -> color_eyre::Result<PlanDocument> {
         self.save_submitted_at(
             &document.session_id,
-            document.slug.clone(),
+            PlanArtifactIdentity {
+                display_name: plan.name.clone(),
+                ..document.identity()
+            },
             document.path.clone(),
             plan,
         )
@@ -98,39 +82,49 @@ impl PlanStore {
         &self,
         target_session_id: &str,
         source: &PlanDocument,
-        display_name: &str,
     ) -> color_eyre::Result<PlanDocument> {
-        let plan_slug = slug_for_prompt(display_name);
-        let scoped_slug =
+        let snapshot = PlanArtifactSnapshot::from_document(source);
+        let source = Self::load_artifact(&snapshot)?.ok_or_else(|| {
+            color_eyre::eyre::eyre!("plan artifact '{}' is missing", source.path.display())
+        })?;
+        let plan_slug = slug_for_prompt(&source.display_name());
+        let slug =
             self.available_submitted_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
-        self.save(target_session_id, &scoped_slug, &source.markdown)
+        let identity = PlanArtifactIdentity::new(&slug, &slug, source.display_name());
+        let document = PlanDocument::from_proposal(
+            target_session_id.to_string(),
+            identity,
+            self.path_for_slug(&slug),
+            None,
+            normalize_markdown(target_session_id, &source.markdown),
+            source.proposal,
+        )?;
+        self.persist(document)
     }
 
     fn save_submitted_at(
         &self,
         session_id: &str,
-        slug: String,
+        identity: PlanArtifactIdentity,
         path: PathBuf,
         plan: &PlanProposal,
     ) -> color_eyre::Result<PlanDocument> {
-        std::fs::create_dir_all(&self.root)?;
-        let markdown = normalize_markdown(session_id, &submitted_plan_markdown(plan));
-        std::fs::write(&path, &markdown)?;
-        let modified_at = file_modified_at(&path);
-        Ok(PlanDocument::from_proposal(
+        let document = PlanDocument::from_proposal(
             session_id.to_string(),
-            slug,
+            identity,
             path,
-            modified_at,
-            markdown,
+            None,
+            normalize_markdown(session_id, &submitted_plan_markdown(plan)),
             plan.clone(),
-        ))
+        )?;
+        self.persist(document)
     }
 
-    #[cfg(test)]
-    pub fn load(&self, session_id: &str, slug: &str) -> color_eyre::Result<Option<PlanDocument>> {
-        let path = self.path_for_slug(slug);
-        load_document(session_id, slug, path)
+    fn persist(&self, mut document: PlanDocument) -> color_eyre::Result<PlanDocument> {
+        std::fs::create_dir_all(&self.root)?;
+        std::fs::write(&document.path, &document.markdown)?;
+        document.modified_at = file_modified_at(&document.path);
+        Ok(document)
     }
 
     /// Removes only plan files whose frontmatter belongs to `session_id`.
@@ -163,41 +157,65 @@ impl PlanStore {
 
     pub fn load_artifact(
         artifact: &PlanArtifactSnapshot,
-    ) -> color_eyre::Result<Option<PlanDocument>> {
-        load_document(
-            artifact.session_id(),
-            artifact.slug(),
-            artifact.path().to_path_buf(),
+    ) -> Result<Option<PlanDocument>, PlanLoadError> {
+        let path = artifact.path();
+        let fail = |reason: String, invalid_body| PlanLoadError {
+            path: path.to_path_buf(),
+            reason,
+            invalid_body,
+        };
+        let markdown = match std::fs::read_to_string(path) {
+            Ok(markdown) => markdown,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(fail(format!("could not read file: {error}"), false)),
+        };
+        if frontmatter_session_id(&markdown).as_deref() != Some(artifact.session_id()) {
+            return Err(fail("invalid session identity metadata".into(), false));
+        }
+        let mut proposal = mimir_tools::submit::proposal_from_markdown(
+            &markdown, &artifact.identity().display_name,
+        ).ok_or_else(|| fail("invalid body: requires non-empty proposal sections and delivery stages with titles and bodies".into(), true))?;
+        // Parser naming policy is model-facing; lifecycle names are authoritative here.
+        proposal.name.clone_from(&artifact.identity().display_name);
+        PlanDocument::from_proposal(
+            artifact.session_id().to_string(),
+            artifact.identity().clone(),
+            path.to_path_buf(),
+            file_modified_at(path),
+            markdown,
+            proposal,
+        )
+        .map(Some)
+        .map_err(|error| fail(format!("invalid body: {error}"), true))
+    }
+}
+
+/// Distinguishes an owned file with invalid content from an unusable artifact.
+#[derive(Debug)]
+pub struct PlanLoadError {
+    path: PathBuf,
+    reason: String,
+    invalid_body: bool,
+}
+
+impl PlanLoadError {
+    pub fn is_invalid_body(&self) -> bool {
+        self.invalid_body
+    }
+}
+
+impl std::fmt::Display for PlanLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "plan artifact '{}': {}",
+            self.path.display(),
+            self.reason
         )
     }
 }
 
-fn load_document(
-    session_id: &str,
-    slug: &str,
-    path: PathBuf,
-) -> color_eyre::Result<Option<PlanDocument>> {
-    if !path.exists() {
-        return Ok(None);
-    }
-
-    let markdown = std::fs::read_to_string(&path)?;
-    if frontmatter_session_id(&markdown).as_deref() != Some(session_id) {
-        return Err(color_eyre::eyre::eyre!(
-            "plan artifact '{}' has invalid session identity metadata",
-            path.display()
-        ));
-    }
-
-    let modified_at = file_modified_at(&path);
-    Ok(Some(PlanDocument::new(
-        session_id.to_string(),
-        slug.to_string(),
-        path,
-        modified_at,
-        markdown,
-    )))
-}
+impl std::error::Error for PlanLoadError {}
 
 fn file_modified_at(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path)

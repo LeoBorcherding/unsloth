@@ -39,9 +39,7 @@ pub(super) enum ToolHeadingSummary {
 
 pub(super) struct ToolTranscriptView {
     pub(super) heading: ToolHeading,
-    pub(super) activities: Vec<ToolActivity>,
     pub(super) detail_policy: ToolDetailPolicy,
-    pub(super) grouping: ToolGrouping,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,19 +50,11 @@ pub(super) enum ToolDetailPolicy {
     WebSearchSummary,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ToolGrouping {
-    Explore,
-    Standalone,
-}
-
 pub(super) fn tool_transcript_view(
     tool: &ToolCall,
     kind: ToolDisplayKind,
     output_mode: ToolOutputMode,
 ) -> ToolTranscriptView {
-    let activities = tool_activities(tool, kind);
-    let grouping = tool_grouping(&activities);
     let detail_policy = detail_policy(tool, kind, output_mode);
 
     let title = match tool.status {
@@ -83,9 +73,7 @@ pub(super) fn tool_transcript_view(
 
     ToolTranscriptView {
         heading,
-        activities,
         detail_policy,
-        grouping,
     }
 }
 
@@ -98,14 +86,6 @@ pub(super) fn tool_activities(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<Too
         return activity.activities().to_vec();
     }
     vec![activity_from_tool(tool, kind)]
-}
-
-pub(super) fn tool_grouping(activities: &[ToolActivity]) -> ToolGrouping {
-    if !activities.is_empty() && activities.iter().all(ToolActivity::is_exploration) {
-        ToolGrouping::Explore
-    } else {
-        ToolGrouping::Standalone
-    }
 }
 
 pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
@@ -162,19 +142,15 @@ pub(super) fn non_empty_summary(tool: &ToolCall) -> Option<String> {
 
 fn read_lead(tool: &ToolCall) -> Option<String> {
     if let Some(view) = file_read_view(tool)
-        && let Some(lead) = read_profile_lead(view, !tool.model_compactions.is_empty())
+        && let Some(lead) = read_profile_lead(view)
     {
         return Some(lead);
     }
 
-    let mut lead = file_read_path(tool).map(ToOwned::to_owned)?;
-    if !tool.model_compactions.is_empty() {
-        lead.push_str(" · compacted");
-    }
-    Some(lead)
+    file_read_path(tool).map(ToOwned::to_owned)
 }
 
-fn read_profile_lead(view: FileReadView<'_>, compacted: bool) -> Option<String> {
+fn read_profile_lead(view: FileReadView<'_>) -> Option<String> {
     let mut lines = view
         .files
         .iter()
@@ -183,11 +159,6 @@ fn read_profile_lead(view: FileReadView<'_>, compacted: bool) -> Option<String> 
         .collect::<Vec<_>>();
     if lines.is_empty() {
         return None;
-    }
-    if let Some(first) = lines.first_mut()
-        && compacted
-    {
-        first.push_str(" · compacted");
     }
     let hidden = view.files.len().saturating_sub(READ_LEAD_MAX_FILES);
     if hidden > 0 {

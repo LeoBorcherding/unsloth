@@ -3,58 +3,43 @@ use std::path::{Path, PathBuf};
 use super::PlanDocument;
 use mimir_types::PlanArtifactIdentity;
 
+/// Identifies a saved plan file, even while its content is unavailable.
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Identifies a saved plan file for session-owned artifact watching.
 pub struct PlanArtifactSnapshot {
     session_id: String,
-    slug: String,
+    identity: PlanArtifactIdentity,
     path: PathBuf,
 }
 
 impl PlanArtifactSnapshot {
-    /// Creates a snapshot from persisted lifecycle state.
-    pub fn new(session_id: String, slug: String, path: PathBuf) -> Self {
+    pub fn from_document(document: &PlanDocument) -> Self {
         Self {
-            session_id,
-            slug,
-            path,
+            session_id: document.session_id.clone(),
+            identity: document.identity(),
+            path: document.path.clone(),
         }
     }
 
-    /// Creates a snapshot from a saved plan document.
-    pub fn from_document(document: &PlanDocument) -> Option<Self> {
-        document.modified_at?;
-        Some(Self {
-            session_id: document.session_id.clone(),
-            slug: document.slug.clone(),
-            path: document.path.clone(),
-        })
-    }
-
-    /// Creates a snapshot from a session-scoped plan artifact reference.
     pub fn from_identity(
         session_id: &str,
         plan_root: &Path,
-        artifact: &PlanArtifactIdentity,
+        identity: &PlanArtifactIdentity,
     ) -> Self {
-        Self::new(
-            session_id.to_string(),
-            artifact.slug.clone(),
-            plan_root.join(format!("{}.md", artifact.slug)),
-        )
+        Self {
+            session_id: session_id.to_string(),
+            identity: identity.clone(),
+            path: plan_root.join(format!("{}.md", identity.slug)),
+        }
     }
 
-    /// Returns the owning session id.
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
-    /// Returns the plan slug.
-    pub fn slug(&self) -> &str {
-        &self.slug
+    pub fn identity(&self) -> &PlanArtifactIdentity {
+        &self.identity
     }
 
-    /// Returns the saved plan path.
     pub fn path(&self) -> &Path {
         &self.path
     }

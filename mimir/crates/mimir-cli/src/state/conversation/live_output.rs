@@ -29,6 +29,10 @@ impl OutputState {
         }
     }
 
+    pub(super) fn is_clipped(&self) -> bool {
+        matches!(self, Self::Live(output) if output.omitted_bytes > 0)
+    }
+
     pub(super) fn replace_live(&mut self, output: &str) -> bool {
         let mut next = LiveOutput::default();
         next.push_str(output);

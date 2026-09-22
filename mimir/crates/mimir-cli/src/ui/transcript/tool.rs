@@ -11,6 +11,7 @@ mod output;
 mod presentation;
 mod render;
 pub(super) mod retained;
+mod shell;
 mod shell_activity;
 mod visibility;
 
@@ -18,17 +19,15 @@ use activity::ToolActivity;
 use metadata::{file_change_profile, tool_display_kind};
 use output::display_text;
 use presentation::{
-    StandaloneLead, ToolDetailPolicy, ToolGrouping, ToolHeading, exploration_title,
-    standalone_lead, tool_activities, tool_grouping, tool_transcript_view,
+    StandaloneLead, ToolDetailPolicy, ToolHeading, exploration_title, standalone_lead,
+    tool_activities, tool_transcript_view,
 };
-pub(super) use render::grouped_subagent_lines;
 use render::{
-    ActivitySummary, file_change_lead_lines, search_result_output_lines,
-    shell_command_detail_lines, shell_command_title_lines, tool_activity_lines, tool_clipped_lines,
-    tool_footer_line, tool_header_lines_for_status, tool_lead_lines, tool_output_lines,
-    tool_truncation_line,
+    ActivitySummary, file_change_lead_lines, preview_output_rows, search_result_output_lines,
+    tool_activity_lines, tool_clipped_lines, tool_footer_line, tool_header_lines_for_status,
+    tool_lead_lines, tool_output_lines, tool_truncation_line,
 };
-use shell_activity::is_shell_tool_name;
+pub(super) use render::{grouped_subagent_lines, shell_lines};
 use visibility::model_visibility_notes;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -52,10 +51,12 @@ pub(super) fn tool_lines(
     output_mode: ToolOutputMode,
 ) -> RenderedSegment {
     let kind = tool_display_kind(tool);
-    if output_mode == ToolOutputMode::Preview
-        && let Some(rendered) = retained::preview(&[tool], width)
-    {
-        return rendered;
+    if kind == mimir_tools::ToolDisplayKind::Shell {
+        return if output_mode == ToolOutputMode::Preview && tool_is_groupable_exploration(tool) {
+            grouped_exploration_lines(&[tool], width, output_mode)
+        } else {
+            shell_lines(&[tool], width, output_mode)
+        };
     }
 
     if kind == mimir_tools::ToolDisplayKind::Agent
@@ -74,7 +75,7 @@ pub(super) fn tool_lines(
         return result;
     }
 
-    if kind == mimir_tools::ToolDisplayKind::Plan && tool.status == ToolStatus::Done {
+    if tool.status == ToolStatus::Done && native_receipt_is_hidden(tool, output_mode) {
         return RenderedSegment::default();
     }
     if kind == mimir_tools::ToolDisplayKind::UserRequest
@@ -87,61 +88,10 @@ pub(super) fn tool_lines(
         return grouped_subagent_lines(&[tool], width, output_mode);
     }
     let view = tool_transcript_view(tool, kind, output_mode);
-    let header_status = if view.grouping == ToolGrouping::Explore {
-        exploration_header_status(tool.status)
-    } else {
-        agent_visual_status(tool, kind)
-    };
+    let header_status = agent_visual_status(tool, kind);
 
-    let shell_command_in_header = shell_launch_command(tool, kind);
-    let terminal_command_in_header = retained_terminal_command(tool, kind, view.grouping);
-    let mut lines = if let Some(command) = shell_command_in_header {
-        shell_command_title_lines(
-            header_status,
-            &view.heading.title,
-            command,
-            width,
-            ": ",
-            output_mode,
-        )
-    } else if let Some(command) = terminal_command_in_header {
-        shell_command_title_lines(
-            header_status,
-            &view.heading.title,
-            command,
-            width,
-            " · ",
-            output_mode,
-        )
-    } else if kind == mimir_tools::ToolDisplayKind::Shell
-        && is_shell_tool_name(&tool.name)
-        && tool.status == ToolStatus::Running
-        && matches!(
-            tool.input.shell_action.as_deref(),
-            Some("inspect" | "terminate")
-        )
-        && let Some(session_id) = tool.input.session_id
-    {
-        let heading = ToolHeading::plain(format!("{} · session {session_id}", view.heading.title));
-        tool_header_lines_for_status(header_status, &heading, width)
-    } else {
-        tool_header_lines_for_status(header_status, &view.heading, width)
-    };
-
-    if kind == mimir_tools::ToolDisplayKind::Shell && view.grouping == ToolGrouping::Explore {
-        append_activity_summaries(
-            &mut lines,
-            activity_summaries(&view.activities, tool.status),
-            width,
-            output_mode,
-        );
-    } else {
-        append_standalone_lead(&mut lines, tool, standalone_lead(tool, kind), width);
-    }
-
-    if output_mode == ToolOutputMode::Full && view.grouping == ToolGrouping::Explore {
-        append_grouped_shell_command_detail(&mut lines, tool, kind, output_mode, width);
-    }
+    let mut lines = tool_header_lines_for_status(header_status, &view.heading, width);
+    append_standalone_lead(&mut lines, tool, standalone_lead(tool, kind), width);
 
     let body = append_tool_body(
         &mut lines,
@@ -168,6 +118,20 @@ pub(super) fn tool_lines(
         RenderedSegment::from(lines).with_pending_header(header_status == ToolStatus::Running);
     segment.annotations = body.annotations.into();
     segment
+}
+
+fn native_receipt_is_hidden(tool: &ToolCall, mode: ToolOutputMode) -> bool {
+    use mimir_tools::Tool;
+
+    let expected = match tool.name.as_str() {
+        mimir_tools::tool_names::UPDATE_STATUS if mode == ToolOutputMode::Preview => {
+            mimir_tools::status_update::StatusUpdateTool.presentation(&serde_json::Value::Null)
+        }
+        mimir_tools::tool_names::SUBMIT => mimir_tools::submit::SubmitTool
+            .presentation(&serde_json::json!({"name": tool.input.plan_name})),
+        _ => return false,
+    };
+    tool.presentation == expected
 }
 
 fn subagent_result_lines(
@@ -206,11 +170,14 @@ pub(super) fn tool_is_active_subagent_wait(tool: &ToolCall) -> bool {
 
 pub(super) fn tool_is_groupable_exploration(tool: &ToolCall) -> bool {
     let kind = tool_display_kind(tool);
-    if kind == mimir_tools::ToolDisplayKind::ImageView {
+    if tool.status.is_error()
+        || kind == mimir_tools::ToolDisplayKind::ImageView
+        || (kind == mimir_tools::ToolDisplayKind::Shell && !shell::can_explore(tool))
+    {
         return false;
     }
     let activities = tool_activities(tool, kind);
-    tool_grouping(&activities) == ToolGrouping::Explore
+    !activities.is_empty() && activities.iter().all(ToolActivity::is_exploration)
 }
 
 pub(super) fn grouped_exploration_lines(
@@ -267,8 +234,21 @@ fn append_tool_detail_lines(
     output_mode: ToolOutputMode,
 ) -> Vec<LineLinks> {
     let kind = tool_display_kind(tool);
+    if kind == mimir_tools::ToolDisplayKind::Shell {
+        let segment = shell_lines(&[tool], width, output_mode);
+        let offset = lines.len();
+        lines.extend(segment.lines.iter().cloned());
+        return segment
+            .annotations
+            .iter()
+            .cloned()
+            .map(|mut annotation| {
+                annotation.row += offset;
+                annotation
+            })
+            .collect();
+    }
     let view = tool_transcript_view(tool, kind, output_mode);
-    append_grouped_shell_command_detail(lines, tool, kind, output_mode, width);
     let body = append_tool_body(lines, tool, kind, output_mode, view.detail_policy, width);
 
     if body.truncated {
@@ -284,62 +264,6 @@ fn append_tool_detail_lines(
         append_full_visibility_notes(lines, tool, kind, output_mode);
     }
     body.annotations
-}
-
-fn append_grouped_shell_command_detail(
-    lines: &mut Vec<Line<'static>>,
-    tool: &ToolCall,
-    kind: mimir_tools::ToolDisplayKind,
-    output_mode: ToolOutputMode,
-    width: u16,
-) {
-    if output_mode == ToolOutputMode::Full
-        && kind == mimir_tools::ToolDisplayKind::Shell
-        && let Some(command) = tool.input.command.as_deref()
-    {
-        lines.extend(shell_command_detail_lines(command, width, output_mode));
-    }
-}
-
-fn shell_launch_command(tool: &ToolCall, kind: mimir_tools::ToolDisplayKind) -> Option<&str> {
-    if kind == mimir_tools::ToolDisplayKind::Shell
-        && is_shell_tool_name(&tool.name)
-        && tool.input.shell_action.as_deref().unwrap_or("run") == "run"
-    {
-        return tool
-            .input
-            .command
-            .as_deref()
-            .filter(|command| !command.is_empty());
-    }
-    None
-}
-
-fn retained_terminal_command(
-    tool: &ToolCall,
-    kind: mimir_tools::ToolDisplayKind,
-    grouping: ToolGrouping,
-) -> Option<&str> {
-    if grouping != ToolGrouping::Standalone
-        || kind != mimir_tools::ToolDisplayKind::Shell
-        || !is_shell_tool_name(&tool.name)
-        || !matches!(
-            tool.input.shell_action.as_deref(),
-            Some("inspect" | "terminate")
-        )
-    {
-        return None;
-    }
-    tool.input
-        .command
-        .as_deref()
-        .filter(|command| !command.trim().is_empty())
-        .or_else(|| {
-            tool.shell_execution
-                .as_ref()
-                .map(|shell| shell.command.as_str())
-                .filter(|command| !command.trim().is_empty())
-        })
 }
 
 fn append_standalone_lead(
@@ -435,12 +359,28 @@ fn append_default_output(
     width: u16,
 ) -> ToolBodyResult {
     let display = display_text(tool, kind, output_mode);
+    let content = if display.content.is_empty() && tool.status.is_error() {
+        if tool.status == ToolStatus::Interrupted {
+            "Tool interrupted"
+        } else {
+            "Tool failed"
+        }
+    } else {
+        &display.content
+    };
     let file_change_profile_body =
         kind == mimir_tools::ToolDisplayKind::FileChange && file_change_profile(tool).is_some();
+    let row_preview = output_mode == ToolOutputMode::Preview
+        && !file_change_profile_body
+        && (tool.status.is_error()
+            || matches!(
+                kind,
+                mimir_tools::ToolDisplayKind::Generic | mimir_tools::ToolDisplayKind::Mcp
+            ));
     let mut profile_truncated = false;
     let mut annotations = Vec::new();
-    if !display.content.is_empty() || file_change_profile_body {
-        let mut body_lines = tool_output_lines(tool, kind, &display.content, width);
+    if !content.is_empty() || file_change_profile_body {
+        let mut body_lines = tool_output_lines(tool, kind, content, width);
         if output_mode == ToolOutputMode::Preview
             && file_change_profile_body
             && body_lines.len() > FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES
@@ -448,6 +388,33 @@ fn append_default_output(
             body_lines.truncate(FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES);
             profile_truncated = true;
         }
+        if row_preview {
+            preview_output_rows(
+                &mut body_lines,
+                width,
+                display.clipped,
+                crate::ui::theme::muted_style(),
+            );
+        }
+        if file_change_profile_body && tool.status.is_error() {
+            let mut diagnostic = render::plain_output_lines(
+                &crate::ui::terminal_text(content),
+                width,
+                crate::ui::theme::error_style(),
+            );
+            if output_mode == ToolOutputMode::Preview
+                && preview_output_rows(
+                    &mut diagnostic,
+                    width,
+                    display.clipped,
+                    crate::ui::theme::error_style(),
+                )
+            {
+                profile_truncated = false; // The diagnostic already carries the expansion hint.
+            }
+            body_lines.extend(diagnostic);
+        }
+
         for linked in body_lines {
             if !linked.annotations.is_empty() {
                 annotations.push(LineLinks {
@@ -460,8 +427,8 @@ fn append_default_output(
     }
     ToolBodyResult {
         annotations,
-        truncated: display.truncated || profile_truncated,
-        clipped: display.clipped,
+        truncated: (!row_preview && display.truncated) || profile_truncated,
+        clipped: !row_preview && display.clipped,
         visibility_notes: true,
     }
 }
@@ -620,14 +587,6 @@ fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
         ToolStatus::Running
     } else {
         ToolStatus::Done
-    }
-}
-
-fn exploration_header_status(status: ToolStatus) -> ToolStatus {
-    match status {
-        ToolStatus::Running => ToolStatus::Running,
-        ToolStatus::Done => ToolStatus::Done,
-        ToolStatus::Error | ToolStatus::Interrupted => ToolStatus::Error,
     }
 }
 

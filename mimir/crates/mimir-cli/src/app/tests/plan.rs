@@ -66,11 +66,7 @@ async fn completed_plan_lifecycle_clears_the_current_plan_for_fresh_planning() {
 
     let document = app
         .plan_store
-        .save(
-            "session-a",
-            "session-a-completed-plan",
-            "# Requirements\nDo it\n# Testing\nRun tests",
-        )
+        .save_submitted("session-a", &submitted_plan("Completed plan"))
         .expect("saved plan should write");
     restore_plan_for_document(
         &mut app,
@@ -126,8 +122,17 @@ async fn ctrl_p_without_submitted_plan_keeps_plan_draft_closed() {
 
 #[tokio::test]
 async fn ctrl_p_toggles_plan_review_view_without_clearing_actions() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::new_with_session_config(
+        EventHandler::new_for_test(),
+        SessionConfig::with_id(temp.path(), "session-a"),
+    );
     open_plan_review(&mut app);
+    let document = app
+        .plan_store
+        .save_submitted("session-a", &submitted_plan("Ship feature"))
+        .unwrap();
+    app.state.plan.review_submitted_plan(document);
 
     assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.is_view_open());
@@ -243,11 +248,15 @@ fn assert_submitted_transcript_contract(app: &App) {
         })
         .expect("plan-ready preview should be committed");
     assert_eq!(preview.name, "Structured plan");
-    assert_eq!(preview.section.title, "Delivery Plan");
     assert_eq!(
-        preview.section.body,
-        "1. Tool metadata\nPersist the submitted plan in typed tool metadata.\n\n2. Mimir save\nRender and save the plan from Plan(Submitted) events."
+        preview
+            .steps
+            .iter()
+            .map(|step| step.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Tool metadata", "Mimir save"]
     );
+    assert_eq!(preview.total_steps, 2);
     assert!(parts.iter().any(|part| matches!(
         part,
         crate::state::TurnPart::Text(text)
@@ -369,10 +378,7 @@ async fn submitted_plan_store_write_survives_cold_reload() {
         .save_submitted("session-a", &submitted_plan("Structured plan"))
         .expect("submitted plan should persist");
 
-    assert_eq!(
-        written.proposal.as_ref(),
-        Some(&submitted_plan("Structured plan"))
-    );
+    assert_eq!(written.proposal, submitted_plan("Structured plan"));
     assert!(written.markdown.contains("# Delivery Plan"));
     let snapshot = crate::plan::PlanStore::for_cwd(tmp.path())
         .artifact_snapshot("session-a", &written.identity());
@@ -533,8 +539,15 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
         .expect("submitted plan preview should replay inline");
 
     assert_eq!(preview.name, "Structured plan");
-    assert_eq!(preview.section.title, "Delivery Plan");
-    assert!(preview.section.body.contains("Tool metadata"));
+    assert_eq!(
+        preview
+            .steps
+            .iter()
+            .map(|step| step.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Tool metadata", "Mimir save"]
+    );
+    assert_eq!(preview.total_steps, 2);
 }
 
 #[tokio::test]
@@ -625,10 +638,7 @@ async fn plan_updated_replaces_content_without_moving_current_artifact() {
         .expect("replacement plan should be current");
 
     assert!(document.slug.ends_with("-original-plan"));
-    assert_eq!(
-        document.proposal.as_ref().map(|plan| plan.name.as_str()),
-        Some("Replacement plan")
-    );
+    assert_eq!(document.proposal.name, "Replacement plan");
     assert!(document.markdown.contains("Ship the structured plan."));
     assert_eq!(
         timestamped_plan_path(tmp.path(), "original-plan").as_deref(),
@@ -694,11 +704,7 @@ async fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
         .save_submitted("session-a", &submitted_plan("Old plan"))
         .expect("old plan should save");
     app.plan_store
-        .save(
-            "session-a",
-            "session-a-z-restored-plan",
-            "# Requirements\nSaved\n# Testing\nRun tests.",
-        )
+        .save_submitted("session-a", &submitted_plan("Unrelated restored plan"))
         .expect("saved plan should save");
 
     restore_plan_for_document(
@@ -715,7 +721,7 @@ async fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
         .expect("lifecycle plan should restore");
     assert!(document.slug.ends_with("-old-plan"));
     assert!(document.markdown.contains("Ship the structured plan."));
-    assert_registered_plan_artifact(&app, document, "old-plan");
+    assert_registered_plan_artifact(&app, document, "Old plan");
     assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
 }
@@ -725,13 +731,15 @@ async fn session_reload_surfaces_missing_plan_artifact() {
     let tmp = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let document = PlanDocument::new(
-        "session-a".to_string(),
-        "missing-plan".to_string(),
+    let document = PlanDocument::from_proposal(
+        "session-a".into(),
+        mimir_types::PlanArtifactIdentity::new("missing-id", "missing-plan", "Missing plan"),
         tmp.path().join("missing-plan.md"),
         None,
-        "# Plan\nMissing".to_string(),
-    );
+        String::new(),
+        submitted_plan("Missing plan"),
+    )
+    .unwrap();
     let transcript =
         transcript_with_plan_lifecycle(&document, mimir_memory::PlanLifecycleStatus::ReviewPending);
 
@@ -765,11 +773,7 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
 
     let document = app
         .plan_store
-        .save(
-            "session-a",
-            "session-a-accepted-plan",
-            "# Requirements\nSaved\n# Testing\nRun tests.",
-        )
+        .save_submitted("session-a", &submitted_plan("Accepted plan"))
         .expect("saved plan should save");
     let accepted = document;
     let messages = vec![
@@ -823,11 +827,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
 
     let document = app
         .plan_store
-        .save(
-            "session-a",
-            "session-a-restored-plan",
-            "# Requirements\nOriginal",
-        )
+        .save_submitted("session-a", &submitted_plan("Restored plan"))
         .expect("plan should save");
     restore_plan_for_document(
         &mut app,
@@ -835,13 +835,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
         mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
-    app.plan_store
-        .save(
-            "session-a",
-            "session-a-restored-plan",
-            "# Requirements\nEdited on disk",
-        )
-        .expect("edited plan should save");
+    std::fs::write(&document.path, "---\nsessionId: session-a\n---\n\n# Requirements\nEdited on disk\n# Delivery Plan\n1. Verify\n   Run tests.").unwrap();
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -865,11 +859,7 @@ async fn saved_stopped_plan_reload_preserves_refinement_artifact() {
 
     let document = app
         .plan_store
-        .save(
-            "session-a",
-            "session-a-restored-plan",
-            "# Requirements\nOriginal",
-        )
+        .save_submitted("session-a", &submitted_plan("Restored plan"))
         .expect("plan should save");
     let path = document.path.clone();
     restore_plan_for_document(
@@ -878,20 +868,9 @@ async fn saved_stopped_plan_reload_preserves_refinement_artifact() {
         mimir_memory::PlanLifecycleStatus::SavedStopped,
     )
     .expect("saved plan should restore");
-    let stale_document = PlanDocument::new(
-        "session-a".to_string(),
-        "session-a-restored-plan".to_string(),
-        path.clone(),
-        Some(std::time::SystemTime::UNIX_EPOCH),
-        document.markdown,
-    );
-    app.plan_store
-        .save(
-            "session-a",
-            "session-a-restored-plan",
-            "# Requirements\nEdited on disk",
-        )
-        .expect("edited plan should save");
+    let mut stale_document = document.clone();
+    stale_document.modified_at = Some(std::time::SystemTime::UNIX_EPOCH);
+    std::fs::write(&document.path, "---\nsessionId: session-a\n---\n\n# Requirements\nEdited on disk\n# Delivery Plan\n1. Verify\n   Run tests.").unwrap();
     app.state.plan.set_document(stale_document);
 
     let generation = app.plan_watcher.generation();
@@ -919,11 +898,7 @@ async fn plan_artifact_change_clears_missing_current_plan_artifact() {
 
     let document = app
         .plan_store
-        .save(
-            "session-a",
-            "session-a-restored-plan",
-            "# Requirements\nOriginal",
-        )
+        .save_submitted("session-a", &submitted_plan("Restored plan"))
         .expect("plan should save");
     restore_plan_for_document(
         &mut app,
@@ -938,7 +913,7 @@ async fn plan_artifact_change_clears_missing_current_plan_artifact() {
     app.handle_plan_artifact_changed(generation, &path);
 
     assert!(app.state.plan.document().is_none());
-    assert!(app.state.plan.tracked_artifact().is_none());
+    assert_eq!(app.state.plan.tracked_artifact().unwrap().path(), path);
     assert!(
         app.controller()
             .host_for_test()
@@ -950,6 +925,105 @@ async fn plan_artifact_change_clears_missing_current_plan_artifact() {
 }
 
 #[tokio::test]
+async fn invalid_plan_edit_preserves_retry_refinement_and_recovers_without_stale_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::new_with_session_config(
+        EventHandler::new_for_test(),
+        SessionConfig::with_id(temp.path(), "session-a"),
+    );
+    attach_noop_agent(&mut app);
+    let saved = app
+        .plan_store
+        .save_submitted("session-a", &submitted_plan("Exact Display Name"))
+        .unwrap();
+    let identity =
+        mimir_types::PlanArtifactIdentity::new("durable-id", &saved.slug, "Exact Display Name");
+    let artifact = app.plan_store.artifact_snapshot("session-a", &identity);
+    let document = crate::plan::PlanStore::load_artifact(&artifact)
+        .unwrap()
+        .unwrap();
+    restore_plan_for_document(
+        &mut app,
+        &document,
+        mimir_memory::PlanLifecycleStatus::ReviewPending,
+    )
+    .unwrap();
+    let lifecycle = app.state.plan.lifecycle().cloned().unwrap();
+    let generation = app.plan_watcher.generation();
+    app.state.plan.open_view();
+    std::fs::write(
+        &document.path,
+        "---\nsessionId: session-a\n---\ninvalid body",
+    )
+    .unwrap();
+    app.handle_plan_artifact_changed(generation, &document.path);
+    assert!(!app.state.plan.has_document());
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.plan.tracked_artifact(), Some(&artifact));
+    assert_eq!(app.state.plan.lifecycle(), Some(&lifecycle));
+    assert!(app.plan_watcher.accepts_event(generation, &document.path));
+    let runtime_artifact = app
+        .controller()
+        .host_for_test()
+        .session
+        .plan_artifact()
+        .unwrap();
+    assert_eq!(runtime_artifact.path(), document.path);
+    assert_eq!(runtime_artifact.name(), Some("Exact Display Name"));
+    let count = app.state.transcript.turns.len();
+    assert!(!app.reload_current_plan());
+    assert!(!app.reload_current_plan());
+    assert_eq!(
+        app.state.transcript.turns.len(),
+        count,
+        "unchanged invalid content must not repeat diagnostics"
+    );
+    app.handle_plan_action(crate::state::PlanAction::Implement);
+    app.handle_plan_action(crate::state::PlanAction::SaveAndStop);
+    assert!(!app.transition_pending());
+    assert_eq!(app.state.plan.lifecycle(), Some(&lifecycle));
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(!app.state.plan.is_view_open());
+    assert_eq!(app.state.view.status, "Plan unavailable · invalid plan");
+
+    std::fs::write(&document.path, &document.markdown).unwrap();
+    app.handle_plan_artifact_changed(generation, &document.path);
+    assert_eq!(app.state.plan.document().unwrap().identity(), identity);
+    assert_registered_plan_artifact(
+        &app,
+        app.state.plan.document().unwrap(),
+        "Exact Display Name",
+    );
+    assert_eq!(
+        app.state.transcript.turns.len(),
+        count,
+        "revalidation must not announce another plan"
+    );
+
+    std::fs::write(
+        &document.path,
+        document
+            .markdown
+            .replace("sessionId: session-a", "sessionId: other"),
+    )
+    .unwrap();
+    assert!(!app.reload_current_plan());
+    assert!(
+        app.controller()
+            .host_for_test()
+            .session
+            .plan_artifact()
+            .is_none()
+    );
+    assert_eq!(app.state.plan.tracked_artifact(), Some(&artifact));
+    std::fs::write(&document.path, &document.markdown).unwrap();
+    assert!(app.reload_current_plan());
+    assert_eq!(app.state.plan.document().unwrap().identity(), identity);
+}
+
+#[tokio::test]
 async fn stale_plan_artifact_change_is_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
@@ -957,11 +1031,7 @@ async fn stale_plan_artifact_change_is_ignored() {
 
     let document = app
         .plan_store
-        .save(
-            "session-a",
-            "session-a-restored-plan",
-            "# Requirements\nOriginal",
-        )
+        .save_submitted("session-a", &submitted_plan("Restored plan"))
         .expect("plan should save");
     restore_plan_for_document(
         &mut app,
@@ -969,13 +1039,7 @@ async fn stale_plan_artifact_change_is_ignored() {
         mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
-    app.plan_store
-        .save(
-            "session-a",
-            "session-a-restored-plan",
-            "# Requirements\nEdited on disk",
-        )
-        .expect("edited plan should save");
+    std::fs::write(&document.path, "---\nsessionId: session-a\n---\n\n# Requirements\nEdited on disk\n# Delivery Plan\n1. Verify\n   Run tests.").unwrap();
 
     let stale_generation = app.plan_watcher.generation().saturating_sub(1);
     app.handle_plan_artifact_changed(stale_generation, &document.path);
@@ -985,7 +1049,8 @@ async fn stale_plan_artifact_change_is_ignored() {
         .plan
         .document()
         .expect("plan should remain loaded");
-    assert!(document.markdown.contains("# Requirements\nOriginal"));
+    assert!(document.markdown.contains("Ship the structured plan."));
+    assert!(!document.markdown.contains("Edited on disk"));
 }
 
 #[tokio::test]
@@ -993,13 +1058,17 @@ async fn inline_plan_review_tab_cycles_actions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(PlanDocument::new(
-        "session-a".to_string(),
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
-    ));
+    app.state.plan.review_submitted_plan(
+        PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
+            "plan.md".into(),
+            None,
+            String::new(),
+            submitted_plan("ship-feature"),
+        )
+        .unwrap(),
+    );
 
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
         .await
@@ -1035,13 +1104,17 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(PlanDocument::new(
-        "session-a".to_string(),
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
-    ));
+    app.state.plan.review_submitted_plan(
+        PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
+            "plan.md".into(),
+            None,
+            String::new(),
+            submitted_plan("ship-feature"),
+        )
+        .unwrap(),
+    );
     app.state.plan.open_view();
 
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
@@ -1138,13 +1211,17 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(PlanDocument::new(
-        "session-a".to_string(),
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
-    ));
+    app.state.plan.review_submitted_plan(
+        PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
+            "plan.md".into(),
+            None,
+            String::new(),
+            submitted_plan("ship-feature"),
+        )
+        .unwrap(),
+    );
     app.state.plan.open_view();
     app.state.view.is_streaming = true;
 
@@ -1318,13 +1395,17 @@ async fn no_new_plan_completion_restores_existing_review_chooser() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(PlanDocument::new(
-        "session-a".to_string(),
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
-    ));
+    app.state.plan.review_submitted_plan(
+        PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
+            "plan.md".into(),
+            None,
+            String::new(),
+            submitted_plan("ship-feature"),
+        )
+        .unwrap(),
+    );
     app.state
         .plan
         .review_action_mut()
@@ -1449,8 +1530,17 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
 
 #[tokio::test]
 async fn full_plan_review_typing_focuses_and_edits_prompt() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::new_with_session_config(
+        EventHandler::new_for_test(),
+        SessionConfig::with_id(temp.path(), "session-a"),
+    );
     open_plan_review(&mut app);
+    let document = app
+        .plan_store
+        .save_submitted("session-a", &submitted_plan("Ship feature"))
+        .unwrap();
+    app.state.plan.review_submitted_plan(document);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -1499,13 +1589,23 @@ async fn realtime_follow_up_defers_plan_binding_until_the_shared_run_boundary() 
     attach_noop_agent(&mut app);
     let session_id = app.session.config.id.clone();
     app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::new(
-        session_id,
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
-    )));
+    assert!(
+        app.state.plan.set_document(
+            PlanDocument::from_proposal(
+                session_id,
+                mimir_types::PlanArtifactIdentity::new(
+                    "ship-feature",
+                    "ship-feature",
+                    "ship-feature"
+                ),
+                "plan.md".into(),
+                None,
+                String::new(),
+                submitted_plan("ship-feature"),
+            )
+            .unwrap()
+        )
+    );
     set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
     app.set_input_mode(crate::state::InputMode::Chat).await;
 
@@ -1639,13 +1739,15 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session.config.id.clone();
     app.state.plan.start_session(&session_id);
-    let document = PlanDocument::new(
+    let document = PlanDocument::from_proposal(
         session_id.clone(),
-        "ship-feature".to_string(),
+        mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
         "plan.md".into(),
         None,
-        "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
-    );
+        String::new(),
+        submitted_plan("ship-feature"),
+    )
+    .unwrap();
     assert!(app.state.plan.set_document(document.clone()));
     set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
     app.state.begin_stream();
@@ -1696,7 +1798,7 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
     attach_noop_agent(&mut app);
     let original = app
         .plan_store
-        .save("session-a", "session-a-saved-plan", "# Requirements\nOld")
+        .save_submitted("session-a", &submitted_plan("Saved plan"))
         .expect("saved plan should write");
     app.memory
         .append_entries(
@@ -1785,7 +1887,8 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
         .state
         .plan
         .document()
-        .expect("save-and-stop must retain the artifact owner");
+        .expect("save-and-stop must retain the artifact owner")
+        .clone();
     let cold_snapshot = crate::plan::PlanStore::for_cwd(tmp.path())
         .artifact_snapshot("session-a", &saved.identity());
     let cold_document = crate::plan::PlanStore::load_artifact(&cold_snapshot)
@@ -1812,12 +1915,7 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
 
     let resumed_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut resumed = App::new_with_session_config(EventHandler::new_for_test(), resumed_config);
-    let saved = app
-        .state
-        .plan
-        .document()
-        .expect("saved plan should remain in source app")
-        .clone();
+    assert_eq!(app.state.plan.document(), Some(&saved));
     restore_plan_for_document(
         &mut resumed,
         &saved,
@@ -1854,10 +1952,6 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
-)]
 async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(temp.path(), "session-a");
@@ -1972,13 +2066,17 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
 async fn mouse_click_selects_visible_plan_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.plan.start_session("session-a");
-    app.state.plan.set_document(PlanDocument::new(
-        "session-a".to_string(),
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Testing\nRun tests".to_string(),
-    ));
+    app.state.plan.set_document(
+        PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
+            "plan.md".into(),
+            None,
+            String::new(),
+            submitted_plan("ship-feature"),
+        )
+        .unwrap(),
+    );
     app.state.plan.toggle_view();
     app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
 
@@ -2021,13 +2119,17 @@ async fn slash_init_exits_plan_mode_without_clearing_plan_document() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.set_input_mode(crate::state::InputMode::Plan).await;
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(PlanDocument::new(
-        "session-a".to_string(),
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nShip it".to_string(),
-    ));
+    app.state.plan.review_submitted_plan(
+        PlanDocument::from_proposal(
+            "session-a".into(),
+            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
+            "plan.md".into(),
+            None,
+            String::new(),
+            submitted_plan("ship-feature"),
+        )
+        .unwrap(),
+    );
 
     app.submit_prompt(prompt_submission("/init")).await;
 
@@ -2174,11 +2276,7 @@ async fn restore_accepted_lifecycle_returns_to_actionable_review() {
 
     let document = app
         .plan_store
-        .save(
-            "session-a",
-            "session-a-accepted-plan",
-            "# Requirements\nSaved\n# Testing\nRun tests.",
-        )
+        .save_submitted("session-a", &submitted_plan("Accepted plan"))
         .expect("saved plan should save");
     let accepted = document;
 

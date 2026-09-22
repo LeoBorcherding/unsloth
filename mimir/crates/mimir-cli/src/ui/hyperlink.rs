@@ -66,6 +66,28 @@ impl LinkedLine {
             }));
     }
 
+    /// Clip a row that cannot fit even one of its wide glyphs after wrapping.
+    pub(crate) fn truncate(mut self, width: usize) -> Self {
+        if self.line.width() <= width {
+            return self;
+        }
+        let text = super::text::width::truncate_to_width(&self.text(), width);
+        let mut remaining = text.len();
+        self.line.spans.retain_mut(|span| {
+            let keep = remaining.min(span.content.len());
+            remaining -= keep;
+            if keep < span.content.len() {
+                span.content = span.content[..keep].to_string().into();
+            }
+            keep > 0
+        });
+        self.annotations.retain_mut(|link| {
+            link.range.end = link.range.end.min(text.len());
+            link.range.start < link.range.end
+        });
+        self
+    }
+
     pub(crate) fn wrap(&self, options: &WrapOptions) -> Vec<Self> {
         wrap::adaptive_wrap_line_with_ranges(&self.line, options)
             .into_iter()

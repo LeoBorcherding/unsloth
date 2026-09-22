@@ -10,7 +10,7 @@ use crate::state::ToolStatus;
 
 use super::super::super::super::{
     text::{
-        width::usable_content_width,
+        width::{truncate_to_width_with_ellipsis, usable_content_width},
         wrap::{self, WrapOptions},
     },
     theme,
@@ -29,7 +29,11 @@ pub(super) const TOOL_FOOTER_PREFIX: &str = "  └ ";
 pub(super) const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 pub(super) const TOOL_BODY_RESERVED_COLS: u16 = 4;
 
-pub(super) fn plain_output_lines(content: &str, width: u16, style: Style) -> Vec<LinkedLine> {
+pub(in crate::ui::transcript::tool) fn plain_output_lines(
+    content: &str,
+    width: u16,
+    style: Style,
+) -> Vec<LinkedLine> {
     let Some(content_width) = usable_content_width(width, TOOL_BODY_RESERVED_COLS) else {
         return Vec::new();
     };
@@ -37,12 +41,20 @@ pub(super) fn plain_output_lines(content: &str, width: u16, style: Style) -> Vec
         .lines()
         .flat_map(|line| {
             let normalized = normalize_tool_output_line(line);
-            let indent = tool_body_continuation_indent(&normalized);
+            let indent = tool_body_continuation_indent(&normalized).min(content_width / 2);
             LinkedLine::annotate_urls(Line::from(Span::styled(normalized, style)))
-                .wrap(&WrapOptions::new(content_width).subsequent_indent(" ".repeat(indent)))
+                .wrap(
+                    &WrapOptions::new(content_width)
+                        .code()
+                        .subsequent_indent(" ".repeat(indent)),
+                )
                 .into_iter()
-                .map(|line| {
-                    line.prefix(Span::styled(TOOL_BODY_PREFIX, theme::block_border_style()))
+                .map(|mut line| {
+                    for span in &mut line.line.spans {
+                        span.style = style;
+                    }
+                    line.truncate(content_width)
+                        .prefix(Span::styled(TOOL_BODY_PREFIX, theme::block_border_style()))
                 })
         })
         .collect()
@@ -218,32 +230,103 @@ pub(super) fn styled_body_lines(
         .collect()
 }
 
+/// Keep two head and two tail rows after wrapping; clipping never invents a total.
+pub(in crate::ui::transcript::tool) fn preview_output_rows(
+    lines: &mut Vec<LinkedLine>,
+    width: u16,
+    clipped: bool,
+    style: Style,
+) -> bool {
+    let omitted = lines.len().saturating_sub(4);
+    if omitted == 0 && !clipped {
+        return false;
+    }
+    let at = if omitted > 0 {
+        lines.drain(2..lines.len() - 2);
+        2
+    } else {
+        lines.len()
+    };
+    let message = omission_text("output", omitted, clipped, true, width.saturating_sub(4));
+    let prefix = if at == 0 {
+        TOOL_BODY_START_PREFIX
+    } else {
+        TOOL_BODY_PREFIX
+    };
+    lines.insert(at, compact_line(&message, prefix, width, style).into());
+    true
+}
+
+pub(super) fn omission_text(
+    section: &str,
+    omitted: usize,
+    clipped: bool,
+    expand: bool,
+    width: u16,
+) -> String {
+    let detail = if clipped {
+        format!("… {section} clipped")
+    } else {
+        format!("… +{omitted} {section} lines")
+    };
+    if !expand {
+        return detail;
+    }
+    let full = format!("{detail} (Ctrl+T to expand)");
+    if Span::raw(&full).width() <= usize::from(width) {
+        return full;
+    }
+    let short = if clipped {
+        "… clipped".to_string()
+    } else {
+        format!("… +{omitted}")
+    };
+    let hint = format!("{short} (Ctrl+T)");
+    if Span::raw(&hint).width() <= usize::from(width) {
+        hint
+    } else if width >= 8 {
+        "… Ctrl+T".to_string()
+    } else {
+        short
+    }
+}
+
+pub(super) fn compact_line(text: &str, prefix: &str, width: u16, style: Style) -> Line<'static> {
+    let prefix_width = Span::raw(prefix).width();
+    if usize::from(width) < prefix_width {
+        return Line::from(Span::styled(
+            truncate_to_width_with_ellipsis(prefix, usize::from(width)),
+            theme::block_border_style(),
+        ));
+    }
+    Line::from(vec![
+        Span::styled(prefix.to_string(), theme::block_border_style()),
+        Span::styled(
+            truncate_to_width_with_ellipsis(text, usize::from(width) - prefix_width),
+            style,
+        ),
+    ])
+}
+
 pub(in crate::ui::transcript::tool) fn tool_truncation_line() -> Line<'static> {
-    tool_footer_line("ctrl+t to see the full output")
+    tool_footer_line("Ctrl+T to expand")
 }
 
 pub(in crate::ui::transcript::tool) fn tool_clipped_lines(
     artifact_path: Option<&Path>,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let Some(path) = artifact_path else {
-        return vec![tool_footer_line("output clipped for terminal")];
-    };
-    let Some(content_width) = usable_content_width(width, TOOL_BODY_RESERVED_COLS) else {
-        return vec![tool_footer_line("output clipped for terminal")];
-    };
-    let text = format!("output clipped; full raw output: {}", path.display());
-    wrap::adaptive_wrap_line(
-        &Line::from(Span::styled(text, theme::muted_style())),
-        &WrapOptions::new(content_width),
+    let text = artifact_path.map_or_else(
+        || "output clipped for terminal".to_string(),
+        |path| format!("output clipped; full raw output: {}", path.display()),
+    );
+    plain_output_lines(
+        &crate::ui::terminal_text(&text),
+        width,
+        theme::muted_style(),
     )
     .into_iter()
-    .map(|line| {
-        prefixed_line(
-            Span::styled(TOOL_FOOTER_PREFIX, theme::block_border_style()),
-            line,
-        )
-    })
+    .map(|line| line.line)
     .collect()
 }
 

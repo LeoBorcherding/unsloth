@@ -23,8 +23,6 @@ pub(crate) use choice_index::{
     clamp as clamp_choice_index, next as next_choice_index, previous as previous_choice_index,
 };
 #[cfg(test)]
-pub(crate) use conversation::PlanPreviewSection;
-#[cfg(test)]
 pub(crate) use conversation::ThinkingPart;
 
 #[cfg(test)]

@@ -97,6 +97,42 @@ impl SessionController {
 mod tests {
     use super::*;
 
+    #[test]
+    fn plan_snapshot_preserves_identity_and_reports_invalid_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let name =
+            "Exact Display Name longer than sixty-four characters, independent of the filename";
+        let document = crate::plan::PlanStore::for_cwd(temp.path())
+            .save_submitted("snapshot", &crate::plan::tests::proposal(name))
+            .unwrap();
+        let mut lifecycle = document.lifecycle(
+            mimir_memory::PlanLifecycleStatus::ReviewPending,
+            mimir_memory::PlanNoticeKind::Submitted,
+            None,
+        );
+        lifecycle.artifact.plan_id = "durable-id".into();
+        let snapshot =
+            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle))
+                .unwrap()
+                .unwrap();
+        assert_eq!(snapshot.id, "durable-id");
+        assert_eq!(snapshot.name, name);
+        assert_eq!(snapshot.path, document.path.to_str().unwrap());
+        assert_eq!(
+            snapshot.markdown,
+            crate::plan::strip_frontmatter(&document.markdown).trim()
+        );
+        std::fs::write(
+            &document.path,
+            "---\nsessionId: snapshot\n---\ninvalid body",
+        )
+        .unwrap();
+        let error = super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle))
+            .unwrap_err();
+        assert!(error.contains("invalid body"));
+        assert!(error.contains(document.path.to_str().unwrap()));
+    }
+
     #[tokio::test]
     async fn save_plan_uses_durable_identity_without_connecting_a_model() {
         use mimir_memory::{
@@ -109,10 +145,9 @@ mod tests {
         let host = crate::runtime::SessionHost::for_test(config);
         let document = host
             .plan_store
-            .save(
+            .save_submitted(
                 "plan-decisions",
-                "short-name",
-                "# Plan\nPreserve this file.",
+                &crate::plan::tests::proposal("Exact Display Name"),
             )
             .unwrap();
         let mut lifecycle = document.lifecycle(
@@ -129,12 +164,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let snapshot =
-            super::super::plugin::snapshot_plan(temp.path(), "plan-decisions", Some(&lifecycle))
-                .unwrap()
-                .unwrap();
-        assert_eq!(snapshot.id, "durable-id");
-        assert_eq!(snapshot.markdown, "# Plan\nPreserve this file.");
+        let plan_id = &lifecycle.artifact.plan_id;
         let runtime = crate::runtime::RuntimeHost::new(
             crate::config::ConfigStore::from_agent_dir(temp.path().join("agent")),
             crate::runtime::SessionFrontend::Headless,
@@ -156,15 +186,32 @@ mod tests {
         let busy = controller.acquire_prompt().unwrap();
         assert!(
             controller
-                .decide_plan(&snapshot.id, PlanDecision::SaveAndStop)
+                .decide_plan(plan_id, PlanDecision::SaveAndStop)
                 .await
                 .unwrap_err()
                 .contains("already active")
         );
         drop(busy);
+        std::fs::write(
+            &document.path,
+            "---\nsessionId: plan-decisions\n---\ninvalid body",
+        )
+        .unwrap();
+        assert!(
+            controller
+                .decide_plan(plan_id, PlanDecision::SaveAndStop)
+                .await
+                .unwrap_err()
+                .contains("invalid body")
+        );
+        assert_eq!(
+            controller.projection().await.unwrap().latest_plan_lifecycle,
+            Some(lifecycle.clone())
+        );
+        std::fs::write(&document.path, &document.markdown).unwrap();
         assert_eq!(
             controller
-                .decide_plan(&snapshot.id, PlanDecision::SaveAndStop)
+                .decide_plan(plan_id, PlanDecision::SaveAndStop)
                 .await
                 .unwrap(),
             None
@@ -198,10 +245,9 @@ mod tests {
         let host = crate::runtime::SessionHost::for_test(config);
         let document = host
             .plan_store
-            .save(
+            .save_submitted(
                 "plan-completion",
-                "short-name",
-                "# Plan\nPreserve this file.",
+                &crate::plan::tests::proposal("Exact Display Name"),
             )
             .unwrap();
         let mut lifecycle = document.lifecycle(

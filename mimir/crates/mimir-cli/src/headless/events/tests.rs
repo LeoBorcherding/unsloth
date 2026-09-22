@@ -237,7 +237,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
                     title: "Requirements".to_string(),
                     body: "Keep the existing artifact".to_string(),
                 }],
-                delivery_steps: Vec::new(),
+                delivery_steps: crate::plan::tests::proposal("Original plan").delivery_steps,
             },
         )
         .expect("existing plan should save");
@@ -273,7 +273,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
                         title: "Requirements".to_string(),
                         body: format!("Apply {name}"),
                     }],
-                    delivery_steps: Vec::new(),
+                    delivery_steps: crate::plan::tests::proposal(name).delivery_steps,
                 },
             }),
             &session,
