@@ -42,10 +42,19 @@ pub(crate) fn install_host_log(agent_dir: &std::path::Path) {
     else {
         return;
     };
-    let _ = tracing_subscriber::fmt()
-        .with_writer(Mutex::new(file))
-        .with_ansi(false)
-        .with_max_level(level)
+    use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+    // Mimir's crates log at `level`; dependencies (wasmtime, hyper, ...) only
+    // their warnings, so debug and trace stay readable.
+    let filter = Targets::new()
+        .with_target("mimir", level)
+        .with_default(level.min(tracing::level_filters::LevelFilter::WARN));
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(Mutex::new(file))
+                .with_ansi(false),
+        )
+        .with(filter)
         .try_init();
 }
 const TRACE_SCHEMA: &str = "mimir.agent_trace.v1";

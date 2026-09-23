@@ -417,6 +417,7 @@ fn bounded_utf8(mut value: String, max_bytes: usize) -> String {
             end -= 1;
         }
         value.truncate(end);
+        value.shrink_to_fit();
     }
     value
 }

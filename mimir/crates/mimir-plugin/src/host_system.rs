@@ -77,16 +77,16 @@ impl HostSystemService {
             .map_err(|error| format!("cannot resolve workspace: {error}"))?;
         let paths = paths::Paths::preopen(&mut builder, &workspace)?;
         builder
-            .stdout(DiagnosticOutput {
-                diagnostics: self.diagnostics.clone(),
-                context: context.clone(),
-                code: "guest.stdout",
-            })
-            .stderr(DiagnosticOutput {
-                diagnostics: self.diagnostics.clone(),
-                context: context.clone(),
-                code: "guest.stderr",
-            })
+            .stdout(DiagnosticOutput::new(
+                &self.diagnostics,
+                context,
+                "guest.stdout",
+            ))
+            .stderr(DiagnosticOutput::new(
+                &self.diagnostics,
+                context,
+                "guest.stderr",
+            ))
             .envs(&self.environment)
             .initial_cwd(paths.to_guest(&workspace)?)
             .inherit_network()
@@ -105,11 +105,80 @@ impl HostSystemService {
     }
 }
 
+/// Guest stdout or stderr. Each line becomes one diagnostic however the guest
+/// splits its writes: WASI 0.3 opens a stream per `write-via-stream` and std on
+/// WASI 0.2 a stream per handle, so the partial line is shared by all of them.
 #[derive(Clone)]
 struct DiagnosticOutput {
+    line: std::sync::Arc<PendingLine>,
+}
+
+impl DiagnosticOutput {
+    fn new(
+        diagnostics: &DiagnosticsService,
+        context: &OperationContext,
+        code: &'static str,
+    ) -> Self {
+        Self {
+            line: std::sync::Arc::new(PendingLine {
+                diagnostics: diagnostics.clone(),
+                context: context.clone(),
+                code,
+                bytes: std::sync::Mutex::default(),
+            }),
+        }
+    }
+}
+
+struct PendingLine {
     diagnostics: DiagnosticsService,
     context: OperationContext,
     code: &'static str,
+    bytes: std::sync::Mutex<Vec<u8>>,
+}
+
+/// A line longer than this is emitted in pieces.
+const MAX_PENDING_LINE: usize = 64 * 1024;
+
+impl PendingLine {
+    fn emit(&self, line: &[u8]) {
+        self.diagnostics.emit(
+            &self.context,
+            DiagnosticSeverity::Info,
+            self.code.into(),
+            String::from_utf8_lossy(line).into_owned(),
+        );
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        let mut pending = self
+            .bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.extend_from_slice(bytes);
+        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            let line = pending.drain(..=end).collect::<Vec<_>>();
+            self.emit(&line[..end]);
+        }
+        if pending.len() >= MAX_PENDING_LINE {
+            let line = std::mem::take(&mut *pending);
+            self.emit(&line);
+        }
+    }
+}
+
+/// The unterminated last line is emitted when the activation's store goes.
+impl Drop for PendingLine {
+    fn drop(&mut self) {
+        let pending = std::mem::take(
+            self.bytes
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !pending.is_empty() {
+            self.emit(&pending);
+        }
+    }
 }
 
 impl wasmtime_wasi::cli::IsTerminal for DiagnosticOutput {
@@ -130,14 +199,7 @@ impl tokio::io::AsyncWrite for DiagnosticOutput {
         _: &mut std::task::Context<'_>,
         bytes: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        if !bytes.is_empty() {
-            self.diagnostics.emit(
-                &self.context,
-                DiagnosticSeverity::Info,
-                self.code.into(),
-                String::from_utf8_lossy(bytes).into_owned(),
-            );
-        }
+        self.line.write(bytes);
         std::task::Poll::Ready(Ok(bytes.len()))
     }
     fn poll_flush(
