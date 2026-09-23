@@ -4,7 +4,6 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -61,100 +60,62 @@ pub(crate) fn new_project(directory: &Path) -> Result<()> {
 
 pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
     let directory = directory.canonicalize()?;
-    if !target_installed() {
+    if !target_installed(&directory) {
         bail!("the {TARGET} target is missing; run `rustup target add {TARGET}`");
     }
-    let project = Project::read(&directory)?;
     let (notify_change, mut changes) = tokio::sync::mpsc::unbounded_channel();
-    let target_dir = project.target_dir.clone();
+    let root = directory.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
             && !event.kind.is_access()
-            && event
-                .paths
-                .iter()
-                .any(|path| !path.starts_with(&target_dir) && !path.ends_with("Cargo.lock"))
+            && event.paths.iter().any(|path| is_source(&root, path))
         {
             let _ = notify_change.send(());
         }
     })?;
-    watcher.watch(&directory, RecursiveMode::Recursive)?;
+    // Watch everything but build output, which would add a watch per directory.
+    watcher.watch(&directory, RecursiveMode::NonRecursive)?;
+    for entry in std::fs::read_dir(&directory)? {
+        let path = entry?.path();
+        if path.is_dir() && is_source(&directory, &path) {
+            watcher.watch(&path, RecursiveMode::Recursive)?;
+        }
+    }
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
     loop {
-        match build_and_install(runtime, &project).await {
-            Ok(id) => println!(
-                "Installed {id}; running sessions reload it when idle. Logs: mimir plugin logs -f {id}"
-            ),
-            Err(error) => eprintln!("{error}"),
+        tokio::select! {
+            biased;
+            _ = &mut interrupt => return Ok(()),
+            result = build_and_install(runtime, &directory) => match result {
+                Ok(id) => println!(
+                    "Installed {id}; running sessions reload it when idle. Logs: mimir plugin logs -f {id}"
+                ),
+                Err(error) => eprintln!("{error}"),
+            },
         }
         println!("Watching {} (Ctrl-C to stop)…", directory.display());
         tokio::select! {
+            biased;
+            _ = &mut interrupt => return Ok(()),
             change = changes.recv() => if change.is_none() { return Ok(()) },
-            _ = tokio::signal::ctrl_c() => return Ok(()),
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         while changes.try_recv().is_ok() {}
     }
 }
 
-struct Project {
-    directory: PathBuf,
-    target_dir: PathBuf,
-    /// The cdylib file name produced by Cargo, e.g. `my_plugin.wasm`.
-    wasm: String,
-}
-
-impl Project {
-    fn read(directory: &Path) -> Result<Self> {
-        let output = Command::new("cargo")
-            .args(["metadata", "--no-deps", "--format-version", "1"])
-            .current_dir(directory)
-            .output()?;
-        if !output.status.success() {
-            bail!(
-                "cargo metadata failed:\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        let target = metadata["packages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|package| package["targets"].as_array().into_iter().flatten())
-            .find(|target| {
-                target["kind"]
-                    .as_array()
-                    .is_some_and(|kinds| kinds.iter().any(|kind| kind == "cdylib"))
-            })
-            .ok_or_else(|| eyre!("{} has no cdylib target", directory.display()))?;
-        Ok(Self {
-            directory: directory.to_path_buf(),
-            target_dir: metadata["target_directory"]
-                .as_str()
-                .map(PathBuf::from)
-                .ok_or_else(|| eyre!("cargo metadata has no target directory"))?,
-            wasm: format!(
-                "{}.wasm",
-                target["name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .replace('-', "_")
-            ),
-        })
-    }
+/// Changes outside `target/` and `Cargo.lock` trigger a rebuild.
+fn is_source(root: &Path, path: &Path) -> bool {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    !relative.starts_with("target") && !relative.ends_with("Cargo.lock")
 }
 
 /// Build in release mode, then install a staged package holding the manifest
 /// and the artifact at the manifest's `artifact` path.
-async fn build_and_install(runtime: &RuntimeHost, project: &Project) -> Result<String> {
-    let status = Command::new("cargo")
-        .args(["build", "--release", "--target", TARGET])
-        .current_dir(&project.directory)
-        .status()?;
-    if !status.success() {
-        bail!("build failed; fix the errors above and save again");
-    }
-    let manifest_path = project.directory.join(mimir_plugin::MANIFEST_FILE_NAME);
+async fn build_and_install(runtime: &RuntimeHost, directory: &Path) -> Result<String> {
+    let wasm = build(directory).await?;
+    let manifest_path = directory.join(mimir_plugin::MANIFEST_FILE_NAME);
     let manifest: toml::Table = toml::from_str(&std::fs::read_to_string(&manifest_path)?)?;
     let artifact = manifest
         .get("artifact")
@@ -165,14 +126,7 @@ async fn build_and_install(runtime: &RuntimeHost, project: &Project) -> Result<S
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::copy(
-        project
-            .target_dir
-            .join(TARGET)
-            .join("release")
-            .join(&project.wasm),
-        destination,
-    )?;
+    std::fs::copy(wasm, destination)?;
     std::fs::copy(
         &manifest_path,
         staged.path().join(mimir_plugin::MANIFEST_FILE_NAME),
@@ -183,9 +137,53 @@ async fn build_and_install(runtime: &RuntimeHost, project: &Project) -> Result<S
     Ok(package.id)
 }
 
-fn target_installed() -> bool {
-    Command::new("rustc")
+/// Cargo's own report of the component it built for this directory's package,
+/// so workspaces with several plugins and renamed crates resolve correctly.
+async fn build(directory: &Path) -> Result<PathBuf> {
+    let output = tokio::process::Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--target",
+            TARGET,
+            "--message-format=json-render-diagnostics",
+        ])
+        .current_dir(directory)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    if !output.status.success() {
+        bail!("build failed; fix the errors above and save again");
+    }
+    let manifest = directory.join("Cargo.toml");
+    component_artifact(&String::from_utf8_lossy(&output.stdout), &manifest)
+        .ok_or_else(|| eyre!("{} built no cdylib component", manifest.display()))
+}
+
+/// The `.wasm` among the compiler artifacts of the package at `manifest`.
+fn component_artifact(messages: &str, manifest: &Path) -> Option<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact"
+                && message["manifest_path"].as_str().map(Path::new) == Some(manifest)
+        })
+        .flat_map(|message| message["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|file| file.as_str().map(PathBuf::from))
+        .find(|file| {
+            file.extension()
+                .is_some_and(|extension| extension == "wasm")
+        })
+}
+
+/// Run in the project so its `rust-toolchain.toml` applies.
+fn target_installed(directory: &Path) -> bool {
+    std::process::Command::new("rustc")
         .args(["--print", "target-libdir", "--target", TARGET])
+        .current_dir(directory)
         .output()
         .is_ok_and(|output| {
             output.status.success()
@@ -201,8 +199,10 @@ fn sdk_version() -> &'static str {
         .expect("the template depends on a released SDK version")
 }
 
+/// A Cargo package name: lowercase words joined by `-`, not starting with a digit.
 fn slug(name: &str) -> String {
-    name.chars()
+    let slug = name
+        .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() {
                 character.to_ascii_lowercase()
@@ -212,7 +212,12 @@ fn slug(name: &str) -> String {
         })
         .collect::<String>()
         .trim_matches('-')
-        .to_string()
+        .to_string();
+    if slug.starts_with(|character: char| character.is_ascii_digit()) {
+        format!("plugin-{slug}")
+    } else {
+        slug
+    }
 }
 
 #[cfg(test)]
@@ -230,5 +235,27 @@ mod tests {
         let manifest = std::fs::read_to_string(directory.join("mimir-plugin.toml")).unwrap();
         assert!(manifest.contains("id = \"local.my-plugin\""), "{manifest}");
         assert!(new_project(&directory).is_err(), "never overwrites");
+        assert_eq!(slug("2048"), "plugin-2048");
+    }
+
+    #[test]
+    fn the_component_is_the_one_built_for_this_package() {
+        let artifact = |package: &str| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "manifest_path": format!("/ws/{package}/Cargo.toml"),
+                "filenames": [format!("/ws/target/wasm32-wasip2/release/{package}.wasm")],
+            })
+            .to_string()
+        };
+        let messages = [artifact("alpha"), artifact("beta")].join("\n");
+        assert_eq!(
+            component_artifact(&messages, Path::new("/ws/beta/Cargo.toml")),
+            Some(PathBuf::from("/ws/target/wasm32-wasip2/release/beta.wasm"))
+        );
+        assert_eq!(
+            component_artifact(&messages, Path::new("/ws/gamma/Cargo.toml")),
+            None
+        );
     }
 }
