@@ -1,7 +1,7 @@
 use super::{
-    Arc, BrokerState, ContributionGeneration, MAX_SURFACES_PER_COMMIT, StoredContribution,
-    SurfaceContribution, SurfaceKind, SurfaceRefresh, TuiBrokerError, TuiBrokerService, TuiOwner,
-    TuiRegistration, bump_revision, validate_batch,
+    Arc, BrokerState, ContributionGeneration, StoredContribution, SurfaceContribution, SurfaceKind,
+    SurfaceRefresh, TuiBrokerError, TuiBrokerService, TuiOwner, TuiRegistration, bump_revision,
+    validate_batch,
 };
 
 impl TuiBrokerService {
@@ -78,9 +78,6 @@ impl TuiBrokerService {
         owner: TuiOwner,
         contributions: Vec<SurfaceContribution>,
     ) -> Result<Vec<ContributionGeneration>, TuiBrokerError> {
-        if contributions.len() > MAX_SURFACES_PER_COMMIT {
-            return Err(TuiBrokerError::InvalidBatchSize);
-        }
         if !contributions.is_empty() {
             validate_batch(&contributions)?;
         }

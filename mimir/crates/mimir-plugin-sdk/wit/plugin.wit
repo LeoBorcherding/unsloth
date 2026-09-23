@@ -13,7 +13,7 @@ world completion-callback {
 world component {
     import mimir:plugin-core/plugin-runtime@2.0.0;
     import mimir:services/plugin-services@2.0.0;
-    import mimir:state/plugin-state@1.0.0;
+    import mimir:state/plugin-state@2.0.0;
     import mimir:commands/command-handlers@3.0.0;
     import mimir:commands/human-commands@3.0.0;
     import mimir:prompt/skill-handlers@2.0.0;

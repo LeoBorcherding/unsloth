@@ -1,15 +1,12 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::{ServiceKey, UseGate};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::operation_runtime::{self, Operation, OperationStop};
 
 pub const MCP_RUNTIME_SERVICE: ServiceKey<McpRuntimeService> = ServiceKey::new("mimir.mcp-runtime");
-
-pub const MCP_RUNTIME_MAX_CONCURRENT_OPERATIONS: usize = 16;
-pub const MCP_RUNTIME_MAX_OWNED_OPERATIONS: usize = 32;
 
 pub const MCP_RUNTIME_STREAM_CAPACITY: usize = 256;
 
@@ -139,7 +136,6 @@ type StartOperation = dyn Fn(McpRequest, McpCallContext) -> StartFuture + Send +
 pub struct McpRuntimeService {
     catalog: Arc<dyn Fn() -> Vec<McpServerDescriptor> + Send + Sync>,
     start: Arc<StartOperation>,
-    concurrency: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for McpRuntimeService {
@@ -162,7 +158,6 @@ impl McpRuntimeService {
         Self {
             catalog: Arc::new(catalog),
             start: Arc::new(move |request, context| Box::pin(start(request, context))),
-            concurrency: Arc::new(Semaphore::new(MCP_RUNTIME_MAX_CONCURRENT_OPERATIONS)),
         }
     }
 
@@ -196,9 +191,6 @@ impl McpRuntimeService {
         {
             return Err("MCP operation deadline has expired".to_string());
         }
-        let permit = Arc::clone(&self.concurrency)
-            .try_acquire_owned()
-            .map_err(|_| "MCP Runtime operation limit reached".to_string())?;
         let (events, receiver) = mpsc::channel(MCP_RUNTIME_STREAM_CAPACITY);
         context.events = Some(events);
         let (finished, completion) = watch::channel(None);
@@ -213,7 +205,6 @@ impl McpRuntimeService {
             request,
             context,
             Arc::clone(&self.start),
-            permit,
             finished,
         ));
         Ok(operation)
@@ -226,7 +217,6 @@ async fn run_operation(
     request: McpRequest,
     context: McpCallContext,
     start: Arc<StartOperation>,
-    _permit: OwnedSemaphorePermit,
     finished: watch::Sender<Option<McpTerminal>>,
 ) {
     let operation = start(request, context.clone());

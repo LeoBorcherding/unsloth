@@ -1,9 +1,6 @@
 //! Mcp host interface.
 
-use super::{
-    GuestStore, MCP_RUNTIME_MAX_OWNED_OPERATIONS, McpRequest, Ordering, Resource, agent_types,
-    host_mcp_runtime,
-};
+use super::{GuestStore, McpRequest, Ordering, Resource, agent_types, host_mcp_runtime};
 
 impl host_mcp_runtime::Host for GuestStore {
     fn servers(&mut self) -> Vec<host_mcp_runtime::Server> {
@@ -181,9 +178,6 @@ impl GuestStore {
         store
             .dropped_mcp_operations
             .retain(|operation| !operation.is_finished());
-        if store.mcp_operations.len() >= MCP_RUNTIME_MAX_OWNED_OPERATIONS {
-            return Err("MCP Runtime operation resource limit reached".to_string());
-        }
         let operation_context = store.call_context(call_context)?.operation.clone();
         let activation = store.activation().clone();
         let service = activation

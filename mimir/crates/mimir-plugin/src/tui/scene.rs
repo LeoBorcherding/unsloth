@@ -1,4 +1,4 @@
-use super::{Error, InputHandlerId, MAX_SURFACES_PER_COMMIT, SceneCallback};
+use super::{Error, InputHandlerId, SceneCallback};
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum TuiOwner {
@@ -438,7 +438,7 @@ pub struct TuiDiagnostic {
 
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum TuiBrokerError {
-    #[error("a scene commit must contain between 1 and {MAX_SURFACES_PER_COMMIT} surfaces")]
+    #[error("a scene commit must contain at least one surface")]
     InvalidBatchSize,
     #[error("surface identity is invalid: {0}")]
     InvalidIdentity(String),

@@ -319,9 +319,11 @@ async fn prepare(
         })?
         .map_err(|diagnostic| diagnostic.attributed(frontend))?;
     let fingerprint = factory.fingerprint();
+    let mut factory = factory.with_memory_limit(selected.memory_limit);
+    if let Some(timeout) = selected.activation_timeout {
+        factory = factory.with_activation_timeout(timeout);
+    }
     let component = factory
-        .with_memory_limit(selected.memory_limit)
-        .with_state_limit(selected.state_limit)
         .instantiate_with_configuration(selected.config.to_string())
         .map_err(|diagnostic| diagnostic.attributed(frontend))?;
     Ok(PreparedPlugin {

@@ -56,16 +56,6 @@ impl ToolInvocation {
         }
     }
 }
-fn bounded_output(
-    bytes: Vec<u8>,
-    stream: mimir_tools::ShellOutputStream,
-) -> Result<mimir_tools::ToolUpdate, String> {
-    if bytes.len() > 64 * 1024 {
-        return Err("tool output exceeds the 64 KiB update limit".into());
-    }
-    Ok(mimir_tools::ToolUpdate::Output { stream, bytes })
-}
-
 impl wit::Host for GuestStore {
     fn report(&mut self, context: CallContext, update: wit::Update) -> Result<(), String> {
         let call = self.call_context(&context)?;
@@ -87,18 +77,15 @@ impl wit::Host for GuestStore {
             return Err("tool update cancelled".into());
         }
         let update = match update {
-            wit::Update::Progress(text) => {
-                if text.len() > 16 * 1024 {
-                    return Err("tool progress exceeds the 16 KiB update limit".into());
-                }
-                mimir_tools::ToolUpdate::Progress(text)
-            }
-            wit::Update::Stdout(bytes) => {
-                bounded_output(bytes, mimir_tools::ShellOutputStream::Stdout)?
-            }
-            wit::Update::Stderr(bytes) => {
-                bounded_output(bytes, mimir_tools::ShellOutputStream::Stderr)?
-            }
+            wit::Update::Progress(text) => mimir_tools::ToolUpdate::Progress(text),
+            wit::Update::Stdout(bytes) => mimir_tools::ToolUpdate::Output {
+                stream: mimir_tools::ShellOutputStream::Stdout,
+                bytes,
+            },
+            wit::Update::Stderr(bytes) => mimir_tools::ToolUpdate::Output {
+                stream: mimir_tools::ShellOutputStream::Stderr,
+                bytes,
+            },
         };
         tool_context.report(update);
         Ok(())

@@ -79,11 +79,7 @@ impl Component for GuestComponent {
                 .diagnostics()
         });
         let plugin_state = if imported(HostImport::PluginState) {
-            Some(
-                (*scope.require(PLUGIN_STATE_SERVICE).await?)
-                    .clone()
-                    .with_namespace_limit(self.factory.state_limit),
-            )
+            Some((*scope.require(PLUGIN_STATE_SERVICE).await?).clone())
         } else {
             None
         };

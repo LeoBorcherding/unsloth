@@ -100,7 +100,7 @@ impl ExtensionEdit {
             }
             Self::Hook(_) => "Edit event and definition JSON. Save does not reload running hooks.",
             Self::Plugin(_) => {
-                "Policy JSON: enabled, config, usage (denied/current_session/global); memoryLimitMiB global only."
+                "Policy JSON: enabled, config, usage (global/current_session/denied), memoryLimitMiB, activationTimeoutSecs."
             }
             Self::Mcp(_) => "Edit source JSON. Removing an override may expose inherited settings.",
             Self::CreateMcp(_) => {

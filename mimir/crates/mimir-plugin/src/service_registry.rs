@@ -89,7 +89,7 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         "sdk_lifecycle",
     ),
     entry(
-        "mimir:state/plugin-state@1.0.0",
+        "mimir:state/plugin-state@2.0.0",
         HostImport::PluginState,
         "issue_31_policy",
     ),

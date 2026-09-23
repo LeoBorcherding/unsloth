@@ -6,7 +6,7 @@ use crate::{CallContext, raw::tool_invocation};
 ///
 /// # Errors
 /// Returns an error if the context is invalid or not an admitted tool execution,
-/// the call is cancelled or its deadline has expired, or `text` exceeds 16 KiB.
+/// the call is cancelled or its deadline has expired.
 pub fn progress(context: &CallContext, text: impl Into<String>) -> Result<(), String> {
     tool_invocation::report(context, &tool_invocation::Update::Progress(text.into()))
 }
@@ -15,7 +15,7 @@ pub fn progress(context: &CallContext, text: impl Into<String>) -> Result<(), St
 ///
 /// # Errors
 /// Returns an error if the context is invalid or not an admitted tool execution,
-/// the call is cancelled or its deadline has expired, or `bytes` exceeds 64 KiB.
+/// the call is cancelled or its deadline has expired.
 pub fn stdout(context: &CallContext, bytes: impl Into<Vec<u8>>) -> Result<(), String> {
     tool_invocation::report(context, &tool_invocation::Update::Stdout(bytes.into()))
 }
@@ -24,7 +24,7 @@ pub fn stdout(context: &CallContext, bytes: impl Into<Vec<u8>>) -> Result<(), St
 ///
 /// # Errors
 /// Returns an error if the context is invalid or not an admitted tool execution,
-/// the call is cancelled or its deadline has expired, or `bytes` exceeds 64 KiB.
+/// the call is cancelled or its deadline has expired.
 pub fn stderr(context: &CallContext, bytes: impl Into<Vec<u8>>) -> Result<(), String> {
     tool_invocation::report(context, &tool_invocation::Update::Stderr(bytes.into()))
 }

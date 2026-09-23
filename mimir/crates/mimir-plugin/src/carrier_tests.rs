@@ -1048,7 +1048,7 @@ async fn activation_memory_limit_is_diagnostic_and_sibling_isolated() {
     let raised = runtime
         .compile(&raised)
         .unwrap()
-        .with_memory_limit(crate::GuestMemoryLimit::try_from(128).unwrap())
+        .with_memory_limit(crate::GuestMemoryLimit::try_from(1024).unwrap())
         .instantiate()
         .unwrap();
     let sibling = runtime.compile(&sibling).unwrap().instantiate().unwrap();

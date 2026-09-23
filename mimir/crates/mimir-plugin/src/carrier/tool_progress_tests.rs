@@ -98,7 +98,7 @@ async fn reports_are_call_bound_distinct_and_expire_with_the_call() {
 }
 
 #[tokio::test]
-async fn cancelled_and_oversized_reports_are_rejected_without_emission() {
+async fn cancelled_reports_are_rejected_without_emission() {
     let (mut store, runtime) = super::super::contract_tests::store().await;
     let updates = Arc::new(Mutex::new(Vec::new()));
     let context = store.begin_call(
@@ -108,15 +108,6 @@ async fn cancelled_and_oversized_reports_are_rejected_without_emission() {
         None,
         None,
         None,
-    );
-    assert!(
-        report(
-            &mut store,
-            &context,
-            wit::Update::Stdout(vec![0; 64 * 1024 + 1]),
-        )
-        .unwrap_err()
-        .contains("64 KiB")
     );
     store
         .call_context(&context)

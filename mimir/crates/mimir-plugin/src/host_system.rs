@@ -164,7 +164,8 @@ fn environment_snapshot(
         .collect()
 }
 
-const MAX_HOST_RESOURCES_PER_ACTIVATION: usize = 4_096;
+// Bounds leaked WASI handles per activation, not intended concurrent use.
+const MAX_HOST_RESOURCES_PER_ACTIVATION: usize = 65_536;
 
 fn resource_table() -> ResourceTable {
     let mut table = ResourceTable::new();

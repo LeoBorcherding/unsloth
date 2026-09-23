@@ -7,9 +7,6 @@ use bindings::mimir::state::plugin_state as wit;
 fn wit_state_error(error: StateError) -> wit::StateError {
     match error {
         StateError::InvalidKey => wit::StateError::InvalidKey,
-        StateError::InvalidPrefix => wit::StateError::InvalidPrefix,
-        StateError::ValueTooLarge => wit::StateError::ValueTooLarge,
-        StateError::QuotaExceeded => wit::StateError::QuotaExceeded,
         StateError::RevisionConflict { operation, current } => {
             wit::StateError::RevisionConflict(wit::RevisionConflict { operation, current })
         }

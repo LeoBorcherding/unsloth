@@ -5,9 +5,6 @@ use super::{
 use async_trait::async_trait;
 use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Duration};
 
-pub const MAX_COMPLETION_CANDIDATES: usize = 20;
-pub const MAX_COMPLETION_TEXT_BYTES: usize = 4 * 1024;
-
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ComposerDraft {
@@ -123,8 +120,8 @@ impl TuiBrokerService {
             edit.replacement,
             &current.text[edit.range.end..]
         );
-        if text.len() > 64 * 1024 || !text.is_char_boundary(edit.cursor) {
-            return Err("invalid or oversized composer edit".into());
+        if !text.is_char_boundary(edit.cursor) {
+            return Err("composer edit cursor is not a character boundary".into());
         }
         let removed_len = edit.range.end - edit.range.start;
         let inserted_len = edit.replacement.len();
@@ -303,16 +300,7 @@ impl TuiBrokerService {
         )
         .await
         .map_err(|_| "completion request timed out".to_string())
-        .and_then(|result| result)
-        .map(|items| {
-            items
-                .into_iter()
-                .filter(|item| {
-                    item.label.len() <= 256 && item.replacement.len() <= MAX_COMPLETION_TEXT_BYTES
-                })
-                .take(MAX_COMPLETION_CANDIDATES)
-                .collect()
-        });
+        .and_then(|result| result);
         Some(result)
     }
 

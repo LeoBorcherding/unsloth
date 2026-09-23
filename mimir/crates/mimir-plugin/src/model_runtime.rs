@@ -1,7 +1,7 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::{ServiceKey, UseGate};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent_types::{ModelRequest, ModelStreamEvent, ProviderFailure, StopReason};
@@ -11,7 +11,6 @@ use crate::operation_runtime::{self, Operation, OperationStop};
 pub const MODEL_RUNTIME_SERVICE: ServiceKey<ModelRuntimeService> =
     ServiceKey::new("mimir.model-runtime");
 
-pub const MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES: usize = 4;
 pub const MODEL_RUNTIME_STREAM_CAPACITY: usize = 64;
 
 pub(crate) use crate::carrier::bindings::mimir::model::model_runtime::Outcome as ModelOutcome;
@@ -82,7 +81,6 @@ type ModelCatalog = dyn Fn() -> Vec<ModelDescriptor> + Send + Sync + 'static;
 pub struct ModelRuntimeService {
     catalog: Arc<ModelCatalog>,
     start: Arc<StartInference>,
-    concurrency: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for ModelRuntimeService {
@@ -114,7 +112,6 @@ impl ModelRuntimeService {
         Self {
             catalog: Arc::new(catalog),
             start: Arc::new(move |request, context| Box::pin(start(request, context))),
-            concurrency: Arc::new(Semaphore::new(MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES)),
         }
     }
 
@@ -149,9 +146,6 @@ impl ModelRuntimeService {
         if context.is_cancelled() {
             return Err("model inference is already cancelled".to_string());
         }
-        let permit = Arc::clone(&self.concurrency)
-            .try_acquire_owned()
-            .map_err(|_| "Model Runtime inference limit reached".to_string())?;
         let (events, receiver) = mpsc::channel(MODEL_RUNTIME_STREAM_CAPACITY);
         let (finished, completion) = watch::channel(None);
         let inference = ModelInference {
@@ -168,7 +162,6 @@ impl ModelRuntimeService {
             request,
             context,
             Arc::clone(&self.start),
-            permit,
             events,
             finished,
         ));
@@ -182,7 +175,6 @@ async fn run_inference(
     request: ModelRequest,
     context: ModelCallContext,
     start: Arc<StartInference>,
-    _permit: OwnedSemaphorePermit,
     events: mpsc::Sender<ModelStreamEvent>,
     finished: watch::Sender<Option<ModelOutcome>>,
 ) {
@@ -659,7 +651,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admission_is_bounded_and_shutdown_drains_provider_work() {
+    async fn concurrent_admission_is_unbounded_and_shutdown_drains_provider_work() {
         struct DropSignal(Arc<AtomicBool>);
         impl Drop for DropSignal {
             fn drop(&mut self) {
@@ -682,7 +674,7 @@ mod tests {
             }
         });
         let mut inferences = Vec::new();
-        for _ in 0..MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES {
+        for _ in 0..8 {
             inferences.push(
                 service
                     .infer(
@@ -693,14 +685,6 @@ mod tests {
                     .unwrap(),
             );
         }
-        assert!(matches!(
-            service.infer(
-                request("p/m"),
-                context(None),
-                &tokio::runtime::Handle::current(),
-            ),
-            Err(error) if error.contains("limit")
-        ));
         for inference in &inferences {
             inference.shutdown().await;
         }

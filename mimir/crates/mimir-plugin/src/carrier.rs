@@ -30,14 +30,8 @@ use crate::{
         PROMPT_CONTEXT_SERVICE,
     },
     host_system::{HOST_SYSTEM_SERVICE, HostSystemService, HostSystemState},
-    mcp_runtime::{
-        MCP_RUNTIME_MAX_OWNED_OPERATIONS, MCP_RUNTIME_SERVICE, McpOperation, McpRequest,
-        McpRuntimeService,
-    },
-    model_runtime::{
-        MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_SERVICE, ModelInference,
-        ModelRuntimeService,
-    },
+    mcp_runtime::{MCP_RUNTIME_SERVICE, McpOperation, McpRequest, McpRuntimeService},
+    model_runtime::{MODEL_RUNTIME_SERVICE, ModelInference, ModelRuntimeService},
     service_registry::{HostImport, inspect_imports, requirements},
     state::{PluginStateService, StateCursor, StateError},
 };
@@ -150,7 +144,7 @@ use bindings::mimir::{
 const DEFAULT_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 const GUEST_ACTOR_QUEUE_CAPACITY: usize = 64;
-const DEFAULT_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_LINEAR_MEMORY_BYTES: usize = 256 * 1024 * 1024;
 
 /// Host-selected ceiling for each guest linear memory, not a RAM reservation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -177,10 +171,11 @@ impl TryFrom<u32> for GuestMemoryLimit {
             .ok_or_else(|| "memoryLimitMiB exceeds this host's address space".into())
     }
 }
-const MAX_TABLE_ELEMENTS: usize = 100_000;
-const MAX_CORE_INSTANCES: usize = 100;
-const MAX_MEMORIES: usize = 4;
-const MAX_TABLES: usize = 4;
+// Store-wide bounds on non-linear-memory growth; generous enough for JS/Python runtimes.
+const MAX_TABLE_ELEMENTS: usize = 1_000_000;
+const MAX_CORE_INSTANCES: usize = 1000;
+const MAX_MEMORIES: usize = 32;
+const MAX_TABLES: usize = 64;
 
 /// The carrier stages that can reject a package before or during mounting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -302,7 +297,6 @@ pub struct InstanceFactory {
     package: Package,
     fingerprint: [u8; 32],
     memory_limit: GuestMemoryLimit,
-    state_limit: crate::PluginStateLimit,
     imports: Arc<[HostImport]>,
 
     activation_timeout: Option<Duration>,
@@ -612,7 +606,6 @@ impl GuestRecoveryLedger {
     }
 }
 
-const MAX_OWNED_PROCESSES: usize = 64;
 fn guest_skill_loader(
     callback: GuestLazySkillCallback,
     name: String,

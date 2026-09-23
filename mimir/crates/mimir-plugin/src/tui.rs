@@ -33,10 +33,6 @@ use unicode_width::UnicodeWidthStr;
 
 pub const TUI_BROKER_SERVICE: ServiceKey<TuiBrokerService> = ServiceKey::new("mimir.tui-broker");
 
-pub const MAX_SURFACES_PER_COMMIT: usize = 32;
-pub const MAX_BLOCKS_PER_SCENE: usize = 256;
-pub const MAX_SPANS_PER_SCENE: usize = 1_024;
-pub const MAX_TEXT_BYTES_PER_SCENE: usize = 64 * 1_024;
 pub const MAX_SCENE_WIDTH: u16 = 512;
 pub const MAX_SCENE_HEIGHT: u16 = 512;
 

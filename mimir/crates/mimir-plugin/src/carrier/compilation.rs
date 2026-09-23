@@ -1,9 +1,9 @@
 #[cfg(test)]
-use super::{AtomicUsize, Duration};
+use super::AtomicUsize;
 
 use super::{
-    Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Engine,
-    GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
+    Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Duration,
+    Engine, GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
     GuestStore, HashMap, InstanceFactory, MountFailure, Mutex, OptionalExports, Ordering, Package,
     Path, PluginRuntime, RuntimeCounters, Sha256, Store, component, fmt, fs, inspect_imports, tui,
     validate_exports,
@@ -26,10 +26,10 @@ impl InstanceFactory {
         self.memory_limit = limit;
         self
     }
-    /// Select a host-authorized namespace quota for this plugin's activations.
+    /// Select how long each activation may take before it fails.
     #[must_use]
-    pub fn with_state_limit(mut self, limit: crate::PluginStateLimit) -> Self {
-        self.state_limit = limit;
+    pub fn with_activation_timeout(mut self, timeout: Duration) -> Self {
+        self.activation_timeout = Some(timeout);
         self
     }
     #[must_use]
@@ -323,7 +323,6 @@ impl PluginRuntime {
             package: package.clone(),
             fingerprint,
             memory_limit: super::GuestMemoryLimit::default(),
-            state_limit: crate::PluginStateLimit::default(),
             imports: imports.into(),
             activation_timeout: self.activation_timeout,
         };

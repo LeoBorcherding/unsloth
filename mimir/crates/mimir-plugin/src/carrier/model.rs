@@ -1,9 +1,6 @@
 //! Model host interface.
 
-use super::{
-    GuestStore, MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, Ordering, Resource, agent_types,
-    host_model_runtime,
-};
+use super::{GuestStore, Ordering, Resource, agent_types, host_model_runtime};
 
 impl host_model_runtime::Host for GuestStore {
     fn catalog(&mut self) -> Vec<host_model_runtime::Model> {
@@ -26,9 +23,6 @@ impl host_model_runtime::HostWithStore<GuestStore> for wasmtime::component::HasS
             .dropped_model_inferences
             .retain(|inference| !inference.is_finished());
 
-        if store.model_inferences.len() >= MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES {
-            return Err("Model Runtime inference resource limit reached".to_string());
-        }
         let operation = store.call_context(&call_context)?.operation.clone();
         let activation = store.activation().clone();
         let service = activation

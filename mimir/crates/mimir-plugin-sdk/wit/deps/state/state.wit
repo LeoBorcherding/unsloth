@@ -1,4 +1,4 @@
-package mimir:state@1.0.0;
+package mimir:state@2.0.0;
 
 /// Private transactional state isolated by durable plugin identity and explicit scope.
 interface plugin-state {
@@ -20,9 +20,6 @@ interface plugin-state {
     }
     variant state-error {
         invalid-key,
-        invalid-prefix,
-        value-too-large,
-        quota-exceeded,
         revision-conflict(revision-conflict),
         stale-cursor(u64),
         unavailable(string),

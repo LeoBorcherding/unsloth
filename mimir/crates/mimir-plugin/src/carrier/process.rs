@@ -166,9 +166,6 @@ fn spawn_process(
     store
         .dropped_processes
         .retain(|process| process.completion.borrow().is_none());
-    if store.processes.len() >= super::MAX_OWNED_PROCESSES {
-        return Err(wit::ProcessError::LimitExhausted);
-    }
     let rep = store.next_process_rep;
     store.next_process_rep = rep
         .checked_add(1)

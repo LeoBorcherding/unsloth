@@ -9,7 +9,8 @@
     (import "host" "drop-context" (func $drop-context (param i32)))
     (memory 1)
     (func $activate (export "activate") (param i32)
-      i32.const 1024
+      ;; 512 MiB exceeds the 256 MiB default ceiling.
+      i32.const 8192
       memory.grow
       drop
       local.get 0
