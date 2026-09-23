@@ -24,6 +24,7 @@ use crate::{
 pub(crate) enum HostImport {
     WasiP2,
     WasiP3,
+    WasiHttpP2,
     WasiHttpP3,
     Process,
     HostPaths,
@@ -211,7 +212,12 @@ impl HostImport {
     pub(crate) const fn is_host_system(self) -> bool {
         matches!(
             self,
-            Self::WasiP2 | Self::WasiP3 | Self::WasiHttpP3 | Self::Process | Self::HostPaths
+            Self::WasiP2
+                | Self::WasiP3
+                | Self::WasiHttpP2
+                | Self::WasiHttpP3
+                | Self::Process
+                | Self::HostPaths
         )
     }
 
@@ -290,6 +296,7 @@ impl HostImport {
         let result = match self {
             Self::WasiP2 => wasmtime_wasi::p2::add_to_linker_async(linker),
             Self::WasiP3 => wasmtime_wasi::p3::add_to_linker(linker),
+            Self::WasiHttpP2 => wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker),
             Self::WasiHttpP3 => wasmtime_wasi_http::p3::add_to_linker(linker),
             Self::HostPaths => link!(host::host_paths),
             Self::Process => link!(host::process),
@@ -332,6 +339,7 @@ fn wasi_import(name: &str) -> Option<HostImport> {
     match (version.minor, interface.starts_with("http/")) {
         (2, false) => Some(HostImport::WasiP2),
         (3, false) => Some(HostImport::WasiP3),
+        (2, true) => Some(HostImport::WasiHttpP2),
         (3, true) => Some(HostImport::WasiHttpP3),
         _ => None,
     }
@@ -519,6 +527,40 @@ mod tests {
                 required,
                 "only executable imports or resource identity require service authority: {exports}"
             );
+        }
+    }
+
+    #[test]
+    fn wasi_http_links_for_p2_and_p3_components() {
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_component_model_async(true)
+            .concurrency_support(true);
+        let engine = Engine::new(&config).unwrap();
+        for (version, expected) in [
+            ("0.2.0", HostImport::WasiHttpP2),
+            ("0.2.12", HostImport::WasiHttpP2),
+            ("0.3.0", HostImport::WasiHttpP3),
+        ] {
+            let bytes = wat::parse_str(format!(
+                r#"(component
+                    (type $types (instance
+                        (export "fields" (type $fields (sub resource)))
+                        (type $owned (own $fields))
+                        (export "[constructor]fields" (func (result $owned)))))
+                    (import "wasi:http/types@{version}" (instance (type $types))))"#,
+            ))
+            .unwrap();
+            let component = component::Component::new(&engine, bytes).unwrap();
+            let imports = inspect_imports(&engine, &component).unwrap();
+            assert_eq!(imports, [expected], "wasi:http@{version}");
+            let mut linker = component::Linker::<GuestStore>::new(&engine);
+            for import in imports {
+                import.add_to_linker(&mut linker).unwrap();
+            }
+            linker
+                .instantiate_pre(&component)
+                .unwrap_or_else(|error| panic!("wasi:http@{version}: {error}"));
         }
     }
 
