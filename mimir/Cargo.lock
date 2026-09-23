@@ -2775,6 +2775,7 @@ name = "mimir-plugin"
 version = "0.2.26"
 dependencies = [
  "async-trait",
+ "base64",
  "chrono",
  "fs2",
  "futures",
@@ -2783,7 +2784,6 @@ dependencies = [
  "mimir-tools",
  "mimir-types",
  "nix 0.31.3",
- "same-file",
  "semver",
  "serde",
  "serde_json",

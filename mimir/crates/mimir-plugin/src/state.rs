@@ -7,8 +7,6 @@ use std::{
 use crate::{foundation::opaque_path_id, valid_plugin_id};
 
 mod durable;
-#[cfg(test)]
-mod durable_tests;
 
 pub const PLUGIN_STATE_NAMESPACE_BYTES: u64 = 1024 * 1024;
 pub const PLUGIN_STATE_VALUE_BYTES: usize = 256 * 1024;
@@ -109,7 +107,6 @@ pub struct PluginStateService {
     durable_root: Arc<PathBuf>,
     project_id: Arc<str>,
     memory: Arc<Mutex<HashMap<String, StoredNamespace>>>,
-    durable: durable::DurableState,
     namespace_bytes: u64,
     value_bytes: usize,
 }
@@ -130,7 +127,6 @@ impl PluginStateService {
             durable_root: Arc::new(durable_root),
             project_id: opaque_path_id("project", project_identity.as_ref()).into(),
             memory: Arc::new(Mutex::new(HashMap::new())),
-            durable: durable::DurableState::default(),
             namespace_bytes: PLUGIN_STATE_NAMESPACE_BYTES,
             value_bytes: PLUGIN_STATE_VALUE_BYTES,
         }
@@ -382,9 +378,9 @@ impl PluginStateService {
                 let session = self.memory.lock().expect("plugin memory state lock");
                 operation(session.get(plugin_id).unwrap_or(&StoredNamespace::EMPTY))
             }
-            StateScope::TrustedProject | StateScope::Global => self
-                .durable
-                .read(&self.durable_namespace_path(plugin_id, scope), operation),
+            StateScope::TrustedProject | StateScope::Global => {
+                durable::read(&self.durable_namespace_path(plugin_id, scope), operation)
+            }
         }
     }
 
@@ -403,9 +399,9 @@ impl PluginStateService {
                 *namespace = candidate;
                 Ok(result)
             }
-            StateScope::TrustedProject | StateScope::Global => self
-                .durable
-                .mutate(&self.durable_namespace_path(plugin_id, scope), operation),
+            StateScope::TrustedProject | StateScope::Global => {
+                durable::mutate(&self.durable_namespace_path(plugin_id, scope), operation)
+            }
         }
     }
 
@@ -932,6 +928,41 @@ mod tests {
             second.get(plugin, StateScope::TrustedProject, b"durable"),
             Ok(None)
         );
+    }
+
+    #[test]
+    fn durable_binary_entries_round_trip_as_base64_and_reject_corrupt_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let plugin = "com.example.plugin";
+        let state = service(&root, "project");
+        let (key, value) = (vec![0, 0xff, b'k'], vec![0, 1, 2, 0xfe]);
+        state
+            .put(plugin, StateScope::Global, key.clone(), None, value.clone())
+            .unwrap();
+
+        let file = state
+            .durable_namespace_path(plugin, StateScope::Global)
+            .join("state.json");
+        let document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(document["entries"][0]["key"], "AP9r");
+        assert_eq!(document["entries"][0]["value"], "AAEC/g==");
+        let reopened = service(&root, "project");
+        assert_eq!(
+            reopened
+                .get(plugin, StateScope::Global, &key)
+                .unwrap()
+                .unwrap()
+                .value,
+            value
+        );
+
+        fs::write(&file, b"{not json").unwrap();
+        assert!(matches!(
+            reopened.get(plugin, StateScope::Global, &key),
+            Err(StateError::Unavailable(_))
+        ));
     }
 
     #[test]
