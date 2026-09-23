@@ -140,33 +140,23 @@ impl TuiBrokerService {
                 _ => None,
             });
         let terminal = extent == Some(ViewExtent::Terminal);
-        // Guest replacements take precedence over native fallbacks, using the same
-        // deterministic contribution order within each class of owner.
-        let mut replacements = BTreeMap::new();
-        for stored in snapshot
-            .iter()
-            .filter(|s| matches!(s.owner, TuiOwner::Guest { .. }))
-            .chain(
-                snapshot
-                    .iter()
-                    .filter(|s| matches!(s.owner, TuiOwner::Native(_))),
-            )
-        {
+        // Which owner class claims each region: guests take precedence over
+        // native fallbacks. Every replacement of the winning class is shown,
+        // stacked in contribution order.
+        let mut claims = BTreeMap::new();
+        for stored in &snapshot {
             if let SurfaceKind::Replacement { region } | SurfaceKind::Hidden { region } =
                 stored.contribution.kind
             {
-                replacements.entry(region).or_insert(stored.generation);
+                let guest = matches!(stored.owner, TuiOwner::Guest { .. });
+                let claim = claims.entry(region).or_insert(guest);
+                *claim |= guest;
             }
         }
-        let replaced_regions = replacements
+        let replaced_regions = claims
             .iter()
-            .filter_map(|(region, generation)| {
-                snapshot
-                    .iter()
-                    .find(|s| s.generation == *generation)
-                    .filter(|s| matches!(s.owner, TuiOwner::Guest { .. }))
-                    .map(|_| *region)
-            })
+            .filter(|(_, guest)| **guest)
+            .map(|(region, _)| *region)
             .collect();
         let compact_panel = if class == LayoutClass::Wide || terminal {
             None
@@ -223,7 +213,8 @@ impl TuiBrokerService {
 
                 SurfaceKind::Overlay { .. } => Placement::Overlay,
                 SurfaceKind::Replacement { region }
-                    if replacements.get(&region) != Some(&stored.generation) =>
+                    if claims.get(&region)
+                        != Some(&matches!(stored.owner, TuiOwner::Guest { .. })) =>
                 {
                     continue;
                 }
@@ -298,11 +289,11 @@ impl TuiBrokerService {
         let region_height = |region, native| {
             if terminal {
                 0
-            } else if replacements.contains_key(&region) {
+            } else if claims.contains_key(&region) {
                 selected
                     .iter()
-                    .find(|s| matches!(s.placement, Placement::Region(r) if r == region))
-                    .map_or(0, |s| s.desired)
+                    .filter(|s| matches!(s.placement, Placement::Region(r) if r == region))
+                    .fold(0, |total: u16, s| total.saturating_add(s.desired))
             } else {
                 native
             }
@@ -401,6 +392,7 @@ impl TuiBrokerService {
         let mut above_y = header_height;
         let mut composer_y = frame.above_composer.y;
         let mut side_y = 0;
+        let mut region_used = BTreeMap::new();
         let mut surfaces = Vec::new();
         for surface in selected {
             let area = match surface.placement {
@@ -447,12 +439,23 @@ impl TuiBrokerService {
                     composer_y += surface.allocated;
                     area
                 }
-                Placement::Region(region) => match region {
-                    HostRegion::Header => frame.header,
-                    HostRegion::ComposerStatus => frame.composer_status,
-                    HostRegion::Footer => frame.footer,
-                    HostRegion::WorkStatus | HostRegion::Subagents => unreachable!(),
-                },
+                Placement::Region(region) => {
+                    let frame = match region {
+                        HostRegion::Header => frame.header,
+                        HostRegion::ComposerStatus => frame.composer_status,
+                        HostRegion::Footer => frame.footer,
+                        HostRegion::WorkStatus | HostRegion::Subagents => unreachable!(),
+                    };
+                    let used: &mut u16 = region_used.entry(region).or_default();
+                    let h = surface.allocated.min(frame.height.saturating_sub(*used));
+                    let area = SceneRect {
+                        y: frame.y + *used,
+                        height: h,
+                        ..frame
+                    };
+                    *used += h;
+                    area
+                }
                 Placement::Overlay => {
                     let top = if terminal { 0 } else { header_height };
                     let bottom = if terminal {
@@ -586,23 +589,23 @@ mod tests {
     }
 
     #[test]
-    fn replacement_precedence_withdrawal_and_hidden_geometry_share_one_frame() {
+    fn guest_replacements_stack_hide_native_regions_and_restore_on_withdrawal() {
         let broker = TuiBrokerService::new();
         let before = broker.prepare(80, 24, 0, frame());
-        let a = TuiOwner::guest("a", "1");
-        let z = TuiOwner::guest("z", "1");
-        broker
-            .sync_owner(
-                z.clone(),
-                vec![contribution(
-                    "header",
-                    SurfaceKind::Replacement {
-                        region: HostRegion::Header,
-                    },
-                    "Replacement",
-                )],
-            )
-            .unwrap();
+        let header = |text| {
+            vec![contribution(
+                "header",
+                SurfaceKind::Replacement {
+                    region: HostRegion::Header,
+                },
+                text,
+            )]
+        };
+        let (a, y, z) = (
+            TuiOwner::guest("a", "1"),
+            TuiOwner::guest("y", "1"),
+            TuiOwner::guest("z", "1"),
+        );
         broker
             .sync_owner(
                 a.clone(),
@@ -624,15 +627,33 @@ mod tests {
         assert_eq!(hidden.frame.input, before.frame.input);
         assert!(!hidden.native_region_visible(HostRegion::Header));
         assert!(hidden.surfaces.is_empty());
-        broker.sync_owner(a, vec![]).unwrap();
-        let replacement = broker.prepare(80, 24, 0, frame());
-        assert_eq!(replacement.surfaces.len(), 1);
+
+        // Two plugins share the header, stacked in contribution order.
+        broker.sync_owner(z.clone(), header("Second")).unwrap();
+        broker.sync_owner(y.clone(), header("First")).unwrap();
+        let stacked = broker.prepare(80, 24, 0, frame());
+        assert_eq!(stacked.frame.header.height, 2);
+        let rows = stacked
+            .surfaces
+            .iter()
+            .map(|surface| {
+                (
+                    surface.content.rows[0].spans[0].text.as_str(),
+                    surface.area.y,
+                )
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
-            replacement.surfaces[0].content.rows[0].spans[0].text,
-            "Replacement"
+            rows,
+            [
+                ("First", stacked.frame.header.y),
+                ("Second", stacked.frame.header.y + 1)
+            ]
         );
-        assert_eq!(replacement.surfaces[0].area, replacement.frame.header);
-        broker.sync_owner(z, vec![]).unwrap();
+
+        for owner in [a, y, z] {
+            broker.sync_owner(owner, vec![]).unwrap();
+        }
         let restored = broker.prepare(80, 24, 0, frame());
         assert!(restored.native_region_visible(HostRegion::Header));
         assert_eq!(restored.frame, before.frame);
