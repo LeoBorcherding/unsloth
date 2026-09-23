@@ -183,10 +183,11 @@ fn provider_http_400_reports_actionable_status_without_private_diagnostics() {
             .to_string()
             .contains("inspect the fixture image")
     );
-    request.response.send(ProviderResponse {
-        status: "400 Bad Request", content_type: "application/json",
-        body: json!({"error": {"message": "PRIVATE_PROVIDER_DIAGNOSTIC Authorization: Bearer sk-private https://private-provider.invalid/v1?api_key=private-key", "type": "invalid_request_error"}}).to_string(),
-    }).unwrap();
+    request.reply(
+        "400 Bad Request",
+        "application/json",
+        &json!({"error": {"message": "PRIVATE_PROVIDER_DIAGNOSTIC Authorization: Bearer sk-private https://private-provider.invalid/v1?api_key=private-key", "type": "invalid_request_error"}}).to_string(),
+    );
     let (response, updates) = acp.collect_response(3, &session_id);
     assert_error(&response, -32603, &["HTTP 400", "image", "tool"]);
     let wire = format!("{response}{updates:?}");

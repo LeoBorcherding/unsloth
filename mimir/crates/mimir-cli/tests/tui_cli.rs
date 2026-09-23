@@ -4,7 +4,7 @@ mod process;
 #[path = "tui_cli/plan.rs"]
 mod plan;
 
-#[path = "tui_cli/provider.rs"]
+#[path = "support/provider.rs"]
 mod provider;
 
 #[cfg(unix)]

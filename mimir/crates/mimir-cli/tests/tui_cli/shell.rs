@@ -5,7 +5,7 @@ use vt100::{Color, Screen};
 
 use super::{
     process::{CTRL_C, ENTER, ProcessSandbox, PtyProcess, assert_durable_session_invariants},
-    provider::Provider,
+    provider::ProviderServer,
 };
 
 const ROWS: u16 = 40;
@@ -17,7 +17,7 @@ static SHELL_FOREGROUND: OnceLock<Color> = OnceLock::new();
 
 #[test]
 fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
-    let provider = Provider::start();
+    let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(&provider.base_url());
     fs::write(
         sandbox.project().join("frames.sh"),
@@ -31,7 +31,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     let mut tui = start(&sandbox);
     let _gates = ReleaseGatesOnDrop(&sandbox, &["second", "final"]);
     prompt(&mut tui, &provider, "Exercise phased shell output.");
-    provider.request(&tui).tool(
+    provider.request().tool(
         "phases",
         "shell",
         &json!({
@@ -58,7 +58,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     assert!(!intermediate.contents().contains("Ran sh"));
 
     fs::write(sandbox.project().join("final"), "release").unwrap();
-    let completed = provider.request(&tui);
+    let completed = provider.request();
     let canonical = last_tool_content(&completed.body);
     assert!(
         canonical.contains("Process completed, exit code 0"),
@@ -112,7 +112,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
 
 #[test]
 fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
-    let provider = Provider::start();
+    let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(&provider.base_url());
     fs::write(
         sandbox.project().join("failure.sh"),
@@ -126,12 +126,12 @@ fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
         "Run a quiet success, then a failing command.",
     );
     provider
-        .request(&tui)
+        .request()
         .tool("quiet", "shell", &json!({"command":"true"}));
     provider
-        .request(&tui)
+        .request()
         .tool("failure", "shell", &json!({"command":"sh failure.sh"}));
-    provider.request(&tui).text("Both shell outcomes checked.");
+    provider.request().text("Both shell outcomes checked.");
     tui.wait_for_screen("Both shell outcomes checked.");
     let frame = tui.screen_snapshot();
     assert!(
@@ -151,7 +151,7 @@ fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
 
 #[test]
 fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
-    let provider = Provider::start();
+    let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(&provider.base_url());
     fs::write(
         sandbox.project().join("retained.sh"),
@@ -164,12 +164,12 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     let mut tui = start(&sandbox);
     let _gates = ReleaseGatesOnDrop(&sandbox, &["inspect", "finish"]);
     prompt(&mut tui, &provider, "Start the retained fixture.");
-    provider.request(&tui).tool(
+    provider.request().tool(
         "launch",
         "shell",
         &json!({"command":"sh retained.sh", "yield_time_ms":250, "timeout_seconds":60}),
     );
-    let launched = provider.request(&tui);
+    let launched = provider.request();
     let content = last_tool_content(&launched.body);
     let session = content
         .strip_prefix("Process running with session ID ")
@@ -181,7 +181,7 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     tui.wait_for_screen("The background fixture is running.");
     assert!(!tui.screen().contains("Ran sh retained.sh"));
     prompt(&mut tui, &provider, "Inspect that background fixture.");
-    provider.request(&tui).tool(
+    provider.request().tool(
         "inspect",
         "shell",
         &json!({"action":"inspect", "session_id":session, "yield_time_ms":30_000}),
@@ -197,7 +197,7 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
 
     fs::write(sandbox.project().join("inspect"), "release").unwrap();
     fs::write(sandbox.project().join("finish"), "release").unwrap();
-    let inspected = provider.request(&tui);
+    let inspected = provider.request();
     let canonical = last_tool_content(&inspected.body);
     assert!(
         canonical.starts_with(&format!(
@@ -272,10 +272,10 @@ fn start(sandbox: &ProcessSandbox) -> PtyProcess {
     tui
 }
 
-fn prompt(tui: &mut PtyProcess, provider: &Provider, text: &str) {
+fn prompt(tui: &mut PtyProcess, provider: &ProviderServer, text: &str) {
     tui.type_text(text);
     tui.send(ENTER);
-    let routing = provider.request(tui);
+    let routing = provider.request();
     assert!(
         routing.body["messages"]
             .to_string()

@@ -7,20 +7,20 @@ use super::{
         CTRL_C, ENTER, ProcessSandbox, PtyProcess, assert_durable_session_invariants,
         canonical_session_files,
     },
-    provider::Provider,
+    provider::ProviderServer,
 };
 
 const CTRL_P: &[u8] = b"\x10";
 
 #[test]
 fn plan_review_returns_from_expanded_transcript_without_losing_actions() {
-    let provider = Provider::start();
+    let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(&provider.base_url());
     let mut tui = start_plan_mode(&sandbox);
     tui.type_text("Prepare a reviewable plan.");
     tui.send(ENTER);
     provider
-        .request(&tui)
+        .request()
         .tool("submitted", "submit", &proposal("pty-review"));
     let submitted = wait_for_inline_review(&tui, "Plan ready: pty-review");
 
@@ -51,14 +51,14 @@ fn plan_review_returns_from_expanded_transcript_without_losing_actions() {
 
 #[test]
 fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
-    let provider = Provider::start();
+    let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(&provider.base_url());
     let mut tui = start_plan_mode(&sandbox);
     tui.type_text("Prepare a reviewable plan.");
     tui.send(CTRL_P);
     tui.send(ENTER);
     provider
-        .request(&tui)
+        .request()
         .tool("submitted", "submit", &proposal("pty-review"));
     let submitted = wait_for_inline_review(&tui, "Plan ready: pty-review");
 
@@ -68,7 +68,7 @@ fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
     tui.send(b"\t\t\t");
     tui.type_text("Refine the existing artifact without starting implementation.");
     tui.send(ENTER);
-    let refinement = provider.request(&tui);
+    let refinement = provider.request();
     assert!(
         refinement.body["messages"]
             .to_string()

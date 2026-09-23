@@ -1,3 +1,7 @@
+#[path = "support/provider.rs"]
+mod provider;
+use provider::{ProviderServer, text_completion, tool_completion};
+
 #[path = "acp_cli/setup.rs"]
 mod setup;
 
@@ -18,13 +22,12 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -33,226 +36,6 @@ use std::{
 use serde_json::{Value, json};
 
 const IO_DEADLINE: Duration = Duration::from_secs(15);
-
-struct ProviderRequest {
-    path: String,
-    body: Value,
-    response: Sender<ProviderResponse>,
-}
-
-struct ProviderResponse {
-    status: &'static str,
-    content_type: &'static str,
-    body: String,
-}
-
-impl ProviderRequest {
-    fn respond(self, body: &str) {
-        self.response
-            .send(ProviderResponse {
-                status: "200 OK",
-                content_type: "text/event-stream",
-                body: body.to_string(),
-            })
-            .expect("provider request is still active");
-    }
-
-    fn fail(self, body: &str) {
-        self.response
-            .send(ProviderResponse {
-                status: "500 Internal Server Error",
-                content_type: "text/plain",
-                body: body.to_string(),
-            })
-            .expect("provider request is still active");
-    }
-}
-
-struct ProviderServer {
-    address: String,
-    requests: Receiver<ProviderRequest>,
-    stop: Arc<AtomicBool>,
-    task: Option<JoinHandle<()>>,
-}
-
-impl ProviderServer {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local provider");
-        let address = format!("http://{}/v1", listener.local_addr().unwrap());
-        listener
-            .set_nonblocking(true)
-            .expect("make provider listener nonblocking");
-        let stop = Arc::new(AtomicBool::new(false));
-        let task_stop = Arc::clone(&stop);
-        let (send, requests) = mpsc::channel();
-        let task = std::thread::spawn(move || {
-            while !task_stop.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let send = send.clone();
-                        std::thread::spawn(move || serve_provider_connection(stream, &send));
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(error) => panic!("accept provider connection: {error}"),
-                }
-            }
-        });
-        Self {
-            address,
-            requests,
-            stop,
-            task: Some(task),
-        }
-    }
-
-    fn base_url(&self) -> &str {
-        &self.address
-    }
-
-    fn request(&self) -> ProviderRequest {
-        self.requests
-            .recv_timeout(IO_DEADLINE)
-            .unwrap_or_else(|error| panic!("provider request deadline: {error}"))
-    }
-
-    fn assert_no_request(&self) {
-        assert!(
-            matches!(
-                self.requests.recv_timeout(Duration::from_millis(250)),
-                Err(RecvTimeoutError::Timeout)
-            ),
-            "command unexpectedly reached the provider"
-        );
-    }
-}
-
-impl Drop for ProviderServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        self.task
-            .take()
-            .expect("provider listener task")
-            .join()
-            .expect("join provider listener");
-    }
-}
-
-fn serve_provider_connection(mut stream: TcpStream, requests: &Sender<ProviderRequest>) {
-    stream
-        .set_read_timeout(Some(IO_DEADLINE))
-        .expect("set provider read deadline");
-    let Some((path, body)) = read_http_request(&mut stream) else {
-        return;
-    };
-    if !path.ends_with("/chat/completions") {
-        write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
-        return;
-    }
-    let body = serde_json::from_slice(&body).expect("provider request JSON");
-    let (send, receive) = mpsc::channel();
-    requests
-        .send(ProviderRequest {
-            path,
-            body,
-            response: send,
-        })
-        .expect("provider fixture receiver");
-    let response = receive
-        .recv_timeout(IO_DEADLINE)
-        .expect("test must answer provider request before deadline");
-    write_http_response(
-        &mut stream,
-        response.status,
-        response.content_type,
-        &response.body,
-    );
-}
-
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
-    const MAX_REQUEST: usize = 4 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    let mut buffer = [0_u8; 8192];
-    let header_end = loop {
-        let read = match stream.read(&mut buffer) {
-            Ok(0) => return None,
-            Ok(read) => read,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                return None;
-            }
-            Err(error) => panic!("read provider request: {error}"),
-        };
-        bytes.extend_from_slice(&buffer[..read]);
-        assert!(
-            bytes.len() <= MAX_REQUEST,
-            "provider request exceeded limit"
-        );
-        if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            break index + 4;
-        }
-    };
-    let headers = std::str::from_utf8(&bytes[..header_end]).expect("provider request headers");
-    let path = headers
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .expect("provider request target")
-        .to_string();
-    let content_length = headers
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().expect("content length"))
-        })
-        .unwrap_or(0);
-    assert!(header_end + content_length <= MAX_REQUEST);
-    while bytes.len() < header_end + content_length {
-        let read = stream
-            .read(&mut buffer)
-            .expect("read provider request body");
-        assert!(read > 0, "provider connection closed before complete body");
-        bytes.extend_from_slice(&buffer[..read]);
-    }
-    Some((
-        path,
-        bytes[header_end..header_end + content_length].to_vec(),
-    ))
-}
-
-fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.flush();
-}
-
-fn text_completion(text: &str) -> String {
-    format!(
-        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-        json!({"choices":[{"delta":{"content":text},"finish_reason":null}]}),
-        json!({"choices":[{"delta":{},"finish_reason":"stop"}]})
-    )
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
-)]
-fn tool_completion(id: &str, name: &str, arguments: Value) -> String {
-    format!(
-        "data: {}\n\ndata: [DONE]\n\n",
-        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}]})
-    )
-}
 
 struct AcpProcess {
     child: Child,
