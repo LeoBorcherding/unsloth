@@ -85,11 +85,18 @@ pub(super) fn render(
         ExtensionPage::List if inner.width < 65 => {
             "Tab tabs · / search · s scope · ↵ details · Esc close"
         }
+        // Skills are created as SKILL.md files, not from here.
+        ExtensionPage::List if manager.tab == ExtensionTab::Skills => {
+            "Tab tabs · / search · s scope · ↵ details · a Apply · r refresh · Esc close"
+        }
         ExtensionPage::List => {
             "Tab tabs · / search · s scope · ↵ details · n add · a Apply · r refresh · Esc close"
         }
         ExtensionPage::Details if manager.tab == ExtensionTab::Mcp => {
             "e Edit · t Toggle · d Remove · n Add · c Reconnect · a Apply/reload · Esc back"
+        }
+        ExtensionPage::Details if manager.tab == ExtensionTab::Skills => {
+            "e Edit · t Toggle · d Remove · a Apply · Esc back"
         }
         ExtensionPage::Details => "e Edit · t Toggle · d Remove · n Add · a Apply · Esc back",
         ExtensionPage::Editor { .. } => {
