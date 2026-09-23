@@ -20,6 +20,8 @@ pub(crate) async fn install(
     let checked = engine
         .check_package(&resolved.directory)
         .map_err(|error| eyre!("{error}"))?;
+    crate::runtime::check_configuration_schema(&checked.package)
+        .map_err(|error| eyre!("{error}"))?;
     if resolved
         .expected_version
         .as_ref()

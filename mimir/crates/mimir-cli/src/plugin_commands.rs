@@ -25,6 +25,7 @@ pub(crate) fn check(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
         .plugin_engine()?
         .check_package(directory)
         .map_err(|e| eyre!("{e}"))?;
+    crate::runtime::check_configuration_schema(&checked.package).map_err(|e| eyre!("{e}"))?;
     println!(
         "Compatible: {} {}",
         checked.package.id, checked.package.version

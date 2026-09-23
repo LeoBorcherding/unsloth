@@ -415,6 +415,19 @@ fn reject_service_cycles(
 }
 
 /// Check the effective configuration against the manifest's schema.
+/// A `configuration_schema` that does not compile is reported by check and
+/// install rather than at the first session.
+pub(crate) fn check_configuration_schema(package: &Package) -> Result<(), String> {
+    package
+        .configuration_schema
+        .as_ref()
+        .map_or(Ok(()), |schema| {
+            jsonschema::validator_for(schema)
+                .map(drop)
+                .map_err(|error| format!("invalid configuration_schema: {error}"))
+        })
+}
+
 fn validate_configuration(schema: &Value, config: &Value) -> Result<(), String> {
     let validator = jsonschema::validator_for(schema)
         .map_err(|error| format!("invalid configuration_schema: {error}"))?;
@@ -869,6 +882,10 @@ mod tests {
             plan.selected[0].config,
             serde_json::json!({"greeting":"Hello","loud":true})
         );
+        assert!(check_configuration_schema(&plan.selected[0].package).is_ok());
+        let mut broken = plan.selected[0].package.clone();
+        broken.configuration_schema = Some(serde_json::json!({"type": 5}));
+        assert!(check_configuration_schema(&broken).is_err());
 
         fs::write(
             agent.join("settings.json"),
