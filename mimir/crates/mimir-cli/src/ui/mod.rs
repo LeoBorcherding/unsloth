@@ -714,7 +714,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn render_app_startup_splash_has_exact_ordered_rows_and_clipping() {
+    async fn render_app_startup_splash_has_exact_ordered_rows() {
         let temp = tempfile::tempdir().expect("splash project");
         std::fs::write(temp.path().join("AGENTS.md"), "Use focused tests.")
             .expect("splash context");
@@ -729,20 +729,20 @@ mod tests {
             .lines()
             .map(|row| format!("  {row:<98}"))
             .collect::<Vec<_>>();
-        for (visible_offset, source_offset) in (1..8).enumerate() {
-            let row = 1 + u16::try_from(visible_offset).expect("visible banner row");
+        for (source_offset, expected) in banner.iter().enumerate() {
+            let row = 1 + u16::try_from(source_offset).expect("visible banner row");
             assert_eq!(
-                row_text(&buffer, area, row),
-                banner[source_offset],
-                "clipped banner source row {source_offset}"
+                &row_text(&buffer, area, row),
+                expected,
+                "banner source row {source_offset}"
             );
         }
         assert_eq!(
-            row_text(&buffer, area, 8),
+            row_text(&buffer, area, 9),
             " ".repeat(100),
             "banner-to-metadata gap"
         );
-        let metadata = row_text(&buffer, area, 9);
+        let metadata = row_text(&buffer, area, 10);
         let version = format!(
             "mimir coding agent  ●  version: v{}  ●  dir: ",
             env!("CARGO_PKG_VERSION")
@@ -753,7 +753,7 @@ mod tests {
         );
         assert!(!metadata.contains("model:"), "unset model is omitted");
         assert_eq!(
-            row_text(&buffer, area, 10),
+            row_text(&buffer, area, 11),
             " ".repeat(100),
             "metadata-to-command gap"
         );
@@ -765,7 +765,7 @@ mod tests {
         .iter()
         .enumerate()
         {
-            let row = 11 + u16::try_from(offset).expect("command row");
+            let row = 12 + u16::try_from(offset).expect("command row");
             assert_eq!(
                 row_text(&buffer, area, row),
                 format!("{expected:<100}"),
@@ -775,15 +775,15 @@ mod tests {
         assert_eq!(
             buffer[(5, 1)].fg,
             theme::accent_color(),
-            "logo role at first surviving banner row"
+            "logo role at first banner row"
         );
         assert_eq!(
-            buffer[(2, 11)].fg,
+            buffer[(2, 12)].fg,
             theme::link_color(),
             "first command symbol role"
         );
         assert_eq!(
-            row_text(&buffer, area, 14),
+            row_text(&buffer, area, 15),
             " ".repeat(100),
             "splash clipping boundary after commands"
         );

@@ -726,51 +726,78 @@ mod model_runtime_adapter_tests {
         }
     }
 
+    /// Captures `count` JSON request bodies. Connections are served concurrently
+    /// so stray local probes (unused or `HEAD /` connections) cannot block them.
+    /// Captures `count` JSON request bodies. Connections are served concurrently
+    /// so stray local probes (unused or `HEAD /` connections) cannot block them.
     async fn capture_json_requests(
         listener: tokio::net::TcpListener,
         count: usize,
     ) -> Vec<serde_json::Value> {
-        let mut requests = Vec::new();
-        for _ in 0..count {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            let body_start = loop {
-                let mut chunk = [0; 1024];
-                let read = socket.read(&mut chunk).await.unwrap();
-                assert!(read > 0);
-                bytes.extend_from_slice(&chunk[..read]);
-                if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                    break index + 4;
-                }
-            };
-            let headers = String::from_utf8_lossy(&bytes[..body_start]);
-            let content_length = headers
-                .lines()
-                .find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .map(str::trim)
-                        .and_then(|value| value.parse::<usize>().ok())
-                })
-                .unwrap();
-            while bytes.len() - body_start < content_length {
-                let mut chunk = [0; 1024];
-                let read = socket.read(&mut chunk).await.unwrap();
-                assert!(read > 0);
-                bytes.extend_from_slice(&chunk[..read]);
+        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let acceptor = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    if let Some(body) = read_json_request(socket).await {
+                        let _ = sender.send(body);
+                    }
+                });
             }
-            requests.push(
-                serde_json::from_slice(&bytes[body_start..body_start + content_length]).unwrap(),
-            );
-            socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 14\r\nconnection: close\r\n\r\ndata: [DONE]\n\n",
-                )
-                .await
-                .unwrap();
+        });
+        let mut requests = Vec::new();
+        while requests.len() < count {
+            requests.push(received.recv().await.unwrap());
         }
+        acceptor.abort();
         requests
     }
+
+    async fn read_json_request(mut socket: tokio::net::TcpStream) -> Option<serde_json::Value> {
+        let mut bytes = Vec::new();
+        let body_start = loop {
+            let mut chunk = [0; 1024];
+            let read = socket.read(&mut chunk).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk[..read]);
+            if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&bytes[..body_start]).into_owned();
+        if headers.starts_with("HEAD ") {
+            // Local HTTP probes are not provider requests.
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await;
+            return None;
+        }
+        let content_length = headers.lines().find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(str::trim)
+                .and_then(|value| value.parse::<usize>().ok())
+        })?;
+        while bytes.len() - body_start < content_length {
+            let mut chunk = [0; 1024];
+            let read = socket.read(&mut chunk).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk[..read]);
+        }
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 14\r\nconnection: close\r\n\r\ndata: [DONE]\n\n",
+            )
+            .await
+            .ok()?;
+        serde_json::from_slice(&bytes[body_start..body_start + content_length]).ok()
+    }
+
     #[test]
     fn startup_failures_use_body_aware_provider_classification_without_leaking_bodies() {
         let context = model_runtime_provider_error(mimir_types::MimirError::ProviderStatus {
@@ -925,28 +952,36 @@ mod model_runtime_adapter_tests {
             },
         };
 
-        drop(
-            factory
-                .start(
-                    mimir_provider::CompletionRequest::new("acme/foo"),
-                    invocation_context(),
-                )
-                .await
-                .unwrap(),
+        // Streams send from spawned tasks; keep them alive until both arrive.
+        let _slash = factory
+            .start(
+                mimir_provider::CompletionRequest::new("acme/foo"),
+                invocation_context(),
+            )
+            .await
+            .unwrap();
+        let _plain = factory
+            .start(
+                mimir_provider::CompletionRequest::new("plain"),
+                invocation_context(),
+            )
+            .await
+            .unwrap();
+        let requests = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("both provider requests arrive")
+            .unwrap();
+        let mut sent = requests
+            .iter()
+            .map(|request| (request["model"].clone(), request["route"].clone()))
+            .collect::<Vec<_>>();
+        sent.sort_by_key(|(model, _)| model.to_string());
+        assert_eq!(
+            sent,
+            [
+                (serde_json::json!("vendor-one"), serde_json::json!("one")),
+                (serde_json::json!("vendor-two"), serde_json::json!("two")),
+            ]
         );
-        drop(
-            factory
-                .start(
-                    mimir_provider::CompletionRequest::new("plain"),
-                    invocation_context(),
-                )
-                .await
-                .unwrap(),
-        );
-        let requests = server.await.unwrap();
-        assert_eq!(requests[0]["model"], "vendor-one");
-        assert_eq!(requests[0]["route"], "one");
-        assert_eq!(requests[1]["model"], "vendor-two");
-        assert_eq!(requests[1]["route"], "two");
     }
 }

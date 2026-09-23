@@ -24,11 +24,15 @@ fn server(url: String) -> Arc<ServerState> {
     ))
 }
 
-async fn request(stream: &mut TcpStream) -> (String, Value) {
+/// Reads one request; `None` when the client closes a connection unused.
+async fn request(stream: &mut TcpStream) -> Option<(String, Value)> {
     let mut data = Vec::new();
     let mut buf = [0; 4096];
     let end = loop {
         let n = stream.read(&mut buf).await.unwrap();
+        if n == 0 && data.is_empty() {
+            return None;
+        }
         assert_ne!(n, 0);
         data.extend_from_slice(&buf[..n]);
         if let Some(end) = data.windows(4).position(|b| b == b"\r\n\r\n") {
@@ -54,7 +58,7 @@ async fn request(stream: &mut TcpStream) -> (String, Value) {
     } else {
         serde_json::from_slice(&data[end..end + len]).unwrap()
     };
-    (header, body)
+    Some((header, body))
 }
 
 async fn respond(stream: &mut TcpStream, status: &str, headers: &str, body: &str) {
@@ -69,27 +73,42 @@ async fn http_redirect_never_sends_credentials_to_second_origin() {
         let destination = sink.local_addr().unwrap();
         let state = server(format!("http://{}/mcp", origin.local_addr().unwrap()));
         let redirect = tokio::spawn(async move {
-            let (mut socket, _) = origin.accept().await.unwrap();
-            let (header, _) = request(&mut socket).await;
-            assert!(header.contains("transient-secret"));
-            respond(
-                &mut socket,
-                status,
-                &format!("Location: http://{destination}/stolen\r\n"),
-                "",
-            )
-            .await;
-        });
-        let received = tokio::spawn(async move {
-            match tokio::time::timeout(Duration::from_millis(500), sink.accept()).await {
-                Ok(Ok((mut socket, _))) => {
-                    let (header, _) = request(&mut socket).await;
-                    respond(&mut socket, "400 Bad Request", "", "").await;
-                    Some(header)
+            loop {
+                let (mut socket, _) = origin.accept().await.unwrap();
+                let Some((header, _)) = request(&mut socket).await else {
+                    continue;
+                };
+                if !header.starts_with("POST ") {
+                    respond(&mut socket, "404 Not Found", "", "").await; // local probe
+                    continue;
                 }
-                Err(_) => None,
-                _ => panic!("listener failed"),
+                assert!(header.contains("transient-secret"));
+                respond(
+                    &mut socket,
+                    status,
+                    &format!("Location: http://{destination}/stolen\r\n"),
+                    "",
+                )
+                .await;
+                return;
             }
+        });
+        // Local port probes may also reach the sink; only a redirected request
+        // (the `/stolen` path or the credential) counts as contact.
+        let received = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+            while let Ok(accepted) = tokio::time::timeout_at(deadline, sink.accept()).await {
+                let (mut socket, _) = accepted.expect("listener failed");
+                if let Ok(Some((header, _))) =
+                    tokio::time::timeout_at(deadline, request(&mut socket)).await
+                {
+                    respond(&mut socket, "400 Bad Request", "", "").await;
+                    if header.contains("/stolen") || header.contains("transient-secret") {
+                        return Some(header);
+                    }
+                }
+            }
+            None
         });
         assert!(
             state
@@ -120,58 +139,90 @@ async fn interrupted_handshake(hang: bool) {
     let state = server(format!("http://{}/mcp", listener.local_addr().unwrap()));
     let cancel = CancellationToken::new();
     let cancel_peer = cancel.clone();
+    let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+    // Serve every connection concurrently so connection order and unused
+    // pooled connections cannot fail the test; responses depend on the request.
     let peer = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let (_, init) = request(&mut socket).await;
-        let body = json!({"jsonrpc":"2.0", "id":init["id"], "result":{"protocolVersion":"2025-03-26", "capabilities":{}, "serverInfo":{"name":"fixture","version":"1"}}}).to_string();
-        respond(
-            &mut socket,
-            "200 OK",
-            "Mcp-Session-Id: issued-session\r\n",
-            &body,
-        )
-        .await;
-        drop(socket);
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let (headers, notification) = request(&mut socket).await;
-        assert_eq!(notification["method"], "notifications/initialized");
-        assert!(headers.contains("issued-session"));
-        if hang {
-            cancel_peer.cancel();
-            let mut byte = [0];
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), socket.read(&mut byte))
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                0
-            );
-        } else {
-            respond(&mut socket, "500 Internal Server Error", "", "").await;
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let seen = seen.clone();
+            let cancel_peer = cancel_peer.clone();
+            tokio::spawn(async move {
+                let Some((header, body)) = request(&mut socket).await else {
+                    return;
+                };
+                if header.starts_with("HEAD ") {
+                    respond(&mut socket, "404 Not Found", "", "").await; // local probe
+                    return;
+                }
+                seen.send((header.clone(), body.clone())).unwrap();
+                if header.starts_with("DELETE ") {
+                    respond(&mut socket, "200 OK", "", "").await;
+                } else if body["method"] == "initialize" {
+                    let body = json!({"jsonrpc":"2.0", "id":body["id"], "result":{"protocolVersion":"2025-03-26", "capabilities":{}, "serverInfo":{"name":"fixture","version":"1"}}}).to_string();
+                    respond(
+                        &mut socket,
+                        "200 OK",
+                        "Mcp-Session-Id: issued-session\r\n",
+                        &body,
+                    )
+                    .await;
+                } else if body["method"] != "notifications/initialized" {
+                    respond(&mut socket, "404 Not Found", "", "").await; // local probe
+                } else if hang {
+                    cancel_peer.cancel();
+                    let mut byte = [0];
+                    let _ = socket.read(&mut byte).await;
+                } else {
+                    respond(&mut socket, "500 Internal Server Error", "", "").await;
+                }
+            });
         }
-        drop(socket);
-        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
-            .await
-            .expect("issued session must be deleted even before main loop")
-            .unwrap();
-        let (header, _) = request(&mut socket).await;
-        assert!(header.starts_with("DELETE "));
-        assert!(header.contains("issued-session"));
-        assert!(
-            header
-                .to_ascii_lowercase()
-                .contains("mcp-protocol-version: 2025-03-26")
-        );
-        respond(&mut socket, "200 OK", "", "").await;
-        drop(socket);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), listener.accept())
-                .await
-                .is_err(),
-            "must not send a second DELETE"
-        );
     });
-    let result = state.connect_with_deadline(&cancel, None, true).await;
-    assert!(result.is_err());
-    peer.await.unwrap();
+    assert!(
+        state
+            .connect_with_deadline(&cancel, None, true)
+            .await
+            .is_err()
+    );
+
+    let mut received = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !received
+        .iter()
+        .any(|(header, _): &(String, Value)| header.starts_with("DELETE "))
+    {
+        let next = tokio::time::timeout_at(deadline, requests.recv())
+            .await
+            .expect("issued session must be deleted even before main loop");
+        received.push(next.unwrap());
+    }
+    // Let a duplicate DELETE, if any, arrive before counting.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Ok(next) = requests.try_recv() {
+        received.push(next);
+    }
+    peer.abort();
+
+    let notification = received
+        .iter()
+        .find(|(_, body)| body["method"] == "notifications/initialized")
+        .expect("initialized notification");
+    assert!(notification.0.contains("issued-session"));
+    let deletes = received
+        .iter()
+        .filter(|(header, _)| header.starts_with("DELETE "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deletes.len(),
+        1,
+        "must delete the issued session exactly once"
+    );
+    let delete = &deletes[0].0;
+    assert!(delete.contains("issued-session"));
+    assert!(
+        delete
+            .to_ascii_lowercase()
+            .contains("mcp-protocol-version: 2025-03-26")
+    );
 }

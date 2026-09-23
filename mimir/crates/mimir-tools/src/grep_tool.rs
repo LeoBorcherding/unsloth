@@ -709,15 +709,21 @@ mod tests {
         assert!(result.content.contains("needle first"));
         assert!(!result.content.contains("needle second"));
         assert_eq!(result.details()["output_profile"]["shown"], 1);
-        assert!(
-            result
-                .model_guidance
-                .as_deref()
-                .is_some_and(|guidance| guidance.contains(
-                    "Continue with search_contents_by_grep({\"case_sensitive\":false,\"context_lines\":5,\"glob\":\"*.rs\",\"include_anchors\":false,\"limit\":2,\"path\":\"lib.rs\",\"pattern\":\"needle\",\"skip\":1})"
-                )),
-            "guidance: {:?}",
-            result.model_guidance
+        // Key order depends on serde_json's workspace-unified `preserve_order`
+        // feature, so compare the continuation arguments structurally.
+        let guidance = result.model_guidance.as_deref().expect("guidance");
+        let arguments = guidance
+            .split_once("Continue with search_contents_by_grep(")
+            .and_then(|(_, rest)| rest.strip_suffix(")."))
+            .expect("continuation call");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(arguments).unwrap(),
+            serde_json::json!({
+                "case_sensitive": false, "context_lines": 5, "glob": "*.rs",
+                "include_anchors": false, "limit": 2, "path": "lib.rs",
+                "pattern": "needle", "skip": 1
+            }),
+            "guidance: {guidance}"
         );
     }
 
