@@ -282,7 +282,7 @@ impl AccessorTask<GuestStore> for Task {
             cancelled.clone(),
             deadline,
         );
-        let operation = if call.command_generation.is_some() {
+        let operation = if call.command_generation.is_some() || call.session_id.is_some() {
             operation.with_command(call.session_id, call.command_id)
         } else {
             operation

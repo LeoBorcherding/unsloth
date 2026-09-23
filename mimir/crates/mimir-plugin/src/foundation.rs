@@ -264,7 +264,11 @@ impl OperationContext {
         (
             self.session_id.clone(),
             self.deadline,
-            self.cancelled.clone().unwrap_or_default(),
+            // A child: dropping the call must not cancel the caller.
+            self.cancelled.as_ref().map_or_else(
+                Default::default,
+                tokio_util::sync::CancellationToken::child_token,
+            ),
         )
     }
 
