@@ -685,6 +685,8 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
             "gpt-5.6-sol".to_string(),
             "gpt-5.6-terra".to_string(),
             "gpt-6-astra".to_string(),
+            "gpt-6-luna".to_string(),
+            "gpt-6-sol".to_string(),
         ]
     );
     let selectable = crate::llm::connection::selectable_model_rows(
@@ -693,8 +695,8 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
     );
     assert!(selectable.iter().any(|row| {
         row.provider_id == "chatgpt"
-            && row.model_id == "gpt-6-astra"
-            && row.model_name.as_deref() == Some("GPT-6 Astra")
+            && row.model_id == "gpt-6-luna"
+            && row.model_name.as_deref() == Some("GPT-6 Luna")
     }));
 
     app.handle_login_models_fetched(
