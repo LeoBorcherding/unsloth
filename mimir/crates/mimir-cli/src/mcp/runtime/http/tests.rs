@@ -140,6 +140,8 @@ async fn interrupted_handshake(hang: bool) {
     let cancel = CancellationToken::new();
     let cancel_peer = cancel.clone();
     let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+    // What the client did with the connection its cancelled request hung on.
+    let (abandoned, mut abandonment) = tokio::sync::mpsc::unbounded_channel();
     // Serve every connection concurrently so connection order and unused
     // pooled connections cannot fail the test; responses depend on the request.
     let peer = tokio::spawn(async move {
@@ -147,6 +149,7 @@ async fn interrupted_handshake(hang: bool) {
             let (mut socket, _) = listener.accept().await.unwrap();
             let seen = seen.clone();
             let cancel_peer = cancel_peer.clone();
+            let abandoned = abandoned.clone();
             tokio::spawn(async move {
                 let Some((header, body)) = request(&mut socket).await else {
                     return;
@@ -172,7 +175,7 @@ async fn interrupted_handshake(hang: bool) {
                 } else if hang {
                     cancel_peer.cancel();
                     let mut byte = [0];
-                    let _ = socket.read(&mut byte).await;
+                    let _ = abandoned.send(socket.read(&mut byte).await.ok());
                 } else {
                     respond(&mut socket, "500 Internal Server Error", "", "").await;
                 }
@@ -185,6 +188,13 @@ async fn interrupted_handshake(hang: bool) {
             .await
             .is_err()
     );
+
+    if hang {
+        let closed = tokio::time::timeout(Duration::from_secs(2), abandonment.recv())
+            .await
+            .expect("cancel must drop the stalled request");
+        assert_eq!(closed, Some(Some(0)), "the stalled connection closes");
+    }
 
     let mut received = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
