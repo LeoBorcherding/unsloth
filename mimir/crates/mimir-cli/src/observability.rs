@@ -18,6 +18,36 @@ mod trace_payload;
 pub(crate) use trace_payload::{event_payload, redact_text, redact_value};
 
 const TRACE_ENV: &str = "MIMIR_AGENT_TRACE";
+const HOST_LOG_ENV: &str = "MIMIR_LOG";
+const HOST_LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Route host `tracing` events to `<agent_dir>/logs/mimir.log` at the level
+/// named by `MIMIR_LOG` (`off`, `error`, `warn`, `info` (default), `debug`,
+/// `trace`). Best effort: a missing log never stops Mimir.
+pub(crate) fn install_host_log(agent_dir: &std::path::Path) {
+    let level = std::env::var(HOST_LOG_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(tracing::level_filters::LevelFilter::INFO);
+    if level == tracing::level_filters::LevelFilter::OFF {
+        return;
+    }
+    let directory = agent_dir.join("logs");
+    let path = directory.join("mimir.log");
+    if fs::metadata(&path).is_ok_and(|metadata| metadata.len() >= HOST_LOG_ROTATE_BYTES) {
+        let _ = fs::rename(&path, path.with_extension("log.1"));
+    }
+    let Ok(file) = fs::create_dir_all(&directory)
+        .and_then(|()| OpenOptions::new().create(true).append(true).open(&path))
+    else {
+        return;
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_writer(Mutex::new(file))
+        .with_ansi(false)
+        .with_max_level(level)
+        .try_init();
+}
 const TRACE_SCHEMA: &str = "mimir.agent_trace.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

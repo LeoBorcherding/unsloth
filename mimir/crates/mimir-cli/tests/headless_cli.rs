@@ -52,7 +52,7 @@ fn plugin_check_install_list_remove_round_trip() {
     fs::write(source.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"dev.example.cli\"\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n").unwrap();
     fs::write(
         source.join("plugin.wasm"),
-        &mimir_test_support::guest("tool_catalog"),
+        mimir_test_support::guest("tool_catalog"),
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -115,6 +115,7 @@ Usage:
   mimir plugin check <directory>
   mimir plugin list
   mimir plugin remove <plugin-id>
+  mimir plugin logs [-f] <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
 
 `--approve` and `--no-approve` override project trust only.
@@ -244,7 +245,7 @@ fn ctrl_c_stops_runtime_services_without_repolling_the_interrupt() {
     .unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("sdk_lifecycle"),
+        mimir_test_support::guest("sdk_lifecycle"),
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_mimir"))
@@ -332,7 +333,7 @@ fn plugin_command_tool_events_do_not_require_model_completion() {
     fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.tools\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("session_control"),
+        mimir_test_support::guest("session_control"),
     )
     .unwrap();
 

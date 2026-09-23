@@ -386,111 +386,10 @@ impl FoundationDiagnostic {
     }
 }
 
-const MAX_DIAGNOSTIC_ENTRIES: usize = 64;
-const MAX_DIAGNOSTIC_RETAINED_BYTES: usize = 64 * 1024;
-const MAX_DIAGNOSTIC_CODE_BYTES: usize = 128;
+/// In-memory diagnostics awaiting mount-time reporting; the oldest are dropped
+/// first. Complete messages are always in the plugin's log file.
+const MAX_DIAGNOSTIC_ENTRIES: usize = 1024;
 const MAX_DIAGNOSTIC_MESSAGE_BYTES: usize = 4 * 1024;
-
-#[derive(Default)]
-struct DiagnosticBuffer {
-    entries: Vec<FoundationDiagnostic>,
-    retained_bytes: usize,
-}
-
-fn redact_diagnostic_text(text: &str) -> String {
-    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
-        redact_diagnostic_value(&mut value);
-        return serde_json::to_string(&value).unwrap_or_else(|_| "[redacted]".to_string());
-    }
-    let lowered = text.to_ascii_lowercase();
-    if lowered.starts_with("sk-")
-        || lowered.contains("api_key=")
-        || lowered.contains("apikey=")
-        || lowered.contains("authorization:")
-        || lowered.contains("bearer ")
-        || lowered.contains("password=")
-        || lowered.contains("token=")
-    {
-        "[redacted]".to_string()
-    } else {
-        text.to_string()
-    }
-}
-
-fn redact_diagnostic_value(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            for (key, value) in object {
-                let key = key.to_ascii_lowercase();
-                if key.contains("api_key")
-                    || key.contains("apikey")
-                    || key.contains("authorization")
-                    || key.contains("credential")
-                    || key.contains("password")
-                    || key.contains("secret")
-                    || key.contains("token")
-                {
-                    *value = serde_json::Value::String("[redacted]".to_string());
-                } else {
-                    redact_diagnostic_value(value);
-                }
-            }
-        }
-        serde_json::Value::Array(values) => {
-            values.iter_mut().for_each(redact_diagnostic_value);
-        }
-        serde_json::Value::String(text) => {
-            let redacted = redact_diagnostic_text(text);
-            *text = redacted;
-        }
-        _ => {}
-    }
-}
-
-impl DiagnosticBuffer {
-    fn push(&mut self, mut diagnostic: FoundationDiagnostic) {
-        diagnostic.code = bounded_utf8(
-            redact_diagnostic_text(&diagnostic.code),
-            MAX_DIAGNOSTIC_CODE_BYTES,
-        );
-        diagnostic.message = bounded_utf8(
-            redact_diagnostic_text(&diagnostic.message),
-            MAX_DIAGNOSTIC_MESSAGE_BYTES,
-        );
-        let bytes = diagnostic_retained_bytes(&diagnostic);
-        if self.entries.len() >= MAX_DIAGNOSTIC_ENTRIES
-            || self.retained_bytes.saturating_add(bytes) > MAX_DIAGNOSTIC_RETAINED_BYTES
-        {
-            return;
-        }
-        self.retained_bytes += bytes;
-        self.entries.push(diagnostic);
-    }
-
-    fn take_for(&mut self, plugin_id: &str) -> Vec<FoundationDiagnostic> {
-        let mut retained = Vec::with_capacity(self.entries.len());
-        let mut selected = Vec::new();
-        for diagnostic in self.entries.drain(..) {
-            if diagnostic.plugin_id == plugin_id {
-                selected.push(diagnostic);
-            } else {
-                retained.push(diagnostic);
-            }
-        }
-        self.retained_bytes = retained.iter().map(diagnostic_retained_bytes).sum();
-        self.entries = retained;
-        selected
-    }
-}
-
-fn diagnostic_retained_bytes(diagnostic: &FoundationDiagnostic) -> usize {
-    diagnostic
-        .plugin_id
-        .len()
-        .saturating_add(diagnostic.operation_id.len())
-        .saturating_add(diagnostic.code.len())
-        .saturating_add(diagnostic.message.len())
-}
 
 fn bounded_utf8(mut value: String, max_bytes: usize) -> String {
     if value.len() > max_bytes {
@@ -500,12 +399,13 @@ fn bounded_utf8(mut value: String, max_bytes: usize) -> String {
         }
         value.truncate(end);
     }
-    value.into_boxed_str().into_string()
+    value
 }
 
 #[derive(Clone, Default)]
 pub struct DiagnosticsService {
-    entries: Arc<Mutex<DiagnosticBuffer>>,
+    entries: Arc<Mutex<std::collections::VecDeque<FoundationDiagnostic>>>,
+    logs: Arc<std::sync::OnceLock<crate::log::PluginLogs>>,
 }
 
 impl std::fmt::Debug for DiagnosticsService {
@@ -524,7 +424,7 @@ impl DiagnosticsService {
         code: String,
         message: String,
     ) {
-        let diagnostic = FoundationDiagnostic {
+        self.record(FoundationDiagnostic {
             plugin_id: context.plugin_id.to_string(),
             owner: context.owner,
             generation: context.generation,
@@ -532,18 +432,28 @@ impl DiagnosticsService {
             severity,
             code,
             message,
-        };
-        self.entries
-            .lock()
-            .expect("foundation diagnostics lock")
-            .push(diagnostic);
+        });
+    }
+
+    fn record(&self, mut diagnostic: FoundationDiagnostic) {
+        if let Some(logs) = self.logs.get() {
+            logs.append(&diagnostic);
+        }
+        diagnostic.message = bounded_utf8(diagnostic.message, MAX_DIAGNOSTIC_MESSAGE_BYTES);
+        let mut entries = self.entries.lock().expect("foundation diagnostics lock");
+        if entries.len() >= MAX_DIAGNOSTIC_ENTRIES {
+            entries.pop_front();
+        }
+        entries.push_back(diagnostic);
     }
 
     fn take_for(&self, plugin_id: &str) -> Vec<FoundationDiagnostic> {
-        self.entries
-            .lock()
-            .expect("foundation diagnostics lock")
-            .take_for(plugin_id)
+        let mut entries = self.entries.lock().expect("foundation diagnostics lock");
+        let (selected, retained) = entries
+            .drain(..)
+            .partition(|diagnostic| diagnostic.plugin_id == plugin_id);
+        *entries = retained;
+        selected.into()
     }
 }
 
@@ -617,6 +527,17 @@ impl FoundationHost {
         }
     }
 
+    /// Also append every plugin diagnostic to `<directory>/<plugin-id>.log`.
+    #[must_use]
+    pub fn with_log_directory(self, directory: PathBuf) -> Self {
+        let _ = self
+            .plugin_runtime
+            .diagnostics
+            .logs
+            .set(crate::log::PluginLogs::new(directory));
+        self
+    }
+
     #[must_use]
     pub fn take_diagnostics(&self, plugin_id: &str) -> Vec<FoundationDiagnostic> {
         self.plugin_runtime.diagnostics.take_for(plugin_id)
@@ -678,7 +599,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diagnostic_retention_is_bounded_by_fields_count_and_total_bytes() {
+    async fn diagnostics_keep_the_newest_entries_and_log_complete_messages() {
         let temp = tempfile::tempdir().unwrap();
         let context = mimir_runtime::Context::new();
         let mount = context
@@ -691,71 +612,40 @@ mod tests {
             )))
             .await
             .unwrap();
+        let logs = temp.path().join("logs");
+        let host = FoundationHost::for_runtime(temp.path().into(), Frontend::Headless, temp.path())
+            .with_log_directory(logs.clone());
+        let diagnostics = host.plugin_runtime.diagnostics.clone();
         let plugin = "com.example.plugin";
-        let mut buffer = DiagnosticBuffer::default();
 
-        let mut oversized_code = String::with_capacity(1024 * 1024);
-        oversized_code.push_str(&"é".repeat(MAX_DIAGNOSTIC_CODE_BYTES));
-        let mut oversized_message = String::with_capacity(1024 * 1024);
-        oversized_message.push_str(&"🦀".repeat(MAX_DIAGNOSTIC_MESSAGE_BYTES));
-        assert!(oversized_code.capacity() > MAX_DIAGNOSTIC_CODE_BYTES);
-        assert!(oversized_message.capacity() > MAX_DIAGNOSTIC_MESSAGE_BYTES);
-
-        buffer.push(diagnostic(
-            plugin,
-            mount.id(),
-            oversized_code,
-            oversized_message,
-        ));
-        assert!(buffer.entries[0].code.len() <= MAX_DIAGNOSTIC_CODE_BYTES);
-        assert!(buffer.entries[0].code.capacity() <= MAX_DIAGNOSTIC_CODE_BYTES);
-        assert!(buffer.entries[0].message.len() <= MAX_DIAGNOSTIC_MESSAGE_BYTES);
-        assert!(buffer.entries[0].message.capacity() <= MAX_DIAGNOSTIC_MESSAGE_BYTES);
-        assert!(
-            buffer.entries[0]
-                .code
-                .is_char_boundary(buffer.entries[0].code.len())
-        );
-        assert!(
-            buffer.entries[0]
-                .message
-                .is_char_boundary(buffer.entries[0].message.len())
-        );
-
-        for index in 0..(MAX_DIAGNOSTIC_ENTRIES * 2) {
-            buffer.push(diagnostic(
+        let long = "🦀".repeat(MAX_DIAGNOSTIC_MESSAGE_BYTES);
+        diagnostics.record(diagnostic(plugin, mount.id(), "first".into(), long.clone()));
+        for index in 0..MAX_DIAGNOSTIC_ENTRIES {
+            diagnostics.record(diagnostic(
                 plugin,
                 mount.id(),
                 format!("code-{index}"),
-                "x".repeat(MAX_DIAGNOSTIC_MESSAGE_BYTES),
+                format!("line one\nline two {index}"),
             ));
         }
-        assert!(buffer.entries.len() <= MAX_DIAGNOSTIC_ENTRIES);
-        assert!(buffer.retained_bytes <= MAX_DIAGNOSTIC_RETAINED_BYTES);
-        assert_eq!(
-            buffer.retained_bytes,
-            buffer
-                .entries
-                .iter()
-                .map(diagnostic_retained_bytes)
-                .sum::<usize>()
+        diagnostics.record(diagnostic("other", mount.id(), "other".into(), "x".into()));
+
+        let retained = host.take_diagnostics(plugin);
+        assert_eq!(retained.len(), MAX_DIAGNOSTIC_ENTRIES - 1);
+        assert_eq!(retained[0].code, "code-1");
+        assert_eq!(host.take_diagnostics("other").len(), 1);
+
+        let written = std::fs::read_to_string(crate::plugin_log_path(&logs, plugin)).unwrap();
+        assert!(
+            written
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!("first {long}"))
         );
-
-        let selected = buffer.take_for(plugin);
-        assert!(!selected.is_empty());
-        assert!(buffer.entries.is_empty());
-        assert_eq!(buffer.retained_bytes, 0);
+        assert!(written.contains("code-1023 line two 1023"));
+        assert!(!written.contains("other"));
         context.shutdown().await;
-    }
-
-    #[test]
-    fn diagnostic_text_redacts_secret_shaped_text_and_json_values() {
-        let json = redact_diagnostic_text(r#"{"token":"private-value","detail":"safe"}"#);
-        let text = redact_diagnostic_text("Authorization: Bearer private-value");
-
-        assert!(!json.contains("private-value"));
-        assert!(json.contains("[redacted]"));
-        assert_eq!(text, "[redacted]");
     }
 
     #[test]

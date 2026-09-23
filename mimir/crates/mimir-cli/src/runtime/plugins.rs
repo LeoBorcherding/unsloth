@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[cfg(test)]
@@ -52,6 +52,11 @@ impl PluginSelectionPlan {
     pub(crate) fn blocks_removal(&self, id: &str) -> bool {
         self.block_all || self.blocked_ids.contains(id)
     }
+}
+
+/// Plugin diagnostics, one `<plugin-id>.log` per plugin (`mimir plugin logs`).
+pub(crate) fn log_directory(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("logs").join("plugins")
 }
 
 /// Keep lifecycle details available for debugging without turning informational

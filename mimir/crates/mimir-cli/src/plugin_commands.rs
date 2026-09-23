@@ -3,7 +3,7 @@
 use crate::runtime::RuntimeHost;
 use color_eyre::eyre::{Result, eyre};
 use mimir_plugin::{CatalogScan, Frontend, InstallReceipt};
-use std::path::Path;
+use std::{io::Write, path::Path};
 
 pub(crate) async fn install(
     runtime: &RuntimeHost,
@@ -86,4 +86,43 @@ pub(crate) fn remove(runtime: &RuntimeHost, id: &str) -> Result<()> {
         .map_err(|e| eyre!("{e}"))?;
     println!("Removed {id}. Configuration and plugin state were preserved.");
     Ok(())
+}
+
+pub(crate) async fn logs(runtime: &RuntimeHost, id: &str, follow: bool) -> Result<()> {
+    if !mimir_plugin::valid_plugin_id(id) {
+        return Err(eyre!("invalid plugin ID `{id}`"));
+    }
+    let path = mimir_plugin::plugin_log_path(
+        &crate::runtime::plugin_log_directory(runtime.config_store().agent_dir()),
+        id,
+    );
+    let mut stdout = std::io::stdout();
+    let mut offset = 0;
+    loop {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                // A shorter file was rotated: start over at its beginning.
+                if bytes.len() < offset {
+                    offset = 0;
+                }
+                stdout.write_all(&bytes[offset..])?;
+                stdout.flush()?;
+                offset = bytes.len();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !follow {
+                    println!("No log for {id} at {}.", path.display());
+                    return Ok(());
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if !follow {
+            return Ok(());
+        }
+        tokio::select! {
+            () = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+        }
+    }
 }

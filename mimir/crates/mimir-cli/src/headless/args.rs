@@ -17,6 +17,7 @@ Usage:
   mimir plugin check <directory>
   mimir plugin list
   mimir plugin remove <plugin-id>
+  mimir plugin logs [-f] <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
 
 `--approve` and `--no-approve` override project trust only.
@@ -41,6 +42,10 @@ pub(crate) enum Command {
     PluginCheck(PathBuf),
     PluginList,
     PluginRemove(String),
+    PluginLogs {
+        id: String,
+        follow: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +127,10 @@ where
                 [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::Help),
                 [command, help]
                     if matches!(help.as_str(), "-h" | "--help")
-                        && matches!(command.as_str(), "install" | "check" | "list" | "remove") =>
+                        && matches!(
+                            command.as_str(),
+                            "install" | "check" | "list" | "remove" | "logs"
+                        ) =>
                 {
                     Ok(Command::Help)
                 }
@@ -141,8 +149,20 @@ where
                 }
                 [command] if command == "list" => Ok(Command::PluginList),
                 [command, id] if command == "remove" => Ok(Command::PluginRemove(id.clone())),
+                [command, id] if command == "logs" => Ok(Command::PluginLogs {
+                    id: id.clone(),
+                    follow: false,
+                }),
+                [command, flag, id] | [command, id, flag]
+                    if command == "logs" && matches!(flag.as_str(), "-f" | "--follow") =>
+                {
+                    Ok(Command::PluginLogs {
+                        id: id.clone(),
+                        follow: true,
+                    })
+                }
                 _ => Err(eyre!(
-                    "expected plugin install, check, list, or remove\n\n{USAGE}"
+                    "expected plugin install, check, list, remove, or logs\n\n{USAGE}"
                 )),
             }
         }

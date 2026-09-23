@@ -9,7 +9,10 @@ pub(crate) use events::SessionEventPersistence;
 #[cfg(test)]
 pub(crate) use host::next_subagent_follow_up_for;
 pub(crate) use mimir_plugin::Frontend as SessionFrontend;
-pub(crate) use plugins::{PluginSelectionPlan, save_plugin_settings, select_plugins};
+pub(crate) use plugins::{
+    PluginSelectionPlan, log_directory as plugin_log_directory, save_plugin_settings,
+    select_plugins,
+};
 
 pub(crate) use host::{ConfiguredHooksSnapshot, PluginLoaderSnapshot};
 pub(crate) use host::{RuntimeHost, SessionHost, SessionHostFollowUp, SessionHostOpen};

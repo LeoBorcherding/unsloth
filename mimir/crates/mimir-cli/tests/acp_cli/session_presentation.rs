@@ -56,7 +56,7 @@ fn message_ids_and_pushed_metadata_match_durable_replay_and_listing() {
         "manifest_version = 1\nid = \"dev.mimir.commands\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n").unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("human_command"),
+        mimir_test_support::guest("human_command"),
     )
     .unwrap();
     let cwd = acp.cwd("session-presentation");

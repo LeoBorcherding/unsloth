@@ -13,7 +13,7 @@ fn package(path: &Path, id: &str, version: &str) {
     .unwrap();
     fs::write(
         path.join("plugin.wasm"),
-        &mimir_test_support::guest("tool_catalog"),
+        mimir_test_support::guest("tool_catalog"),
     )
     .unwrap();
 }

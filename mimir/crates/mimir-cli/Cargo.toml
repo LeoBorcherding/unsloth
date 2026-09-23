@@ -37,6 +37,7 @@ notify = { workspace = true }
 nucleo = { workspace = true }
 
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 opaline = { version = "0.4.1", default-features = false, features = ["builtin-themes", "gradients", "ratatui", "syntect"] }
 pulldown-cmark = "0.13"

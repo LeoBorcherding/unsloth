@@ -70,11 +70,16 @@ impl RuntimeHost {
         }
         // Publish ownership before mounting: cancelled startup still has a
         // process-owned Context to drain during shutdown.
-        let foundation = Arc::new(mimir_plugin::FoundationHost::for_runtime(
-            self.config_store.agent_dir().join("plugin-state"),
-            frontend,
-            cwd,
-        ));
+        let foundation = Arc::new(
+            mimir_plugin::FoundationHost::for_runtime(
+                self.config_store.agent_dir().join("plugin-state"),
+                frontend,
+                cwd,
+            )
+            .with_log_directory(crate::runtime::plugin_log_directory(
+                self.config_store.agent_dir(),
+            )),
+        );
         let plugins = state.insert(RuntimePlugins {
             context: mimir_runtime::Context::new(),
             foundation: Arc::clone(&foundation),

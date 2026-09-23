@@ -1986,7 +1986,7 @@ async fn sdk_runtime_activation_survives_session_replacement_and_receives_the_in
     std::fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.runtime\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
     std::fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("sdk_lifecycle"),
+        mimir_test_support::guest("sdk_lifecycle"),
     )
     .unwrap();
     let runtime = RuntimeHost::new(

@@ -829,7 +829,7 @@ mod tests {
         let source = source_root.join(id);
         fs::write(
             source.join("plugin.wasm"),
-            &mimir_test_support::guest("tool_catalog"),
+            mimir_test_support::guest("tool_catalog"),
         )
         .unwrap();
         fs::write(

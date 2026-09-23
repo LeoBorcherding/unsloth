@@ -289,6 +289,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_plugin_logs_accepts_follow_on_either_side() {
+        let logs = |follow| Command::PluginLogs {
+            id: "com.example.plugin".to_string(),
+            follow,
+        };
+        assert_eq!(
+            parse_args(["mimir", "plugin", "logs", "com.example.plugin"]).unwrap(),
+            logs(false)
+        );
+        assert_eq!(
+            parse_args(["mimir", "plugin", "logs", "-f", "com.example.plugin"]).unwrap(),
+            logs(true)
+        );
+        assert_eq!(
+            parse_args(["mimir", "plugin", "logs", "com.example.plugin", "--follow"]).unwrap(),
+            logs(true)
+        );
+    }
+
+    #[test]
     fn parse_plugin_state_purge_requires_explicit_durable_scope() {
         assert_eq!(
             parse_args([

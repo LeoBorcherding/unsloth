@@ -34,7 +34,7 @@ fn shared_session(provider: &ProviderServer) -> (AcpProcess, String, String, Pat
     ).unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("session_control"),
+        mimir_test_support::guest("session_control"),
     )
     .unwrap();
     let owner_cwd = acp.cwd("close-owner");

@@ -2855,6 +2855,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "two-face",
  "url",
  "urlencoding",

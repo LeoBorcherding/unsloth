@@ -9,6 +9,7 @@ mod agent_runtime;
 mod carrier;
 mod foundation;
 mod host_system;
+mod log;
 
 mod mcp_runtime;
 
@@ -59,6 +60,7 @@ pub use foundation::{
     PROMPT_CONTEXT_SERVICE,
 };
 pub use host_system::{HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService};
+pub use log::plugin_log_path;
 
 pub use mcp_runtime::{
     MCP_RUNTIME_SERVICE, MCP_RUNTIME_STREAM_CAPACITY, McpCallContext, McpCapabilities, McpProgress,

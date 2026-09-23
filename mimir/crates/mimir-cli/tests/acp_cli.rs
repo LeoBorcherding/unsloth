@@ -1664,7 +1664,7 @@ fn concurrent_guest_display_is_transient_and_does_not_finalize_parent_card() {
         "manifest_version = 1\nid = \"dev.mimir.commands\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n").unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("human_command"),
+        mimir_test_support::guest("human_command"),
     )
     .unwrap();
     let cwd = acp.cwd("concurrent-display");
@@ -1764,7 +1764,7 @@ fn exact_acp_request_cancel_settles_only_the_held_prompt_and_session_stays_reusa
     .unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("human_command"),
+        mimir_test_support::guest("human_command"),
     )
     .unwrap();
     let cwd = acp.cwd("exact-acp-request-cancel");
@@ -1850,7 +1850,7 @@ fn exact_acp_request_cancel_reaches_an_active_guest_submit_without_poisoning_suc
     .unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("human_command"),
+        mimir_test_support::guest("human_command"),
     )
     .unwrap();
     let cwd = acp.cwd("exact-guest-submit-cancel");
@@ -1907,7 +1907,7 @@ fn guest_submit_and_display_keep_separate_output_while_the_model_is_held() {
     .unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("human_command"),
+        mimir_test_support::guest("human_command"),
     )
     .unwrap();
     let cwd = acp.cwd("guest-command-ownership");
@@ -2583,7 +2583,7 @@ fn plugin_session_cancel_does_not_cancel_an_unrelated_acp_parent_request() {
     .unwrap();
     fs::write(
         package.join("plugin.wasm"),
-        &mimir_test_support::guest("session_control"),
+        mimir_test_support::guest("session_control"),
     )
     .unwrap();
     let parent_cwd = acp.cwd("exact-cancel-parent");

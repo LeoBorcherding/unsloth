@@ -800,13 +800,18 @@ impl SessionHost {
             crate::skills::NativePromptContext::for_session(&request.session_config);
         let prompt_context = native_prompt_context.registry();
 
-        let foundation = Arc::new(FoundationHost::new(
-            config_store.agent_dir().join("plugin-state"),
-            runtime.frontend,
-            &request.session_config.id,
-            &request.session_config.cwd,
-            prompt_context.clone(),
-        ));
+        let foundation = Arc::new(
+            FoundationHost::new(
+                config_store.agent_dir().join("plugin-state"),
+                runtime.frontend,
+                &request.session_config.id,
+                &request.session_config.cwd,
+                prompt_context.clone(),
+            )
+            .with_log_directory(crate::runtime::plugin_log_directory(
+                config_store.agent_dir(),
+            )),
+        );
         if let Err(error) = context.mount(foundation.clone()).await {
             context.shutdown().await;
             mcp.shutdown().await;

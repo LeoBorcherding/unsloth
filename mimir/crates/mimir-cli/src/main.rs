@@ -50,6 +50,7 @@ async fn run() -> color_eyre::Result<()> {
         _ => runtime::SessionFrontend::Headless,
     };
     let runtime = crate::runtime::RuntimeHost::from_env(frontend);
+    observability::install_host_log(runtime.config_store().agent_dir());
     let result = match command {
         headless::Command::Tui {
             project_trust_override,
@@ -73,6 +74,9 @@ async fn run() -> color_eyre::Result<()> {
         headless::Command::PluginCheck(directory) => plugin_commands::check(&runtime, &directory),
         headless::Command::PluginList => plugin_commands::list(&runtime),
         headless::Command::PluginRemove(id) => plugin_commands::remove(&runtime, &id),
+        headless::Command::PluginLogs { id, follow } => {
+            plugin_commands::logs(&runtime, &id, follow).await
+        }
         headless::Command::PluginStatePurge(args) => {
             headless::purge_plugin_state(runtime.config_store(), &args)
         }
