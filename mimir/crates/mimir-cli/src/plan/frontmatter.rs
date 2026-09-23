@@ -33,21 +33,11 @@ pub(super) fn timestamped_plan_slug(timestamp: &str, plan_slug: &str) -> String 
     format!("{timestamp}-{plan_slug}")
 }
 
-pub(crate) fn strip_frontmatter(markdown: &str) -> &str {
-    let Some(rest) = markdown.strip_prefix("---\n") else {
-        return markdown;
-    };
-    let Some(end) = rest.find("\n---") else {
-        return markdown;
-    };
-    let after_marker = &rest[end + "\n---".len()..];
-    after_marker.strip_prefix('\n').unwrap_or(after_marker)
-}
+pub(crate) use mimir_types::markdown::strip_frontmatter;
 
 pub(super) fn frontmatter_session_id(markdown: &str) -> Option<String> {
-    let rest = markdown.strip_prefix("---\n")?;
-    let end = rest.find("\n---")?;
-    let mut lines = rest[..end].lines();
+    let (yaml, _) = mimir_types::markdown::split_frontmatter(markdown)?;
+    let mut lines = yaml.lines();
     let session_id = lines.next()?.strip_prefix("sessionId:")?.trim().to_string();
     if session_id.is_empty() || lines.next().is_some() {
         return None;

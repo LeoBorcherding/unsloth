@@ -127,23 +127,10 @@ fn title_like_word(word: &str) -> bool {
 }
 
 fn demote_top_level_headings(body: &str) -> String {
-    let mut fence: Option<(char, usize)> = None;
-    body.lines()
-        .map(|line| {
-            let text = line.trim_start();
-            let marker = text.chars().next().unwrap_or_default();
-            let count = text.chars().take_while(|ch| *ch == marker).count();
-            if let Some((open, length)) = fence {
-                if marker == open && count >= length && text[count..].trim().is_empty() {
-                    fence = None;
-                }
-                return line.to_string();
-            }
-            if matches!(marker, '`' | '~') && count >= 3 {
-                fence = Some((marker, count));
-            }
-            line.strip_prefix("# ")
-                .map_or_else(|| line.to_string(), |title| format!("## {}", title.trim()))
+    mimir_types::markdown::fenced_lines(body)
+        .map(|(line, outside)| match line.strip_prefix("# ") {
+            Some(title) if outside => format!("## {}", title.trim()),
+            _ => line.to_string(),
         })
         .collect::<Vec<_>>()
         .join("\n")

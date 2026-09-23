@@ -95,7 +95,7 @@ fn load_instruction_file(path: &Path, scope: InstructionScope) -> Option<Instruc
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_secs());
 
-    let body = crate::strip_frontmatter(&content);
+    let body = mimir_types::markdown::strip_frontmatter(&content).trim_start_matches('\n');
     let base_dir = path.parent().unwrap_or(Path::new("."));
     let mut visited = HashSet::new();
     visited.insert(path.to_path_buf());

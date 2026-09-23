@@ -449,16 +449,7 @@ struct MarkdownSection {
 }
 
 fn strip_frontmatter(markdown: &str) -> &str {
-    let trimmed = markdown.trim_start_matches(['\u{feff}', '\n', '\r']);
-    if !trimmed.starts_with("---") {
-        return markdown;
-    }
-    let rest = &trimmed[3..];
-    let Some(end) = rest.find("\n---") else {
-        return markdown;
-    };
-    let after_marker = &rest[end + 4..];
-    after_marker.trim_start_matches(['\n', '\r'])
+    mimir_types::markdown::strip_frontmatter(markdown.trim_start_matches(['\n', '\r']))
 }
 
 fn parse_top_level_sections(markdown: &str) -> Vec<MarkdownSection> {
@@ -507,25 +498,8 @@ fn push_markdown_section(sections: &mut Vec<MarkdownSection>, title: &str, body_
     }
 }
 
-// Fenced examples are opaque to both section and stage recognition. Indentation
-// is handled by the caller, so list-indented canonical fences work here too.
-fn markdown_lines(markdown: &str) -> impl Iterator<Item = (&str, bool)> {
-    let mut fence: Option<(char, usize)> = None;
-    markdown.lines().map(move |line| {
-        let text = line.trim_start();
-        let marker = text.chars().next().unwrap_or_default();
-        let count = text.chars().take_while(|ch| *ch == marker).count();
-        let was_fenced = fence.is_some();
-        if let Some((open, length)) = fence {
-            if marker == open && count >= length && text[count..].trim().is_empty() {
-                fence = None;
-            }
-        } else if matches!(marker, '`' | '~') && count >= 3 {
-            fence = Some((marker, count));
-        }
-        (line, !was_fenced && fence.is_none())
-    })
-}
+// Fenced examples are opaque to both section and stage recognition.
+use mimir_types::markdown::fenced_lines as markdown_lines;
 
 fn parse_delivery_stages(body: &str) -> Vec<PlanDeliveryStage> {
     let lines = markdown_lines(body).collect::<Vec<_>>();

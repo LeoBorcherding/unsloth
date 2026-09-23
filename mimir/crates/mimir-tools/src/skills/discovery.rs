@@ -221,16 +221,11 @@ pub fn parse_disk_skill(skill_file: &Path, content: &str) -> Result<LoadedSkill,
 }
 
 fn parse_skill_doc(content: &str) -> Result<(DiskSkillFrontmatter, String), String> {
-    let after_open = content
-        .strip_prefix("---")
-        .ok_or_else(|| "SKILL.md must start with YAML frontmatter".to_string())?;
-    let close_pos = after_open
-        .find("\n---")
-        .ok_or_else(|| "SKILL.md has unterminated YAML frontmatter".to_string())?;
-    let yaml = after_open[..close_pos].trim();
-    let body = after_open[close_pos + 4..]
-        .trim_start_matches(['\n', '\r'])
-        .to_string();
+    let (yaml, body) = mimir_types::markdown::split_frontmatter(content).ok_or_else(|| {
+        "SKILL.md must start with a YAML frontmatter block delimited by '---' lines".to_string()
+    })?;
+    let yaml = yaml.trim();
+    let body = body.trim_start_matches(['\n', '\r']).to_string();
     let frontmatter = serde_yaml::from_str::<DiskSkillFrontmatter>(yaml)
         .map_err(|error| format!("invalid skill frontmatter: {error}"))?;
     Ok((frontmatter, body))

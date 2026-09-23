@@ -13,6 +13,7 @@ mod tool_presentation;
 mod execution;
 
 mod goal;
+pub mod markdown;
 mod message;
 pub mod mode;
 mod plan;

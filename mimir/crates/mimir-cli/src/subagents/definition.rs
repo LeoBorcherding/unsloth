@@ -317,25 +317,9 @@ fn validate_tools(
 }
 
 fn split_frontmatter(markdown: &str) -> Result<(&str, &str), String> {
-    let markdown = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
-    let after_open = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))
-        .ok_or_else(|| {
-            "definition must start with YAML frontmatter delimited by '---'".to_string()
-        })?;
-
-    let mut yaml_len = 0usize;
-    for line in after_open.split_inclusive('\n') {
-        let value = line.trim_end_matches(['\r', '\n']);
-        if value == "---" {
-            let yaml = &after_open[..yaml_len];
-            let body = &after_open[yaml_len + line.len()..];
-            return Ok((yaml, body));
-        }
-        yaml_len += line.len();
-    }
-    Err("YAML frontmatter is missing its closing '---' delimiter".to_string())
+    mimir_types::markdown::split_frontmatter(markdown).ok_or_else(|| {
+        "definition must start with a YAML frontmatter block delimited by '---' lines".to_string()
+    })
 }
 
 fn normalize_names(
