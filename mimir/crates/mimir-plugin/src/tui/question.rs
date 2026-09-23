@@ -250,31 +250,29 @@ fn wrapped(
     callback: Option<InputHandlerId>,
     selected: bool,
 ) -> Vec<SceneLine> {
-    let mut rows = Vec::new();
-    let mut row = String::new();
-    let mut columns = 0;
-    for ch in text.chars() {
-        let size = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if ch == '\n' || columns + size > usize::from(width) && !row.is_empty() {
-            rows.push(std::mem::take(&mut row));
-            columns = 0;
+    let span = SceneSpan {
+        text: text.into(),
+        tone: if selected { Tone::Accent } else { Tone::Normal },
+        emphasis: if selected {
+            Emphasis::Bold
+        } else {
+            Emphasis::Plain
+        },
+    };
+    let mut rows = vec![String::new()];
+    super::controls::layout_paragraph(std::slice::from_ref(&span), width, |row, grapheme, _| {
+        if rows.len() <= row {
+            rows.resize(row + 1, String::new());
         }
-        if !ch.is_control() && size <= usize::from(width) {
-            row.push(ch);
-            columns += size;
+        if !grapheme.chars().all(char::is_control) {
+            rows[row].push_str(grapheme);
         }
-    }
-    rows.push(row);
+    });
     rows.into_iter()
         .map(|text| SceneLine {
             spans: vec![SceneSpan {
                 text,
-                tone: if selected { Tone::Accent } else { Tone::Normal },
-                emphasis: if selected {
-                    Emphasis::Bold
-                } else {
-                    Emphasis::Plain
-                },
+                ..span.clone()
             }],
             callback,
         })
