@@ -14,12 +14,8 @@ use crate::{
 };
 
 pub(crate) use self::hooks::{HookCatalog, HookEdit};
-pub(crate) use self::json_io::DocumentSnapshot;
-#[cfg(test)]
-use self::json_io::read_optional_json_for_update;
-use self::json_io::{
-    object_field, read_json_object_for_update, read_optional_json, write_json, write_private_json,
-};
+pub(crate) use self::json_io::{DocumentSnapshot, replace_if_unchanged};
+use self::json_io::{object_field, read_optional_json};
 pub(crate) use self::models_dev::ModelsDevCatalogSnapshot;
 pub(crate) use self::skills::SkillPolicyDocument;
 
@@ -409,20 +405,20 @@ impl ConfigStore {
         provider_id: &str,
         credential: &ProviderCredential,
     ) -> io::Result<()> {
-        let path = self.auth_path();
-        let mut root = read_json_object_for_update(&path)?;
-        root.insert(provider_id.to_string(), json!(credential));
-        write_private_json(&path, &Value::Object(root))
+        DocumentSnapshot::modify(&self.auth_path(), |root| {
+            root.insert(provider_id.to_string(), json!(credential));
+            Ok(())
+        })
+        .map(drop)
     }
 
     #[cfg(test)]
     pub fn remove_provider_api_key(&self, provider_id: &str) -> io::Result<()> {
-        let path = self.auth_path();
-        let Some(Value::Object(mut root)) = read_optional_json_for_update(&path)? else {
-            return Ok(());
-        };
-        root.remove(provider_id);
-        write_private_json(&path, &Value::Object(root))
+        DocumentSnapshot::modify(&self.auth_path(), |root| {
+            root.remove(provider_id);
+            Ok(())
+        })
+        .map(drop)
     }
 
     pub fn save_custom_provider(
@@ -433,32 +429,33 @@ impl ConfigStore {
         auth: AuthRequirement,
         models: &[String],
     ) -> io::Result<()> {
-        let path = self.models_path();
-        let mut root = read_json_object_for_update(&path)?;
-        let providers = object_field(&mut root, "providers");
-        let provider = object_field(providers, provider_id);
-        provider.insert("name".to_string(), Value::String(name.to_string()));
-        provider.insert("baseUrl".to_string(), Value::String(base_url.to_string()));
-        provider.insert(
-            "api".to_string(),
-            Value::String(ApiFormat::OpenAiChatCompletions.as_str().to_string()),
-        );
-        provider.insert("auth".to_string(), Value::String(auth.as_str().to_string()));
-        if let Some(default_model) = models.first().filter(|model| !model.trim().is_empty()) {
+        DocumentSnapshot::modify(&self.models_path(), |root| {
+            let providers = object_field(root, "providers");
+            let provider = object_field(providers, provider_id);
+            provider.insert("name".to_string(), Value::String(name.to_string()));
+            provider.insert("baseUrl".to_string(), Value::String(base_url.to_string()));
             provider.insert(
-                "defaultModel".to_string(),
-                Value::String(default_model.clone()),
+                "api".to_string(),
+                Value::String(ApiFormat::OpenAiChatCompletions.as_str().to_string()),
             );
-        }
-        let mut model_specs = Map::new();
-        for model in models.iter().map(String::as_str).map(str::trim) {
-            if !model.is_empty() {
-                model_specs.insert(model.to_string(), Value::Object(Map::new()));
+            provider.insert("auth".to_string(), Value::String(auth.as_str().to_string()));
+            if let Some(default_model) = models.first().filter(|model| !model.trim().is_empty()) {
+                provider.insert(
+                    "defaultModel".to_string(),
+                    Value::String(default_model.clone()),
+                );
             }
-        }
-        provider.insert("models".to_string(), Value::Object(model_specs));
-        provider.remove("apiKey");
-        write_json(&path, &Value::Object(root))
+            let mut model_specs = Map::new();
+            for model in models.iter().map(String::as_str).map(str::trim) {
+                if !model.is_empty() {
+                    model_specs.insert(model.to_string(), Value::Object(Map::new()));
+                }
+            }
+            provider.insert("models".to_string(), Value::Object(model_specs));
+            provider.remove("apiKey");
+            Ok(())
+        })
+        .map(drop)
     }
 
     fn update_global_settings<T>(

@@ -115,7 +115,7 @@ pub(super) fn replace_provider_models(
     cache
         .providers
         .sort_unstable_by(|left, right| left.provider_id.cmp(&right.provider_id));
-    json_io::atomic_write_json(path, &cache).map(|_| ())
+    json_io::write_atomic(path, &cache).map(|_| ())
 }
 
 pub(super) fn provider_fingerprint(provider: &ProviderSpec) -> String {

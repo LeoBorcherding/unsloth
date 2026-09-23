@@ -198,7 +198,6 @@ fn untrusted_and_revoked_workspace_writes_are_rejected_and_sessions_have_no_targ
         assert!(result.expect_err("revoked trust").contains("read-only"));
         assert_eq!(fs::read(&fixture.paths[3]).expect("bytes"), bytes);
     }
-    assert!(!fixture.paths[3].with_extension("json.lock").exists());
 }
 
 #[test]

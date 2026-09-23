@@ -73,44 +73,19 @@ impl DocumentSnapshot {
         &self.value
     }
 
-    /// Serialize cooperating writers through a persistent sibling `.lock` file.
-    /// The lock is released on every return (including unwinding), never unlinked.
-    /// A stale revision returns `WouldBlock`; callers must refresh, not silently retry
-    /// a user edit. The closure runs only after validating the expected revision.
+    /// Commit an edit of the current object if the document still has this
+    /// snapshot's revision; a stale revision returns `WouldBlock`, and callers
+    /// must refresh rather than silently retry a user edit (see [`Self::modify`]).
     ///
-    /// Unknown fields survive because the closure edits the current object. New
-    /// files are private (0600 on Unix); replacements retain existing permissions.
-    /// The returned snapshot is the committed revision. Directory-sync failures
-    /// after commit are warnings, not errors that might invite a duplicate edit.
+    /// Unknown fields survive because the closure edits the current object. The
+    /// returned snapshot is the committed revision.
     pub(crate) fn update(
         &self,
         edit: impl FnOnce(&mut Map<String, Value>) -> io::Result<()>,
     ) -> io::Result<Self> {
-        check_document_path(&self.path)?;
-        let parent = self
-            .path
-            .parent()
-            .expect("absolute document path has parent");
-        fs::create_dir_all(parent)?;
-        let mut lock_name = self
-            .path
-            .file_name()
-            .expect("document has filename")
-            .to_os_string();
-        lock_name.push(".lock");
-        let lock_path = parent.join(lock_name);
-        check_document_path(&lock_path)?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let lock = options.open(&lock_path)?;
-        lock.lock()?;
-        check_document_path(&lock_path)?;
-
+        let _writer = WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut current = Self::read(&self.path)?;
         self.check_revision(&current)?;
         edit(
@@ -120,23 +95,26 @@ impl DocumentSnapshot {
                 .expect("validated object document"),
         )?;
         let bytes = json_bytes(&current.value)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(&bytes)?;
-        // Recheck immediately before committing, catching external edits during
-        // validation. Non-cooperating writers can still race an atomic rename.
-        self.check_revision(&Self::read(&self.path)?)?;
-        if let Some(metadata) = check_document_path(&self.path)? {
-            temporary
-                .as_file()
-                .set_permissions(metadata.permissions())?;
-        }
-        temporary.as_file().sync_all()?;
-        mimir_memory::atomic_file::replace(temporary.path(), &self.path)?;
-        if let Err(error) = mimir_memory::atomic_file::sync_parent(parent) {
-            tracing::warn!(path = %self.path.display(), %error, "configuration committed but directory sync failed");
-        }
+        commit(&self.path, self.revision.as_deref(), &bytes)?;
         current.revision = Some(bytes);
         Ok(current)
+    }
+
+    /// Read-edit-commit for machine writers: a concurrent change is re-read and
+    /// the edit re-applied, up to three attempts.
+    pub(crate) fn modify(
+        path: &Path,
+        mut edit: impl FnMut(&mut Map<String, Value>) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let mut attempts = 0;
+        loop {
+            match Self::read(path)?.update(&mut edit) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && attempts < 2 => {
+                    attempts += 1;
+                }
+                result => return result,
+            }
+        }
     }
 
     fn check_revision(&self, current: &Self) -> io::Result<()> {
@@ -153,11 +131,69 @@ impl DocumentSnapshot {
     }
 }
 
+/// In-process writers are serialized; other processes are caught by the
+/// revision recheck in [`replace_if_unchanged`].
+static WRITERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Atomically replace `path` with `bytes` if it still holds exactly `expected`
+/// (`None`: absent), else `WouldBlock`. New files are private (0600 on Unix);
+/// replacements keep the existing permissions. A directory-sync failure after
+/// the commit is only logged, so it cannot invite a duplicate edit.
+pub(crate) fn replace_if_unchanged(
+    path: &Path,
+    expected: Option<&[u8]>,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let _writer = WRITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    commit(path, expected, bytes)
+}
+
+fn commit(path: &Path, expected: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
+    let path = std::path::absolute(path)?;
+    let parent = path.parent().expect("absolute document path has parent");
+    let stale = || {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "{} changed since it was read; refresh before saving",
+                path.display()
+            ),
+        )
+    };
+    let current = || match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    if current()?.as_deref() != expected {
+        return Err(stale());
+    }
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    if let Ok(metadata) = fs::metadata(&path) {
+        temporary
+            .as_file()
+            .set_permissions(metadata.permissions())?;
+    }
+    temporary.as_file().sync_all()?;
+    // Recheck immediately before committing to catch edits made meanwhile.
+    if current()?.as_deref() != expected {
+        return Err(stale());
+    }
+    mimir_memory::atomic_file::replace(temporary.path(), &path)?;
+    if let Err(error) = mimir_memory::atomic_file::sync_parent(parent) {
+        tracing::warn!(path = %path.display(), %error, "file committed but directory sync failed");
+    }
+    Ok(())
+}
+
 /// Reject links (including dangling links) and non-file destinations before any
 /// read/open. Checking ancestors also prevents a missing file under a linked
 /// directory from escaping the selected configuration location.
-fn check_document_path(path: &Path) -> io::Result<Option<fs::Metadata>> {
-    let mut document = None;
+fn check_document_path(path: &Path) -> io::Result<()> {
     for component in path.ancestors() {
         let metadata = match fs::symlink_metadata(component) {
             Ok(metadata) => metadata,
@@ -178,11 +214,8 @@ fn check_document_path(path: &Path) -> io::Result<Option<fs::Metadata>> {
                 ),
             ));
         }
-        if component == path {
-            document = Some(metadata);
-        }
     }
-    Ok(document)
+    Ok(())
 }
 
 pub(super) fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
@@ -195,18 +228,7 @@ pub(super) fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Opt
     }
 }
 
-pub(super) fn read_json_object_for_update(path: &Path) -> io::Result<Map<String, Value>> {
-    match read_optional_json_for_update(path)? {
-        Some(Value::Object(root)) => Ok(root),
-        Some(_) => Err(io::Error::other(format!(
-            "{} is not a JSON object",
-            path.display()
-        ))),
-        None => Ok(Map::new()),
-    }
-}
-
-pub(super) fn read_optional_json_for_update(path: &Path) -> io::Result<Option<Value>> {
+fn read_optional_json_for_update(path: &Path) -> io::Result<Option<Value>> {
     match fs::read_to_string(path) {
         Ok(contents) => serde_json::from_str(&contents).map(Some).map_err(|error| {
             io::Error::other(format!("failed to parse {}: {error}", path.display()))
@@ -231,19 +253,12 @@ pub(super) fn object_field<'a>(
         .expect("object field was inserted")
 }
 
-pub(super) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
-    let json = json_bytes(value)?;
-    write_bytes(path, &json)
+/// Atomically replace a machine-owned file (caches) with no revision check.
+pub(super) fn write_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<Option<String>> {
+    write_atomic_with_parent_sync(path, value, mimir_memory::atomic_file::sync_parent)
 }
 
-pub(super) fn atomic_write_json<T: Serialize>(
-    path: &Path,
-    value: &T,
-) -> io::Result<Option<String>> {
-    atomic_write_json_with_parent_sync(path, value, mimir_memory::atomic_file::sync_parent)
-}
-
-pub(super) fn atomic_write_json_with_parent_sync<T: Serialize>(
+pub(super) fn write_atomic_with_parent_sync<T: Serialize>(
     path: &Path,
     value: &T,
     sync_parent: impl FnOnce(&Path) -> io::Result<()>,
@@ -281,40 +296,10 @@ pub(super) fn atomic_write_json_with_parent_sync<T: Serialize>(
     }))
 }
 
-pub(super) fn write_private_json(path: &Path, value: &Value) -> io::Result<()> {
-    let json = json_bytes(value)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(&json)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
-
 fn json_bytes(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let mut json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     json.push(b'\n');
     Ok(json)
-}
-
-fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)
 }
 
 #[cfg(test)]

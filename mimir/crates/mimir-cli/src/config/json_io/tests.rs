@@ -118,7 +118,7 @@ fn malformed_and_non_object_documents_are_never_replaced() {
 }
 
 #[test]
-fn failed_edit_leaves_bytes_unchanged_and_releases_lock() {
+fn failed_edit_leaves_bytes_unchanged() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("settings.json");
     fs::write(&path, b"{\"keep\":1}").unwrap();
@@ -147,7 +147,7 @@ fn external_edit_during_validation_is_not_overwritten_and_temp_is_cleaned() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert_eq!(fs::read(&path).unwrap(), b"{\"external\":true}");
-    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn concurrent_writers_serialize_and_only_one_stale_snapshot_can_commit() {
         io::ErrorKind::WouldBlock
     );
     assert_eq!(edits.load(Ordering::SeqCst), 1);
-    assert!(directory.path().join("settings.json.lock").is_file());
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
 }
 
 #[test]
@@ -226,14 +226,6 @@ fn creates_private_files_and_atomically_replaces_preserving_existing_mode() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert_eq!(
-        fs::metadata(directory.path().join("settings.json.lock"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     let mut old_file = fs::File::open(&path).unwrap();
     saved
@@ -260,7 +252,7 @@ fn creates_private_files_and_atomically_replaces_preserving_existing_mode() {
 
 #[cfg(unix)]
 #[test]
-fn rejects_document_directory_and_lock_symlinks_without_touching_targets() {
+fn rejects_document_and_directory_symlinks_without_touching_targets() {
     use std::os::unix::fs::symlink;
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("target.json");
@@ -276,13 +268,6 @@ fn rejects_document_directory_and_lock_symlinks_without_touching_targets() {
         snapshot.update(|_| Ok(())).unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
-    fs::remove_file(&path).unwrap();
-    symlink(&target, directory.path().join("settings.json.lock")).unwrap();
-    assert_eq!(
-        snapshot.update(|_| Ok(())).unwrap_err().kind(),
-        io::ErrorKind::InvalidInput
-    );
-    assert!(!path.exists());
     assert_eq!(fs::read(&target).unwrap(), b"{}");
 
     let linked_directory = directory.path().join("linked");

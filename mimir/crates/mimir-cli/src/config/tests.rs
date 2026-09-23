@@ -1294,7 +1294,7 @@ fn models_dev_post_commit_sync_failure_reports_warning_and_keeps_new_cache() {
         "models": {}
     });
 
-    let warning = super::json_io::atomic_write_json_with_parent_sync(&cache_path, &value, |_| {
+    let warning = super::json_io::write_atomic_with_parent_sync(&cache_path, &value, |_| {
         Err(std::io::Error::other("injected directory sync failure"))
     })
     .expect("committed replacement should still succeed")

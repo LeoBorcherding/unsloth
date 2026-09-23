@@ -2,7 +2,6 @@
 //! global or trusted-project `.mimir/skills` and `.agents/skills` roots.
 use std::{
     fs, io,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -43,13 +42,11 @@ impl SkillFile {
 
     pub(crate) fn edit(&self, content: &str) -> io::Result<()> {
         parse_disk_skill(&self.path, content).map_err(invalid)?;
-        self.ensure_unchanged()?;
-        let directory = self.path.parent().expect("skill file has a directory");
-        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        temporary.write_all(content.as_bytes())?;
-        temporary.as_file().sync_all()?;
-        mimir_memory::atomic_file::replace(temporary.path(), &self.path)?;
-        mimir_memory::atomic_file::sync_parent(directory)
+        crate::config::replace_if_unchanged(
+            &self.path,
+            Some(self.content.as_bytes()),
+            content.as_bytes(),
+        )
     }
 
     /// Removes the whole skill directory, including references.

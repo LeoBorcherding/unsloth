@@ -187,7 +187,7 @@ where
         }
         let text = fetch(&options.url).await?;
         let catalog = parse_catalog_text(&text)?;
-        let durability_warning = json_io::atomic_write_json(&options.cache_path, &catalog.value)
+        let durability_warning = json_io::write_atomic(&options.cache_path, &catalog.value)
             .map_err(|error| {
                 format!(
                     "failed to write models.dev cache {}: {error}",
