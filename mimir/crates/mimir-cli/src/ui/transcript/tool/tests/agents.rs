@@ -31,11 +31,7 @@ fn full_output_gets_clipped_footer_at_guardrail() {
         Some(&"x".repeat(FULL_MAX_CHARS + 1)),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(
         rendered
@@ -55,11 +51,7 @@ fn clipped_full_output_shows_verified_raw_artifact_path() {
     );
     tool.restored_artifact_path = Some(artifact_path.into());
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(rendered.iter().any(|line| line.contains("full raw output")));
     assert!(rendered.iter().any(|line| line.contains(artifact_path)));
@@ -94,12 +86,7 @@ fn subagent_full_retrieval_renders_model_projection_without_another_cap() {
             },
         },
     });
-    let full = tool_lines(&tool, 120, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let full = rendered(&tool, 120, ToolOutputMode::Full);
     assert_eq!(
         full.matches("Exact delivered response line.").count(),
         2_100
@@ -127,12 +114,7 @@ fn omitted_background_matches_explicit_true_and_false_stays_foreground() {
         assert!(
             matches!(tool.input.subagent, Some(crate::state::SubagentToolInput::Launch { background, .. }) if background == expected)
         );
-        let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let rendered = rendered(&tool, 100, ToolOutputMode::Preview);
         assert!(rendered.contains("Inspect contracts"));
         assert!(
             !rendered.contains("Delegated"),
@@ -157,11 +139,6 @@ fn queued_guidance_is_visible_before_worker_starts() {
         None,
     );
     tool.subagent_steered = true;
-    let rendered = tool_lines(&tool, 120, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let rendered = rendered(&tool, 120, ToolOutputMode::Full);
     assert!(rendered.contains("Guidance queued before start"));
 }

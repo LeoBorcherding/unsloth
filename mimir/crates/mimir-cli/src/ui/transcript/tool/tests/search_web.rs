@@ -22,11 +22,7 @@ fn no_match_search_heading_uses_authored_title_not_tool_name_or_input_shape() {
             ),
             "No text matches: \"auto dream\"",
         );
-        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
+        let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
         assert_eq!(rendered[0], "◆︎ No text matches: \"auto dream\"");
         assert_eq!(rendered[1], "  └ No matches found.");
     }
@@ -45,11 +41,7 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
         Some("crates/x.rs:10:SearchIndex"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[0], "◆︎ Search file contents: crates: SearchIndex");
     assert_eq!(tool.presentation.locations[0].path, "crates");
@@ -108,11 +100,7 @@ fn glob_header_describes_pattern_matching() {
         "No files matched: \"**/*.rs\"",
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[0], "◆︎ No files matched: \"**/*.rs\"");
     assert_eq!(rendered[1], "  └ No files matched.");
@@ -182,21 +170,9 @@ fn web_tools_get_specific_titles() {
         Some(search_output),
     );
 
-    let fetch_rendered = tool_lines(&fetch, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let search_rendered = tool_lines(&search, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let search_full = tool_lines(&search, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let fetch_rendered = rendered_rows(&fetch, 80, ToolOutputMode::Preview);
+    let search_rendered = rendered_rows(&search, 80, ToolOutputMode::Preview);
+    let search_full = rendered_rows(&search, 80, ToolOutputMode::Full);
 
     assert_eq!(fetch_rendered[0], "◆︎ Fetched URL: https://example.com");
     assert_eq!(fetch_rendered.len(), 1);
@@ -249,16 +225,8 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
         Some("# Documentation Lookup\n\nLong skill body"),
     );
 
-    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let preview = rendered_rows(&tool, 80, ToolOutputMode::Preview);
+    let full = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert_eq!(preview, vec!["◆︎ Read skill: find-docs", "  find-docs"]);
     assert!(
@@ -313,11 +281,7 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
         Some("No results found"),
     );
 
-    let rendered = tool_lines(&search, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&search, 80, ToolOutputMode::Preview);
 
     assert_eq!(
         rendered,
@@ -338,11 +302,7 @@ fn fetch_url_full_output_keeps_body() {
         Some("Example body"),
     );
 
-    let rendered = tool_lines(&fetch, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&fetch, 80, ToolOutputMode::Full);
 
     assert_eq!(rendered[0], "◆︎ Fetched URL: https://example.com");
     assert!(rendered.iter().any(|line| line.contains("Example body")));
@@ -357,11 +317,7 @@ fn truncated_tool_preview_gets_footer_line() {
         Some(&"x".repeat(PREVIEW_MAX_CHARS + 1)),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert!(
         rendered

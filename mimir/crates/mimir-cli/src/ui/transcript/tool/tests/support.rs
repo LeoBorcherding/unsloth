@@ -29,6 +29,20 @@ pub(super) fn line_text(line: &Line<'_>) -> String {
         .collect()
 }
 
+/// Rendered rows of `tool` as plain text.
+pub(super) fn rendered_rows(tool: &ToolCall, width: u16, mode: ToolOutputMode) -> Vec<String> {
+    tool_lines(tool, width, mode)
+        .lines
+        .iter()
+        .map(line_text)
+        .collect()
+}
+
+/// Rendered rows of `tool` joined with newlines.
+pub(super) fn rendered(tool: &ToolCall, width: u16, mode: ToolOutputMode) -> String {
+    rendered_rows(tool, width, mode).join("\n")
+}
+
 pub(super) fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Color> {
     line.spans
         .iter()

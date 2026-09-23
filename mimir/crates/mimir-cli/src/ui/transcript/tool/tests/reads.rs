@@ -60,11 +60,7 @@ fn update_status_completed_output_is_compact() {
         Some("Status updated (1 items):\n1. [x] Summarize findings"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert!(rendered.is_empty());
     let full = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
@@ -141,11 +137,7 @@ fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
         file_read_entry("/repo/src/lib.rs", 31, 50, 120),
     ]));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[0], "◆︎ Read files");
     assert_eq!(rendered[1], "  /repo/Cargo.toml [31 – 340 of 340]");
@@ -165,11 +157,7 @@ fn file_view_full_output_shows_model_visibility_notes() {
     );
     tool.output_profile = Some(file_read_profile("/abs/big-file.ts", 1, 1_000, 5_000));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(rendered.iter().any(|line| line == "  └ const x = 1;"));
     assert!(
@@ -199,11 +187,7 @@ fn hidden_read_context_visibility_suppresses_file_view_notes() {
         anchors_available: false,
     });
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(
         !rendered
@@ -231,11 +215,7 @@ AnchorTwo§";
     entry.include_anchors = true;
     tool.output_profile = Some(multi_file_read_profile(vec![entry]));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(rendered.iter().any(|line| line == "  └ fn main() {}"));
     assert!(!rendered.iter().any(|line| line.contains("[File Hash:")));
@@ -270,11 +250,7 @@ fn read_file_full_output_renders_empty_files_as_empty_file() {
         content_fingerprint: "empty".to_string(),
     }]));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(rendered.iter().any(|line| line == "  └ empty file"));
 }
@@ -294,11 +270,7 @@ fn duplicate_model_compaction_notes_are_deduped() {
     tool.add_model_compaction(compaction.clone());
     tool.add_model_compaction(compaction);
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
     let note_count = rendered
         .iter()
         .filter(|line| line.contains("excerpted for model: 12KB -> 1.2KB"))
@@ -326,11 +298,7 @@ fn full_output_keeps_artifact_compaction_note_compact() {
         .with_artifact(artifact_path, "deterministic-fallback"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(
         rendered
@@ -377,11 +345,7 @@ fn projection_visibility_reports_excerpt_artifact_and_fallback() {
     });
     tool.restored_display_source = Some(RestoredToolDisplaySource::PersistedDisplay);
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
     assert!(
         rendered
             .iter()
@@ -414,11 +378,7 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
     let mut tool = tool;
     tool.output_profile = Some(file_read_profile("src/lib.ts", 1, 20, 20));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[0], "◆︎ Read: src/lib.ts");
     assert_eq!(rendered[1], "  src/lib.ts [1 – 20 of 20]");
@@ -440,11 +400,7 @@ fn read_lead_keeps_path_only_without_range_data() {
         None,
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[1], "  src/lib.rs");
 }
@@ -458,11 +414,7 @@ fn read_output_wraps_under_content_column() {
         Some("a very long line that wraps cleanly"),
     );
 
-    let rendered = tool_lines(&tool, 24, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 24, ToolOutputMode::Full);
 
     assert_eq!(rendered[2], "  └ a very long line");
     assert_eq!(rendered[3], "    that wraps cleanly");

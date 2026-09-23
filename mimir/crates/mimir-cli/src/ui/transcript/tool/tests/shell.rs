@@ -9,23 +9,13 @@ fn shell_retention_loss_is_not_an_exact_row_count() {
         mimir_tools::shell::ShellTool.presentation(&json!({})),
     );
     tool.set_live_output("x".repeat(96 * 1024));
-    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let preview = rendered(&tool, 80, ToolOutputMode::Preview);
     assert!(
         preview.contains("output clipped (Ctrl+T to expand)"),
         "{preview}"
     );
     assert!(!preview.contains("output lines"));
-    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let full = rendered(&tool, 80, ToolOutputMode::Full);
     assert!(full.contains("output clipped for terminal"));
 }
 
@@ -145,11 +135,7 @@ fn shell_preserves_blank_rows_and_counts_wrapped_output() {
         Some("one\n\n"),
     );
     assert_eq!(
-        tool_lines(&tool, 80, ToolOutputMode::Preview)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>(),
+        rendered_rows(&tool, 80, ToolOutputMode::Preview),
         ["◆︎ Ran printf blank", "  └ one", "    "]
     );
     let tool = tool_with_kind(
@@ -205,12 +191,7 @@ fn retained_user_commands_use_command_headings_not_numeric_titles() {
                 usize::from(text.contains("command lines"))
             );
         }
-        let full = tool_lines(&tool, 120, ToolOutputMode::Full)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let full = rendered(&tool, 120, ToolOutputMode::Full);
         assert!(full.contains(&format!("Session: {session}")));
     }
 }
@@ -261,12 +242,7 @@ fn generic_and_mcp_live_context_remains_owner_authored() {
         );
         for summary in [None, Some("Approved context")] {
             tool.presentation.summary = summary.map(str::to_string);
-            let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
-                .lines
-                .iter()
-                .map(line_text)
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = rendered(&tool, 80, ToolOutputMode::Preview);
             assert!(!text.contains("private-"), "{kind:?}: {text}");
             assert_eq!(
                 text.contains("Approved context"),
@@ -306,12 +282,7 @@ fn native_live_labels_keep_known_context() {
         ),
     ] {
         let tool = ToolCall::running("live", native.name(), &input, native.presentation(&input));
-        let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = rendered(&tool, 80, ToolOutputMode::Preview);
         assert!(text.contains(live), "{text}");
         assert!(text.contains(context), "{text}");
     }
@@ -326,12 +297,7 @@ fn live_inspect_session_only_has_honest_context() {
         &input,
         mimir_tools::shell::ShellTool.presentation(&input),
     );
-    let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = rendered(&tool, 80, ToolOutputMode::Preview);
     assert!(text.contains("Waiting for background terminal"), "{text}");
     assert!(!text.contains("4242"), "{text}");
 }
@@ -456,11 +422,7 @@ fn shell_exploration_full_mode_adds_detail() {
         Some("[workspace]\nmembers = []"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert_eq!(rendered[0], "◆︎ Ran cat Cargo.toml");
     assert!(
@@ -521,11 +483,7 @@ fn failed_plan_resubmission_remains_visible() {
     );
     tool.status = ToolStatus::Error;
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[0], "◆︎ Plan submit failed");
     assert!(rendered.iter().any(|line| line == "  └ Invalid plan"));
@@ -541,11 +499,7 @@ fn non_exploring_shell_wraps_long_command_under_header() {
         Some("-- final status --\nM AGENTS.md"),
     );
 
-    let rendered = tool_lines(&tool, 54, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 54, ToolOutputMode::Preview);
 
     assert_eq!(
         rendered,
@@ -572,11 +526,7 @@ fn non_exploring_shell_caps_multiline_command_only_in_preview() {
         Some("done"),
     );
 
-    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let preview = rendered_rows(&tool, 80, ToolOutputMode::Preview);
     assert_eq!(preview[0], "◆︎ Ran printf one");
     assert_eq!(preview[1], "  │ printf two");
     assert_eq!(preview[2], "  │ printf three");
@@ -590,11 +540,7 @@ fn non_exploring_shell_caps_multiline_command_only_in_preview() {
         "command omission marker matches the dimmed command body"
     );
 
-    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let full = rendered_rows(&tool, 80, ToolOutputMode::Full);
     assert_eq!(full[0], "◆︎ Ran printf one");
     assert!(full.iter().any(|line| line == "  │ printf four"));
     assert!(full.iter().any(|line| line == "  │ printf five"));
@@ -627,11 +573,7 @@ fn terminal_action_collapses_multiline_command_summary() {
         effective_yield_time_ms: None,
     });
 
-    let rendered = tool_lines(&tool, 126, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 126, ToolOutputMode::Preview);
 
     assert_eq!(
         rendered,
@@ -653,11 +595,7 @@ fn non_exploring_shell_caps_width_wrapped_command_at_three_rows() {
         Some("done"),
     );
 
-    let rendered = tool_lines(&tool, 20, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 20, ToolOutputMode::Preview);
 
     assert_eq!(rendered[0], "◆︎ Ran one two three");
     assert_eq!(rendered[1], "  │ four five six");
@@ -675,11 +613,7 @@ fn non_exploring_shell_does_not_add_command_ellipsis_at_three_rows() {
         Some("done"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(
         rendered[..3],
@@ -724,11 +658,7 @@ fn generic_unified_diff_text_stays_plain_without_file_change_kind() {
         Some("--- old\n+++ new\n@@ -1 +1 @@\n-old\n+new"),
     );
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert!(rendered.iter().any(|line| line == "    -old"));
     assert!(!rendered.iter().any(|line| line.contains("old - old")));
@@ -748,11 +678,7 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
         Some(&output),
     );
 
-    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let preview = rendered_rows(&tool, 80, ToolOutputMode::Preview);
     assert!(preview.iter().any(|line| line == "  └ line-0"));
     assert!(preview.iter().any(|line| line == "    line-1"));
     assert!(
@@ -770,11 +696,7 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
         1
     );
 
-    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let full = rendered_rows(&tool, 80, ToolOutputMode::Full);
     assert!(full.iter().any(|line| line == "    line-15"));
     assert!(full.iter().any(|line| line == "    line-29"));
     assert!(
@@ -796,11 +718,7 @@ fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
             serde_json::json!({ "action": action, "session_id": 4242 }),
             None,
         );
-        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
+        let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
         assert_eq!(rendered, [expected]);
         assert!(!rendered[0].contains("Ran command"));
@@ -820,11 +738,7 @@ fn active_terminal_wait_does_not_trust_an_inspect_command_argument() {
     );
     tool.status = ToolStatus::Running;
 
-    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
     assert_eq!(rendered, ["◆︎ Waiting for background terminal"]);
     assert!(!rendered[0].contains("4242"));
 }
@@ -847,11 +761,7 @@ fn retained_terminal_command_uses_the_three_row_heading_cap() {
         "command": command, "status": "running", "sessionId": 4242,
     }));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert!(rendered[0].starts_with("◆︎ Waiting for background terminal distrobox"));
     assert!(rendered[3].starts_with("  │ … +"), "{rendered:?}");
@@ -893,11 +803,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
         requested_yield_time_ms: Some(600_000),
         effective_yield_time_ms: Some(300_000),
     });
-    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Last observed running rg TODO");
     assert!(rendered.iter().any(|line| line.contains("still running")));
 
@@ -909,11 +815,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
     shell.timed_out = true;
     shell.duration_ms = Some(600_000);
     shell.wait_outcome = Some(mimir_tools::ShellWaitOutcome::ProcessExited);
-    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Timed out rg TODO");
 
     running.status = ToolStatus::Error;
@@ -924,11 +826,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
     shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
     shell.timed_out = false;
     shell.duration_ms = Some(1_500);
-    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Ran rg TODO");
     assert!(
         rendered
@@ -943,11 +841,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
         .expect("shell execution metadata");
     shell.status = Some(mimir_tools::RetainedTerminalStatus::Running);
     shell.wait_outcome = Some(mimir_tools::ShellWaitOutcome::Cancelled);
-    let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Last observed running rg TODO");
     assert!(
         rendered
@@ -968,11 +862,7 @@ fn failed_exploration_shell_keeps_command_and_exit_diagnostic() {
     let shell = tool.shell_execution.as_mut().expect("native shell facts");
     shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
     shell.exit_code = Some(7);
-    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Ran rg TODO");
     assert!(rendered.iter().any(|line| line.contains("Failed (exit 7)")));
     assert!(rendered.iter().any(|line| line.contains("no matches")));
@@ -991,11 +881,7 @@ fn interrupted_terminal_actions_are_not_reported_as_failures() {
         );
         tool.status = ToolStatus::Interrupted;
 
-        let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
+        let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
         assert_eq!(rendered, [expected]);
         assert!(!rendered[0].contains("failed"));

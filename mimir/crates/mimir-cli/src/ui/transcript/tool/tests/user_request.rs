@@ -97,11 +97,7 @@ fn answered_user_request_is_compact_styled_and_lossless() {
         Some(theme::accent_color())
     );
 
-    let narrow = tool_lines(&tool, 34, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let narrow = rendered_rows(&tool, 34, ToolOutputMode::Preview);
     assert!(
         narrow
             .iter()
@@ -153,11 +149,7 @@ fn image_view_persists_owner_title_across_active_and_success_states() {
         &json!({ "path": "/repo/artifacts/screenshots/image.webp" }),
         presentation.clone(),
     );
-    let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let running_lines = rendered_rows(&running, 80, ToolOutputMode::Preview);
     assert_eq!(
         running_lines,
         ["◆︎ Viewing image: /repo/artifacts/screenshots/image.webp"]
@@ -169,11 +161,7 @@ fn image_view_persists_owner_title_across_active_and_success_states() {
         json!({ "path": "/repo/artifacts/screenshots/image.webp" }),
         Some("Attached image for model viewing."),
     );
-    let completed_lines = tool_lines(&completed, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let completed_lines = rendered_rows(&completed, 80, ToolOutputMode::Preview);
     assert_eq!(
         completed_lines,
         ["◆︎ View image: /repo/artifacts/screenshots/image.webp"]
@@ -230,11 +218,7 @@ fn interrupted_tool_never_renders_as_success() {
     );
     interrupted.status = ToolStatus::Interrupted;
     interrupted.set_complete_output("Tool interrupted before completion.");
-    let interrupted_lines = tool_lines(&interrupted, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let interrupted_lines = rendered_rows(&interrupted, 80, ToolOutputMode::Preview);
     assert!(interrupted_lines[0].starts_with("◆︎ Run echo ok"));
     assert!(!interrupted_lines[0].contains("success"));
 }

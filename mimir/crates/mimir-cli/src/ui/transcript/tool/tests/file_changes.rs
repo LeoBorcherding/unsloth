@@ -122,11 +122,7 @@ fn assert_wide_sign_line_gutters() {
         json!({ "file_path": "src/lib.rs" }),
         Some(diff),
     );
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
     for expected in [
         "      9  context",
         "    -10  old",
@@ -195,11 +191,7 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
         Some(diff),
     );
 
-    let rendered = tool_lines(&tool, 40, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 40, ToolOutputMode::Preview);
 
     assert!(rendered.iter().any(|line| line.trim_end() == "    - old"));
     assert!(rendered.iter().any(|line| line.trim_end() == "    + new"));
@@ -217,11 +209,7 @@ fn wide_replacement_diff_stays_unified() {
         Some(diff),
     );
 
-    let rendered = tool_lines(&tool, 140, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 140, ToolOutputMode::Preview);
 
     assert!(!rendered.iter().any(|line| line.contains("before")));
     assert!(!rendered.iter().any(|line| line.contains("after")));
@@ -261,11 +249,7 @@ fn wide_insert_only_diff_stays_unified() {
         Some(diff),
     );
 
-    let rendered = tool_lines(&tool, 140, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 140, ToolOutputMode::Preview);
 
     assert!(
         rendered
@@ -296,16 +280,8 @@ fn compact_file_write_preview_renders_created_file_diff() {
         ),
     )));
 
-    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let preview = rendered_rows(&tool, 80, ToolOutputMode::Preview);
+    let full = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert_eq!(preview[0], "◆︎ Created file");
     assert!(
@@ -344,16 +320,8 @@ fn compact_file_write_preview_caps_large_created_file_diff() {
         ),
     )));
 
-    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let preview = rendered_rows(&tool, 80, ToolOutputMode::Preview);
+    let full = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(
         preview
@@ -376,11 +344,7 @@ fn failed_file_change_uses_error_lifecycle_label() {
     );
     tool.status = ToolStatus::Error;
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[0], "◆︎ Editing failed");
     assert_eq!(rendered[1], "  sample.txt");
@@ -420,16 +384,8 @@ fn created_and_deleted_file_change_profiles_keep_status_labels() {
         FileChangeFile::from_text_diff("old.txt", FileChangeStatus::Deleted, "bye\n", "", None, 1),
     )));
 
-    let created_rendered = tool_lines(&created, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let deleted_rendered = tool_lines(&deleted, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let created_rendered = rendered_rows(&created, 80, ToolOutputMode::Preview);
+    let deleted_rendered = rendered_rows(&deleted, 80, ToolOutputMode::Preview);
 
     assert!(
         created_rendered
@@ -464,11 +420,7 @@ fn edit_file_profile_renders_file_change() {
         ),
     )));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[1], "  README.md · +1 -1");
     assert!(rendered.iter().any(|line| line.contains("-1  old")));
@@ -515,11 +467,7 @@ fn edit_file_lead_is_plural_for_multi_file_change() {
         ],
     }));
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
+    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
     assert_eq!(rendered[1], "  2 files · +2 -2");
 }

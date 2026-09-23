@@ -71,12 +71,7 @@ fn partial_edit_failure_keeps_diff_and_error_reason() {
     let mut tool = edit_tool_with_file_change_profile("src/lib.rs", "old", "new", 1);
     tool.status = ToolStatus::Error;
     tool.set_complete_output("Second edit failed: anchor no longer exists");
-    let text = tool_lines(&tool, 100, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = rendered(&tool, 100, ToolOutputMode::Preview);
     assert!(text.contains("old"), "{text}");
     assert!(text.contains("new"), "{text}");
     assert!(
@@ -94,21 +89,11 @@ fn native_status_errors_and_custom_status_presentations_are_visible() {
         Some("Invalid dependency"),
     );
     tool.status = ToolStatus::Error;
-    let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = rendered(&tool, 80, ToolOutputMode::Preview);
     assert!(text.contains("Invalid dependency"));
     tool.status = ToolStatus::Done;
     tool.presentation.title = "Owner status result".into();
-    let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = rendered(&tool, 80, ToolOutputMode::Preview);
     assert!(text.contains("Owner status result"));
     assert!(text.contains("Invalid dependency"));
 }
