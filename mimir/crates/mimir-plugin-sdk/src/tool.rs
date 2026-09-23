@@ -16,8 +16,10 @@
 //! }
 //! ```
 //!
-//! Use the raw `Tools` domain instead for rich results (display content,
-//! presentation overrides, structured metadata).
+//! For rich results (display content, presentation overrides, structured
+//! metadata), publish through `raw::tool_catalog` and implement
+//! [`ToolExecution`](crate::ToolExecution); list `tool_execution` in `export!`
+//! next to `tools: [...]` to have both.
 #![allow(async_fn_in_trait)]
 
 use crate::{

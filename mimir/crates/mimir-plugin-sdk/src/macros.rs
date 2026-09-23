@@ -2,7 +2,10 @@
 ///
 /// `export!(MyPlugin, commands)` requires `Plugin` and `Commands`.
 /// `export!(MyPlugin, tools: [Greet, Search], commands)` also publishes the
-/// typed [`Tool`](crate::Tool)s at activation and routes their calls.
+/// typed [`Tool`](crate::Tool)s at activation and routes their calls. Adding
+/// `tool_execution` sends calls for any other tool to
+/// [`ToolExecution`](crate::ToolExecution), for tools published through the raw
+/// catalog alongside typed ones.
 /// Each activation owns one `MyPlugin`; concurrent callbacks borrow its state.
 #[macro_export]
 macro_rules! export {
@@ -41,12 +44,33 @@ macro_rules! export {
                 }
             }
             $crate::export_raw!(Adapter);
-            $($crate::export!(@domain $plugin, $domain);)*
-            $crate::export!(@tools $plugin, [$($tool),*]);
+            $crate::export!(@route $plugin, [$($tool),*], no, [$($domain),*]);
         }
     };
-    (@tools $plugin:ty, []) => {};
-    (@tools $plugin:ty, [$($tool:ty),+]) => {
+    // Typed tools and `tool_execution` share one tool-execution export.
+    (@route $plugin:ty, $tools:tt, $raw:ident, [tool_execution $(, $rest:ident)*]) => {
+        $crate::export!(@route $plugin, $tools, yes, [$($rest),*]);
+    };
+    (@route $plugin:ty, $tools:tt, $raw:ident, [$domain:ident $(, $rest:ident)*]) => {
+        $crate::export!(@domain $plugin, $domain);
+        $crate::export!(@route $plugin, $tools, $raw, [$($rest),*]);
+    };
+    (@route $plugin:ty, $tools:tt, $raw:ident, []) => {
+        $crate::export!(@tools $plugin, $tools, $raw);
+    };
+    (@tools $plugin:ty, [], yes) => {
+        $crate::export!(@domain $plugin, tool_execution);
+    };
+    (@tools $plugin:ty, [], no) => {};
+    (@untyped yes, $plugin:ty, $plugin_state:ident, $context:ident, $name:ident, $input:ident) => {
+        $crate::__cancellable($context, <$plugin as $crate::ToolExecution>::intercept_tool_execution(&$plugin_state, $context, &$name, $input))
+            .await
+            .unwrap_or_else(|| Err("plugin operation cancelled".into()))
+    };
+    (@untyped no, $plugin:ty, $plugin_state:ident, $context:ident, $name:ident, $input:ident) => {
+        Err(format!("no tool is registered for handler {}", $name))
+    };
+    (@tools $plugin:ty, [$($tool:ty),+], $raw:ident) => {
         impl $crate::exports::tool_execution_handler::Guest for Adapter {
             async fn intercept_tool_execution(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::CallContext, input: $crate::raw::agent_types::ToolExecution) -> Result<$crate::raw::agent_types::ToolResult, String> {
                 let plugin = state();
@@ -58,7 +82,7 @@ macro_rules! export {
                             .ok_or_else(|| "plugin operation cancelled".into());
                     }
                 )+
-                Err(format!("no tool is registered for handler {name}"))
+                $crate::export!(@untyped $raw, $plugin, plugin, context, name, input)
             }
         }
         $crate::export_raw!(@domain Adapter, tool_execution_handler);
