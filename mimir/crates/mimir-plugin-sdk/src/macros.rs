@@ -1,15 +1,24 @@
 /// Export only the callback domains implemented by your plugin.
 ///
-/// `export!(MyPlugin, commands, tools)` requires `Plugin`, `Commands`, and `Tools`.
+/// `export!(MyPlugin, commands)` requires `Plugin` and `Commands`.
+/// `export!(MyPlugin, tools: [Greet, Search], commands)` also publishes the
+/// typed [`Tool`](crate::Tool)s at activation and routes their calls.
 /// Each activation owns one `MyPlugin`; concurrent callbacks borrow its state.
 #[macro_export]
 macro_rules! export {
+    ($plugin:ty, tools: [$($tool:ty),* $(,)?] $(, $domain:ident)* $(,)?) => {
+        $crate::export!(@plugin $plugin, [$($tool),*] $(, $domain)*);
+    };
     ($plugin:ty $(, $domain:ident)* $(,)?) => {
+        $crate::export!(@plugin $plugin, [] $(, $domain)*);
+    };
+    (@plugin $plugin:ty, [$($tool:ty),*] $(, $domain:ident)*) => {
         mod __mimir_plugin {
             use super::*;
             struct Adapter;
             ::std::thread_local! {
                 static STATE: ::std::cell::OnceCell<::std::rc::Rc<$plugin>> = const { ::std::cell::OnceCell::new() };
+                static TOOLS: ::std::cell::RefCell<Option<$crate::raw::tool_catalog::Registration>> = const { ::std::cell::RefCell::new(None) };
             }
             fn state() -> ::std::rc::Rc<$plugin> {
                 STATE.with(|state| state.get().expect("plugin is activated").clone())
@@ -21,11 +30,37 @@ macro_rules! export {
                     let Some(plugin) = $crate::__cancellable(context, <$plugin as $crate::Plugin>::activate(context)).await else { return };
                     let plugin = plugin.unwrap_or_else(|error| panic!("plugin activation failed: {error}"));
                     STATE.with(|state| assert!(state.set(::std::rc::Rc::new(plugin)).is_ok(), "plugin activates once"));
+                    let tools: ::std::vec::Vec<$crate::raw::tool_catalog::Contribution> =
+                        ::std::vec![$($crate::tool::__contribution::<$tool>()),*];
+                    if !tools.is_empty() {
+                        let registration = $crate::raw::tool_catalog::publish(tools)
+                            .unwrap_or_else(|error| panic!("tool publication failed: {error}"));
+                        TOOLS.with(|slot| *slot.borrow_mut() = Some(registration));
+                    }
                 }
             }
             $crate::export_raw!(Adapter);
             $($crate::export!(@domain $plugin, $domain);)*
+            $crate::export!(@tools $plugin, [$($tool),*]);
         }
+    };
+    (@tools $plugin:ty, []) => {};
+    (@tools $plugin:ty, [$($tool:ty),+]) => {
+        impl $crate::exports::tool_execution_handler::Guest for Adapter {
+            async fn intercept_tool_execution(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::CallContext, input: $crate::raw::agent_types::ToolExecution) -> Result<$crate::raw::agent_types::ToolResult, String> {
+                let plugin = state();
+                let name = handler.id();
+                $(
+                    if name == <$tool as $crate::Tool>::NAME {
+                        return $crate::__cancellable(context, $crate::tool::__run::<$tool>(&plugin, context, input.input))
+                            .await
+                            .ok_or_else(|| "plugin operation cancelled".into());
+                    }
+                )+
+                Err(format!("no tool is registered for handler {name}"))
+            }
+        }
+        $crate::export_raw!(@domain Adapter, tool_execution_handler);
     };
     (@domain $plugin:ty, provider) => {
         impl $crate::exports::provider_handler::Guest for Adapter {
@@ -136,10 +171,10 @@ macro_rules! export {
         }
         $crate::export_raw!(@domain Adapter, tool_pre_execution_handler);
     };
-    (@domain $plugin:ty, tools) => {
+    (@domain $plugin:ty, tool_execution) => {
         impl $crate::exports::tool_execution_handler::Guest for Adapter {
             async fn intercept_tool_execution(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::CallContext, input: $crate::raw::agent_types::ToolExecution) -> Result<$crate::raw::agent_types::ToolResult, String> {
-                $crate::__cancellable(context, <$plugin as $crate::Tools>::intercept_tool_execution(&state(), context, &handler.id(), input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
+                $crate::__cancellable(context, <$plugin as $crate::ToolExecution>::intercept_tool_execution(&state(), context, &handler.id(), input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
         $crate::export_raw!(@domain Adapter, tool_execution_handler);

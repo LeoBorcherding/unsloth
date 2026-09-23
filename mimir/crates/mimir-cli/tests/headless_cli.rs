@@ -382,6 +382,52 @@ fn plugin_command_tool_events_do_not_require_model_completion() {
     process::assert_durable_session_invariants(&sandbox);
 }
 
+#[test]
+fn typed_sdk_tool_is_published_and_callable() {
+    let sandbox = ProcessSandbox::empty();
+    let agent_dir = sandbox.agent_dir();
+    fs::create_dir_all(agent_dir).unwrap();
+    fs::write(
+        agent_dir.join("settings.json"),
+        r#"{"defaultProvider":"offline","defaultModel":"offline"}"#,
+    )
+    .unwrap();
+    fs::write(agent_dir.join("models.json"), serde_json::json!({"providers":{"offline":{
+        "name":"Offline", "baseUrl":"http://127.0.0.1:1/v1", "api":"openai-chat-completions", "auth":"none",
+        "models":{"offline":{"name":"Offline", "input":["text"],"limit":{"context":8192}}}
+    }}}).to_string()).unwrap();
+    for (id, guest, lifetime) in [
+        ("example.probe", "session_control", "runtime"),
+        ("example.hello", "hello_tool", "session"),
+    ] {
+        let package = agent_dir.join("plugins").join(id);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("mimir-plugin.toml"), format!("manifest_version = 1\nid = \"{id}\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"{lifetime}\"\n")).unwrap();
+        fs::write(
+            package.join("plugin.wasm"),
+            mimir_test_support::guest(guest),
+        )
+        .unwrap();
+    }
+
+    let output = sandbox.run(
+        &[
+            "run",
+            "--output",
+            "jsonl",
+            r#"/session-probe {"action":"tools","name":null,"tool":"greet","input":{"name":"Ada"}}"#,
+        ],
+        None,
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("Hello, Ada!"),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+}
+
 mod durable_session_regressions {
     use super::*;
 

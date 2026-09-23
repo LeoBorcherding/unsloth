@@ -106,7 +106,9 @@ pub trait ToolPreExecution: Plugin {
     ) -> Result<agent_types::ToolPreExecutionOutcome, String>;
 }
 
-pub trait Tools: Plugin {
+/// Raw tool execution for tools published with `raw::tool_catalog`; typed
+/// [`Tool`](crate::Tool)s are simpler.
+pub trait ToolExecution: Plugin {
     async fn intercept_tool_execution(
         &self,
         context: &CallContext,

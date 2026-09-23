@@ -1768,6 +1768,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-hello-tool"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+ "schemars 1.2.2",
+ "serde",
+]
+
+[[package]]
 name = "guest-host-system-process"
 version = "0.0.0"
 dependencies = [

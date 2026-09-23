@@ -27,6 +27,7 @@ members = [
     "crates/mimir-plugin/testdata/agent-interceptor-guest",
     "crates/mimir-plugin/testdata/agent-runtime-guest",
     "crates/mimir-plugin/testdata/composer-guest",
+    "crates/mimir-plugin/testdata/hello-tool-guest",
     "crates/mimir-plugin/testdata/host-system-process-guest",
     "crates/mimir-plugin/testdata/human-command-guest",
     "crates/mimir-plugin/testdata/issue-31-policy",
