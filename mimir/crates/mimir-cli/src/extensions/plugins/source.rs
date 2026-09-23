@@ -387,7 +387,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             for expected in responses {
-                let (mut stream, _) = listener.accept().await.unwrap();
+                let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
                 let mut request = Vec::new();
                 loop {
                     let mut chunk = [0_u8; 1024];

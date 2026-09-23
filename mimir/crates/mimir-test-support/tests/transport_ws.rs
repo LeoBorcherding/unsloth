@@ -146,7 +146,7 @@ impl AbruptWsUpstream {
             .unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let (stream, _) = mimir_test_support::accept_request(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             assert_eq!(
                 socket.next().await.unwrap().unwrap().into_text().unwrap(),

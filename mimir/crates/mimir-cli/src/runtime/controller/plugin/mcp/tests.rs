@@ -288,7 +288,7 @@ async fn assert_cancelled_admission(
     let hung = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hung_url = format!("http://{}/mcp", hung.local_addr().unwrap());
     let peer_closed = tokio::spawn(async move {
-        let (mut socket, _) = hung.accept().await.unwrap();
+        let (mut socket, _) = mimir_test_support::accept_request(&hung).await;
         let mut bytes = [0_u8; 4096];
         while socket.read(&mut bytes).await.unwrap_or(0) != 0 {}
     });

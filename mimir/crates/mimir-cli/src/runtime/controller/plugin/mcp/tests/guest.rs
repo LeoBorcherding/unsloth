@@ -53,7 +53,7 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
     let started = Arc::new(Notify::new());
     let peer_started = started.clone();
     let peer = tokio::spawn(async move {
-        let (mut socket, _) = hung.accept().await.unwrap();
+        let (mut socket, _) = mimir_test_support::accept_request(&hung).await;
         peer_started.notify_one();
         let mut bytes = [0; 4096];
         while socket.read(&mut bytes).await.unwrap_or(0) != 0 {}

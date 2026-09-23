@@ -144,7 +144,7 @@ mod tests {
             .local_addr()
             .expect("test listener should have an address");
         let server = tokio::spawn(async move {
-            let (_socket, _) = listener.accept().await.expect("client should connect");
+            let (_socket, _) = mimir_test_support::accept_request(&listener).await;
             std::future::pending::<()>().await;
         });
         let client = reqwest::Client::new();
@@ -183,7 +183,7 @@ mod tests {
             .local_addr()
             .expect("test listener should have an address");
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("client should connect");
+            let (mut socket, _) = mimir_test_support::accept_request(&listener).await;
             socket
                 .write_all(
                     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 100\r\n\r\npartial",

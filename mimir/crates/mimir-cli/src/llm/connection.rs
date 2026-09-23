@@ -741,10 +741,7 @@ mod tests {
             .expect("test server address should be available");
         let status = status.to_string();
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener
-                .accept()
-                .await
-                .expect("test server should accept one request");
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let mut request = [0_u8; 2048];
             let _ = stream
                 .read(&mut request)
@@ -793,10 +790,7 @@ mod tests {
             .local_addr()
             .expect("test server address should be available");
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener
-                .accept()
-                .await
-                .expect("test server should accept one request");
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let mut request = [0_u8; 1024];
             let _ = stream
                 .read(&mut request)
@@ -909,7 +903,7 @@ mod tests {
             .expect("test server should bind");
         let addr = listener.local_addr().expect("test server address");
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("listing request");
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let mut request = [0_u8; 2048];
             let read = stream
                 .read(&mut request)

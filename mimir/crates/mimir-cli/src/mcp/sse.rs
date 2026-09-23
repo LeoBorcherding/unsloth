@@ -330,7 +330,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut events, _) = listener.accept().await.unwrap();
+            let (mut events, _) = mimir_test_support::accept_request(&listener).await;
             let get = read_request(&mut events).await;
             assert!(get.starts_with("GET /events HTTP/1.1"));
             assert!(get.to_ascii_lowercase().contains("x-fixture: marker"));
@@ -342,7 +342,7 @@ mod tests {
                 .unwrap();
             write_chunk(&mut events, "event: endpoint\ndata: /message\n\n").await;
 
-            let (mut post, _) = listener.accept().await.unwrap();
+            let (mut post, _) = mimir_test_support::accept_request(&listener).await;
             let request = read_request(&mut post).await;
             assert!(request.starts_with("POST /message HTTP/1.1"));
             assert!(request.contains("notifications/initialized"));

@@ -1678,7 +1678,7 @@ mod tests {
         let address = listener.local_addr().expect("listener address");
         let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
         let listener_task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept connection");
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let _ = accepted_tx.send(());
             let mut buffer = [0_u8; 1024];
             while stream.read(&mut buffer).await.unwrap_or_default() != 0 {}
@@ -1725,7 +1725,7 @@ mod tests {
         let address = listener.local_addr().expect("listener address");
         let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
         let listener_task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept connection");
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let _ = accepted_tx.send(());
             let mut buffer = [0_u8; 1024];
             while stream.read(&mut buffer).await.unwrap_or_default() != 0 {}
@@ -1951,7 +1951,7 @@ mod tests {
         let address = listener.local_addr().expect("listener address");
         let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
         let listener_task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept connection");
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let _ = accepted_tx.send(());
             let mut buffer = [0_u8; 1024];
             while stream.read(&mut buffer).await.unwrap_or_default() != 0 {}

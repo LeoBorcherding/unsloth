@@ -17,7 +17,7 @@ impl RejectingTlsPeer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let mut record_header = [0; 5];
             stream.read_exact(&mut record_header).await.unwrap();
             stream

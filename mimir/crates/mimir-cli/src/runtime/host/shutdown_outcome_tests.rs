@@ -2932,7 +2932,7 @@ async fn shared_headless_and_acp_resolver_discovers_live_explicit_default() {
     let server = tokio::spawn(async move {
         // Skip stray local probe connections until the model listing arrives.
         let mut stream = loop {
-            let (mut stream, _) = listener.accept().await.expect("listing request");
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let mut request = [0_u8; 2048];
             let read = stream.read(&mut request).await.unwrap_or(0);
             if String::from_utf8_lossy(&request[..read]).starts_with("GET /v1/models ") {

@@ -22,3 +22,6 @@ zstd = { workspace = true }
 
 tokio-tungstenite = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+mimir-test-support = { workspace = true }

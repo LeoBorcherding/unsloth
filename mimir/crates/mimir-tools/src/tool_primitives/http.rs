@@ -281,7 +281,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = mimir_test_support::accept_request(&listener).await;
             let mut buffer = [0; 2048];
             assert!(stream.read(&mut buffer).await.unwrap() > 0);
             stream.write_all(response.as_bytes()).await.unwrap();
@@ -365,7 +365,7 @@ mod tests {
             let url = format!("http://{}", listener.local_addr().unwrap());
             let token = ctx.cancel_token.clone();
             let server = tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = mimir_test_support::accept_request(&listener).await;
                 let mut buffer = [0; 1024];
                 assert!(socket.read(&mut buffer).await.unwrap() > 0);
                 socket
@@ -434,7 +434,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = mimir_test_support::accept_request(&listener).await;
             let mut bytes = Vec::new();
             loop {
                 let mut chunk = [0; 1024];
