@@ -2,7 +2,9 @@
 //! (`mimir plugin install`, `mimir plugin dev`) or to a global or project
 //! `settings.json` (plugin config and policy) reconciles this session at its
 //! next idle boundary, as `/plugins reload` would. Unchanged plugins keep
-//! running.
+//! running, and a reload that changes nothing stays quiet: settings.json is
+//! also written for model and theme changes. A project `.mimir` created after
+//! the session opens is picked up by `/plugins reload`.
 
 use std::{
     sync::{Arc, Weak},
@@ -56,36 +58,54 @@ impl SessionController {
             .expect("plugin watch mutex poisoned") = Some(watcher);
         let controller = Arc::downgrade(self);
         tokio::spawn(async move {
+            // Startup already reported the current diagnostics.
+            let mut shown = match controller.upgrade() {
+                Some(session) => session
+                    .reconcile_plugins()
+                    .await
+                    .map(|outcome| outcome.diagnostics)
+                    .unwrap_or_default(),
+                None => return,
+            };
             while changes.recv().await.is_some() {
                 tokio::time::sleep(DEBOUNCE).await;
                 while changes.try_recv().is_ok() {}
-                if !reload_when_idle(&controller).await {
+                let Some(outcome) = reconcile_when_idle(&controller).await else {
                     return;
+                };
+                // Events caused by the reload itself are already applied.
+                while changes.try_recv().is_ok() {}
+                match outcome {
+                    Ok(outcome) if outcome.changed > 0 || outcome.diagnostics != shown => {
+                        if let Some(session) = controller.upgrade() {
+                            session.display(super::reload_message(&outcome));
+                        }
+                        shown = outcome.diagnostics;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if let Some(session) = controller.upgrade() {
+                            session.display(format!("Plugin reload failed: {error}"));
+                        }
+                    }
                 }
             }
         });
     }
 }
 
-/// False once the session is gone.
-async fn reload_when_idle(controller: &Weak<SessionController>) -> bool {
+/// `None` once the session is gone.
+async fn reconcile_when_idle(
+    controller: &Weak<SessionController>,
+) -> Option<Result<super::super::host::ReconcileOutcome, String>> {
     loop {
-        let Some(session) = controller.upgrade() else {
-            return false;
-        };
+        let session = controller.upgrade()?;
         if session.is_retiring() {
-            return false;
+            return None;
         }
-        match session.reload_plugins().await {
-            Ok(message) => {
-                session.display(message);
-                return true;
-            }
+        match session.reconcile_plugins().await {
             Err(error) if is_busy(&error) => {}
-            Err(error) => {
-                session.display(format!("Plugin reload failed: {error}"));
-                return true;
-            }
+            outcome => return Some(outcome),
         }
         drop(session);
         tokio::time::sleep(BUSY_RETRY).await;

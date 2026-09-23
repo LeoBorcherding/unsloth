@@ -216,7 +216,18 @@ async fn plugin_configuration_changes_remount_without_an_explicit_reload() {
             .map(|live| (live.mount_id, live.applied.config.clone()))
     };
     let (first, _) = mount().await.unwrap();
+    let mut updates = controller.subscribe();
     controller.watch_plugin_catalog();
+    // A model or theme change also rewrites settings.json; it stays quiet.
+    std::fs::write(agent_dir.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    while let Ok((_, update)) = updates.try_recv() {
+        assert!(
+            !matches!(update, SessionUpdate::Display(_)),
+            "unexpected {update:?}"
+        );
+    }
+    assert_eq!(mount().await.unwrap().0, first);
     std::fs::write(
         agent_dir.join("settings.json"),
         r#"{"plugins":{"example.hello":{"config":{"loud":true}}}}"#,

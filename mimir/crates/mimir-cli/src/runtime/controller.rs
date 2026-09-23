@@ -503,6 +503,12 @@ impl SessionController {
     }
 
     pub(crate) async fn reload_plugins(&self) -> Result<String, String> {
+        self.reconcile_plugins()
+            .await
+            .map(|outcome| reload_message(&outcome))
+    }
+
+    pub(crate) async fn reconcile_plugins(&self) -> Result<super::host::ReconcileOutcome, String> {
         // Runtime reconciliation is always the outer boundary. Process shutdown
         // takes the same boundary before asking controllers to close.
         let _plugin_operation = self.runtime.begin_plugin_operation().await;
@@ -512,7 +518,7 @@ impl SessionController {
         let host = host.as_mut().ok_or("session is closed")?;
         let outcome = self.runtime.reconcile_plugins_locked(host).await;
         self.publish_update(SessionUpdate::State);
-        Ok(reload_message(&outcome))
+        Ok(outcome)
     }
 
     async fn persist_display(&self, text: &str) -> Result<(), String> {

@@ -47,6 +47,8 @@ impl RuntimeHost {
             } else {
                 None
             };
+            // Headless sessions, including ones plugins open, reload explicitly.
+            let watch_plugins = request.frontend != crate::runtime::SessionFrontend::Headless;
             let (mut host, warnings) = runtime
                 .open_session(request, Some(memory))
                 .await
@@ -87,7 +89,7 @@ impl RuntimeHost {
                 host,
                 Arc::new(Mutex::new(CancellationToken::new())),
             ));
-            if runtime.frontend != crate::runtime::SessionFrontend::Headless {
+            if watch_plugins {
                 controller.watch_plugin_catalog();
             }
             let initialized = controller.persist_goal_changes().await;
