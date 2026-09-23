@@ -36,6 +36,7 @@ world component {
     import mimir:tui/composer@4.0.0;
 
     import mimir:usage/aggregate-usage@1.0.0;
+    import mimir:bus/bus@1.0.0;
     import mimir:json/types@1.0.0;
     import mimir:input/types@1.0.0;
     import mimir:presentation/types@1.0.0;
@@ -51,6 +52,7 @@ world component-observer {
 world component-full {
     include component;
     export mimir:services/service-handler@2.0.0;
+    export mimir:bus/bus-provider@1.0.0;
     export mimir:tui/tui-input-handler@4.0.0;
 
     export mimir:tui/completion-handler@4.0.0;

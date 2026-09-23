@@ -50,7 +50,9 @@ mod store;
 mod stream;
 mod tui;
 
+mod bus;
 mod usage;
+pub(crate) use bus::{BusEndpoint, service_key as bus_service_key};
 pub(crate) use store::GuestStore;
 use store::{GuestActivation, GuestContributionHandlers};
 mod activation;
@@ -350,6 +352,9 @@ type CommandCallback = Resource<bindings::mimir::commands::command_handlers::Hum
 type SkillCallback = Resource<bindings::mimir::prompt::skill_handlers::LazySkill>;
 type ProviderCallback = Resource<bindings::mimir::model_provider::provider_handlers::Provider>;
 optional_exports! {
+    bus_provider: bus::bus_provider = "mimir:bus/bus-provider@1.0.0" {
+        "handle": (CallContext, String, String, agent_types::JsonValue) => (Result<agent_types::JsonValue, String>,),
+    },
     service: services::service_handler = "mimir:services/service-handler@2.0.0" {
         "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
     },

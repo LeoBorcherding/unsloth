@@ -9,6 +9,10 @@ use super::{
 
 use crate::USAGE_QUERY_SERVICE;
 
+use super::{BusEndpoint, bus_service_key};
+
+const BUS_PROVIDER_EXPORT: &str = "mimir:bus/bus-provider@1.0.0";
+
 #[expect(
     clippy::too_many_lines,
     reason = "the component lifecycle keeps staged effects and their exact inverse recoveries in one activation operation"
@@ -16,12 +20,21 @@ use crate::USAGE_QUERY_SERVICE;
 #[async_trait]
 impl Component for GuestComponent {
     fn spec(&self) -> mimir_runtime::ComponentSpec {
-        let spec = requirements(&self.imports);
+        let mut spec = requirements(&self.imports);
         if self.observer.is_some() {
-            spec.optional(AGENT_RUNTIME_SERVICE)
-        } else {
-            spec
+            spec = spec.optional(AGENT_RUNTIME_SERVICE);
         }
+        let services = &self.factory.package.services;
+        for name in &services.provides {
+            spec = spec.provide(bus_service_key(name));
+        }
+        for name in &services.requires {
+            spec = spec.require(bus_service_key(name));
+        }
+        for name in &services.optional {
+            spec = spec.optional(bus_service_key(name));
+        }
+        spec
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
@@ -180,6 +193,28 @@ impl Component for GuestComponent {
         } else {
             None
         };
+        let services = self.factory.package.services.clone();
+        if !services.provides.is_empty()
+            && !self
+                .factory
+                .exported_interfaces()
+                .iter()
+                .any(|name| name == BUS_PROVIDER_EXPORT)
+        {
+            return Err(Box::new(std::io::Error::other(
+                "[services] provides requires the bus-provider export",
+            )));
+        }
+        let mut bus = std::collections::HashMap::new();
+        for name in &services.requires {
+            let endpoint = scope.require(bus_service_key(name)).await?;
+            bus.insert(name.clone(), (*endpoint).clone());
+        }
+        for name in &services.optional {
+            if let Some(endpoint) = scope.try_require(bus_service_key(name)).await? {
+                bus.insert(name.clone(), (*endpoint).clone());
+            }
+        }
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
@@ -219,6 +254,8 @@ impl Component for GuestComponent {
             tui_broker,
 
             usage_query,
+            bus: Arc::new(bus),
+            services: services.clone(),
             prompt_context: prompt_context.clone(),
 
             agent_runtime,
@@ -356,6 +393,12 @@ impl Component for GuestComponent {
                             .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)
                     }))
                 }))
+                .await?;
+        }
+        let endpoint = BusEndpoint::new(activation.interceptor());
+        for name in &services.provides {
+            scope
+                .provide(bus_service_key(name), endpoint.clone())
                 .await?;
         }
         publication.store(true, Ordering::Release);

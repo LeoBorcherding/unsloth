@@ -19,6 +19,17 @@ pub trait Services: Plugin {
     ) -> Result<(), String>;
 }
 
+/// Answers calls to the services listed under `[services] provides`.
+pub trait BusProvider: Plugin {
+    async fn handle(
+        &self,
+        context: &CallContext,
+        service: &str,
+        method: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value, String>;
+}
+
 /// Normalized inference callback for an activation-owned provider contribution.
 pub trait ModelProvider: Plugin {
     async fn infer(

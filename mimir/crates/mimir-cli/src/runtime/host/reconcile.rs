@@ -197,6 +197,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             }
         }
 
+        let mut mounted = Vec::new();
         for item in &desired.items {
             let id = K::id(item);
             if let Some(live) = self.entries.get(&id)
@@ -233,7 +234,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             };
             changed.insert(id.clone());
             kind.mounted(&id, &prepared, &mount, &mut diagnostics).await;
-            report_mount_state(&kind.label(&id), &mount, &mut diagnostics).await;
+            mounted.push((id.clone(), Arc::clone(&mount)));
             self.entries.insert(
                 id,
                 Live {
@@ -241,6 +242,11 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
                     mount,
                 },
             );
+        }
+        // After every mount, so a consumer mounted before its provider in this
+        // pass is not reported missing it.
+        for (id, mount) in mounted {
+            report_mount_state(&kind.label(&id), &mount, &mut diagnostics).await;
         }
         ReconcileOutcome {
             changed: changed.len(),

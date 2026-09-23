@@ -45,6 +45,7 @@ pub(crate) enum HostImport {
     Composer,
 
     UsageQuery,
+    Bus,
     CommandHandlers,
     SkillHandlers,
     AgentHandlers,
@@ -67,7 +68,7 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 }
 
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
-const IMPORT_REGISTRY: [ImportEntry; 27] = [
+const IMPORT_REGISTRY: [ImportEntry; 28] = [
     entry(
         "mimir:host/host-paths@2.0.0",
         HostImport::HostPaths,
@@ -168,6 +169,7 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
         HostImport::UsageQuery,
         "src/usage_query_import.wat",
     ),
+    entry("mimir:bus/bus@1.0.0", HostImport::Bus, "bus_consumer"),
     entry(
         "mimir:commands/command-handlers@3.0.0",
         HostImport::CommandHandlers,
@@ -232,6 +234,7 @@ impl HostImport {
             Self::TuiBroker | Self::Composer => "TUI Broker",
 
             Self::UsageQuery => "Aggregate Usage",
+            Self::Bus => "Plugin Bus",
 
             Self::CommandHandlers => "Command Handlers",
             Self::SkillHandlers => "Skill Handlers",
@@ -260,7 +263,8 @@ impl HostImport {
             Self::McpRuntime => spec.optional(MCP_RUNTIME_SERVICE),
             Self::TuiBroker | Self::Composer => spec.optional(TUI_BROKER_SERVICE),
             Self::UsageQuery => spec.optional(USAGE_QUERY_SERVICE),
-            Self::CommandHandlers | Self::SkillHandlers | Self::AgentHandlers => spec,
+            // The manifest `[services]` declare the bus Services.
+            Self::Bus | Self::CommandHandlers | Self::SkillHandlers | Self::AgentHandlers => spec,
             _ => spec.require(HOST_SYSTEM_SERVICE),
         }
     }
@@ -270,7 +274,7 @@ impl HostImport {
         linker: &mut component::Linker<GuestStore>,
     ) -> Result<(), String> {
         use bindings::mimir::{
-            agent, agents, commands, host, mcp, model, model_provider, plugin_core, prompt,
+            agent, agents, bus, commands, host, mcp, model, model_provider, plugin_core, prompt,
             services, sessions, state, tool_catalog, tools, tui, usage,
         };
         // Generated implementations all share this store; each arm links only
@@ -310,6 +314,7 @@ impl HostImport {
             Self::Composer => link!(tui::composer),
 
             Self::UsageQuery => link!(usage::aggregate_usage),
+            Self::Bus => link!(bus::bus),
             Self::CommandHandlers => link!(commands::command_handlers),
             Self::SkillHandlers => link!(prompt::skill_handlers),
             Self::AgentHandlers => link!(agent::agent_handlers),

@@ -1982,6 +1982,83 @@ async fn distinct_logical_sessions_have_distinct_contexts() {
     assert!(runtime.close_session(&mut current).await.completed());
 }
 
+fn install_bus_guest(agent_dir: &std::path::Path, id: &str, guest: &str, services: &str) {
+    install_guest(agent_dir, id, &mimir_test_support::guest(guest));
+    let manifest = agent_dir
+        .join("plugins")
+        .join(id)
+        .join(mimir_plugin::MANIFEST_FILE_NAME);
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("\n[services]\n");
+    text.push_str(services);
+    std::fs::write(manifest, text).unwrap();
+}
+
+#[tokio::test]
+async fn plugins_call_services_other_plugins_provide() {
+    let temp = tempfile::tempdir().unwrap();
+    // Sorts before the provider, so it mounts pending and activates once the
+    // provider publishes `counter`.
+    install_bus_guest(
+        temp.path(),
+        "example.bus-consumer",
+        "bus_consumer",
+        "requires = [\"counter\"]",
+    );
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let (mut alone, warnings) = runtime
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(temp.path(), "alone"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("missing Services: plugin service counter")),
+        "{warnings:?}"
+    );
+    assert!(alone.command_snapshot().accept("/count 1").is_none());
+    assert!(runtime.close_session(&mut alone).await.completed());
+
+    install_bus_guest(
+        temp.path(),
+        "example.bus-provider",
+        "bus_provider",
+        "provides = [\"counter\"]",
+    );
+    let mut host = open_test_host(&runtime, temp.path(), "shared", SessionFrontend::Headless).await;
+    for (amount, total) in [(2, 2), (3, 5)] {
+        let outcome = host
+            .command_snapshot()
+            .accept(&format!("/count {amount}"))
+            .unwrap()
+            .unwrap()
+            .dispatch()
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            crate::commands::CommandOutcome::Display(format!("total={total}"))
+        );
+    }
+    assert!(runtime.close_session(&mut host).await.completed());
+}
+
 #[tokio::test]
 async fn runtime_plugin_activates_without_session_only_services() {
     let temp = tempfile::tempdir().unwrap();

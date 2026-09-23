@@ -1761,6 +1761,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-bus-consumer"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+]
+
+[[package]]
+name = "guest-bus-provider"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+]
+
+[[package]]
 name = "guest-composer"
 version = "0.0.0"
 dependencies = [

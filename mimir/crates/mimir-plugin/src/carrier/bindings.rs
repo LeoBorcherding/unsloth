@@ -37,6 +37,7 @@ wasmtime::component::bindgen!({
         "mimir:tui/tui-broker.ask": store,
 
         "mimir:usage/aggregate-usage.query": store,
+        "mimir:bus/bus.call": store,
         "mimir:model/model-runtime.infer": store,
         "mimir:mcp/mcp-runtime.list-tools": store,
         "mimir:mcp/mcp-runtime.call-tool": store,

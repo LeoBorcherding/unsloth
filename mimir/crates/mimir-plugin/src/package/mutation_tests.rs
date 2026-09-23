@@ -280,3 +280,26 @@ fn manifest_metadata_is_optional_and_descriptive() {
         "a misspelled key is rejected"
     );
 }
+
+#[test]
+fn manifest_services_are_named_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("services");
+    package(&path, ID, "1.0.0");
+    let manifest = fs::read_to_string(path.join(MANIFEST_FILE_NAME)).unwrap();
+    let with = |services: &str| {
+        fs::write(
+            path.join(MANIFEST_FILE_NAME),
+            format!("{manifest}\n[services]\n{services}\n"),
+        )
+        .unwrap();
+        validated_package(&path).map(|package| package.services)
+    };
+    let services = with("provides = [\"a\"]\nrequires = [\"b\"]\noptional = [\"c\"]").unwrap();
+    assert_eq!(
+        (services.provides, services.requires, services.optional),
+        (vec!["a".into()], vec!["b".into()], vec!["c".into()])
+    );
+    assert!(with("provides = [\"a\"]\nrequires = [\"a\"]").is_err());
+    assert!(with("requires = [\"has space\"]").is_err());
+}

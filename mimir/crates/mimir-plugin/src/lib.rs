@@ -99,7 +99,7 @@ pub use usage::{
 mod package;
 pub use package::{
     CatalogScan, Diagnostic, DiagnosticStage, Frontend, INSTALL_RECEIPT_FILE_NAME, InstallReceipt,
-    MANIFEST_FILE_NAME, Package, PackageCheck, PackageMetadata, PluginLifetime,
+    MANIFEST_FILE_NAME, Package, PackageCheck, PackageMetadata, PackageServices, PluginLifetime,
     SUPPORTED_MANIFEST_VERSION, valid_plugin_id,
 };
 

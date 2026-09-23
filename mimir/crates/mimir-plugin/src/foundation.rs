@@ -253,6 +253,21 @@ impl OperationContext {
         }
     }
 
+    /// Session, deadline and cancellation a call into another plugin inherits.
+    pub(crate) fn forwarded(
+        &self,
+    ) -> (
+        Option<Arc<str>>,
+        Option<tokio::time::Instant>,
+        tokio_util::sync::CancellationToken,
+    ) {
+        (
+            self.session_id.clone(),
+            self.deadline,
+            self.cancelled.clone().unwrap_or_default(),
+        )
+    }
+
     pub(crate) fn snapshot(&self) -> OperationSnapshot {
         OperationSnapshot {
             frontend: self.frontend,

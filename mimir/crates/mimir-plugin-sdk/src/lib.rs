@@ -46,6 +46,7 @@ pub fn has(capability: Capability) -> bool {
 }
 mod plugin;
 pub use plugin::*;
+pub mod bus;
 pub mod json;
 mod macros;
 pub mod model;

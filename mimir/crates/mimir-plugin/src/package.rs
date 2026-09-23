@@ -119,6 +119,42 @@ pub struct Package {
     pub package_path: PathBuf,
     pub manifest_path: PathBuf,
     pub metadata: PackageMetadata,
+    pub services: PackageServices,
+}
+
+/// Plugin-to-plugin services (`mimir:bus`), by name.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PackageServices {
+    /// Served by this plugin's `bus-provider` export.
+    #[serde(default)]
+    pub provides: Vec<String>,
+    /// The plugin activates only once each has a provider.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// Used when present; the plugin reactivates when one appears or goes away.
+    #[serde(default)]
+    pub optional: Vec<String>,
+}
+
+impl PackageServices {
+    fn validate(&self) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        for name in self
+            .provides
+            .iter()
+            .chain(&self.requires)
+            .chain(&self.optional)
+        {
+            if name.is_empty() || name.chars().any(char::is_whitespace) {
+                return Err(format!("invalid service name {name:?}"));
+            }
+            if !seen.insert(name) {
+                return Err(format!("service {name} is listed more than once"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Optional descriptive manifest fields, shown by `mimir plugin list` and
@@ -165,6 +201,8 @@ struct Manifest {
     license: Option<String>,
     #[serde(default)]
     keywords: Vec<String>,
+    #[serde(default)]
+    services: PackageServices,
 }
 
 impl CatalogScan {
@@ -599,6 +637,9 @@ fn validate_package(path: &Path) -> PackageValidation {
             );
         }
     };
+    if let Err(error) = manifest.services.validate() {
+        return invalid(DiagnosticStage::Manifest, path, Some(id), error);
+    }
     let frontends = manifest.frontends.unwrap_or_else(|| Frontend::ALL.to_vec());
     if frontends.is_empty() {
         return invalid(
@@ -713,6 +754,7 @@ fn validate_package(path: &Path) -> PackageValidation {
             license: manifest.license,
             keywords: manifest.keywords,
         },
+        services: manifest.services,
     }))
 }
 

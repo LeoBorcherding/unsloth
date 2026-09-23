@@ -85,6 +85,15 @@ macro_rules! export {
         $crate::export_raw!(@domain Adapter, provider_handler);
     };
 
+    (@domain $plugin:ty, bus) => {
+        impl $crate::exports::bus_provider::Guest for Adapter {
+            async fn handle(context: &$crate::CallContext, service: String, method: String, input: $crate::raw::json::JsonValue) -> Result<$crate::raw::json::JsonValue, String> {
+                let input = $crate::json::decode(input)?;
+                $crate::__cancellable(context, <$plugin as $crate::BusProvider>::handle(&state(), context, &service, &method, input)).await.unwrap_or_else(|| Err("plugin service call cancelled".into())).map($crate::json::encode)
+            }
+        }
+        $crate::export_raw!(@domain Adapter, bus_provider);
+    };
     (@domain $plugin:ty, services) => {
         impl $crate::exports::service_handler::Guest for Adapter {
             async fn run(context: &$crate::CallContext, name: String, input: $crate::raw::json::JsonValue) -> Result<(), String> {
