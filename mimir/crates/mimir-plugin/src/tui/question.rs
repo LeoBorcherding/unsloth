@@ -250,8 +250,13 @@ fn wrapped(
     callback: Option<InputHandlerId>,
     selected: bool,
 ) -> Vec<SceneLine> {
+    // Controls other than newlines would take a column without being drawn.
+    let text = text
+        .chars()
+        .filter(|character| *character == '\n' || !character.is_control())
+        .collect::<String>();
     let span = SceneSpan {
-        text: text.into(),
+        text,
         tone: if selected { Tone::Accent } else { Tone::Normal },
         emphasis: if selected {
             Emphasis::Bold
@@ -260,14 +265,19 @@ fn wrapped(
         },
     };
     let mut rows = vec![String::new()];
-    super::controls::layout_paragraph(std::slice::from_ref(&span), width, |row, grapheme, _| {
-        if rows.len() <= row {
-            rows.resize(row + 1, String::new());
-        }
-        if !grapheme.chars().all(char::is_control) {
-            rows[row].push_str(grapheme);
-        }
-    });
+    let count = super::controls::layout_paragraph(
+        std::slice::from_ref(&span),
+        width,
+        |row, grapheme, _| {
+            if rows.len() <= row {
+                rows.resize(row + 1, String::new());
+            }
+            if grapheme != "\n" {
+                rows[row].push_str(grapheme);
+            }
+        },
+    );
+    rows.resize(count.max(1), String::new());
     rows.into_iter()
         .map(|text| SceneLine {
             spans: vec![SceneSpan {
@@ -411,6 +421,18 @@ impl TuiBrokerService {
 mod tests {
     use super::*;
     use crate::tui::{HostFocus, HostFrame, HostInputState, InputModifiers, InputOutcome};
+
+    #[test]
+    fn wrapping_keeps_trailing_newlines_and_drops_invisible_controls() {
+        let texts = |text: &str, width| {
+            wrapped(text, width, None, false)
+                .into_iter()
+                .map(|line| line.spans[0].text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts("Question?\n", 20), ["Question?", ""]);
+        assert_eq!(texts("a\tb\rc", 3), ["abc"]);
+    }
 
     fn request() -> Question {
         Question {
