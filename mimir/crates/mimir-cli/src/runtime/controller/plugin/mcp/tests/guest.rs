@@ -151,6 +151,7 @@ fn package(directory: &std::path::Path) -> Package {
         artifact,
         frontends: vec![Frontend::Headless],
         configuration: None,
+        configuration_schema: None,
         package_path: directory.into(),
         manifest_path: directory.join("plugin.toml"),
         metadata: Default::default(),

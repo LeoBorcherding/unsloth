@@ -2827,6 +2827,7 @@ dependencies = [
  "futures",
  "ignore",
  "image",
+ "jsonschema",
  "mermaid-text",
  "mimir-agent",
  "mimir-hooks",

@@ -323,6 +323,8 @@ pub(crate) fn package(root: &Path, id: &str, source: &[u8]) -> Package {
         frontends: Frontend::ALL.to_vec(),
 
         configuration: None,
+
+        configuration_schema: None,
         manifest_path: package_path.join(crate::MANIFEST_FILE_NAME),
         package_path,
         metadata: Default::default(),

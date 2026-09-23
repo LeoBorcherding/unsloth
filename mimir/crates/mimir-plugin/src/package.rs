@@ -112,7 +112,10 @@ pub struct Package {
     pub frontends: Vec<Frontend>,
     pub lifetime: PluginLifetime,
 
+    /// Default configuration, overridden by global then project settings.
     pub configuration: Option<serde_json::Value>,
+    /// JSON Schema the effective configuration must satisfy.
+    pub configuration_schema: Option<serde_json::Value>,
     pub package_path: PathBuf,
     pub manifest_path: PathBuf,
     pub metadata: PackageMetadata,
@@ -153,6 +156,7 @@ struct Manifest {
     lifetime: PluginLifetime,
 
     configuration: Option<serde_json::Value>,
+    configuration_schema: Option<serde_json::Value>,
     name: Option<String>,
     description: Option<String>,
     #[serde(default)]
@@ -698,6 +702,7 @@ fn validate_package(path: &Path) -> PackageValidation {
         frontends,
 
         configuration: manifest.configuration,
+        configuration_schema: manifest.configuration_schema,
         package_path: canonical_package,
         manifest_path,
         metadata: PackageMetadata {

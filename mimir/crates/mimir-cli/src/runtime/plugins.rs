@@ -299,7 +299,14 @@ impl PluginSelectionPlan {
             .iter()
             .filter(|package| package.lifetime == lifetime)
             .filter_map(|package| {
-                select_package(package, frontend, &global, &project, &mut diagnostics)
+                select_package(
+                    package,
+                    frontend,
+                    &global,
+                    &project,
+                    &mut diagnostics,
+                    &mut blocked_ids,
+                )
             })
             .collect::<Vec<_>>();
         selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
@@ -313,12 +320,35 @@ impl PluginSelectionPlan {
     }
 }
 
+/// Check the effective configuration against the manifest's schema.
+fn validate_configuration(schema: &Value, config: &Value) -> Result<(), String> {
+    let validator = jsonschema::validator_for(schema)
+        .map_err(|error| format!("invalid configuration_schema: {error}"))?;
+    let errors = validator
+        .iter_errors(config)
+        .map(|error| {
+            let path = error.instance_path().to_string();
+            if path.is_empty() {
+                error.to_string()
+            } else {
+                format!("{path}: {error}")
+            }
+        })
+        .collect::<Vec<_>>();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("invalid configuration: {}", errors.join("; ")))
+    }
+}
+
 fn select_package(
     package: &Package,
     frontend: Frontend,
     global: &PluginSettings,
     project: &PluginSettings,
     diagnostics: &mut Vec<String>,
+    blocked_ids: &mut BTreeSet<String>,
 ) -> Option<SelectedPlugin> {
     if global.invalid_for(&package.id) || project.invalid_for(&package.id) {
         if !package.frontends.contains(&frontend) {
@@ -356,6 +386,9 @@ fn select_package(
         return None;
     }
     let mut config = Value::Object(Map::new());
+    if let Some(defaults) = &package.configuration {
+        merge_json(&mut config, defaults);
+    }
     if let Some(value) = global.and_then(|settings| settings.config.0.as_ref()) {
         merge_json(&mut config, value);
     }
@@ -363,6 +396,20 @@ fn select_package(
         merge_json(&mut config, value);
     }
     config.sort_all_objects();
+    if let Some(schema) = &package.configuration_schema
+        && let Err(error) = validate_configuration(schema, &config)
+    {
+        diagnostics.push(attributed(
+            &package.id,
+            &package.package_path,
+            frontend,
+            "configuration",
+            &error,
+        ));
+        // Like invalid settings, a bad configuration keeps the working mount.
+        blocked_ids.insert(package.id.clone());
+        return None;
+    }
     // Trusted project settings override global ones field by field.
     Some(SelectedPlugin {
         memory_limit: project
@@ -691,6 +738,60 @@ mod tests {
             serde_json::json!({"array":[2],"nested":{"left":1,"right":2},"value":null})
         );
         assert!(plan.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn manifest_configuration_supplies_defaults_and_a_schema() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        install(&agent, "com.example.configured", None);
+        let manifest = agent
+            .join("plugins/com.example.configured")
+            .join(mimir_plugin::MANIFEST_FILE_NAME);
+        let mut text = fs::read_to_string(&manifest).unwrap();
+        text.push_str(
+            "configuration = { greeting = \"Hello\", loud = false }\n\
+             [configuration_schema]\ntype = \"object\"\n\
+             properties = { greeting = { type = \"string\" }, loud = { type = \"boolean\" } }\n",
+        );
+        fs::write(&manifest, text).unwrap();
+        let select = || {
+            select_plugins(
+                &ConfigStore::from_agent_dir(&agent),
+                temp.path(),
+                false,
+                Frontend::Headless,
+                mimir_plugin::PluginLifetime::Session,
+            )
+        };
+
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.configured":{"config":{"loud":true}}}}"#,
+        )
+        .unwrap();
+        let plan = select();
+        assert_eq!(
+            plan.selected[0].config,
+            serde_json::json!({"greeting":"Hello","loud":true})
+        );
+
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.configured":{"config":{"loud":"yes"}}}}"#,
+        )
+        .unwrap();
+        let plan = select();
+        assert!(plan.selected.is_empty());
+        assert!(plan.blocks_removal("com.example.configured"));
+        assert!(
+            plan.diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("stage=configuration")
+                    && diagnostic.contains("/loud")),
+            "{:?}",
+            plan.diagnostics
+        );
     }
 
     #[test]

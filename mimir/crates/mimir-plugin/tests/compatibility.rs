@@ -24,6 +24,7 @@ fn package(root: &std::path::Path, id: &str, bytes: &[u8]) -> Package {
         artifact,
         frontends: vec![Frontend::Headless],
         configuration: None,
+        configuration_schema: None,
         manifest_path: package_path.join("mimir-plugin.toml"),
         package_path,
         metadata: Default::default(),

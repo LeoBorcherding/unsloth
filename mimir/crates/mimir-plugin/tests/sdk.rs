@@ -33,6 +33,7 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         artifact,
         frontends: vec![Frontend::Headless],
         configuration: None,
+        configuration_schema: None,
         package_path: temp.path().into(),
         manifest_path: temp.path().join("plugin.json"),
         metadata: Default::default(),
