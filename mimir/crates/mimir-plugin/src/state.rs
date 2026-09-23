@@ -118,7 +118,7 @@ impl PluginStateService {
     ///
     /// # Errors
     ///
-    /// Returns an error for invalid input, quota exhaustion, a revision conflict, or unavailable storage.
+    /// Returns an error for invalid input, a revision conflict, or unavailable storage.
     pub fn put(
         &self,
         plugin_id: &str,
@@ -255,6 +255,10 @@ impl PluginStateService {
     ///
     /// Returns an error if the namespace is invalid or its storage cannot be accessed.
     pub fn purge(&self, plugin_id: &str, scope: StateScope) -> Result<(), StateError> {
+        if scope != StateScope::Memory {
+            validate_plugin_id(plugin_id)?;
+            return durable::purge(&self.durable_namespace_path(plugin_id, scope));
+        }
         self.with_namespace_mut(plugin_id, scope, |namespace| {
             let revision = namespace.revision.checked_add(1).ok_or_else(|| {
                 StateError::Unavailable("namespace revision exhausted".to_string())
@@ -608,6 +612,38 @@ mod tests {
             b"before"
         );
     }
+    #[test]
+    fn purge_recovers_a_namespace_that_no_longer_decodes() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = service(temp.path(), "project");
+        let plugin = "com.example.plugin";
+        state
+            .put(
+                plugin,
+                StateScope::Global,
+                b"key".to_vec(),
+                None,
+                b"v".to_vec(),
+            )
+            .unwrap();
+        let file = state
+            .durable_namespace_path(plugin, StateScope::Global)
+            .join("state.json");
+        std::fs::write(
+            &file,
+            r#"{"revision":3,"entries":[{"key":[1],"revision":1,"value":[2]}]}"#,
+        )
+        .unwrap();
+        assert!(state.get(plugin, StateScope::Global, b"key").is_err());
+        state.purge(plugin, StateScope::Global).unwrap();
+        assert!(
+            state
+                .get(plugin, StateScope::Global, b"key")
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[test]
     fn purge_keeps_old_cursors_and_cas_revisions_stale() {
         let temp = tempfile::tempdir().unwrap();

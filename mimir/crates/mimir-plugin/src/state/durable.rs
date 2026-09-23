@@ -32,6 +32,22 @@ pub(super) fn mutate<T>(
     Ok(result)
 }
 
+/// Empty the namespace even when its file no longer decodes (an older format
+/// or a damaged file), so a purge always recovers it.
+pub(super) fn purge(directory: &Path) -> Result<(), StateError> {
+    fs::create_dir_all(directory).map_err(state_io)?;
+    let _lock = lock_namespace(directory)?;
+    let revision =
+        read_namespace(directory).map_or(1, |namespace| namespace.revision.saturating_add(1));
+    write_namespace(
+        directory,
+        &StoredNamespace {
+            revision,
+            entries: BTreeMap::new(),
+        },
+    )
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedNamespace {
