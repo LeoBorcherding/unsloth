@@ -27,7 +27,7 @@ fn package(root: &std::path::Path, id: &str, bytes: &[u8]) -> Package {
         configuration_schema: None,
         manifest_path: package_path.join("mimir-plugin.toml"),
         package_path,
-        metadata: Default::default(),
+        metadata: mimir_plugin::PackageMetadata::default(),
     }
 }
 

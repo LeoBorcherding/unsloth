@@ -177,7 +177,6 @@ impl Connection {
     }
 
     #[cfg(test)]
-
     pub fn cache_hint_policy(&self) -> mimir_provider::ProviderCacheHintPolicy {
         match &self.model {
             ConnectionModel::Native { resolved, .. } => resolved.cache_hints,

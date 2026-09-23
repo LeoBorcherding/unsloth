@@ -254,7 +254,7 @@ impl CatalogScan {
                         .entry(package.id.clone())
                         .or_default()
                         .push(path);
-                    packages.push(package);
+                    packages.push(*package);
                 }
                 PackageValidation::Invalid {
                     diagnostic,
@@ -472,7 +472,7 @@ fn copy_package_tree(source: &Path, destination: &Path) -> Result<(), String> {
 
 fn validated_package(path: &Path) -> Result<Package, String> {
     match validate_package(path) {
-        PackageValidation::Valid(package) => Ok(package),
+        PackageValidation::Valid(package) => Ok(*package),
         PackageValidation::Invalid { diagnostic, .. } => Err(format!(
             "stage={} path={}: {}",
             diagnostic.stage.as_str(),
@@ -483,7 +483,7 @@ fn validated_package(path: &Path) -> Result<Package, String> {
 }
 
 enum PackageValidation {
-    Valid(Package),
+    Valid(Box<Package>),
     Invalid {
         diagnostic: Diagnostic,
         manifest_id: Option<String>,
@@ -694,7 +694,7 @@ fn validate_package(path: &Path) -> PackageValidation {
         );
     }
 
-    PackageValidation::Valid(Package {
+    PackageValidation::Valid(Box::new(Package {
         lifetime: manifest.lifetime,
         id: manifest.id,
         version,
@@ -713,7 +713,7 @@ fn validate_package(path: &Path) -> PackageValidation {
             license: manifest.license,
             keywords: manifest.keywords,
         },
-    })
+    }))
 }
 
 #[must_use]

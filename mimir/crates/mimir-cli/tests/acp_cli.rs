@@ -242,7 +242,7 @@ impl AcpProcess {
     }
 
     /// Consume the complete ordered transcript, including buffered notifications.
-    /// Unlike response(), this makes missing/duplicate/late lifecycle frames visible.
+    /// Unlike `response()`, this makes missing/duplicate/late lifecycle frames visible.
     fn collect_response(&self, id: u64, session_id: &str) -> (Value, Vec<Value>) {
         let mut updates = Vec::new();
         loop {
@@ -2096,7 +2096,7 @@ fn shell_terminal_capability_preserves_attachment_and_replays_saved_output() {
                     .map(|block| block["content"]["text"].as_str().unwrap())
                     .collect::<String>();
                 assert!(
-                    status.contains("completed") && status.contains("0"),
+                    status.contains("completed") && status.contains('0'),
                     "{status}"
                 );
                 assert!(

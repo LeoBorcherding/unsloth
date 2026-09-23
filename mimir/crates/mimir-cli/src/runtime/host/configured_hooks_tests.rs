@@ -148,11 +148,9 @@ async fn replacement_awaits_both_listener_families_and_survives_cancelled_wait()
         .unwrap()
         .unwrap();
     assert_eq!(call.await.unwrap().steering, ["unrelated"]);
-    assert!(!host.configured_hooks_snapshot().await.retiring);
-    assert_ne!(
-        host.configured_hooks_snapshot().await.applied,
-        before.applied
-    );
+    let after = host.configured_hooks_snapshot().await;
+    assert!(!after.retiring);
+    assert_ne!(after.applied, before.applied);
 
     emit(&host);
     host.observation_broker.drain().await;

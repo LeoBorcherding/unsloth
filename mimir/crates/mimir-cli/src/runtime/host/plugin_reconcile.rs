@@ -216,30 +216,21 @@ mod tests {
                 mimir_plugin::PluginLifetime::Session,
             )
         };
-
-        assert!(
+        let reconcile = async |loader: &mut PluginLoader| {
             loader
                 .reconcile(
                     &runtime,
                     &context,
                     &foundation,
                     &select(),
-                    SessionFrontend::Headless
+                    SessionFrontend::Headless,
                 )
                 .await
-                .diagnostics
-                .is_empty()
-        );
+        };
+
+        assert!(reconcile(&mut loader).await.diagnostics.is_empty());
         let first = loader.mount("com.example.reload").unwrap().id();
-        loader
-            .reconcile(
-                &runtime,
-                &context,
-                &foundation,
-                &select(),
-                SessionFrontend::Headless,
-            )
-            .await;
+        reconcile(&mut loader).await;
         assert_eq!(loader.mount("com.example.reload").unwrap().id(), first);
 
         fs::write(
@@ -247,15 +238,7 @@ mod tests {
             r#"{"plugins":{"com.example.reload":{"config":{"revision":2}}}}"#,
         )
         .unwrap();
-        loader
-            .reconcile(
-                &runtime,
-                &context,
-                &foundation,
-                &select(),
-                SessionFrontend::Headless,
-            )
-            .await;
+        reconcile(&mut loader).await;
         let reconfigured = loader.mount("com.example.reload").unwrap().id();
         assert_ne!(reconfigured, first);
 
@@ -264,15 +247,7 @@ mod tests {
         let bytes = fs::read(&artifact).unwrap();
         fs::remove_file(&artifact).unwrap();
         fs::write(&artifact, bytes).unwrap();
-        loader
-            .reconcile(
-                &runtime,
-                &context,
-                &foundation,
-                &select(),
-                SessionFrontend::Headless,
-            )
-            .await;
+        reconcile(&mut loader).await;
         let replacement = loader.mount("com.example.reload").unwrap().id();
         assert_ne!(replacement, reconfigured);
 
@@ -281,15 +256,7 @@ mod tests {
             "not valid toml = [",
         )
         .unwrap();
-        let diagnostics = loader
-            .reconcile(
-                &runtime,
-                &context,
-                &foundation,
-                &select(),
-                SessionFrontend::Headless,
-            )
-            .await;
+        let diagnostics = reconcile(&mut loader).await;
         assert!(
             diagnostics
                 .diagnostics
@@ -306,15 +273,7 @@ mod tests {
             r#"{"plugins":{"com.example.reload":{"enabled":false}}}"#,
         )
         .unwrap();
-        loader
-            .reconcile(
-                &runtime,
-                &context,
-                &foundation,
-                &select(),
-                SessionFrontend::Headless,
-            )
-            .await;
+        reconcile(&mut loader).await;
         assert!(loader.mount("com.example.reload").is_none());
         context.shutdown().await;
     }

@@ -18,7 +18,7 @@ static SHELL_FOREGROUND: OnceLock<Color> = OnceLock::new();
 #[test]
 fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     let provider = ProviderServer::start();
-    let sandbox = ProcessSandbox::offline(&provider.base_url());
+    let sandbox = ProcessSandbox::offline(provider.base_url());
     fs::write(
         sandbox.project().join("frames.sh"),
         "printf '\\033[0m\\033[1;97mFIRST_FRAME\\033[0m\\033['\n\
@@ -113,7 +113,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
 #[test]
 fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
     let provider = ProviderServer::start();
-    let sandbox = ProcessSandbox::offline(&provider.base_url());
+    let sandbox = ProcessSandbox::offline(provider.base_url());
     fs::write(
         sandbox.project().join("failure.sh"),
         "printf 'FAILURE_OUTPUT\\n'; exit 7\n",
@@ -152,7 +152,7 @@ fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
 #[test]
 fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     let provider = ProviderServer::start();
-    let sandbox = ProcessSandbox::offline(&provider.base_url());
+    let sandbox = ProcessSandbox::offline(provider.base_url());
     fs::write(
         sandbox.project().join("retained.sh"),
         "while [ ! -f inspect ]; do sleep 0.01; done\n\

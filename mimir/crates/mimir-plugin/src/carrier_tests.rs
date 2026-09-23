@@ -327,7 +327,7 @@ pub(crate) fn package(root: &Path, id: &str, source: &[u8]) -> Package {
         configuration_schema: None,
         manifest_path: package_path.join(crate::MANIFEST_FILE_NAME),
         package_path,
-        metadata: Default::default(),
+        metadata: crate::PackageMetadata::default(),
     }
 }
 

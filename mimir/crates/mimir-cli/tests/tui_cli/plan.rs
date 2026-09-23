@@ -15,7 +15,7 @@ const CTRL_P: &[u8] = b"\x10";
 #[test]
 fn plan_review_returns_from_expanded_transcript_without_losing_actions() {
     let provider = ProviderServer::start();
-    let sandbox = ProcessSandbox::offline(&provider.base_url());
+    let sandbox = ProcessSandbox::offline(provider.base_url());
     let mut tui = start_plan_mode(&sandbox);
     tui.type_text("Prepare a reviewable plan.");
     tui.send(ENTER);
@@ -52,7 +52,7 @@ fn plan_review_returns_from_expanded_transcript_without_losing_actions() {
 #[test]
 fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
     let provider = ProviderServer::start();
-    let sandbox = ProcessSandbox::offline(&provider.base_url());
+    let sandbox = ProcessSandbox::offline(provider.base_url());
     let mut tui = start_plan_mode(&sandbox);
     tui.type_text("Prepare a reviewable plan.");
     tui.send(CTRL_P);

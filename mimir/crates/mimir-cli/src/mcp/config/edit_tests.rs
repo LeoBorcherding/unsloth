@@ -158,7 +158,8 @@ fn scope_defaults_explicit_shared_edit_and_duplicate_add_are_source_aware() {
             .inventory(true)
             .begin_add(McpConfigScope::Workspace, "docs", true)
             .expect("workspace")
-            .entry.document()
+            .entry
+            .document()
             .path(),
         fixture.paths[3]
     );

@@ -1,10 +1,6 @@
 use super::support::*;
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one rendering fixture verifies typed answers, styling, wrapping, and lossless text"
-)]
 fn answered_user_request_is_compact_styled_and_lossless() {
     let input = json!({
         "questions": [

@@ -59,9 +59,7 @@ pub struct AgentTraceSettings {
 impl AgentTraceSettings {
     pub fn from_env() -> Self {
         Self {
-            enabled: std::env::var(TRACE_ENV)
-                .ok()
-                .is_some_and(|value| trace_enabled_value(&value)),
+            enabled: std::env::var(TRACE_ENV).is_ok_and(|value| trace_enabled_value(&value)),
             dir: None,
         }
     }

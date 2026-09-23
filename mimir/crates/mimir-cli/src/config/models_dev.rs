@@ -226,9 +226,7 @@ fn env_fetch_disabled() -> bool {
         return true;
     }
 
-    std::env::var(DISABLE_MODELS_FETCH_ENV)
-        .ok()
-        .is_some_and(|value| {
+    std::env::var(DISABLE_MODELS_FETCH_ENV).is_ok_and(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
         })

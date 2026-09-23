@@ -99,7 +99,7 @@ fn load_instruction_file(path: &Path, scope: InstructionScope) -> Option<Instruc
     let base_dir = path.parent().unwrap_or(Path::new("."));
     let mut visited = HashSet::new();
     visited.insert(path.to_path_buf());
-    let expanded = expand_includes(&body, base_dir, &mut visited, 0);
+    let expanded = expand_includes(body, base_dir, &mut visited, 0);
 
     Some(InstructionFileInfo {
         path: path.to_path_buf(),

@@ -24,7 +24,7 @@ impl SessionController {
         if std::fs::create_dir_all(&catalog).is_err() {
             return;
         }
-        let (changed, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let (notify_change, mut changes) = tokio::sync::mpsc::unbounded_channel();
         let relevant = catalog.clone();
         let Ok(mut watcher) =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -35,7 +35,7 @@ impl SessionController {
                             || path.file_name().is_some_and(|name| name == "settings.json")
                     })
                 {
-                    let _ = changed.send(());
+                    let _ = notify_change.send(());
                 }
             })
         else {

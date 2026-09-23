@@ -154,7 +154,7 @@ fn package(directory: &std::path::Path) -> Package {
         configuration_schema: None,
         package_path: directory.into(),
         manifest_path: directory.join("plugin.toml"),
-        metadata: Default::default(),
+        metadata: mimir_plugin::PackageMetadata::default(),
     }
 }
 

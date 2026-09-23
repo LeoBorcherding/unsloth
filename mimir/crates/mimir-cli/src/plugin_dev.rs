@@ -65,7 +65,7 @@ pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
         bail!("the {TARGET} target is missing; run `rustup target add {TARGET}`");
     }
     let project = Project::read(&directory)?;
-    let (changed, mut changes) = tokio::sync::mpsc::unbounded_channel();
+    let (notify_change, mut changes) = tokio::sync::mpsc::unbounded_channel();
     let target_dir = project.target_dir.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
@@ -75,7 +75,7 @@ pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
                 .iter()
                 .any(|path| !path.starts_with(&target_dir) && !path.ends_with("Cargo.lock"))
         {
-            let _ = changed.send(());
+            let _ = notify_change.send(());
         }
     })?;
     watcher.watch(&directory, RecursiveMode::Recursive)?;
@@ -88,7 +88,7 @@ pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
         }
         println!("Watching {} (Ctrl-C to stop)…", directory.display());
         tokio::select! {
-            changed = changes.recv() => if changed.is_none() { return Ok(()) },
+            change = changes.recv() => if change.is_none() { return Ok(()) },
             _ = tokio::signal::ctrl_c() => return Ok(()),
         }
         tokio::time::sleep(Duration::from_millis(300)).await;

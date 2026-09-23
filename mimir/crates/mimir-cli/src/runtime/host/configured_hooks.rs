@@ -94,14 +94,17 @@ impl ExtensionKind for HookKind<'_> {
         format!("hooks={id}")
     }
 
-    async fn prepare(&self, set: &HookSet) -> Result<Arc<HookSetComponent>, String> {
-        Ok(Arc::new(HookSetComponent {
+    fn prepare(
+        &self,
+        set: &HookSet,
+    ) -> impl Future<Output = Result<Arc<HookSetComponent>, String>> + Send {
+        std::future::ready(Ok(Arc::new(HookSetComponent {
             processes: set.processes.clone(),
             interception: self.interception.clone(),
             observations: self.observations.clone(),
             session_id: self.session.id.clone(),
             cwd: self.session.cwd.clone(),
-        }))
+        })))
     }
 
     fn component(prepared: &Arc<HookSetComponent>) -> Arc<dyn Component> {
