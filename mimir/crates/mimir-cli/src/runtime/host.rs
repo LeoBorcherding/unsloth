@@ -7,8 +7,10 @@ mod configured_hooks;
 pub(crate) use configured_hooks::ConfiguredHooksSnapshot;
 
 mod plugin_reconcile;
+mod reconcile;
 use attachments::{ServiceAttachment, TuiAttachment};
 pub(crate) use plugin_reconcile::{PluginLoaderSnapshot, ReconcileOutcome};
+pub(crate) use reconcile::{Desired, Retained};
 mod agent_adapter;
 use agent_adapter::{guest_agent_profile_contribution, guest_agent_run_service};
 mod mcp;
@@ -383,7 +385,7 @@ impl SessionHost {
     }
 
     #[cfg(test)]
-    fn plugin_mounts(&self) -> Vec<&mimir_plugin::MountedPlugin> {
+    fn plugin_mounts(&self) -> Vec<(String, Arc<mimir_runtime::MountHandle>)> {
         self.plugin_loader.mounts()
     }
 
@@ -630,16 +632,21 @@ impl SessionHost {
 
         let guest_interception_service =
             crate::agent::guest_interception::service(agent_interception.clone());
-        let (configured_hooks, command_warnings) = configured_hooks::ConfiguredHooks::start(
-            config_store.hook_catalog(
-                &request.session_config.cwd,
-                request.session_config.project_trusted,
-            ),
-            &agent_interception,
-            &observation_broker,
-            &request.session_config,
+        let mut configured_hooks = configured_hooks::ConfiguredHooks::default();
+        warnings.extend(
+            configured_hooks::start(
+                &mut configured_hooks,
+                &context,
+                &config_store.hook_catalog(
+                    &request.session_config.cwd,
+                    request.session_config.project_trusted,
+                ),
+                &agent_interception,
+                &observation_broker,
+                &request.session_config,
+            )
+            .await,
         );
-        warnings.extend(command_warnings);
         let mut observation_registrations = Vec::new();
 
         let guest_broker = observation_broker.clone();
@@ -1545,7 +1552,6 @@ impl SessionHost {
             .await
             .is_ok()
         {
-            self.configured_hooks.retire().await;
             for registration in std::mem::take(&mut self.observation_registrations) {
                 registration.retire().await;
             }

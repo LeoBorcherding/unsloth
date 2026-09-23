@@ -699,6 +699,11 @@ impl GuestComponent {
     pub fn plugin_id(&self) -> &str {
         &self.plugin_id
     }
+
+    /// Route carrier failures of this component to the mount that owns it.
+    pub fn bind_mount(&self, mount: &Arc<MountHandle>) {
+        self.mount_failure.bind(mount);
+    }
 }
 
 /// Cloneable callback handle for one mounted guest observer.
@@ -836,7 +841,7 @@ impl MountedPlugin {
     #[must_use]
     pub fn new(plugin_id: String, mount: MountHandle, component: &GuestComponent) -> Self {
         let mount = Arc::new(mount);
-        component.mount_failure.bind(&mount);
+        component.bind_mount(&mount);
         Self { plugin_id, mount }
     }
 

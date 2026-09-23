@@ -627,7 +627,7 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
             .await
             .unwrap();
         assert_eq!(host.plugin_mounts().len(), 1, "{warnings:?}");
-        assert_eq!(host.plugin_mounts()[0].plugin_id(), "com.example.valid");
+        assert_eq!(host.plugin_mounts()[0].0, "com.example.valid");
         assert_eq!(host.plugin_names(), ["com.example.valid"]);
         assert!(host.mcp.configured_names().is_empty());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -765,7 +765,7 @@ async fn focused_post_install_plugins_compose_through_every_frontend() {
         assert_eq!(
             host.plugin_mounts()
                 .iter()
-                .map(|plugin| plugin.plugin_id())
+                .map(|plugin| plugin.0.clone())
                 .collect::<Vec<_>>(),
             vec!["dev.mimir.policy-telemetry", "dev.mimir.workspace-scout"]
         );
@@ -933,7 +933,7 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
     );
     let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if let Some(failure) = host.plugin_mounts()[0].mount().failure().await {
+            if let Some(failure) = host.plugin_mounts()[0].1.failure().await {
                 break failure;
             }
             tokio::task::yield_now().await;
@@ -949,7 +949,7 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
         }),
         "{failure:?}"
     );
-    assert!(host.plugin_mounts()[1].mount().failure().await.is_none());
+    assert!(host.plugin_mounts()[1].1.failure().await.is_none());
 
     let third = agent
         .execute_tool_once("WorkspaceScout", input)
@@ -1388,11 +1388,13 @@ async fn two_guest_catalog_calls_pin_receiver_generation_and_cancel_without_losi
     let receiver_mount = host
         .plugin_mounts()
         .into_iter()
-        .find(|mount| mount.plugin_id() == "com.example.receiver")
+        .find(|mount| mount.0 == "com.example.receiver")
         .unwrap();
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        receiver_mount.carrier_failed("receiver lost during nested invocation"),
+        receiver_mount
+            .1
+            .carrier_failed("receiver lost during nested invocation"),
     )
     .await
     .unwrap();
@@ -1659,7 +1661,9 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
 
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        host.plugin_mounts()[0].carrier_failed("guest store became unusable"),
+        host.plugin_mounts()[0]
+            .1
+            .carrier_failed("guest store became unusable"),
     )
     .await
     .expect("fatal recovery should drain the active guest call");
@@ -1677,7 +1681,7 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
         "fatal recovery must withdraw the guest contribution"
     );
     let failure = host.plugin_mounts()[0]
-        .mount()
+        .1
         .failure()
         .await
         .expect("carrier loss should remain diagnosed");

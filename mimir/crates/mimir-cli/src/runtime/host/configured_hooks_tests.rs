@@ -100,7 +100,7 @@ async fn replacement_awaits_both_listener_families_and_survives_cancelled_wait()
         }}),
     );
     host.reload_configured_hooks().await.unwrap();
-    let before = host.configured_hooks_snapshot();
+    let before = host.configured_hooks_snapshot().await;
     let unrelated_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls = Arc::clone(&unrelated_calls);
     let unrelated_registration =
@@ -132,7 +132,7 @@ async fn replacement_awaits_both_listener_families_and_survives_cancelled_wait()
             .await
             .is_err()
     );
-    let retiring = host.configured_hooks_snapshot();
+    let retiring = host.configured_hooks_snapshot().await;
     assert!(retiring.retiring);
     assert_eq!(retiring.applied, before.applied);
     fs::write(&release_observation, "").unwrap();
@@ -148,8 +148,11 @@ async fn replacement_awaits_both_listener_families_and_survives_cancelled_wait()
         .unwrap()
         .unwrap();
     assert_eq!(call.await.unwrap().steering, ["unrelated"]);
-    assert!(!host.configured_hooks_snapshot().retiring);
-    assert_ne!(host.configured_hooks_snapshot().applied, before.applied);
+    assert!(!host.configured_hooks_snapshot().await.retiring);
+    assert_ne!(
+        host.configured_hooks_snapshot().await.applied,
+        before.applied
+    );
 
     emit(&host);
     host.observation_broker.drain().await;
@@ -202,7 +205,7 @@ async fn disabled_hooks_are_applied_but_never_spawn_and_removal_retires_old_hook
         }}),
     );
     host.reload_configured_hooks().await.unwrap();
-    assert_eq!(host.configured_hooks_snapshot().applied.len(), 2);
+    assert_eq!(host.configured_hooks_snapshot().await.applied.len(), 2);
     emit(&host);
     host.observation_broker.drain().await;
     host.agent_interception
@@ -212,7 +215,7 @@ async fn disabled_hooks_are_applied_but_never_spawn_and_removal_retires_old_hook
     assert!(!log.exists());
     save(&store, &json!({"hooks": {}}));
     host.reload_configured_hooks().await.unwrap();
-    assert!(host.configured_hooks_snapshot().applied.is_empty());
+    assert!(host.configured_hooks_snapshot().await.applied.is_empty());
     assert!(host.shutdown().await.completed());
 }
 
@@ -224,7 +227,7 @@ async fn invalid_candidate_preserves_applied_hooks_and_untrusted_errors_do_not_b
         &json!({"hooks": {"TurnStart": [{"command": "echo ok"}]}}),
     );
     host.reload_configured_hooks().await.unwrap();
-    let applied = host.configured_hooks_snapshot();
+    let applied = host.configured_hooks_snapshot().await;
     for invalid in [
         "{bad".to_string(),
         json!({"hooks": {"TurnStart": [{"command": "echo ok", "matcher": "["}]}}).to_string(),
@@ -232,7 +235,7 @@ async fn invalid_candidate_preserves_applied_hooks_and_untrusted_errors_do_not_b
     ] {
         fs::write(store.hooks_path(), invalid).unwrap();
         assert!(host.reload_configured_hooks().await.is_err());
-        assert_eq!(host.configured_hooks_snapshot(), applied);
+        assert_eq!(host.configured_hooks_snapshot().await, applied);
     }
     host.session_config.project_trusted = false;
     let project = crate::trust::ProjectResource::Hooks.path(&host.session_config.cwd);
@@ -243,7 +246,7 @@ async fn invalid_candidate_preserves_applied_hooks_and_untrusted_errors_do_not_b
         &json!({"hooks": {"TurnStart": [{"command": "echo updated"}]}}),
     );
     assert!(!host.reload_configured_hooks().await.unwrap().is_empty());
-    assert_ne!(host.configured_hooks_snapshot(), applied);
+    assert_ne!(host.configured_hooks_snapshot().await, applied);
     assert!(host.shutdown().await.completed());
 }
 

@@ -1,0 +1,355 @@
+//! One declarative reconciler for every extension kind. Desired items are
+//! prepared into Components and mounted into a Context: unchanged healthy
+//! mounts are kept (before any preparation), changed ones are replaced, and
+//! removed ones are retired. A failed preparation keeps the previous mount.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    sync::Arc,
+};
+
+use mimir_runtime::{Component, Context, ContextDiagnostic, DiagnosticStage, MountHandle, MountId};
+
+pub(crate) trait ExtensionKind: Sync {
+    type Item: Clone + PartialEq + Send + Sync;
+    type Prepared: Send + Sync;
+
+    fn id(item: &Self::Item) -> String;
+
+    /// Diagnostic prefix for one entry, e.g. `plugin=com.example frontend=tui`.
+    fn label(&self, id: &str) -> String;
+
+    fn prepare(
+        &self,
+        item: &Self::Item,
+    ) -> impl Future<Output = Result<Self::Prepared, String>> + Send;
+
+    fn component(prepared: &Self::Prepared) -> Arc<dyn Component>;
+
+    /// Runs after a successful mount, before its state is reported.
+    fn mounted(
+        &self,
+        _id: &str,
+        _prepared: &Self::Prepared,
+        _mount: &Arc<MountHandle>,
+        _diagnostics: &mut Vec<String>,
+    ) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+}
+
+/// Entries whose removal is withheld, e.g. because their source is invalid.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Retained {
+    #[default]
+    None,
+    Ids(BTreeSet<String>),
+    All,
+}
+
+impl Retained {
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Ids(ids) => ids.contains(id),
+            Self::All => true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Desired<I> {
+    pub(crate) items: Vec<I>,
+    pub(crate) retained: Retained,
+    pub(crate) diagnostics: Vec<String>,
+}
+
+impl<I> Default for Desired<I> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            retained: Retained::None,
+            diagnostics: Vec::new(),
+        }
+    }
+}
+
+struct Live<I> {
+    applied: I,
+    mount: Arc<MountHandle>,
+}
+
+impl<I> Live<I> {
+    async fn is_healthy(&self) -> bool {
+        self.mount.is_retiring().await == Some(false) && self.mount.failure().await.is_none()
+    }
+}
+
+/// Latest unsuccessful preparation or mount, with its attempted item so it is
+/// never mistaken for a failure of a newer desired revision.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LoadFailure<I> {
+    pub(crate) attempted: I,
+    pub(crate) diagnostic: String,
+}
+
+/// Desired, applied and observed state of one entry. Mount observations are
+/// individually synchronized, not an atomic lifecycle transaction.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExtensionSnapshot<I> {
+    pub(crate) id: String,
+    pub(crate) desired: Option<I>,
+    /// Removal is withheld (invalid source): an old mount may outlive its item.
+    pub(crate) retained: bool,
+    pub(crate) live: Option<MountSnapshot<I>>,
+    pub(crate) load_failure: Option<LoadFailure<I>>,
+}
+
+impl<I: PartialEq> ExtensionSnapshot<I> {
+    /// Desired differs from what is mounted, or nothing is mounted yet.
+    pub(crate) fn pending(&self) -> bool {
+        match (&self.desired, &self.live) {
+            (Some(desired), Some(live)) => *desired != live.applied,
+            (Some(_), None) => true,
+            (None, live) => live.is_some() && !self.retained,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MountSnapshot<I> {
+    pub(crate) applied: I,
+    pub(crate) mount_id: MountId,
+    /// None means the Context has already removed this exact mount.
+    pub(crate) retiring: Option<bool>,
+    pub(crate) stuck_retiring: Option<String>,
+    pub(crate) failures: Option<Vec<ContextDiagnostic>>,
+    /// Empty does not prove activation: activation may be in flight.
+    pub(crate) missing_requirements: Vec<&'static str>,
+}
+
+#[derive(Default)]
+pub(crate) struct ReconcileOutcome {
+    pub(crate) changed: usize,
+    pub(crate) diagnostics: Vec<String>,
+}
+
+impl ReconcileOutcome {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.changed += other.changed;
+        self.diagnostics.extend(other.diagnostics);
+    }
+}
+
+pub(crate) struct Reconciler<I> {
+    entries: BTreeMap<String, Live<I>>,
+    load_failures: BTreeMap<String, LoadFailure<I>>,
+}
+
+impl<I> Default for Reconciler<I> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            load_failures: BTreeMap::new(),
+        }
+    }
+}
+
+impl<I> std::fmt::Debug for Reconciler<I> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Reconciler")
+            .field("entries", &self.entries.len())
+            .field("load_failures", &self.load_failures.len())
+            .finish()
+    }
+}
+
+impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
+    pub(crate) async fn reconcile<K: ExtensionKind<Item = I>>(
+        &mut self,
+        kind: &K,
+        context: &Context,
+        desired: &Desired<I>,
+    ) -> ReconcileOutcome {
+        let mut changed = BTreeSet::new();
+        let mut diagnostics = desired.diagnostics.clone();
+        let ids = desired.items.iter().map(K::id).collect::<BTreeSet<_>>();
+        self.load_failures
+            .retain(|id, _| ids.contains(id) || desired.retained.contains(id));
+
+        for id in self.entries.keys().cloned().collect::<Vec<_>>() {
+            if ids.contains(&id) || desired.retained.contains(&id) {
+                continue;
+            }
+            match self.retire(&id).await {
+                Ok(()) => {
+                    changed.insert(id.clone());
+                    diagnostics.push(format!(
+                        "{} stage=inactive: removed from desired state",
+                        kind.label(&id)
+                    ));
+                }
+                Err(error) => {
+                    diagnostics.push(format!("{} stage=retirement: {error}", kind.label(&id)));
+                }
+            }
+        }
+
+        for item in &desired.items {
+            let id = K::id(item);
+            if let Some(live) = self.entries.get(&id)
+                && live.applied == *item
+                && live.is_healthy().await
+            {
+                continue;
+            }
+            let prepared = match kind.prepare(item).await {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    diagnostics.push(self.record_failure(id, item, error));
+                    continue;
+                }
+            };
+            self.load_failures.remove(&id);
+            if self.entries.contains_key(&id) {
+                if let Err(error) = self.retire(&id).await {
+                    diagnostics.push(format!(
+                        "{} stage=retirement: replacement blocked: {error}",
+                        kind.label(&id)
+                    ));
+                    continue;
+                }
+                changed.insert(id.clone());
+            }
+            let mount = match context.mount(K::component(&prepared)).await {
+                Ok(mount) => Arc::new(mount),
+                Err(error) => {
+                    let diagnostic = format!("{} stage=mount: {error}", kind.label(&id));
+                    diagnostics.push(self.record_failure(id, item, diagnostic));
+                    continue;
+                }
+            };
+            changed.insert(id.clone());
+            kind.mounted(&id, &prepared, &mount, &mut diagnostics).await;
+            report_mount_state(&kind.label(&id), &mount, &mut diagnostics).await;
+            self.entries.insert(
+                id,
+                Live {
+                    applied: item.clone(),
+                    mount,
+                },
+            );
+        }
+        ReconcileOutcome {
+            changed: changed.len(),
+            diagnostics,
+        }
+    }
+
+    /// Short Context queries only: no preparation, filesystem or guest calls.
+    pub(crate) async fn snapshot<K: ExtensionKind<Item = I>>(
+        &self,
+        desired: &Desired<I>,
+    ) -> Vec<ExtensionSnapshot<I>> {
+        let desired_items = desired
+            .items
+            .iter()
+            .map(|item| (K::id(item), item))
+            .collect::<BTreeMap<_, _>>();
+        let ids = desired_items
+            .keys()
+            .chain(self.entries.keys())
+            .chain(self.load_failures.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut snapshots = Vec::with_capacity(ids.len());
+        for id in ids {
+            let live = match self.entries.get(&id) {
+                Some(entry) => Some(MountSnapshot {
+                    applied: entry.applied.clone(),
+                    mount_id: entry.mount.id(),
+                    retiring: entry.mount.is_retiring().await,
+                    stuck_retiring: entry.mount.stuck_retiring().await,
+                    failures: entry.mount.failure().await,
+                    missing_requirements: entry.mount.missing_requirements().await,
+                }),
+                None => None,
+            };
+            snapshots.push(ExtensionSnapshot {
+                desired: desired_items.get(&id).map(|item| (*item).clone()),
+                retained: desired.retained.contains(&id),
+                load_failure: self.load_failures.get(&id).cloned(),
+                id,
+                live,
+            });
+        }
+        snapshots
+    }
+
+    pub(crate) fn ids(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mount(&self, id: &str) -> Option<Arc<MountHandle>> {
+        self.entries.get(id).map(|entry| Arc::clone(&entry.mount))
+    }
+
+    pub(crate) async fn report_stuck_retirements(&self, kind: &str) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (id, entry) in &self.entries {
+            if let Some(error) = entry.mount.stuck_retiring().await {
+                errors.push(format!("{kind} {id} retirement did not settle: {error}"));
+            }
+        }
+        errors
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_mounted(&mut self, id: String, applied: I, mount: Arc<MountHandle>) {
+        self.entries.insert(id, Live { applied, mount });
+    }
+
+    async fn retire(&mut self, id: &str) -> Result<(), String> {
+        let mount = Arc::clone(&self.entries[id].mount);
+        mount.retire().await;
+        if let Some(error) = mount.stuck_retiring().await {
+            return Err(error);
+        }
+        self.entries.remove(id);
+        Ok(())
+    }
+
+    fn record_failure(&mut self, id: String, item: &I, diagnostic: String) -> String {
+        self.load_failures.insert(
+            id,
+            LoadFailure {
+                attempted: item.clone(),
+                diagnostic: diagnostic.clone(),
+            },
+        );
+        diagnostic
+    }
+}
+
+async fn report_mount_state(label: &str, mount: &MountHandle, diagnostics: &mut Vec<String>) {
+    if let Some(failures) = mount.failure().await {
+        diagnostics.extend(failures.into_iter().map(|failure| {
+            let stage = match failure.stage() {
+                DiagnosticStage::Activation => "activation",
+                DiagnosticStage::Carrier => "carrier",
+                DiagnosticStage::Recovery => "recovery",
+            };
+            format!("{label} stage={stage}: {}", failure.message())
+        }));
+    }
+    let missing = mount.missing_requirements().await;
+    if !missing.is_empty() {
+        diagnostics.push(format!(
+            "{label} stage=inactive: missing Services: {}",
+            missing.join(", ")
+        ));
+    }
+}

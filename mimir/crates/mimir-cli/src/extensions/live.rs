@@ -8,7 +8,6 @@ use crate::{
     runtime::{PluginLoaderSnapshot, PluginSelectionPlan},
 };
 use mimir_plugin::{CatalogScan, Frontend, PluginLifetime};
-use sha2::{Digest, Sha256};
 
 impl ExtensionInventory {
     pub(crate) fn plugins(
@@ -299,12 +298,7 @@ fn plugin_observation(
                     "retired"
                 } else if live.failures.is_some() {
                     "failed"
-                } else if plugin.desired.as_ref() != Some(&live.applied)
-                    || std::fs::read(&live.applied.package.artifact)
-                        .map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)))
-                        .ok()
-                        != Some(live.fingerprint)
-                {
+                } else if plugin.pending() {
                     "pending apply"
                 } else if !live.missing_requirements.is_empty() {
                     "inactive"
@@ -330,7 +324,7 @@ fn plugin_observation(
             details.push(failure.diagnostic.clone());
             status = Some("load failed");
         }
-        if plugin.removal_blocked {
+        if plugin.retained {
             details.push("Invalid selection retained the old generation; repair configuration before applying.".into());
         }
     }

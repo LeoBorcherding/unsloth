@@ -1,20 +1,32 @@
-//! Session-owned configured command contributions and their awaited replacement.
+//! Configured command hooks as one extension kind. The trusted hook set is a
+//! single Component: its effect registers every process in catalog order (so
+//! the `PreToolUse` chain keeps its order) and its inverse awaits retirement of
+//! both listener families.
 
-use std::{path::PathBuf, sync::Mutex};
+use std::{path::PathBuf, sync::Arc};
 
-use futures::future::BoxFuture;
+use async_trait::async_trait;
 use mimir_agent::{AgentInterception, SessionObservationBroker};
+use mimir_hooks::CommandProcess;
+use mimir_runtime::{
+    ActivationScope, AppliedEffect, Component, ComponentResult, ComponentSpec, Context, Effect,
+};
 
 use crate::{
-    agent::command_interception::{self, CommandRegistrations},
+    agent::command_interception,
     config::{ConfigStore, HookCatalog},
     session::SessionConfig,
 };
 
-use super::SessionHost;
+use super::{
+    SessionHost,
+    reconcile::{Desired, ExtensionKind, Reconciler},
+};
 
-/// Exact definitions accepted at the last completed installation. Disabled
-/// definitions are retained here too; they contribute no process registrations.
+const HOOKS_ID: &str = "configured-hooks";
+
+/// A definition accepted at the last completed installation. Disabled
+/// definitions are retained too; they contribute no process registrations.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AppliedConfiguredHook {
     pub(crate) path: PathBuf,
@@ -30,133 +42,185 @@ pub(crate) struct ConfiguredHooksSnapshot {
     pub(crate) retiring: bool,
 }
 
-#[derive(Default)]
-struct Registrations {
-    active: Option<CommandRegistrations>,
-    retiring: Option<BoxFuture<'static, ()>>,
+/// Processes follow from the definitions, so only definitions are compared.
+#[derive(Clone, Debug)]
+pub(crate) struct HookSet {
+    hooks: Vec<AppliedConfiguredHook>,
+    processes: Vec<CommandProcess>,
 }
 
-#[derive(Default)]
-pub(super) struct ConfiguredHooks {
-    // Registrations and retirement futures are Send, not Sync. Shared host
-    // inspection must remain Sync; mutation uses get_mut, never an async-held guard.
-    registrations: Mutex<Registrations>,
-    applied: Vec<AppliedConfiguredHook>,
+impl PartialEq for HookSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.hooks == other.hooks
+    }
 }
 
-impl ConfiguredHooks {
-    pub(super) fn start(
-        catalog: HookCatalog,
-        interception: &AgentInterception,
-        observations: &SessionObservationBroker,
-        session: &SessionConfig,
-    ) -> (Self, Vec<String>) {
-        let mut hooks = Self::default();
-        let warnings = hooks.install(catalog, interception, observations, session);
-        (hooks, warnings)
+impl HookSet {
+    fn from_catalog(catalog: &HookCatalog) -> Self {
+        Self {
+            hooks: catalog
+                .entries
+                .iter()
+                .filter(|entry| entry.trusted && entry.error.is_none())
+                .map(|entry| AppliedConfiguredHook {
+                    path: entry.path.clone(),
+                    event: entry.event.clone(),
+                    index: entry.index,
+                    definition: entry.definition.clone(),
+                })
+                .collect(),
+            processes: catalog.processes(),
+        }
+    }
+}
+
+pub(super) type ConfiguredHooks = Reconciler<HookSet>;
+
+struct HookKind<'a> {
+    interception: &'a AgentInterception,
+    observations: &'a SessionObservationBroker,
+    session: &'a SessionConfig,
+}
+
+impl ExtensionKind for HookKind<'_> {
+    type Item = HookSet;
+    type Prepared = Arc<HookSetComponent>;
+
+    fn id(_: &HookSet) -> String {
+        HOOKS_ID.into()
     }
 
-    fn install(
-        &mut self,
-        catalog: HookCatalog,
-        interception: &AgentInterception,
-        observations: &SessionObservationBroker,
-        session: &SessionConfig,
-    ) -> Vec<String> {
-        let registrations = command_interception::register(
-            catalog.processes(),
-            interception,
-            observations,
-            &session.id,
-            &session.cwd,
-        );
-        self.applied = catalog
-            .entries
-            .into_iter()
-            .filter(|entry| entry.trusted && entry.error.is_none())
-            .map(|entry| AppliedConfiguredHook {
-                path: entry.path,
-                event: entry.event,
-                index: entry.index,
-                definition: entry.definition,
-            })
-            .collect();
-        self.registrations
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active = Some(registrations);
-        catalog.warnings
+    fn label(&self, id: &str) -> String {
+        format!("hooks={id}")
     }
 
-    async fn reload(
-        &mut self,
-        catalog: HookCatalog,
-        interception: &AgentInterception,
-        observations: &SessionObservationBroker,
-        session: &SessionConfig,
-    ) -> Result<Vec<String>, String> {
-        // Unlike permissive startup, explicit replacement must not destroy a
-        // working policy when any effective source cannot be validated.
-        if catalog.invalid {
-            return Err(catalog.warnings.join("\n"));
-        }
-        self.retire().await;
-        Ok(self.install(catalog, interception, observations, session))
+    async fn prepare(&self, set: &HookSet) -> Result<Arc<HookSetComponent>, String> {
+        Ok(Arc::new(HookSetComponent {
+            processes: set.processes.clone(),
+            interception: self.interception.clone(),
+            observations: self.observations.clone(),
+            session_id: self.session.id.clone(),
+            cwd: self.session.cwd.clone(),
+        }))
     }
 
-    pub(super) async fn retire(&mut self) {
-        let registrations = self
-            .registrations
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(active) = registrations.active.take() {
-            registrations.retiring = Some(Box::pin(active.retire()));
-        }
-        if let Some(retiring) = registrations.retiring.as_mut() {
-            // Keep the future in this owner if this await is cancelled. A later
-            // reload or shutdown resumes draining these exact registrations.
-            retiring.await;
-            registrations.retiring = None;
-        }
-        self.applied.clear();
+    fn component(prepared: &Arc<HookSetComponent>) -> Arc<dyn Component> {
+        Arc::clone(prepared) as Arc<dyn Component>
+    }
+}
+
+struct HookSetComponent {
+    processes: Vec<CommandProcess>,
+    interception: AgentInterception,
+    observations: SessionObservationBroker,
+    session_id: String,
+    cwd: PathBuf,
+}
+
+#[async_trait]
+impl Component for HookSetComponent {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new()
     }
 
-    fn snapshot(&self) -> ConfiguredHooksSnapshot {
-        ConfiguredHooksSnapshot {
-            applied: self.applied.clone(),
-            retiring: self
-                .registrations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .retiring
-                .is_some(),
-        }
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let processes = self.processes.clone();
+        let interception = self.interception.clone();
+        let observations = self.observations.clone();
+        let session_id = self.session_id.clone();
+        let cwd = self.cwd.clone();
+        scope
+            .install(Effect::new(move |_| async move {
+                let registrations = command_interception::register(
+                    processes,
+                    &interception,
+                    &observations,
+                    &session_id,
+                    &cwd,
+                );
+                Ok(AppliedEffect::new((), move || async move {
+                    registrations.retire().await;
+                    Ok(())
+                }))
+            }))
+            .await?;
+        Ok(())
+    }
+}
+
+/// Startup is permissive: valid hooks are installed even when another source
+/// is invalid. Returns the catalog warnings.
+pub(super) async fn start(
+    hooks: &mut ConfiguredHooks,
+    context: &Context,
+    catalog: &HookCatalog,
+    interception: &AgentInterception,
+    observations: &SessionObservationBroker,
+    session: &SessionConfig,
+) -> Vec<String> {
+    let kind = HookKind {
+        interception,
+        observations,
+        session,
+    };
+    hooks
+        .reconcile(&kind, context, &desired(catalog))
+        .await
+        .diagnostics
+}
+
+fn desired(catalog: &HookCatalog) -> Desired<HookSet> {
+    let set = HookSet::from_catalog(catalog);
+    Desired {
+        items: if set.hooks.is_empty() {
+            Vec::new()
+        } else {
+            vec![set]
+        },
+        diagnostics: catalog.warnings.clone(),
+        ..Desired::default()
     }
 }
 
 impl SessionHost {
     /// Caller owns the session mutation boundary and child admission guard.
-    /// Validation precedes retirement; successful return proves old configured
-    /// interception and observation calls have settled. No provider is required.
+    /// Unlike startup, an invalid source leaves the working hooks untouched.
+    /// Successful return proves replaced interception and observation calls settled.
     pub(crate) async fn reload_configured_hooks(&mut self) -> Result<Vec<String>, String> {
         let store = ConfigStore::from_agent_dir(&self.session_config.agent_dir);
         let catalog = store.hook_catalog(
             &self.session_config.cwd,
             self.session_config.project_trusted,
         );
-        self.configured_hooks
-            .reload(
-                catalog,
-                &self.agent_interception,
-                &self.observation_broker,
-                &self.session_config,
-            )
-            .await
+        if catalog.invalid {
+            return Err(catalog.warnings.join("\n"));
+        }
+        let kind = HookKind {
+            interception: &self.agent_interception,
+            observations: &self.observation_broker,
+            session: &self.session_config,
+        };
+        let outcome = self
+            .configured_hooks
+            .reconcile(&kind, &self.context, &desired(&catalog))
+            .await;
+        Ok(outcome.diagnostics)
     }
 
     /// No execution lease or guest/process work is required for inspection.
-    pub(crate) fn configured_hooks_snapshot(&self) -> ConfiguredHooksSnapshot {
-        self.configured_hooks.snapshot()
+    pub(crate) async fn configured_hooks_snapshot(&self) -> ConfiguredHooksSnapshot {
+        let live = self
+            .configured_hooks
+            .snapshot::<HookKind>(&Desired::default())
+            .await
+            .into_iter()
+            .find_map(|snapshot| snapshot.live);
+        ConfiguredHooksSnapshot {
+            retiring: live
+                .as_ref()
+                .is_some_and(|live| live.retiring != Some(false) || live.stuck_retiring.is_some()),
+            applied: live.map(|live| live.applied.hooks).unwrap_or_default(),
+        }
     }
 }
 

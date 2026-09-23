@@ -142,21 +142,14 @@ async fn identical_stuck_retirement_is_settled_before_remounting() {
     context.mount(foundation.clone()).await.unwrap();
     let plan = selection(&store, temp.path());
     let selected = plan.selected().first().unwrap();
-    let prepared = prepare(&runtime, selected, SessionFrontend::Headless)
-        .await
-        .unwrap();
     let blocker = Arc::new(QuiescenceComponent::default());
     let mount = context.mount(blocker.clone()).await.unwrap();
     let old_id = mount.id();
-    let mounted = MountedPlugin::new(selected.package.id.clone(), mount, &prepared.component);
     let mut loader = PluginLoader::default();
-    loader.entries.insert(
+    loader.0.insert_mounted(
         selected.package.id.clone(),
-        LivePlugin {
-            selected: prepared.selected,
-            fingerprint: prepared.fingerprint,
-            mount: mounted,
-        },
+        selected.clone(),
+        Arc::new(mount),
     );
     let lease = blocker
         .gate
@@ -323,7 +316,7 @@ async fn preparation_failure_keeps_applied_identity_separate_from_desired() {
     let snapshot = loader.snapshot(&invalid).await;
     let entry = &snapshot.entries[0];
     assert!(entry.desired.is_none());
-    assert!(entry.removal_blocked);
+    assert!(entry.retained);
     assert_eq!(entry.live.as_ref().unwrap(), applied);
     assert_eq!(entry.load_failure.as_ref(), Some(failed));
     assert_eq!(snapshot.selection_diagnostics, invalid.diagnostics());

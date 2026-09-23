@@ -29,6 +29,34 @@ pub(crate) struct SelectedPlugin {
     pub(crate) memory_limit: mimir_plugin::GuestMemoryLimit,
     /// `None` keeps the runtime default.
     pub(crate) activation_timeout: Option<std::time::Duration>,
+    /// Detects a rebuilt artifact without rehashing it.
+    pub(crate) artifact: ArtifactStamp,
+}
+
+/// Identity of `plugin.wasm` when it was selected: size, modification time
+/// and (on Unix) inode. Any rebuild or replacement changes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ArtifactStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    inode: u64,
+}
+
+impl ArtifactStamp {
+    pub(crate) fn read(path: &Path) -> Self {
+        let Ok(metadata) = fs::metadata(path) else {
+            return Self::default();
+        };
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            inode,
+        }
+    }
 }
 
 /// Effective desired state computed from one fresh catalog and settings scan.
@@ -51,6 +79,20 @@ impl PluginSelectionPlan {
 
     pub(crate) fn blocks_removal(&self, id: &str) -> bool {
         self.block_all || self.blocked_ids.contains(id)
+    }
+
+    /// Desired state for the reconciler: invalid sources retain old mounts.
+    pub(crate) fn desired(&self) -> super::host::Desired<SelectedPlugin> {
+        use super::host::Retained;
+        super::host::Desired {
+            items: self.selected.clone(),
+            retained: if self.block_all {
+                Retained::All
+            } else {
+                Retained::Ids(self.blocked_ids.clone())
+            },
+            diagnostics: self.diagnostics.clone(),
+        }
     }
 }
 
@@ -331,6 +373,7 @@ fn select_package(
             .and_then(|settings| settings.activation_timeout_secs)
             .or_else(|| global.and_then(|settings| settings.activation_timeout_secs))
             .map(|secs| std::time::Duration::from_secs(u64::from(secs))),
+        artifact: ArtifactStamp::read(&package.artifact),
         package: package.clone(),
         config,
         usage: project

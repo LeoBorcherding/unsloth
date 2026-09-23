@@ -87,7 +87,7 @@ impl SessionController {
                 applied: host.prompt_context_snapshot(),
                 pending: host.pending_skill_names(),
             });
-            hooks = Some(host.configured_hooks_snapshot());
+            hooks = Some(host.configured_hooks_snapshot().await);
         }
         let mut inventory = ExtensionInventory::default();
         if let Some(snapshot) = self.runtime.process_plugin_snapshot(&runtime).await {
