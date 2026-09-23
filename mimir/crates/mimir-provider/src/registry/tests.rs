@@ -31,7 +31,7 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     assert!(registry.provider("google").unwrap().models.is_empty());
     let chatgpt = registry.provider("chatgpt").unwrap();
     assert_eq!(chatgpt.default_model, "gpt-5.5");
-    assert_eq!(chatgpt.models.len(), 5);
+    assert_eq!(chatgpt.models.len(), 7);
     let astra = chatgpt
         .model("gpt-6-astra")
         .expect("GPT-6 Astra should be available offline");
@@ -44,6 +44,22 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     assert_eq!(
         astra
             .thinking_level_map
+            .as_ref()
+            .and_then(|map| map.map(ReasoningEffort::Max)),
+        Some("max".to_string())
+    );
+
+    let sol = chatgpt
+        .model("gpt-6-sol")
+        .expect("GPT-6 Sol should be available offline");
+    assert_eq!(sol.name.as_deref(), Some("GPT-6 Sol"));
+    assert_eq!(sol.context_window, Some(272_000));
+    assert_eq!(sol.max_output_tokens, Some(128_000));
+    assert!(sol.supports_image_input());
+    assert!(sol.capabilities.tool_use);
+    assert!(sol.capabilities.thinking);
+    assert_eq!(
+        sol.thinking_level_map
             .as_ref()
             .and_then(|map| map.map(ReasoningEffort::Max)),
         Some("max".to_string())
