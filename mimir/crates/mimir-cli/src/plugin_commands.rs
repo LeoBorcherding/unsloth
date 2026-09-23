@@ -107,32 +107,52 @@ pub(crate) async fn logs(runtime: &RuntimeHost, id: &str, follow: bool) -> Resul
         id,
     );
     let mut stdout = std::io::stdout();
-    let mut offset = 0;
+    // The open file keeps reading after the writer rotates it to `.log.1`, so
+    // its last lines are shown before switching to the new file.
+    let mut current: Option<(std::fs::File, u64)> = None;
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
     loop {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                // A shorter file was rotated: start over at its beginning.
-                if bytes.len() < offset {
-                    offset = 0;
+        if let Some((file, _)) = &mut current {
+            std::io::copy(file, &mut stdout)?;
+        }
+        match std::fs::metadata(&path) {
+            Ok(metadata) => {
+                let identity = file_identity(&metadata);
+                if current.as_ref().is_none_or(|(_, open)| *open != identity) {
+                    let mut file = std::fs::File::open(&path)?;
+                    std::io::copy(&mut file, &mut stdout)?;
+                    current = Some((file, identity));
                 }
-                stdout.write_all(&bytes[offset..])?;
-                stdout.flush()?;
-                offset = bytes.len();
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if !follow {
+                if current.is_none() && !follow {
                     println!("No log for {id} at {}.", path.display());
                     return Ok(());
                 }
             }
             Err(error) => return Err(error.into()),
         }
+        stdout.flush()?;
         if !follow {
             return Ok(());
         }
         tokio::select! {
+            biased;
+            _ = &mut interrupt => return Ok(()),
             () = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
-            _ = tokio::signal::ctrl_c() => return Ok(()),
         }
     }
+}
+
+/// Changes when the log is rotated and a new file takes its path.
+fn file_identity(metadata: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::ino(metadata);
+    #[cfg(not(unix))]
+    return metadata
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos() as u64);
 }
