@@ -227,9 +227,9 @@ fn env_fetch_disabled() -> bool {
     }
 
     std::env::var(DISABLE_MODELS_FETCH_ENV).is_ok_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
-        })
+        let value = value.trim();
+        !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+    })
 }
 
 fn cache_is_fresh(path: &Path, ttl: Duration) -> bool {

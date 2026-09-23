@@ -204,6 +204,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
                 && live.applied == *item
                 && live.is_healthy().await
             {
+                self.load_failures.remove(&id);
                 continue;
             }
             let prepared = match kind.prepare(item).await {
