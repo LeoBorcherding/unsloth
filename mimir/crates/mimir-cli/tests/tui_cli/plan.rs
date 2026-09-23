@@ -20,7 +20,7 @@ fn plan_review_returns_from_expanded_transcript_without_losing_actions() {
     tui.type_text("Prepare a reviewable plan.");
     tui.send(ENTER);
     provider
-        .request()
+        .request_showing(|| tui.screen())
         .tool("submitted", "submit", &proposal("pty-review"));
     let submitted = wait_for_inline_review(&tui, "Plan ready: pty-review");
 
@@ -58,7 +58,7 @@ fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
     tui.send(CTRL_P);
     tui.send(ENTER);
     provider
-        .request()
+        .request_showing(|| tui.screen())
         .tool("submitted", "submit", &proposal("pty-review"));
     let submitted = wait_for_inline_review(&tui, "Plan ready: pty-review");
 
@@ -68,7 +68,7 @@ fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
     tui.send(b"\t\t\t");
     tui.type_text("Refine the existing artifact without starting implementation.");
     tui.send(ENTER);
-    let refinement = provider.request();
+    let refinement = provider.request_showing(|| tui.screen());
     assert!(
         refinement.body["messages"]
             .to_string()
@@ -169,7 +169,7 @@ fn inspect_full_plan_tabs_and_resize(tui: &mut PtyProcess) -> String {
     wait_for_inline_review(tui, "Plan ready: pty-review")
 }
 
-fn resize_full_plan(tui: &mut PtyProcess, rows: u16, cols: u16) -> String {
+fn resize_full_plan(tui: &mut PtyProcess, rows: u16, cols: u16) {
     let before = tui.screen();
     let footer = "Back to the chat Ctrl+P · Tab/←/→ tabs";
     let rows_below_footer = before
@@ -191,7 +191,7 @@ fn resize_full_plan(tui: &mut PtyProcess, rows: u16, cols: u16) -> String {
                     .is_some_and(|line| line.contains(footer))
         },
         "full plan footer repainted at resized geometry",
-    )
+    );
 }
 
 fn plan_card_is_painted(screen: &str, heading: &str) -> bool {

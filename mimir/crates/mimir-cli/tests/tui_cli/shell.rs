@@ -1,4 +1,4 @@
-use std::{fs, sync::OnceLock, time::Duration};
+use std::{cell::Cell, fs, time::Duration};
 
 use serde_json::{Value, json};
 use vt100::{Color, Screen};
@@ -11,9 +11,19 @@ use super::{
 const ROWS: u16 = 40;
 const COLS: u16 = 100;
 const CTRL_T: &[u8] = b"\x14";
-/// Shell output keeps one non-default foreground in every frame, whatever the
-/// theme; the first observed output cell fixes it.
-static SHELL_FOREGROUND: OnceLock<Color> = OnceLock::new();
+thread_local! {
+    /// Shell output keeps one non-default foreground in every frame, whatever
+    /// the theme; the first output cell seen by this test fixes it.
+    static SHELL_FOREGROUND: Cell<Option<Color>> = const { Cell::new(None) };
+}
+
+fn shell_foreground(cell: &vt100::Cell) -> Color {
+    SHELL_FOREGROUND.with(|color| {
+        let expected = color.get().unwrap_or_else(|| cell.fgcolor());
+        color.set(Some(expected));
+        expected
+    })
+}
 
 #[test]
 fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
@@ -31,7 +41,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     let mut tui = start(&sandbox);
     let _gates = ReleaseGatesOnDrop(&sandbox, &["second", "final"]);
     prompt(&mut tui, &provider, "Exercise phased shell output.");
-    provider.request().tool(
+    provider.request_showing(|| tui.screen()).tool(
         "phases",
         "shell",
         &json!({
@@ -58,7 +68,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     assert!(!intermediate.contents().contains("Ran sh"));
 
     fs::write(sandbox.project().join("final"), "release").unwrap();
-    let completed = provider.request();
+    let completed = provider.request_showing(|| tui.screen());
     let canonical = last_tool_content(&completed.body);
     assert!(
         canonical.contains("Process completed, exit code 0"),
@@ -102,7 +112,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     );
     assert_ne!(
         text_cells(&first, "sh frames.sh")[0].fgcolor(),
-        *SHELL_FOREGROUND.get().unwrap()
+        SHELL_FOREGROUND.with(Cell::get).unwrap()
     );
 
     assert_expansion_roundtrip_after_resize(&mut tui);
@@ -126,12 +136,16 @@ fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
         "Run a quiet success, then a failing command.",
     );
     provider
-        .request()
+        .request_showing(|| tui.screen())
         .tool("quiet", "shell", &json!({"command":"true"}));
+    provider.request_showing(|| tui.screen()).tool(
+        "failure",
+        "shell",
+        &json!({"command":"sh failure.sh"}),
+    );
     provider
-        .request()
-        .tool("failure", "shell", &json!({"command":"sh failure.sh"}));
-    provider.request().text("Both shell outcomes checked.");
+        .request_showing(|| tui.screen())
+        .text("Both shell outcomes checked.");
     tui.wait_for_screen("Both shell outcomes checked.");
     let frame = tui.screen_snapshot();
     assert!(
@@ -164,12 +178,12 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     let mut tui = start(&sandbox);
     let _gates = ReleaseGatesOnDrop(&sandbox, &["inspect", "finish"]);
     prompt(&mut tui, &provider, "Start the retained fixture.");
-    provider.request().tool(
+    provider.request_showing(|| tui.screen()).tool(
         "launch",
         "shell",
         &json!({"command":"sh retained.sh", "yield_time_ms":250, "timeout_seconds":60}),
     );
-    let launched = provider.request();
+    let launched = provider.request_showing(|| tui.screen());
     let content = last_tool_content(&launched.body);
     let session = content
         .strip_prefix("Process running with session ID ")
@@ -181,7 +195,7 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     tui.wait_for_screen("The background fixture is running.");
     assert!(!tui.screen().contains("Ran sh retained.sh"));
     prompt(&mut tui, &provider, "Inspect that background fixture.");
-    provider.request().tool(
+    provider.request_showing(|| tui.screen()).tool(
         "inspect",
         "shell",
         &json!({"action":"inspect", "session_id":session, "yield_time_ms":30_000}),
@@ -197,7 +211,7 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
 
     fs::write(sandbox.project().join("inspect"), "release").unwrap();
     fs::write(sandbox.project().join("finish"), "release").unwrap();
-    let inspected = provider.request();
+    let inspected = provider.request_showing(|| tui.screen());
     let canonical = last_tool_content(&inspected.body);
     assert!(
         canonical.starts_with(&format!(
@@ -275,7 +289,7 @@ fn start(sandbox: &ProcessSandbox) -> PtyProcess {
 fn prompt(tui: &mut PtyProcess, provider: &ProviderServer, text: &str) {
     tui.type_text(text);
     tui.send(ENTER);
-    let routing = provider.request();
+    let routing = provider.request_showing(|| tui.screen());
     assert!(
         routing.body["messages"]
             .to_string()
@@ -358,7 +372,7 @@ fn text_cells<'a>(frame: &'a Screen, text: &str) -> Vec<&'a vt100::Cell> {
 
 fn assert_output_style(frame: &Screen, text: &str) {
     for (offset, cell) in text_cells(frame, text).iter().enumerate() {
-        let expected = *SHELL_FOREGROUND.get_or_init(|| cell.fgcolor());
+        let expected = shell_foreground(cell);
         assert_ne!(expected, Color::Default, "shell output has no theme color");
         assert_eq!(
             cell.fgcolor(),

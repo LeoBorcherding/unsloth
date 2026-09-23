@@ -111,9 +111,15 @@ impl ProviderServer {
     }
 
     pub(crate) fn request(&self) -> ProviderRequest {
+        self.request_showing(String::new)
+    }
+
+    /// Like `request`, but a missed deadline also shows `context`, e.g. the
+    /// TUI screen the request was expected from.
+    pub(crate) fn request_showing(&self, context: impl FnOnce() -> String) -> ProviderRequest {
         self.requests
             .recv_timeout(IO_DEADLINE)
-            .unwrap_or_else(|error| panic!("provider request deadline: {error}"))
+            .unwrap_or_else(|error| panic!("provider request deadline: {error}\n{}", context()))
     }
 
     pub(crate) fn assert_no_request(&self) {
