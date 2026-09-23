@@ -1747,6 +1747,132 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-agent-interceptor"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-agent-runtime"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-composer"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+]
+
+[[package]]
+name = "guest-host-system-process"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-human-command"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-issue-31-policy"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-issue-31-workflow"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-mcp-runtime"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-model-runtime"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-prompt-context"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-provider-contribution"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+]
+
+[[package]]
+name = "guest-sdk-lifecycle"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "mimir-plugin-sdk",
+ "wasip3 0.9.0+wasi-0.3.0",
+]
+
+[[package]]
+name = "guest-session-control"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "guest-session-mcp"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "guest-session-observer"
+version = "0.0.0"
+dependencies = [
+ "mimir-plugin-sdk",
+]
+
+[[package]]
+name = "guest-tool-catalog"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "guest-tui-input"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen 0.62.0",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2781,6 +2907,7 @@ dependencies = [
  "futures",
  "mimir-memory",
  "mimir-runtime",
+ "mimir-test-support",
  "mimir-tools",
  "mimir-types",
  "nix 0.31.3",

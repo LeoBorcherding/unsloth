@@ -120,7 +120,7 @@ async fn executable_guest_round_trips_the_complete_run_resource_contract() {
         AgentInterceptionService::new(|_, _, _, _, _, _, _| Err("unused interceptor".into())),
     );
     let (mut store, instance, context) =
-        contract_tests::instantiate(include_bytes!("../agent_runtime_guest.wasm")).await;
+        contract_tests::instantiate(&mimir_test_support::guest("agent_runtime")).await;
     store.data_mut().activation.as_mut().unwrap().agent_runtime = Some(service);
     assert_eq!(
         contract_tests::run(&mut store, &instance).await.unwrap(),

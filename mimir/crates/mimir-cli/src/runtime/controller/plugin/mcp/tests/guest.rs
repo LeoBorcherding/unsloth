@@ -143,14 +143,7 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
 
 fn package(directory: &std::path::Path) -> Package {
     let artifact = directory.join("guest.wasm");
-    std::fs::write(
-        &artifact,
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../mimir-plugin/src/session_mcp_guest.wasm"
-        )),
-    )
-    .unwrap();
+    std::fs::write(&artifact, mimir_test_support::guest("session_mcp")).unwrap();
     Package {
         lifetime: mimir_plugin::PluginLifetime::Session,
         id: "example.session-mcp".into(),

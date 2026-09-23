@@ -1,5 +1,5 @@
 [package]
-name = "mimir-provider-contribution-test-guest"
+name = "guest-provider-contribution"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -9,5 +9,3 @@ crate-type = ["cdylib"]
 
 [dependencies]
 mimir-plugin-sdk = { path = "../../../mimir-plugin-sdk" }
-
-[workspace]

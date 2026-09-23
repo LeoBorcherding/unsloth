@@ -1,5 +1,5 @@
 [package]
-name = "mimir-sdk-lifecycle-test-guest"
+name = "guest-sdk-lifecycle"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -9,4 +9,3 @@ crate-type = ["cdylib"]
 mimir-plugin-sdk = { path = "../../../mimir-plugin-sdk" }
 wasip3 = "=0.9.0"
 futures = "0.3"
-[workspace]

@@ -6,12 +6,14 @@
 #![warn(clippy::pedantic)]
 
 mod capturing;
+mod guest;
 pub mod native_vcr;
 mod noop;
 mod pending;
 pub mod transport;
 
 pub use capturing::{CapturingProvider, streaming_text_response_with_input};
+pub use guest::{guest, guest_path};
 pub use noop::NoopProvider;
 pub use pending::PendingProvider;
 pub use transport::{

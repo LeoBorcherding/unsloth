@@ -829,7 +829,7 @@ mod tests {
         let source = source_root.join(id);
         fs::write(
             source.join("plugin.wasm"),
-            include_bytes!("tool_catalog_guest.wasm"),
+            &mimir_test_support::guest("tool_catalog"),
         )
         .unwrap();
         fs::write(
@@ -875,14 +875,19 @@ mod tests {
 
     #[test]
     fn managed_update_validates_before_replacing_installed_bytes() {
-        const COMPONENT: &[u8] = include_bytes!("tool_catalog_guest.wasm");
+        static COMPONENT: std::sync::LazyLock<Vec<u8>> =
+            std::sync::LazyLock::new(|| mimir_test_support::guest("tool_catalog"));
         let temp = tempfile::tempdir().unwrap();
         let catalog = temp.path().join("catalog");
         let initial_root = temp.path().join("initial");
         let update_root = temp.path().join("update");
         let id = "com.example.transactional";
         install(&initial_root, id, &manifest(id), "plugin.wasm");
-        fs::write(initial_root.join(id).join("plugin.wasm"), COMPONENT).unwrap();
+        fs::write(
+            initial_root.join(id).join("plugin.wasm"),
+            COMPONENT.as_slice(),
+        )
+        .unwrap();
 
         let runtime = PluginRuntime::new(None).unwrap();
         let installed = runtime

@@ -29,7 +29,7 @@ async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generatio
     let package = package(
         temp.path(),
         "com.example.tui-input",
-        include_bytes!("../tui_input_guest.wasm"),
+        &mimir_test_support::guest("tui_input"),
     );
     let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
     let broker = TuiBrokerService::new();
@@ -92,7 +92,7 @@ async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
         let package = package(
             temp.path(),
             "com.example.tui-failure",
-            include_bytes!("../tui_input_guest.wasm"),
+            &mimir_test_support::guest("tui_input"),
         );
         let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
         let broker = TuiBrokerService::new();
@@ -149,7 +149,7 @@ async fn shipped_composer_guest_activates_and_serves_shortcut_and_completion() {
     let package = package(
         temp.path(),
         "example.composer",
-        include_bytes!("../composer_example_guest.wasm"),
+        &mimir_test_support::guest("composer"),
     );
     let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
     let broker = TuiBrokerService::new();

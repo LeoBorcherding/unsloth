@@ -71,87 +71,87 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
     entry(
         "mimir:host/host-paths@2.0.0",
         HostImport::HostPaths,
-        "src/sdk_lifecycle_guest.wasm",
+        "sdk_lifecycle",
     ),
     entry(
         "mimir:host/process@2.0.0",
         HostImport::Process,
-        "src/host_system_process_guest.wasm",
+        "host_system_process",
     ),
     entry(
         "mimir:plugin-core/plugin-runtime@2.0.0",
         HostImport::PluginRuntime,
-        "testdata/issue-31-policy/plugin.wasm",
+        "issue_31_policy",
     ),
     entry(
         "mimir:services/plugin-services@2.0.0",
         HostImport::PluginServices,
-        "src/sdk_lifecycle_guest.wasm",
+        "sdk_lifecycle",
     ),
     entry(
         "mimir:state/plugin-state@1.0.0",
         HostImport::PluginState,
-        "testdata/issue-31-policy/plugin.wasm",
+        "issue_31_policy",
     ),
     entry(
         "mimir:prompt/prompt-context@2.0.0",
         HostImport::PromptContext,
-        "src/prompt_context_guest.wasm",
+        "prompt_context",
     ),
     entry(
         "mimir:commands/human-commands@3.0.0",
         HostImport::HumanCommands,
-        "src/human_command_guest.wasm",
+        "human_command",
     ),
     entry(
         "mimir:sessions/session-control@2.0.0",
         HostImport::SessionControl,
-        "src/session_control_guest.wasm",
+        "session_control",
     ),
     ImportEntry {
         interface: "mimir:observations/session-observation@2.0.0",
         service: None,
-        fixture: "testdata/issue-31-policy/plugin.wasm",
+        fixture: "issue_31_policy",
     },
     entry(
         "mimir:agents/agent-runtime@2.0.0",
         HostImport::AgentRuntime,
-        "src/agent_runtime_guest.wasm",
+        "agent_runtime",
     ),
     entry(
         "mimir:agent/agent-interception@3.0.0",
         HostImport::AgentInterception,
-        "src/agent_interceptor_guest.wasm",
+        "agent_interceptor",
     ),
     entry(
         "mimir:tools/tool-invocation@2.0.0",
         HostImport::ToolInvocation,
-        "src/tool_catalog_guest.wasm",
+        "tool_catalog",
     ),
     entry(
         "mimir:tool-catalog/tool-catalog@3.0.0",
         HostImport::ToolCatalog,
-        "src/tool_catalog_guest.wasm",
+        "tool_catalog",
     ),
     entry(
         "mimir:model/model-runtime@2.0.0",
         HostImport::ModelRuntime,
-        "src/model_runtime_guest.wasm",
+        "model_runtime",
     ),
     entry(
         "mimir:model-provider/provider-handlers@2.0.0",
         HostImport::ProviderCatalog,
-        "src/provider_contribution_guest.wasm",
+        "provider_contribution",
     ),
     entry(
         "mimir:model-provider/provider-catalog@2.0.0",
         HostImport::ProviderCatalog,
-        "src/provider_contribution_guest.wasm",
+        "provider_contribution",
     ),
     entry(
         "mimir:mcp/mcp-runtime@2.0.0",
         HostImport::McpRuntime,
-        "src/mcp_runtime_guest.wasm",
+        "mcp_runtime",
     ),
     entry(
         "mimir:tui/tui-broker@4.0.0",
@@ -166,42 +166,42 @@ const IMPORT_REGISTRY: [ImportEntry; 27] = [
     entry(
         "mimir:usage/aggregate-usage@1.0.0",
         HostImport::UsageQuery,
-        "src/usage_query_guest.wasm",
+        "src/usage_query_import.wat",
     ),
     entry(
         "mimir:commands/command-handlers@3.0.0",
         HostImport::CommandHandlers,
-        "src/human_command_guest.wasm",
+        "human_command",
     ),
     entry(
         "mimir:prompt/skill-handlers@2.0.0",
         HostImport::SkillHandlers,
-        "src/prompt_context_guest.wasm",
+        "prompt_context",
     ),
     entry(
         "mimir:agent/agent-handlers@3.0.0",
         HostImport::AgentHandlers,
-        "src/agent_interceptor_guest.wasm",
+        "agent_interceptor",
     ),
     ImportEntry {
         interface: "mimir:agent/agent-types@3.0.0",
         service: None,
-        fixture: "src/agent_interceptor_guest.wasm",
+        fixture: "agent_interceptor",
     },
     ImportEntry {
         interface: "mimir:json/types@1.0.0",
         service: None,
-        fixture: "src/model_runtime_guest.wasm",
+        fixture: "model_runtime",
     },
     ImportEntry {
         interface: "mimir:input/types@1.0.0",
         service: None,
-        fixture: "src/human_command_guest.wasm",
+        fixture: "human_command",
     },
     ImportEntry {
         interface: "mimir:presentation/types@1.0.0",
         service: None,
-        fixture: "src/tool_catalog_guest.wasm",
+        fixture: "tool_catalog",
     },
 ];
 
@@ -445,16 +445,12 @@ mod tests {
                 .is_some_and(|(_, version)| semver::Version::parse(version).is_ok())
         }));
         for entry in IMPORT_REGISTRY {
+            // Fixtures are WAT files under this crate or `cargo guests` names.
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);
-            let bytes = std::fs::read(&path).unwrap_or_else(|error| {
-                panic!("cannot read registry fixture {}: {error}", path.display())
-            });
-            let bytes = if path.extension().is_some_and(|extension| extension == "wat") {
-                wat::parse_bytes(&bytes)
-                    .expect("valid registry WAT fixture")
-                    .into_owned()
+            let bytes = if entry.fixture.ends_with(".wat") {
+                wat::parse_file(&path).expect("valid registry WAT fixture")
             } else {
-                bytes
+                mimir_test_support::guest(entry.fixture)
             };
             let mut config = wasmtime::Config::new();
             config

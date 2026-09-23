@@ -24,7 +24,7 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
         .unwrap();
         std::fs::write(
             package.join("plugin.wasm"),
-            include_bytes!("../../../../mimir-plugin/src/sdk_lifecycle_guest.wasm"),
+            &mimir_test_support::guest("sdk_lifecycle"),
         )
         .unwrap();
     }

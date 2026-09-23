@@ -39,6 +39,7 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
 [dev-dependencies]
+mimir-test-support.workspace = true
 mimir-types.workspace = true
 wat.workspace = true
 

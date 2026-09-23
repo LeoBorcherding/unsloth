@@ -75,7 +75,7 @@ async fn executable_guest_streams_usage_and_drains_cancelled_and_dropped_inferen
         },
     );
     let (mut store, instance, context) =
-        contract_tests::instantiate(include_bytes!("../model_runtime_guest.wasm")).await;
+        contract_tests::instantiate(&mimir_test_support::guest("model_runtime")).await;
     store.data_mut().activation.as_mut().unwrap().model_runtime = Some(service);
     let result = tokio::time::timeout(
         Duration::from_secs(5),

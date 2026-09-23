@@ -9,7 +9,7 @@ async fn fixture(
     mimir_runtime::Context,
 ) {
     let (mut store, instance, context) =
-        contract_tests::instantiate(include_bytes!("../host_system_process_guest.wasm")).await;
+        contract_tests::instantiate(&mimir_test_support::guest("host_system_process")).await;
     store.data_mut().configuration = scenario.into();
     store.data_mut().host_system.set_workspace(workspace.into());
     (store, instance, context)

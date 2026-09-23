@@ -573,16 +573,16 @@ fn install_issue_31_package(
     std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
 }
 
-const ISSUE_31_WORKFLOW: &[u8] =
-    include_bytes!("../../../../mimir-plugin/testdata/issue-31-workflow/plugin.wasm");
-const ISSUE_31_POLICY: &[u8] =
-    include_bytes!("../../../../mimir-plugin/testdata/issue-31-policy/plugin.wasm");
+static ISSUE_31_WORKFLOW: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("issue_31_workflow"));
+static ISSUE_31_POLICY: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("issue_31_policy"));
 
-const TOOL_CATALOG_GUEST: &[u8] =
-    include_bytes!("../../../../mimir-plugin/src/tool_catalog_guest.wasm");
+static TOOL_CATALOG_GUEST: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("tool_catalog"));
 
-const HUMAN_COMMAND_GUEST: &[u8] =
-    include_bytes!("../../../../mimir-plugin/src/human_command_guest.wasm");
+static HUMAN_COMMAND_GUEST: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("human_command"));
 
 fn plugin_component(source: &str) -> Vec<u8> {
     wat::parse_str(source).expect("component fixture should parse")
@@ -661,11 +661,7 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
 async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachment() {
     let temp = tempfile::tempdir().unwrap();
     let id = "com.example.tui-input";
-    install_guest(
-        temp.path(),
-        id,
-        include_bytes!("../../../../mimir-plugin/src/tui_input_guest.wasm"),
-    );
+    install_guest(temp.path(), id, &mimir_test_support::guest("tui_input"));
     let manifest = temp
         .path()
         .join("plugins")
@@ -734,13 +730,13 @@ async fn focused_post_install_plugins_compose_through_every_frontend() {
         tempdir.path(),
         "dev.mimir.workspace-scout",
         include_str!("../../../../mimir-plugin/testdata/issue-31-workflow/mimir-plugin.toml"),
-        ISSUE_31_WORKFLOW,
+        ISSUE_31_WORKFLOW.as_slice(),
     );
     install_issue_31_package(
         tempdir.path(),
         "dev.mimir.policy-telemetry",
         include_str!("../../../../mimir-plugin/testdata/issue-31-policy/mimir-plugin.toml"),
-        ISSUE_31_POLICY,
+        ISSUE_31_POLICY.as_slice(),
     );
 
     for (index, frontend) in SessionFrontend::ALL.into_iter().enumerate() {
@@ -875,13 +871,13 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
         tempdir.path(),
         "dev.mimir.workspace-scout",
         include_str!("../../../../mimir-plugin/testdata/issue-31-workflow/mimir-plugin.toml"),
-        ISSUE_31_WORKFLOW,
+        ISSUE_31_WORKFLOW.as_slice(),
     );
     install_issue_31_package(
         tempdir.path(),
         "dev.mimir.policy-telemetry",
         include_str!("../../../../mimir-plugin/testdata/issue-31-policy/mimir-plugin.toml"),
-        ISSUE_31_POLICY,
+        ISSUE_31_POLICY.as_slice(),
     );
     std::fs::write(
         tempdir.path().join("settings.json"),
@@ -988,7 +984,11 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
 )]
 async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend() {
     let tempdir = tempfile::tempdir().unwrap();
-    install_guest(tempdir.path(), "com.example.commands", HUMAN_COMMAND_GUEST);
+    install_guest(
+        tempdir.path(),
+        "com.example.commands",
+        HUMAN_COMMAND_GUEST.as_slice(),
+    );
 
     for (index, frontend) in [
         SessionFrontend::Tui,
@@ -1135,7 +1135,7 @@ async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
     install_guest(
         tempdir.path(),
         "com.example.tool-catalog",
-        TOOL_CATALOG_GUEST,
+        TOOL_CATALOG_GUEST.as_slice(),
     );
 
     for (index, frontend) in [
@@ -1224,7 +1224,7 @@ async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
 async fn two_guest_catalog_calls_pin_receiver_generation_and_cancel_without_losing_sender() {
     let tempdir = tempfile::tempdir().unwrap();
     for id in ["com.example.sender", "com.example.receiver"] {
-        install_guest(tempdir.path(), id, TOOL_CATALOG_GUEST);
+        install_guest(tempdir.path(), id, TOOL_CATALOG_GUEST.as_slice());
     }
     std::fs::write(
         tempdir.path().join("settings.json"),
@@ -1469,7 +1469,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
     install_guest(
         tempdir.path(),
         "com.example.tool-catalog",
-        TOOL_CATALOG_GUEST,
+        TOOL_CATALOG_GUEST.as_slice(),
     );
     let runtime = RuntimeHost::new(
         ConfigStore::from_agent_dir(tempdir.path()),
@@ -1608,7 +1608,7 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
     install_guest(
         tempdir.path(),
         "com.example.tool-catalog",
-        TOOL_CATALOG_GUEST,
+        TOOL_CATALOG_GUEST.as_slice(),
     );
     let runtime = RuntimeHost::new(
         ConfigStore::from_agent_dir(tempdir.path()),
@@ -1696,8 +1696,7 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
 #[tokio::test]
 async fn every_frontend_delivers_parent_and_child_observations_to_installed_guest() {
     let tempdir = tempfile::tempdir().unwrap();
-    let observer =
-        include_bytes!("../../../../mimir-plugin/src/session_observer_guest.wasm").to_vec();
+    let observer = mimir_test_support::guest("session_observer");
     install_guest(tempdir.path(), "com.example.observer", &observer);
 
     for (index, frontend) in [
@@ -1786,8 +1785,7 @@ async fn every_frontend_delivers_parent_and_child_observations_to_installed_gues
 #[tokio::test]
 async fn guest_failure_is_attributed_diagnostic_and_native_survivor_advances() {
     let tempdir = tempfile::tempdir().unwrap();
-    let observer =
-        include_bytes!("../../../../mimir-plugin/src/session_observer_guest.wasm").to_vec();
+    let observer = mimir_test_support::guest("session_observer");
     install_guest(tempdir.path(), "com.example.observer", &observer);
     let runtime = RuntimeHost::new(
         ConfigStore::from_agent_dir(tempdir.path()),
@@ -1988,7 +1986,7 @@ async fn sdk_runtime_activation_survives_session_replacement_and_receives_the_in
     std::fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.runtime\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
     std::fs::write(
         package.join("plugin.wasm"),
-        include_bytes!("../../../../mimir-plugin/src/sdk_lifecycle_guest.wasm"),
+        &mimir_test_support::guest("sdk_lifecycle"),
     )
     .unwrap();
     let runtime = RuntimeHost::new(

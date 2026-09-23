@@ -49,7 +49,8 @@ const OPERATION_CONTEXT_COMPONENT: &str =
 const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str =
     include_str!("carrier_tests/testdata/initializer_operation_context_component.wat");
 
-const PROMPT_CONTEXT_COMPONENT: &[u8] = include_bytes!("prompt_context_guest.wasm");
+static PROMPT_CONTEXT_COMPONENT: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("prompt_context"));
 
 struct HumanCommandsAttachment(HumanCommandsService);
 
@@ -343,13 +344,17 @@ impl Component for ProviderCatalogAttachment {
     }
 }
 
-const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.wasm");
+static AGENT_INTERCEPTOR_GUEST: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("agent_interceptor"));
 
-const TOOL_CATALOG_GUEST: &[u8] = include_bytes!("tool_catalog_guest.wasm");
+static TOOL_CATALOG_GUEST: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("tool_catalog"));
 
-const HUMAN_COMMAND_GUEST: &[u8] = include_bytes!("human_command_guest.wasm");
+static HUMAN_COMMAND_GUEST: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("human_command"));
 
-const PROVIDER_CONTRIBUTION_GUEST: &[u8] = include_bytes!("provider_contribution_guest.wasm");
+static PROVIDER_CONTRIBUTION_GUEST: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| mimir_test_support::guest("provider_contribution"));
 
 pub(crate) fn component(source: &str) -> Vec<u8> {
     wat::parse_str(source).unwrap()
@@ -607,7 +612,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
     let package = package(
         temp.path(),
         "com.example.prompt-context",
-        PROMPT_CONTEXT_COMPONENT,
+        PROMPT_CONTEXT_COMPONENT.as_slice(),
     );
     let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
 
@@ -904,7 +909,7 @@ async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery(
     let package = package(
         temp.path(),
         "com.example.spinning-observer",
-        include_bytes!("session_observer_guest.wasm"),
+        &mimir_test_support::guest("session_observer"),
     );
     let captured = Arc::new(Mutex::new(None));
     let registered = captured.clone();
@@ -1122,12 +1127,12 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let failed_package = package(
         temp.path(),
         "com.example.failed-command",
-        HUMAN_COMMAND_GUEST,
+        HUMAN_COMMAND_GUEST.as_slice(),
     );
     let sibling_package = package(
         temp.path(),
         "com.example.sibling-command",
-        HUMAN_COMMAND_GUEST,
+        HUMAN_COMMAND_GUEST.as_slice(),
     );
     let failed_component = Arc::new(
         runtime
@@ -1364,7 +1369,7 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();
-    let bytes = PROMPT_CONTEXT_COMPONENT;
+    let bytes = PROMPT_CONTEXT_COMPONENT.as_slice();
     let failed_package = package(temp.path(), "com.example.failed", bytes);
     let sibling_package = package(temp.path(), "com.example.sibling", bytes);
     let failed = runtime
@@ -1474,7 +1479,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor",
-        AGENT_INTERCEPTOR_GUEST,
+        AGENT_INTERCEPTOR_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)
@@ -1911,7 +1916,7 @@ async fn same_activation_model_continuations_compose_without_blocking() {
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor-failure",
-        AGENT_INTERCEPTOR_GUEST,
+        AGENT_INTERCEPTOR_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)
@@ -1997,7 +2002,7 @@ async fn reused_continuation_is_rejected_without_consuming_another_call() {
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor-reused-next",
-        AGENT_INTERCEPTOR_GUEST,
+        AGENT_INTERCEPTOR_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)
@@ -2069,7 +2074,11 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();
-    let guest_package = package(temp.path(), "com.example.tool-catalog", TOOL_CATALOG_GUEST);
+    let guest_package = package(
+        temp.path(),
+        "com.example.tool-catalog",
+        TOOL_CATALOG_GUEST.as_slice(),
+    );
     let guest = runtime
         .compile(&guest_package)
         .unwrap()
@@ -2409,7 +2418,7 @@ async fn activation_trap_publishes_no_staged_tool_mutations() {
     let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-trap",
-        TOOL_CATALOG_GUEST,
+        TOOL_CATALOG_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)
@@ -2478,7 +2487,7 @@ async fn activation_recovery_excludes_uncommitted_tool_mutations() {
     let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-recovery",
-        TOOL_CATALOG_GUEST,
+        TOOL_CATALOG_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)
@@ -2571,7 +2580,7 @@ async fn failed_activation_tool_batch_does_not_leak_staged_prefix() {
     let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-partial-batch",
-        TOOL_CATALOG_GUEST,
+        TOOL_CATALOG_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)
@@ -2638,7 +2647,7 @@ async fn tool_publication_after_activation_is_live_and_recovered() {
     let guest_package = package(
         temp.path(),
         "com.example.late-interceptor",
-        TOOL_CATALOG_GUEST,
+        TOOL_CATALOG_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)
@@ -2765,7 +2774,7 @@ async fn sdk_provider_guest_registers_streams_and_retires_its_exact_callback() {
     let guest_package = package(
         temp.path(),
         "com.example.provider-contribution",
-        PROVIDER_CONTRIBUTION_GUEST,
+        PROVIDER_CONTRIBUTION_GUEST.as_slice(),
     );
     let guest = runtime
         .compile(&guest_package)

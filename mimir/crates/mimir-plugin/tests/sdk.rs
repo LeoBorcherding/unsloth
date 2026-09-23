@@ -25,7 +25,7 @@ impl Component for Commands {
 async fn sdk_services_share_state_and_recover_owned_work() {
     let temp = tempfile::tempdir().unwrap();
     let artifact = temp.path().join("plugin.wasm");
-    std::fs::write(&artifact, include_bytes!("../src/sdk_lifecycle_guest.wasm")).unwrap();
+    std::fs::write(&artifact, &mimir_test_support::guest("sdk_lifecycle")).unwrap();
     let package = Package {
         lifetime: mimir_plugin::PluginLifetime::Session,
         id: "example.services".into(),

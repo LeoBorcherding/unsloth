@@ -81,7 +81,7 @@ async fn executable_guest_covers_discovery_progress_completion_and_all_operation
         },
     );
     let (mut store, instance, context) =
-        contract_tests::instantiate(include_bytes!("../mcp_runtime_guest.wasm")).await;
+        contract_tests::instantiate(&mimir_test_support::guest("mcp_runtime")).await;
     store.data_mut().activation.as_mut().unwrap().mcp_runtime = Some(service);
     let result = tokio::time::timeout(
         Duration::from_secs(5),

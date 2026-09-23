@@ -24,6 +24,23 @@ members = [
     "crates/mimir-plugin-sdk",
     "crates/mimir-cli",
     "crates/mimir-test-support",
+    "crates/mimir-plugin/testdata/agent-interceptor-guest",
+    "crates/mimir-plugin/testdata/agent-runtime-guest",
+    "crates/mimir-plugin/testdata/composer-guest",
+    "crates/mimir-plugin/testdata/host-system-process-guest",
+    "crates/mimir-plugin/testdata/human-command-guest",
+    "crates/mimir-plugin/testdata/issue-31-policy",
+    "crates/mimir-plugin/testdata/issue-31-workflow",
+    "crates/mimir-plugin/testdata/mcp-runtime-guest",
+    "crates/mimir-plugin/testdata/model-runtime-guest",
+    "crates/mimir-plugin/testdata/prompt-context-guest",
+    "crates/mimir-plugin/testdata/provider-contribution-guest",
+    "crates/mimir-plugin/testdata/sdk-lifecycle-guest",
+    "crates/mimir-plugin/testdata/session-control-guest",
+    "crates/mimir-plugin/testdata/session-mcp-guest",
+    "crates/mimir-plugin/testdata/session-observer-guest",
+    "crates/mimir-plugin/testdata/tool-catalog-guest",
+    "crates/mimir-plugin/testdata/tui-input-guest",
 ]
 
 [workspace.package]
@@ -134,6 +151,12 @@ mimir-test-support = { path = "crates/mimir-test-support" }
 strip = true
 lto = "thin"
 opt-level = "z"
+[profile.guest]
+# Wasm test guests (`cargo guests`): keep function names for readable traps.
+inherits = "release"
+strip = "debuginfo"
+lto = false
+
 [profile.performance]
 inherits = "release"
 opt-level = 3
