@@ -1,7 +1,7 @@
 //! Source-bound human drafts. Rendering never writes files or calls runtimes.
 use super::{ExtensionScope, ExtensionTab, ExtensionTarget, plugins::PluginEdit};
 use crate::{
-    config::{ConfigStore, DocumentSnapshot, HookEdit, SkillPolicyDocument},
+    config::{ConfigStore, DocumentSnapshot, HookEdit, JsonEntry, SkillPolicyDocument},
     runtime::RuntimeHost,
     skills::file::SkillFile,
     trust::ProjectResource,
@@ -38,10 +38,11 @@ impl ExtensionEdit {
                 }
                 let document = DocumentSnapshot::read(&settings_path(store, cwd, scope, trusted)?)
                     .map_err(|error| error.to_string())?;
-                Ok(Self::Plugin(PluginEdit {
+                Ok(Self::Plugin(PluginEdit(JsonEntry::new(
                     document,
-                    id: id.clone(),
-                }))
+                    "plugins",
+                    id.clone(),
+                ))))
             }
             ExtensionTarget::Mcp { edit, .. } => edit
                 .clone()
@@ -201,7 +202,7 @@ pub(crate) fn set_enabled(
         }
         ExtensionTarget::Skill { name, .. } => {
             SkillPolicyDocument::read(&settings_path(store, cwd, scope, trusted)?)
-                .and_then(|document| document.set_enabled(name, Some(enabled)))
+                .and_then(|document| document.set_enabled(name, enabled))
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }

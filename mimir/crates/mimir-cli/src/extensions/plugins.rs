@@ -37,19 +37,15 @@ pub(crate) async fn install(
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PluginEdit {
-    pub(crate) document: crate::config::DocumentSnapshot,
-    pub(crate) id: String,
-}
+pub(crate) struct PluginEdit(pub(crate) crate::config::JsonEntry);
 
 impl PluginEdit {
     pub(crate) fn text(&self) -> String {
-        let value = self.document.value()["plugins"][&self.id].clone();
-        serde_json::to_string_pretty(&if value.is_null() {
-            serde_json::json!({"enabled":true})
-        } else {
-            value
-        })
+        serde_json::to_string_pretty(
+            self.0
+                .value()
+                .unwrap_or(&serde_json::json!({"enabled": true})),
+        )
         .expect("JSON value serializes")
     }
     pub(crate) fn save(
@@ -60,7 +56,7 @@ impl PluginEdit {
         text: &str,
     ) -> Result<(), String> {
         let value = serde_json::from_str(text).map_err(|_| "invalid plugin JSON".to_string())?;
-        crate::runtime::save_plugin_settings(store, cwd, trusted, &self.document, &self.id, value)
+        crate::runtime::save_plugin_settings(store, cwd, trusted, &self.0, value)
     }
     pub(crate) fn set_enabled(
         &self,
@@ -69,12 +65,10 @@ impl PluginEdit {
         trusted: bool,
         enabled: bool,
     ) -> Result<(), String> {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&self.text()).map_err(|_| "invalid plugin JSON".to_string())?;
-        value
-            .as_object_mut()
-            .ok_or("plugin envelope must be an object")?
-            .insert("enabled".into(), enabled.into());
-        crate::runtime::save_plugin_settings(store, cwd, trusted, &self.document, &self.id, value)
+        let value = self
+            .0
+            .with_enabled(enabled)
+            .map_err(|error| error.to_string())?;
+        crate::runtime::save_plugin_settings(store, cwd, trusted, &self.0, value)
     }
 }

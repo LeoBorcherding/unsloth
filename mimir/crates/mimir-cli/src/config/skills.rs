@@ -2,9 +2,9 @@
 use std::{io, path::Path};
 
 use mimir_tools::prompt_context::SkillPolicy;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use super::{ConfigStore, DocumentSnapshot};
+use super::{ConfigStore, DocumentSnapshot, JsonEntry};
 use crate::trust::ProjectResource;
 
 #[derive(Clone, Debug)]
@@ -90,49 +90,27 @@ impl SkillPolicyDocument {
         Ok(Self { document, entries })
     }
 
-    /// Set a source-local override, or remove only its enabled field. Unknown
-    /// fields survive; ambiguous case aliases and malformed entries are rejected.
-    pub(crate) fn set_enabled(
-        &self,
-        name: &str,
-        enabled: Option<bool>,
-    ) -> io::Result<DocumentSnapshot> {
+    /// Set a source-local override. Unknown fields survive; ambiguous case
+    /// aliases and malformed entries are rejected.
+    pub(crate) fn set_enabled(&self, name: &str, enabled: bool) -> io::Result<DocumentSnapshot> {
         validate_name(name).map_err(invalid)?;
-        self.document.update(|root| {
-            let skills = root
-                .entry("skills")
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| invalid("skills must be an object"))?;
-            let aliases = skills
-                .keys()
-                .filter(|key| key.eq_ignore_ascii_case(name))
-                .cloned()
-                .collect::<Vec<_>>();
-            if aliases.len() > 1 {
+        let mut aliases = self
+            .entries
+            .iter()
+            .filter(|entry| entry.name.eq_ignore_ascii_case(name));
+        let key = match (aliases.next(), aliases.next()) {
+            (_, Some(_)) => {
                 return Err(invalid(
                     "multiple skill policy keys have the same effective identity",
                 ));
             }
-            let key = aliases.first().cloned().unwrap_or_else(|| name.to_owned());
-            if enabled.is_none() && !skills.contains_key(&key) {
-                return Ok(());
-            }
-            let entry = skills
-                .entry(key.clone())
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| invalid("skill policy must be an object"))?;
-            if let Some(enabled) = enabled {
-                entry.insert("enabled".into(), Value::Bool(enabled));
-            } else {
-                entry.remove("enabled");
-                if entry.is_empty() {
-                    skills.remove(&key);
-                }
-            }
-            Ok(())
-        })
+            (Some(entry), None) => entry.name.clone(),
+            (None, None) => name.to_owned(),
+        };
+        let entry = JsonEntry::new(self.document.clone(), "skills", key);
+        entry
+            .write(Some(entry.with_enabled(enabled)?))
+            .map(|entry| entry.document().clone())
     }
 }
 
@@ -220,8 +198,8 @@ mod tests {
         let content = r#"{"skills":{"deploy":{"enabled":false},"DEPLOY":{"enabled":true}}}"#;
         std::fs::write(&path, content).unwrap();
         let document = SkillPolicyDocument::read(&path).unwrap();
-        assert!(document.set_enabled("deploy", Some(true)).is_err());
-        assert!(document.set_enabled("../escape", Some(true)).is_err());
+        assert!(document.set_enabled("deploy", true).is_err());
+        assert!(document.set_enabled("../escape", true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     }
 
@@ -235,19 +213,16 @@ mod tests {
         )
         .unwrap();
         let document = SkillPolicyDocument::read(&path).unwrap();
-        let saved = document.set_enabled("deploy", Some(false)).unwrap();
+        let saved = document.set_enabled("deploy", false).unwrap();
         assert_eq!(saved.value()["skills"]["Deploy"]["future"], "keep");
         assert_eq!(saved.value()["keep"], 42);
         assert_eq!(
-            document
-                .set_enabled("deploy", Some(true))
-                .unwrap_err()
-                .kind(),
+            document.set_enabled("deploy", true).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
         let fresh = SkillPolicyDocument::read(&path).unwrap();
-        let saved = fresh.set_enabled("DEPLOY", None).unwrap();
-        assert!(saved.value()["skills"]["Deploy"].get("enabled").is_none());
+        let saved = fresh.set_enabled("DEPLOY", true).unwrap();
+        assert_eq!(saved.value()["skills"]["Deploy"]["enabled"], true);
         assert_eq!(saved.value()["skills"]["Deploy"]["future"], "keep");
     }
 }

@@ -346,10 +346,11 @@ pub(crate) fn save_plugin_settings(
     store: &ConfigStore,
     cwd: &Path,
     project_trusted: bool,
-    document: &crate::config::DocumentSnapshot,
-    id: &str,
+    entry: &crate::config::JsonEntry,
     value: Value,
 ) -> Result<(), String> {
+    let id = entry.key();
+    let document = entry.document();
     if !mimir_plugin::valid_plugin_id(id) {
         return Err("invalid plugin ID".into());
     }
@@ -372,19 +373,10 @@ pub(crate) fn save_plugin_settings(
     }
     serde_json::from_value::<SettingsEnvelope>(value.clone())
         .map_err(|_| "invalid plugin settings envelope".to_string())?;
-    document
-        .update(|root| {
-            let plugins = root
-                .entry("plugins")
-                .or_insert_with(|| Value::Object(Map::new()));
-            let plugins = plugins
-                .as_object_mut()
-                .ok_or_else(|| std::io::Error::other("plugins must be an object"))?;
-            plugins.insert(id.into(), value);
-            Ok(())
-        })
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    entry
+        .write(Some(value))
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 fn read_plugin_settings(
@@ -519,8 +511,7 @@ mod tests {
                 &store,
                 dir.path(),
                 true,
-                &document,
-                "com.example.test",
+                &crate::config::JsonEntry::new(document.clone(), "plugins", "com.example.test"),
                 serde_json::json!({"enabled": false})
             )
             .is_err()
@@ -530,8 +521,7 @@ mod tests {
             &store,
             dir.path(),
             true,
-            &document,
-            "com.example.test",
+            &crate::config::JsonEntry::new(document.clone(), "plugins", "com.example.test"),
             serde_json::json!({"enabled": false}),
         )
         .unwrap();
@@ -547,8 +537,7 @@ mod tests {
                 &store,
                 dir.path(),
                 false,
-                &project,
-                "com.example.test",
+                &crate::config::JsonEntry::new(project.clone(), "plugins", "com.example.test"),
                 serde_json::json!({"enabled": true})
             )
             .is_err()
@@ -558,8 +547,7 @@ mod tests {
             &store,
             dir.path(),
             true,
-            &project,
-            "com.example.test",
+            &crate::config::JsonEntry::new(project.clone(), "plugins", "com.example.test"),
             serde_json::json!({"memoryLimitMiB": 512, "activationTimeoutSecs": 120}),
         )
         .unwrap();

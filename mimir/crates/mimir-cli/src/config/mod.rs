@@ -13,6 +13,7 @@ use crate::{
     trust::{DefaultProjectTrust, ProjectResource},
 };
 
+pub(crate) use self::entry::JsonEntry;
 pub(crate) use self::hooks::{HookCatalog, HookEdit};
 pub(crate) use self::json_io::{DocumentSnapshot, replace_if_unchanged};
 use self::json_io::{object_field, read_optional_json};
@@ -26,6 +27,7 @@ use self::settings::apply_settings_file;
 
 mod hooks;
 
+mod entry;
 mod json_io;
 mod models_dev;
 mod provider_models;

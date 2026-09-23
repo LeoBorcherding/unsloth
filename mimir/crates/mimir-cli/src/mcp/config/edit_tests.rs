@@ -128,7 +128,7 @@ fn scope_defaults_explicit_shared_edit_and_duplicate_add_are_source_aware() {
     let global = inventory
         .begin_add(McpConfigScope::Global, "docs", false)
         .expect("global");
-    assert_eq!(global.document.path(), fixture.paths[1]);
+    assert_eq!(global.entry.document().path(), fixture.paths[1]);
     global.save(r#"{"command":"server"}"#, false).expect("add");
     assert!(!fixture.paths[0].exists());
     assert!(
@@ -145,7 +145,7 @@ fn scope_defaults_explicit_shared_edit_and_duplicate_add_are_source_aware() {
         .inventory(true)
         .begin_edit(0, true)
         .expect("shared record");
-    assert_eq!(shared.document.path(), fixture.paths[0]);
+    assert_eq!(shared.entry.document().path(), fixture.paths[0]);
     shared.set_enabled(false, true).expect("shared toggle");
     assert_eq!(fixture.value(0)["mcpServers"]["shared"]["enabled"], false);
     assert!(
@@ -158,7 +158,7 @@ fn scope_defaults_explicit_shared_edit_and_duplicate_add_are_source_aware() {
             .inventory(true)
             .begin_add(McpConfigScope::Workspace, "docs", true)
             .expect("workspace")
-            .document
+            .entry.document()
             .path(),
         fixture.paths[3]
     );

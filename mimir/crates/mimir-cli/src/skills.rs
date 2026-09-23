@@ -398,7 +398,7 @@ mod tests {
             .unwrap();
         let policy_path = temp.path().join(".mimir/settings.json");
         let policy = crate::config::SkillPolicyDocument::read(&policy_path).unwrap();
-        policy.set_enabled("POLICY-DUPLICATE", Some(false)).unwrap();
+        policy.set_enabled("POLICY-DUPLICATE", false).unwrap();
         assert!(native.refresh_policy(&store, temp.path(), true).is_empty());
         assert!(
             native

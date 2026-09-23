@@ -8,13 +8,12 @@ use super::{
     inventory::{McpConfigInventory, McpConfigScope, merge_definition},
     parse::{parse_server, validate_server_name},
 };
-use crate::config::DocumentSnapshot;
+use crate::config::{DocumentSnapshot, JsonEntry};
 
 /// A draft of one source record with an exact target document revision.
 #[derive(Clone, Debug)]
 pub(crate) struct McpEdit {
-    document: DocumentSnapshot,
-    name: String,
+    entry: JsonEntry,
     scope: McpConfigScope,
     inherited: Vec<DocumentSnapshot>,
 }
@@ -76,30 +75,15 @@ impl McpConfigInventory {
             .filter(|document| document.trusted)
             .map(|document| read(&document.path))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(McpEdit::new(
-            document,
-            name.to_owned(),
-            target.scope,
+        Ok(McpEdit {
+            entry: JsonEntry::new(document, "mcpServers", name),
+            scope: target.scope,
             inherited,
-        ))
+        })
     }
 }
 
 impl McpEdit {
-    fn new(
-        document: DocumentSnapshot,
-        name: String,
-        scope: McpConfigScope,
-        inherited: Vec<DocumentSnapshot>,
-    ) -> Self {
-        Self {
-            document,
-            name,
-            scope,
-            inherited,
-        }
-    }
-
     /// The raw source record. Deleting a key deletes that source field,
     /// allowing inheritance.
     pub(crate) fn json(&self) -> String {
@@ -128,13 +112,10 @@ impl McpEdit {
     /// enable/disable overrides; inherited fields are not copied to disk.
     pub(crate) fn set_enabled(&self, enabled: bool, project_trusted: bool) -> Result<Self, String> {
         writable(self.scope, project_trusted)?;
-        let mut raw = match self.original() {
-            Some(Value::Object(fields)) => fields.clone(),
-            None | Some(Value::Null) => Map::new(),
-            Some(_) => return Err("Repair the invalid MCP definition before toggling it".into()),
-        };
-        raw.insert("enabled".into(), Value::Bool(enabled));
-        let raw = Value::Object(raw);
+        let raw = self
+            .entry
+            .with_enabled(enabled)
+            .map_err(|_| "Repair the invalid MCP definition before toggling it")?;
         if enabled {
             self.validate(&raw)?;
         }
@@ -151,14 +132,12 @@ impl McpEdit {
     }
 
     fn original(&self) -> Option<&Value> {
-        self.document
-            .value()
-            .get("mcpServers")
-            .and_then(|entries| entries.get(&self.name))
+        self.entry.value()
     }
 
     fn validate(&self, raw: &Value) -> Result<(), String> {
-        validate_server_name(&self.name)?;
+        let name = self.entry.key();
+        validate_server_name(name)?;
         if raw.is_null() {
             return Ok(());
         }
@@ -167,14 +146,12 @@ impl McpEdit {
         }
         let mut merged = Map::new();
         for document in &self.inherited {
-            if let Some(value) =
-                entries(document.value())?.and_then(|entries| entries.get(&self.name))
-            {
+            if let Some(value) = entries(document.value())?.and_then(|entries| entries.get(name)) {
                 merge_definition(&mut merged, value);
             }
         }
         merge_definition(&mut merged, raw);
-        parse_server(&self.name, &merged, &mut Vec::new()).map(|_| ()).map_err(|_| {
+        parse_server(name, &merged, &mut Vec::new()).map(|_| ()).map_err(|_| {
             "Invalid MCP definition; check transport fields, timeouts, and environment references (values redacted)".into()
         })
     }
@@ -188,32 +165,14 @@ impl McpEdit {
                 return Err(stale_error());
             }
         }
-        let document = self
-            .document
-            .update(|root| {
-                if !root.contains_key("mcpServers") {
-                    root.insert("mcpServers".into(), Value::Object(Map::new()));
-                }
-                let entries = root
-                    .get_mut("mcpServers")
-                    .and_then(Value::as_object_mut)
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "invalid MCP server map")
-                    })?;
-                if let Some(raw) = raw {
-                    entries.insert(self.name.clone(), raw);
-                } else {
-                    entries.remove(&self.name);
-                }
-                Ok(())
-            })
+        let entry = self
+            .entry
+            .write(raw)
             .map_err(|error| document_error(&error))?;
-        Ok(Self::new(
-            document,
-            self.name.clone(),
-            self.scope,
-            self.inherited.clone(),
-        ))
+        Ok(Self {
+            entry,
+            ..self.clone()
+        })
     }
 }
 
