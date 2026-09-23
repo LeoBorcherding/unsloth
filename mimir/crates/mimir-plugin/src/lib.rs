@@ -42,7 +42,7 @@ pub use carrier::{
     GuestObservationSource, GuestProvider, GuestProviderCallback, GuestProviderExecution,
     GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandAvailability,
     HumanCommandDescriptor, HumanCommandInvocation, HumanCommandRegistration, HumanCommandsService,
-    InstanceFactory, MountedPlugin, PROVIDER_CATALOG_SERVICE, PluginRuntime, ProviderCallContext,
+    InstanceFactory, PROVIDER_CATALOG_SERVICE, PluginRuntime, ProviderCallContext,
     ProviderCatalogService, ProviderContributionRegistration, SessionObservationRegistration,
     SessionObservationService, TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation,
     ToolCatalogRegistration, ToolCatalogService, agent_types, human_command_handler,

@@ -84,7 +84,8 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         "{:?}",
         mount.failure().await
     );
-    let mounted = mimir_plugin::MountedPlugin::new("example.services".into(), mount, &guest);
+    let mounted = std::sync::Arc::new(mount);
+    guest.bind_mount(&mounted);
     for evidence in ["sdk-native.txt", "sdk-process.txt"] {
         let native = std::fs::read_to_string(temp.path().join(evidence)).unwrap();
         assert_eq!(
@@ -145,7 +146,7 @@ async fn sdk_services_share_state_and_recover_owned_work() {
     assert!(futures::poll!(wait.as_mut()).is_pending());
     let stopped = command("stop", "").await;
     stopped.unwrap();
-    assert!(mounted.mount().failure().await.is_none());
+    assert!(mounted.failure().await.is_none());
     assert!(wait.await.is_err());
     let mut activity = runtime.service_activity();
     tokio::time::timeout(

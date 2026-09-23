@@ -89,7 +89,8 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
         "{:?}",
         mount.failure().await
     );
-    let mounted = mimir_plugin::MountedPlugin::new("example.session-mcp".into(), mount, &guest);
+    let mounted = std::sync::Arc::new(mount);
+    guest.bind_mount(&mounted);
     let (callback, handler) = command.lock().unwrap().take().unwrap();
     assert_normal_admission(&handler, callback, id).await;
 
@@ -112,7 +113,7 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
     tokio::time::timeout(Duration::from_secs(5), started.notified())
         .await
         .unwrap();
-    retire_pending(&mounted.mount(), &cleanup).await;
+    retire_pending(&mounted, &cleanup).await;
     tokio::time::timeout(Duration::from_secs(5), peer)
         .await
         .unwrap()

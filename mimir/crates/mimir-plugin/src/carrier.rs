@@ -837,35 +837,6 @@ impl GuestLease {
     }
 }
 
-/// Session-owned handle for one mounted guest.
-pub struct MountedPlugin {
-    plugin_id: String,
-    mount: Arc<MountHandle>,
-}
-
-impl MountedPlugin {
-    #[must_use]
-    pub fn new(plugin_id: String, mount: MountHandle, component: &GuestComponent) -> Self {
-        let mount = Arc::new(mount);
-        component.bind_mount(&mount);
-        Self { plugin_id, mount }
-    }
-
-    #[must_use]
-    pub fn plugin_id(&self) -> &str {
-        &self.plugin_id
-    }
-
-    #[must_use]
-    pub fn mount(&self) -> Arc<MountHandle> {
-        Arc::clone(&self.mount)
-    }
-
-    pub async fn carrier_failed(&self, message: impl Into<String>) {
-        self.mount().carrier_failed(message).await;
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod contract_tests;
 

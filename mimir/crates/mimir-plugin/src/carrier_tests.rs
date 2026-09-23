@@ -18,7 +18,7 @@ use semver::Version;
 
 use crate::{
     AGENT_RUNTIME_SERVICE, AgentRuntimeService, CarrierStage, Frontend, GuestInterceptor,
-    HumanCommandRegistration, HumanCommandsService, MountedPlugin, Package, PluginRuntime,
+    HumanCommandRegistration, HumanCommandsService, Package, PluginRuntime,
     SessionObservationRegistration, SessionObservationService,
 };
 
@@ -947,7 +947,8 @@ async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery(
             .unwrap(),
     );
     let mount = context.mount(guest.clone()).await.unwrap();
-    let mounted = MountedPlugin::new(package.id, mount, &guest);
+    let mounted = Arc::new(mount);
+    guest.bind_mount(&mounted);
     let observer = captured.lock().unwrap().take().unwrap();
     let observation = crate::GuestObservation {
         sequence: 1,
@@ -1206,17 +1207,11 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         .await
         .unwrap();
     let failed_mount = context.mount(failed_component.clone()).await.unwrap();
-    let failed = MountedPlugin::new(
-        failed_package.id.clone(),
-        failed_mount,
-        failed_component.as_ref(),
-    );
+    let failed = Arc::new(failed_mount);
+    failed_component.bind_mount(&failed);
     let sibling_mount = context.mount(sibling_component.clone()).await.unwrap();
-    let sibling = MountedPlugin::new(
-        sibling_package.id.clone(),
-        sibling_mount,
-        sibling_component.as_ref(),
-    );
+    let sibling = Arc::new(sibling_mount);
+    sibling_component.bind_mount(&sibling);
     assert_eq!(runtime.live_instance_count(), 2);
 
     let failed_command = commands
@@ -1251,7 +1246,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         deadline_error.contains("deadline reached"),
         "{deadline_error}"
     );
-    assert!(failed.mount().failure().await.is_none());
+    assert!(failed.failure().await.is_none());
 
     let first = {
         let _use = failed_gate.acquire().unwrap();
@@ -1298,7 +1293,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     drop(failed_guest);
     let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            if let Some(failure) = failed.mount().failure().await {
+            if let Some(failure) = failed.failure().await {
                 break failure;
             }
             tokio::task::yield_now().await;
@@ -1307,7 +1302,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     .await
     .expect("poisoned command instance should fail its owner mount");
     assert_eq!(failure[0].stage(), ContextDiagnosticStage::Carrier);
-    assert!(sibling.mount().failure().await.is_none());
+    assert!(sibling.failure().await.is_none());
     assert!(
         commands
             .lock()

@@ -113,7 +113,8 @@ async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
             .unwrap();
         let guest = Arc::new(guest);
         let mount = context.mount(guest.clone()).await.unwrap();
-        let mounted = MountedPlugin::new(package.id.clone(), mount, guest.as_ref());
+        let mounted = Arc::new(mount);
+        guest.bind_mount(&mounted);
         broker.prepare(80, 24, 0, HostFrame::default());
         if character == 's' {
             assert!(
@@ -131,7 +132,7 @@ async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
             assert!(broker.route_input(key(character)).await.is_err());
         }
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while mounted.mount().failure().await.is_none() || !broker.snapshot().is_empty() {
+            while mounted.failure().await.is_none() || !broker.snapshot().is_empty() {
                 tokio::task::yield_now().await;
             }
         })
