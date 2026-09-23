@@ -431,11 +431,13 @@ impl ActivationScope {
     ///
     /// # Errors
     ///
-    /// Returns an error for an undeclared service or a scope/provider that has stopped accepting uses.
+    /// Returns an error for an undeclared service, an absent optional service
+    /// (use [`Self::try_require`] for those), or a scope/provider that has
+    /// stopped accepting uses.
     ///
     /// # Panics
     ///
-    /// Panics if an admitted activation has an incomplete or incorrectly typed service snapshot, indicating a runtime invariant violation.
+    /// Panics if an admitted activation has an incorrectly typed service snapshot, indicating a runtime invariant violation.
     pub async fn require<T>(&self, key: ServiceKey<T>) -> Result<ServiceBorrow<T>, ContextError>
     where
         T: Clone + Send + Sync + 'static,
@@ -812,10 +814,6 @@ impl ActivationTarget {
         self.providers().any(|provider| provider == generation)
     }
 
-    fn has_absent_optional(&self) -> bool {
-        self.0.iter().any(|(_, provider)| provider.is_none())
-    }
-
     fn providers(&self) -> impl Iterator<Item = ProviderGeneration> + '_ {
         self.0.iter().filter_map(|(_, provider)| *provider)
     }
@@ -1147,21 +1145,15 @@ impl ContextState {
                         .providers()
                         .any(|provider| relevant.contains(&provider.mount))
                 };
-                let resolves_to_relevant = || {
+                // Consumers of a newly optional-provided service reactivate
+                // after this returns; only current dependents are awaited.
+                let depends_on_relevant = if let Some(activation) = record.state.activation() {
+                    target_depends_on_relevant(&activation.target)
+                } else if matches!(record.state, MountState::Inactive) {
                     Self::resolve_target(&record.spec, &self.published)
                         .is_some_and(|resolved| target_depends_on_relevant(&resolved.target))
-                };
-                let depends_on_relevant = match &record.state {
-                    // An optional service absent at activation and now provided
-                    // by a relevant mount will reactivate this one.
-                    MountState::Active(activation) => {
-                        target_depends_on_relevant(&activation.target)
-                            || (activation.target.has_absent_optional() && resolves_to_relevant())
-                    }
-                    MountState::Inactive => resolves_to_relevant(),
-                    state => state
-                        .activation()
-                        .is_some_and(|activation| target_depends_on_relevant(&activation.target)),
+                } else {
+                    false
                 };
                 if depends_on_relevant
                     || record

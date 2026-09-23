@@ -657,6 +657,18 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
     }
 }
 
+/// The TUI plugin reactivates once the broker it optionally uses appears.
+async fn wait_for_plugin_surface(broker: &mimir_plugin::TuiBrokerService) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while broker.snapshot().len() != 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the TUI plugin shows its surface after the TUI attaches");
+    broker.prepare(80, 24, 0, mimir_plugin::HostFrame::default());
+}
+
 #[tokio::test]
 async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachment() {
     let temp = tempfile::tempdir().unwrap();
@@ -695,8 +707,7 @@ async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachm
     assert!(host.tui_broker().is_none());
     assert!(host.command_snapshot().accept("/quit").is_none());
     let broker = host.attach_tui().await.unwrap();
-    broker.prepare(80, 24, 0, mimir_plugin::HostFrame::default());
-    assert_eq!(broker.snapshot().len(), 1);
+    wait_for_plugin_surface(&broker).await;
     let before_detach = host.command_snapshot();
     host.detach_tui().await;
     assert!(broker.snapshot().is_empty());
@@ -704,8 +715,7 @@ async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachm
     assert!(before_detach.accept("/quit").unwrap().is_err());
     assert!(host.command_snapshot().accept("/goal").is_some());
     let reattached = host.attach_tui().await.unwrap();
-    reattached.prepare(80, 24, 0, mimir_plugin::HostFrame::default());
-    assert_eq!(reattached.snapshot().len(), 1);
+    wait_for_plugin_surface(&reattached).await;
     assert!(host.command_snapshot().accept("/quit").is_some());
     host.detach_tui().await;
     assert!(reattached.snapshot().is_empty());

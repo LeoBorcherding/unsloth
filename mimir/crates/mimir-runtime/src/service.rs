@@ -95,6 +95,7 @@ impl ComponentSpec {
 
     /// Use the service when it is published, without waiting for it. The
     /// component reactivates when the provider appears, is replaced, or leaves;
+    /// that happens after the provider's `mount` returns, not before.
     /// [`ActivationScope::try_require`](crate::ActivationScope::try_require)
     /// reports whether it is present.
     #[must_use]
