@@ -115,6 +115,20 @@ pub struct Package {
     pub configuration: Option<serde_json::Value>,
     pub package_path: PathBuf,
     pub manifest_path: PathBuf,
+    pub metadata: PackageMetadata,
+}
+
+/// Optional descriptive manifest fields, shown by `mimir plugin list` and
+/// `/extensions`. They never affect loading.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageMetadata {
+    /// Human-readable name; the id is shown when absent.
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub authors: Vec<String>,
+    pub homepage: Option<String>,
+    pub license: Option<String>,
+    pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -139,6 +153,14 @@ struct Manifest {
     lifetime: PluginLifetime,
 
     configuration: Option<serde_json::Value>,
+    name: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    authors: Vec<String>,
+    homepage: Option<String>,
+    license: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
 }
 
 impl CatalogScan {
@@ -678,6 +700,14 @@ fn validate_package(path: &Path) -> PackageValidation {
         configuration: manifest.configuration,
         package_path: canonical_package,
         manifest_path,
+        metadata: PackageMetadata {
+            name: manifest.name,
+            description: manifest.description,
+            authors: manifest.authors,
+            homepage: manifest.homepage,
+            license: manifest.license,
+            keywords: manifest.keywords,
+        },
     })
 }
 

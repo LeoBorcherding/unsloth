@@ -68,10 +68,19 @@ pub(crate) fn list(runtime: &RuntimeHost) -> Result<()> {
             Ok(None) => "local (no receipt)".into(),
             Err(error) => format!("receipt error: {error}"),
         };
+        let name = package
+            .metadata
+            .name
+            .as_deref()
+            .map(|name| format!(" ({name})"))
+            .unwrap_or_default();
         println!(
-            "{} {} [{compatibility}] {provenance}",
+            "{}{name} {} [{compatibility}] {provenance}",
             package.id, package.version
         );
+        if let Some(description) = &package.metadata.description {
+            println!("  {description}");
+        }
     }
     for diagnostic in catalog.diagnostics {
         println!("Invalid: {}", diagnostic.attributed(Frontend::Headless));

@@ -153,6 +153,7 @@ fn package(directory: &std::path::Path) -> Package {
         configuration: None,
         package_path: directory.into(),
         manifest_path: directory.join("plugin.toml"),
+        metadata: Default::default(),
     }
 }
 

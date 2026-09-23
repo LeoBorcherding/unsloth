@@ -60,12 +60,14 @@ impl ExtensionInventory {
                 id: format!("plugin:{id}"),
                 tab: ExtensionTab::Plugins,
                 scope: ExtensionScope::Global,
-                name: id.clone(),
+                name: package
+                    .and_then(|package| package.metadata.name.clone())
+                    .unwrap_or_else(|| id.clone()),
                 description: package.map_or_else(
                     || "Removed package; retained mount".into(),
                     |package| {
                         format!(
-                            "v{} · {}",
+                            "{id} v{} · {}",
                             package.version,
                             if is_runtime { "runtime" } else { "session" }
                         )
@@ -260,7 +262,28 @@ fn plugin_details(package: &mimir_plugin::Package) -> Vec<String> {
         Ok(None) => "Source: local placement (no install receipt)".into(),
         Err(_) => "Source: invalid install receipt".into(),
     };
-    vec![
+    let metadata = &package.metadata;
+    let mut details = Vec::new();
+    details.extend(metadata.description.clone());
+    if !metadata.authors.is_empty() {
+        details.push(format!("Authors: {}", metadata.authors.join(", ")));
+    }
+    details.extend(
+        metadata
+            .homepage
+            .iter()
+            .map(|url| format!("Homepage: {url}")),
+    );
+    details.extend(
+        metadata
+            .license
+            .iter()
+            .map(|license| format!("License: {license}")),
+    );
+    if !metadata.keywords.is_empty() {
+        details.push(format!("Keywords: {}", metadata.keywords.join(", ")));
+    }
+    details.extend([
         package.package_path.display().to_string(),
         provenance,
         format!(
@@ -272,7 +295,8 @@ fn plugin_details(package: &mimir_plugin::Package) -> Vec<String> {
         ),
         "Compatibility is checked on install and Apply; load failures are retained below.".into(),
         "Package is global; configuration and private state survive removal.".into(),
-    ]
+    ]);
+    details
 }
 
 fn plugin_observation(

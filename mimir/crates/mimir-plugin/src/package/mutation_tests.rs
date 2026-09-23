@@ -248,3 +248,35 @@ fn staging_failure_preserves_manual_package_and_cleans_transaction() {
             .starts_with(".mimir-plugin-install-")
     }));
 }
+
+#[test]
+fn manifest_metadata_is_optional_and_descriptive() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("described");
+    package(&path, ID, "1.0.0");
+    assert_eq!(
+        validated_package(&path).unwrap().metadata,
+        PackageMetadata::default()
+    );
+
+    let mut manifest = fs::read_to_string(path.join(MANIFEST_FILE_NAME)).unwrap();
+    manifest.push_str(
+        "name = \"Selected\"\ndescription = \"Does things.\"\nauthors = [\"Ada\"]\n\
+         homepage = \"https://example.com\"\nlicense = \"MIT\"\nkeywords = [\"demo\"]\n",
+    );
+    fs::write(path.join(MANIFEST_FILE_NAME), &manifest).unwrap();
+    let metadata = validated_package(&path).unwrap().metadata;
+    assert_eq!(metadata.name.as_deref(), Some("Selected"));
+    assert_eq!(metadata.authors, ["Ada"]);
+    assert_eq!(metadata.keywords, ["demo"]);
+
+    fs::write(
+        path.join(MANIFEST_FILE_NAME),
+        manifest + "lifetme = \"runtime\"\n",
+    )
+    .unwrap();
+    assert!(
+        validated_package(&path).is_err(),
+        "a misspelled key is rejected"
+    );
+}
