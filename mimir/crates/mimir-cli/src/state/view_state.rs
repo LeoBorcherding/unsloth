@@ -216,15 +216,10 @@ mod tests {
     use super::{InputSurface, Overlay, PlanControlFocus, PlanState, TranscriptState, ViewState};
 
     fn plan_document() -> PlanDocument {
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("plan", "plan", "Plan"),
-            "plan.md".into(),
-            None,
-            String::new(),
+        crate::plan::tests::document(
+            ("plan", "plan", "Plan"),
             crate::plan::tests::proposal("Plan"),
         )
-        .unwrap()
     }
 
     fn input_surface_defaults_to_prompt() {

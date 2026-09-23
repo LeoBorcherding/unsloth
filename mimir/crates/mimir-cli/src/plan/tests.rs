@@ -337,3 +337,20 @@ fn delete_for_session_removes_only_owned_plan_files() {
     assert!(sibling.path.exists());
     assert_eq!(store.delete_for_session("session-a").unwrap(), 0);
 }
+
+/// A document for session `session-a` at `plan.md` with an identity of
+/// (id, slug, title).
+pub(crate) fn document(
+    (id, slug, title): (&str, &str, &str),
+    proposal: PlanProposal,
+) -> super::PlanDocument {
+    super::PlanDocument::from_proposal(
+        "session-a".into(),
+        mimir_types::PlanArtifactIdentity::new(id, slug, title),
+        "plan.md".into(),
+        None,
+        String::new(),
+        proposal,
+    )
+    .unwrap()
+}

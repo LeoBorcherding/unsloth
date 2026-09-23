@@ -1058,17 +1058,12 @@ async fn inline_plan_review_tab_cycles_actions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
-            "plan.md".into(),
-            None,
-            String::new(),
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::tests::document(
+            ("ship-feature", "ship-feature", "ship-feature"),
             submitted_plan("ship-feature"),
-        )
-        .unwrap(),
-    );
+        ));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
         .await
@@ -1104,17 +1099,12 @@ async fn plan_view_tabs_keep_focus_when_action_chooser_is_open() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
-            "plan.md".into(),
-            None,
-            String::new(),
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::tests::document(
+            ("ship-feature", "ship-feature", "ship-feature"),
             submitted_plan("ship-feature"),
-        )
-        .unwrap(),
-    );
+        ));
     app.state.plan.open_view();
 
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
@@ -1211,17 +1201,12 @@ async fn streaming_plan_view_keeps_tab_navigation_enabled() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
-            "plan.md".into(),
-            None,
-            String::new(),
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::tests::document(
+            ("ship-feature", "ship-feature", "ship-feature"),
             submitted_plan("ship-feature"),
-        )
-        .unwrap(),
-    );
+        ));
     app.state.plan.open_view();
     app.state.view.is_streaming = true;
 
@@ -1395,17 +1380,12 @@ async fn no_new_plan_completion_restores_existing_review_chooser() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
-            "plan.md".into(),
-            None,
-            String::new(),
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::tests::document(
+            ("ship-feature", "ship-feature", "ship-feature"),
             submitted_plan("ship-feature"),
-        )
-        .unwrap(),
-    );
+        ));
     app.state
         .plan
         .review_action_mut()
@@ -2066,17 +2046,10 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
 async fn mouse_click_selects_visible_plan_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.plan.start_session("session-a");
-    app.state.plan.set_document(
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
-            "plan.md".into(),
-            None,
-            String::new(),
-            submitted_plan("ship-feature"),
-        )
-        .unwrap(),
-    );
+    app.state.plan.set_document(crate::plan::tests::document(
+        ("ship-feature", "ship-feature", "ship-feature"),
+        submitted_plan("ship-feature"),
+    ));
     app.state.plan.toggle_view();
     app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
 
@@ -2119,17 +2092,12 @@ async fn slash_init_exits_plan_mode_without_clearing_plan_document() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.set_input_mode(crate::state::InputMode::Plan).await;
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
-            "plan.md".into(),
-            None,
-            String::new(),
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::tests::document(
+            ("ship-feature", "ship-feature", "ship-feature"),
             submitted_plan("ship-feature"),
-        )
-        .unwrap(),
-    );
+        ));
 
     app.submit_prompt(prompt_submission("/init")).await;
 

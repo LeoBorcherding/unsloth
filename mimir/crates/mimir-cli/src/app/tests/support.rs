@@ -580,17 +580,12 @@ pub(super) fn open_plan_review(app: &mut App) {
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.session.mode = mimir_agent::SessionMode::Plan;
     app.state.plan.start_session("session-a");
-    app.state.plan.review_submitted_plan(
-        PlanDocument::from_proposal(
-            "session-a".into(),
-            mimir_types::PlanArtifactIdentity::new("ship-feature", "ship-feature", "ship-feature"),
-            "plan.md".into(),
-            None,
-            String::new(),
+    app.state
+        .plan
+        .review_submitted_plan(crate::plan::tests::document(
+            ("ship-feature", "ship-feature", "ship-feature"),
             submitted_plan("ship-feature"),
-        )
-        .unwrap(),
-    );
+        ));
     app.refresh_plan_status();
 }
 

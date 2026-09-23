@@ -1197,21 +1197,12 @@ mod tests {
         let mut app = App::new();
         app.state.set_input_mode(crate::state::InputMode::Plan);
         app.state.plan.start_session("session-a");
-        app.state.plan.review_submitted_plan(
-            crate::plan::PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new(
-                    "ship-feature",
-                    "ship-feature",
-                    "ship-feature",
-                ),
-                "plan.md".into(),
-                None,
-                String::new(),
+        app.state
+            .plan
+            .review_submitted_plan(crate::plan::tests::document(
+                ("ship-feature", "ship-feature", "ship-feature"),
                 crate::plan::tests::proposal("ship-feature"),
-            )
-            .unwrap(),
-        );
+            ));
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 20);
         let mut buffer = Buffer::empty(area);
@@ -1352,17 +1343,10 @@ mod tests {
         app.state.plan.start_session("session-a");
         let mut proposal = crate::plan::tests::proposal("Saved plan");
         proposal.tabs[0].body = "Keep the native plan".into();
-        app.state.plan.set_document(
-            crate::plan::PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("saved-plan", "saved-plan", "Saved plan"),
-                "plan.md".into(),
-                None,
-                String::new(),
-                proposal,
-            )
-            .unwrap(),
-        );
+        app.state.plan.set_document(crate::plan::tests::document(
+            ("saved-plan", "saved-plan", "Saved plan"),
+            proposal,
+        ));
         app.state.plan.open_view();
         let area = Rect::new(0, 0, 80, 20);
         let mut cache = TranscriptRenderCache::default();
@@ -1430,21 +1414,10 @@ mod tests {
                 status: mimir_tools::status_update::StatusItemStatus::InProgress,
                 blocked_by: vec![],
             }]);
-        app.state.plan.set_document(
-            crate::plan::PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new(
-                    "ship-feature",
-                    "ship-feature",
-                    "ship-feature",
-                ),
-                "plan.md".into(),
-                None,
-                String::new(),
-                crate::plan::tests::proposal("ship-feature"),
-            )
-            .unwrap(),
-        );
+        app.state.plan.set_document(crate::plan::tests::document(
+            ("ship-feature", "ship-feature", "ship-feature"),
+            crate::plan::tests::proposal("ship-feature"),
+        ));
         app.state.plan.open_view();
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 80, 12);

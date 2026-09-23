@@ -364,17 +364,10 @@ mod tests {
 
     fn tab_selection_wraps() {
         let mut state = PlanState::default();
-        state.set_document(
-            PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                None,
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
+        state.set_document(crate::plan::tests::document(
+            ("plan-id", "plan", "Plan"),
+            crate::plan::tests::proposal("Plan"),
+        ));
 
         state.select_previous_tab();
         assert_eq!(state.selected_tab(), 1);
@@ -394,17 +387,10 @@ mod tests {
     fn submitted_plan_moves_to_inline_review_pending() {
         let mut state = PlanState::default();
 
-        state.review_submitted_plan(
-            PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                None,
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
+        state.review_submitted_plan(crate::plan::tests::document(
+            ("plan-id", "plan", "Plan"),
+            crate::plan::tests::proposal("Plan"),
+        ));
 
         assert!(!state.is_view_open());
         assert!(state.review_is_pending());
@@ -413,17 +399,10 @@ mod tests {
 
     fn review_transitions_track_implementation() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(
-            PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                None,
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
+        state.review_submitted_plan(crate::plan::tests::document(
+            ("plan-id", "plan", "Plan"),
+            crate::plan::tests::proposal("Plan"),
+        ));
 
         state.set_lifecycle_status(PlanLifecycleStatus::Implementing);
         state.workflow.finish_planning();
@@ -433,17 +412,10 @@ mod tests {
 
     fn review_refinement_hides_actions_then_restores_previous_choice() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(
-            PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                None,
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
+        state.review_submitted_plan(crate::plan::tests::document(
+            ("plan-id", "plan", "Plan"),
+            crate::plan::tests::proposal("Plan"),
+        ));
         state
             .review_action_mut()
             .expect("review action should exist")
@@ -470,17 +442,10 @@ mod tests {
 
     fn restoring_review_lifecycle_preserves_existing_choice() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(
-            PlanDocument::from_proposal(
-                "session-a".into(),
-                mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
-                PathBuf::from("plan.md"),
-                None,
-                String::new(),
-                crate::plan::tests::proposal("Plan"),
-            )
-            .unwrap(),
-        );
+        state.review_submitted_plan(crate::plan::tests::document(
+            ("plan-id", "plan", "Plan"),
+            crate::plan::tests::proposal("Plan"),
+        ));
         state
             .review_action_mut()
             .expect("review action should exist")
