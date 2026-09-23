@@ -149,7 +149,10 @@ impl Component for GuestComponent {
         };
 
         let tui_broker = if imported(HostImport::TuiBroker) || imported(HostImport::Composer) {
-            Some((*scope.require(TUI_BROKER_SERVICE).await?).clone())
+            scope
+                .try_require(TUI_BROKER_SERVICE)
+                .await?
+                .map(|broker| (*broker).clone())
         } else {
             None
         };

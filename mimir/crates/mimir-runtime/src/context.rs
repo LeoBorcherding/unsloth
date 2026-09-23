@@ -141,6 +141,8 @@ pub enum ContextError {
     DuplicateService { name: &'static str },
     #[error("mount {mount} did not declare requirement `{name}`")]
     UndeclaredService { mount: MountId, name: &'static str },
+    #[error("optional service `{name}` is not available to mount {mount}")]
+    ServiceUnavailable { mount: MountId, name: &'static str },
     #[error("mount {mount} did not declare provision `{name}`")]
     UndeclaredProvision { mount: MountId, name: &'static str },
     #[error("mount {mount} provided service `{name}` more than once in one activation")]
@@ -438,6 +440,31 @@ impl ActivationScope {
     where
         T: Clone + Send + Sync + 'static,
     {
+        self.try_require(key)
+            .await?
+            .ok_or(ContextError::ServiceUnavailable {
+                mount: self.owner,
+                name: key.name(),
+            })
+    }
+
+    /// Borrows a declared service like [`Self::require`]; `None` when an
+    /// optional service has no provider in this activation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an undeclared service or a scope/provider that has stopped accepting uses.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an admitted activation has an incorrectly typed service snapshot, indicating a runtime invariant violation.
+    pub async fn try_require<T>(
+        &self,
+        key: ServiceKey<T>,
+    ) -> Result<Option<ServiceBorrow<T>>, ContextError>
+    where
+        T: Clone + Send + Sync + 'static,
+    {
         let id = ServiceId::of(key);
         if !self.declared_requirements.contains(&id) {
             return Err(ContextError::UndeclaredService {
@@ -447,10 +474,9 @@ impl ActivationScope {
         }
         self.ensure_open().await?;
 
-        let service = self
-            .services
-            .get(&id)
-            .expect("declared service snapshots are complete when activation begins");
+        let Some(service) = self.services.get(&id) else {
+            return Ok(None);
+        };
         let lease = service
             .provider_uses
             .acquire()
@@ -460,10 +486,10 @@ impl ActivationScope {
             .downcast_ref::<T>()
             .expect("declared service snapshots are type-checked when activation begins")
             .clone();
-        Ok(ServiceBorrow {
+        Ok(Some(ServiceBorrow {
             value,
             _lease: lease,
-        })
+        }))
     }
 
     /// Returns the activation's common admission gate. Domain services retain
@@ -770,20 +796,28 @@ struct ProviderBinding {
     uses: UseGate,
 }
 
+/// The provider generation of every declared service at activation; `None`
+/// records an absent optional service, so its appearance also reactivates.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct ActivationTarget(Vec<(ServiceId, ProviderGeneration)>);
+struct ActivationTarget(Vec<(ServiceId, Option<ProviderGeneration>)>);
 
 impl ActivationTarget {
     fn matches(&self, providers: &HashMap<ServiceId, ProviderBinding>) -> bool {
         self.0.iter().all(|(key, generation)| {
-            providers
-                .get(key)
-                .is_some_and(|provider| provider.generation == *generation)
+            providers.get(key).map(|provider| provider.generation) == *generation
         })
     }
 
     fn depends_on(&self, generation: ProviderGeneration) -> bool {
-        self.0.iter().any(|(_, provider)| *provider == generation)
+        self.providers().any(|provider| provider == generation)
+    }
+
+    fn has_absent_optional(&self) -> bool {
+        self.0.iter().any(|(_, provider)| provider.is_none())
+    }
+
+    fn providers(&self) -> impl Iterator<Item = ProviderGeneration> + '_ {
+        self.0.iter().filter_map(|(_, provider)| *provider)
     }
 }
 
@@ -1110,17 +1144,24 @@ impl ContextState {
                 }
                 let target_depends_on_relevant = |target: &ActivationTarget| {
                     target
-                        .0
-                        .iter()
-                        .any(|(_, provider)| relevant.contains(&provider.mount))
+                        .providers()
+                        .any(|provider| relevant.contains(&provider.mount))
                 };
-                let depends_on_relevant = if let Some(activation) = record.state.activation() {
-                    target_depends_on_relevant(&activation.target)
-                } else if matches!(record.state, MountState::Inactive) {
+                let resolves_to_relevant = || {
                     Self::resolve_target(&record.spec, &self.published)
                         .is_some_and(|resolved| target_depends_on_relevant(&resolved.target))
-                } else {
-                    false
+                };
+                let depends_on_relevant = match &record.state {
+                    // An optional service absent at activation and now provided
+                    // by a relevant mount will reactivate this one.
+                    MountState::Active(activation) => {
+                        target_depends_on_relevant(&activation.target)
+                            || (activation.target.has_absent_optional() && resolves_to_relevant())
+                    }
+                    MountState::Inactive => resolves_to_relevant(),
+                    state => state
+                        .activation()
+                        .is_some_and(|activation| target_depends_on_relevant(&activation.target)),
                 };
                 if depends_on_relevant
                     || record
@@ -1543,7 +1584,7 @@ impl ContextState {
         let mut services = HashMap::with_capacity(spec.requirements().len());
         for requirement in spec.requirements() {
             let provider = providers.get(requirement)?;
-            target.push((*requirement, provider.generation));
+            target.push((*requirement, Some(provider.generation)));
             services.insert(
                 *requirement,
                 ScopedService {
@@ -1551,6 +1592,19 @@ impl ContextState {
                     provider_uses: provider.uses.clone(),
                 },
             );
+        }
+        for optional in spec.optional_requirements() {
+            let provider = providers.get(optional);
+            target.push((*optional, provider.map(|provider| provider.generation)));
+            if let Some(provider) = provider {
+                services.insert(
+                    *optional,
+                    ScopedService {
+                        value: provider.value.clone(),
+                        provider_uses: provider.uses.clone(),
+                    },
+                );
+            }
         }
         Some(ResolvedTarget {
             target: ActivationTarget(target),

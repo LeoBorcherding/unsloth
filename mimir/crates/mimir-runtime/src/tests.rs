@@ -1723,3 +1723,68 @@ async fn first_retirement_request_during_dependency_recovery_removes_the_mount()
     );
     replacement.retire().await;
 }
+
+struct OptionalConsumer {
+    trace: Trace,
+}
+
+#[async_trait]
+impl Component for OptionalConsumer {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().optional(DEPENDENCY)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let value = scope.try_require(DEPENDENCY).await?;
+        push(
+            &self.trace,
+            format!(
+                "optional:activate:{}",
+                value.map_or_else(|| "none".into(), |value| value.0.to_string())
+            ),
+        );
+        Ok(())
+    }
+}
+
+async fn wait_for_entries(trace: &Trace, expected: &[&str]) {
+    timeout(Duration::from_secs(5), async {
+        while entries(trace, "optional:activate") != expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{:?} != {expected:?}", entries(trace, "optional:activate")));
+}
+
+#[tokio::test]
+async fn optional_service_activates_without_it_and_follows_its_provider() {
+    let context = Context::new();
+    let trace = Trace::default();
+    let consumer = context
+        .mount(Arc::new(OptionalConsumer {
+            trace: trace.clone(),
+        }))
+        .await
+        .unwrap();
+    assert!(consumer.missing_requirements().await.is_empty());
+    wait_for_entries(&trace, &["optional:activate:none"]).await;
+
+    let dependency = context
+        .mount(provider("provider", 7, trace.clone(), None))
+        .await
+        .unwrap();
+    wait_for_entries(&trace, &["optional:activate:none", "optional:activate:7"]).await;
+
+    dependency.retire().await;
+    wait_for_entries(
+        &trace,
+        &[
+            "optional:activate:none",
+            "optional:activate:7",
+            "optional:activate:none",
+        ],
+    )
+    .await;
+    context.shutdown().await;
+}

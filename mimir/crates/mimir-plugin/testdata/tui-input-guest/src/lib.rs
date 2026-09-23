@@ -57,7 +57,12 @@ fn scene(handler: &tui::InputHandler, calls: usize) -> tui::Contribution<'_> {
 impl exports::mimir::plugin_core::lifecycle::Guest for GuestUi {
     async fn activate(_context: &mimir::plugin_core::plugin_runtime::CallContext) {
         let handler = tui::InputHandler::new();
-        let surface = tui::commit(&[scene(&handler, 0)]).unwrap().remove(0);
+        // Without an attached TUI the plugin stays active and shows nothing;
+        // attaching one reactivates it.
+        let Ok(mut surfaces) = tui::commit(&[scene(&handler, 0)]) else {
+            return;
+        };
+        let surface = surfaces.remove(0);
         STATE.with(|state| {
             *state.borrow_mut() = Some(State {
                 handler,

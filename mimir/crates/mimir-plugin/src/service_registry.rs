@@ -257,7 +257,9 @@ impl HostImport {
 
             Self::McpRuntime => spec.require(MCP_RUNTIME_SERVICE),
 
-            Self::TuiBroker | Self::Composer => spec.require(TUI_BROKER_SERVICE),
+            // Frontends without a TUI still activate the plugin; its TUI calls
+            // report that the broker is unavailable.
+            Self::TuiBroker | Self::Composer => spec.optional(TUI_BROKER_SERVICE),
 
             Self::UsageQuery => spec.require(USAGE_QUERY_SERVICE),
 
@@ -447,7 +449,7 @@ mod tests {
         for entry in IMPORT_REGISTRY {
             // Fixtures are WAT files under this crate or `cargo guests` names.
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);
-            let bytes = if entry.fixture.ends_with(".wat") {
+            let bytes = if path.extension().is_some_and(|extension| extension == "wat") {
                 wat::parse_file(&path).expect("valid registry WAT fixture")
             } else {
                 mimir_test_support::guest(entry.fixture)

@@ -70,6 +70,7 @@ pub(crate) type ServiceValue = Arc<dyn Any + Send + Sync>;
 #[derive(Clone, Debug, Default)]
 pub struct ComponentSpec {
     requirements: Vec<ServiceId>,
+    optional: Vec<ServiceId>,
     provisions: Vec<ServiceId>,
 }
 
@@ -85,8 +86,25 @@ impl ComponentSpec {
         T: Clone + Send + Sync + 'static,
     {
         let id = ServiceId::of(key);
+        self.optional.retain(|optional| *optional != id);
         if !self.requirements.contains(&id) {
             self.requirements.push(id);
+        }
+        self
+    }
+
+    /// Use the service when it is published, without waiting for it. The
+    /// component reactivates when the provider appears, is replaced, or leaves;
+    /// [`ActivationScope::try_require`](crate::ActivationScope::try_require)
+    /// reports whether it is present.
+    #[must_use]
+    pub fn optional<T>(mut self, key: ServiceKey<T>) -> Self
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        let id = ServiceId::of(key);
+        if !self.requirements.contains(&id) && !self.optional.contains(&id) {
+            self.optional.push(id);
         }
         self
     }
@@ -111,8 +129,17 @@ impl ComponentSpec {
         &self.provisions
     }
 
+    pub(crate) fn optional_requirements(&self) -> &[ServiceId] {
+        &self.optional
+    }
+
+    /// Every service the component may borrow, required or optional.
     pub(crate) fn requirement_set(&self) -> HashSet<ServiceId> {
-        self.requirements.iter().copied().collect()
+        self.requirements
+            .iter()
+            .chain(&self.optional)
+            .copied()
+            .collect()
     }
 
     pub(crate) fn provision_set(&self) -> HashSet<ServiceId> {
