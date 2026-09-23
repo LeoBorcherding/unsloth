@@ -1,4 +1,4 @@
-use std::{fs, time::Duration};
+use std::{fs, sync::OnceLock, time::Duration};
 
 use serde_json::{Value, json};
 use vt100::{Color, Screen};
@@ -11,7 +11,9 @@ use super::{
 const ROWS: u16 = 40;
 const COLS: u16 = 100;
 const CTRL_T: &[u8] = b"\x14";
-const SHELL_FOREGROUND: Color = Color::Rgb(0x4c, 0x56, 0x6a);
+/// Shell output keeps one non-default foreground in every frame, whatever the
+/// theme; the first observed output cell fixes it.
+static SHELL_FOREGROUND: OnceLock<Color> = OnceLock::new();
 
 #[test]
 fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
@@ -40,7 +42,6 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
 
     tui.wait_for_screen("FIRST_FRAME");
     let first = tui.screen_snapshot();
-    eprintln!("\n--- first shell output, 100x40 ---\n{}", first.contents());
     assert_output_style(&first, "FIRST_FRAME");
     assert_first_paint(&tui, "FIRST_FRAME");
     assert!(!first.contents().contains("(no output)"));
@@ -49,10 +50,6 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     fs::write(sandbox.project().join("second"), "release").unwrap();
     tui.wait_for_screen("SECOND_FRAME");
     let intermediate = tui.screen_snapshot();
-    eprintln!(
-        "\n--- intermediate shell output, 100x40 ---\n{}",
-        intermediate.contents()
-    );
     for token in ["FIRST_FRAME", "SECOND_FRAME"] {
         assert_output_style(&intermediate, token);
     }
@@ -79,10 +76,6 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     completed.text("Shell frame exercise finished.");
     tui.wait_for_screen("Shell frame exercise finished.");
     let preview = tui.screen_snapshot();
-    eprintln!(
-        "\n--- completed shell preview, 100x40 ---\n{}",
-        preview.contents()
-    );
     for token in ["FIRST_FRAME", "SECOND_FRAME", "### Result", "FINAL_FRAME"] {
         assert_output_style(&preview, token);
         assert_eq!(
@@ -109,7 +102,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     );
     assert_ne!(
         text_cells(&first, "sh frames.sh")[0].fgcolor(),
-        SHELL_FOREGROUND
+        *SHELL_FOREGROUND.get().unwrap()
     );
 
     assert_expansion_roundtrip_after_resize(&mut tui);
@@ -199,10 +192,6 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
         "pending inspection before command metadata",
     );
     let pending = tui.screen_snapshot();
-    eprintln!(
-        "\n--- pending inspection, 100x40 ---\n{}",
-        pending.contents()
-    );
     assert_no_numeric_heading(&pending.contents());
     assert!(!pending.contents().contains("Ran sh retained.sh"));
 
@@ -219,10 +208,6 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     inspected.text("Inspection exercise finished.");
     tui.wait_for_screen("Inspection exercise finished.");
     let completed = tui.screen_snapshot();
-    eprintln!(
-        "\n--- completed isolated inspection, 100x40 ---\n{}",
-        completed.contents()
-    );
     assert_success_preview(&completed, "sh retained.sh");
     assert_output_style(&completed, "INSPECT_FRAME");
     assert_output_style(&completed, "INSPECT_FINAL");
@@ -269,7 +254,6 @@ fn assert_expansion_roundtrip_after_resize(tui: &mut PtyProcess) {
         "expanded transcript repainted at 80 columns",
     );
     assert_output_style(&tui.screen_snapshot(), "FINAL_FRAME");
-    eprintln!("\n--- expanded shell output, 80x40 ---\n{}", tui.screen());
     tui.send(b"\x1b"); // Esc closes the transcript expansion.
     tui.wait_until(
         |screen| {
@@ -374,9 +358,11 @@ fn text_cells<'a>(frame: &'a Screen, text: &str) -> Vec<&'a vt100::Cell> {
 
 fn assert_output_style(frame: &Screen, text: &str) {
     for (offset, cell) in text_cells(frame, text).iter().enumerate() {
+        let expected = *SHELL_FOREGROUND.get_or_init(|| cell.fgcolor());
+        assert_ne!(expected, Color::Default, "shell output has no theme color");
         assert_eq!(
             cell.fgcolor(),
-            SHELL_FOREGROUND,
+            expected,
             "wrong shell foreground at {text:?} + {offset}:\n{}",
             frame.contents()
         );

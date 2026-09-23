@@ -61,7 +61,6 @@ fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
         .request(&tui)
         .tool("submitted", "submit", &proposal("pty-review"));
     let submitted = wait_for_inline_review(&tui, "Plan ready: pty-review");
-    eprintln!("\n--- submitted plan review, 100x60 ---\n{submitted}");
 
     let after_full_view = inspect_full_plan_tabs_and_resize(&mut tui);
 
@@ -97,7 +96,6 @@ fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
         &json!({"name":"", "proposal":[], "delivery_plan":[]}),
     );
     let updated = wait_for_inline_review(&tui, "Plan updated: pty-review");
-    eprintln!("\n--- updated plan review, 100x60 ---\n{updated}");
 
     // Save-and-stop remains the second action, not an implementation request.
     tui.send(b"\t");
@@ -110,7 +108,6 @@ fn plan_review_is_bounded_and_full_tabs_refinement_and_save_remain_operable() {
     tui.wait_for_screen("REQUIREMENTS_UPDATED_BODY");
     tui.send(CTRL_P);
     let saved = wait_for_saved_plan(&tui);
-    eprintln!("\n--- saved plan after full-view roundtrip, 100x60 ---\n{saved}");
     tui.send(CTRL_C);
     tui.send(CTRL_C);
     let output = tui.finish();
@@ -166,14 +163,10 @@ fn inspect_full_plan_tabs_and_resize(tui: &mut PtyProcess) -> String {
     tui.send(b"\t");
     tui.wait_for_screen("DELIVERY_BODY_1");
     tui.wait_for_screen("Back to the chat Ctrl+P · Tab/←/→ tabs");
-    let narrow = resize_full_plan(tui, 35, 70);
-    eprintln!("\n--- full plan delivery tab, 70x35 ---\n{narrow}");
-    let wide = resize_full_plan(tui, 60, 100);
-    eprintln!("\n--- full plan delivery tab, 100x60 ---\n{wide}");
+    resize_full_plan(tui, 35, 70);
+    resize_full_plan(tui, 60, 100);
     tui.send(CTRL_P);
-    let inline = wait_for_inline_review(tui, "Plan ready: pty-review");
-    eprintln!("\n--- inline plan after full-view roundtrip, 100x60 ---\n{inline}");
-    inline
+    wait_for_inline_review(tui, "Plan ready: pty-review")
 }
 
 fn resize_full_plan(tui: &mut PtyProcess, rows: u16, cols: u16) -> String {
