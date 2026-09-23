@@ -505,7 +505,6 @@ impl SessionController {
         let _plugin_operation = self.runtime.begin_plugin_operation().await;
         let _host_operation = self.host_operation.lock().await;
         let _admission = self.begin_extension_application()?;
-        let _children = self.subagents().try_configuration_guard()?;
         let mut host = self.host.lock().await;
         let host = host.as_mut().ok_or("session is closed")?;
         let outcome = self.runtime.reconcile_plugins_locked(host).await;

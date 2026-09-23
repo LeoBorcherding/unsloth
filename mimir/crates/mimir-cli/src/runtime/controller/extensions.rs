@@ -11,10 +11,13 @@ use crate::extensions::{
     edit::{self, ExtensionEdit},
 };
 
+/// The one configuration boundary: prompts, tool calls, direct MCP requests and
+/// subagent runs are all refused (never cancelled) until this is dropped.
 pub(super) struct ExtensionApplication<'a> {
     controller: &'a SessionController,
     _tools: tokio::sync::OwnedRwLockWriteGuard<()>,
     _mcp: tokio::sync::OwnedRwLockWriteGuard<()>,
+    _children: crate::subagents::runs::SubagentConfigurationGuard,
 }
 impl Drop for ExtensionApplication<'_> {
     fn drop(&mut self) {
@@ -37,11 +40,13 @@ impl SessionController {
         }
         let tools = self.tool_runtime.try_configuration_guard()?;
         let mcp = self.mcp.try_configuration_guard()?;
+        let children = self.subagents().try_configuration_guard()?;
         lifecycle.configuring = true;
         Ok(ExtensionApplication {
             controller: self,
             _tools: tools,
             _mcp: mcp,
+            _children: children,
         })
     }
 
@@ -202,7 +207,6 @@ impl SessionController {
     pub(crate) async fn reload_mcp(&self) -> Result<ExtensionOutcome, String> {
         let _boundary = self.host_operation.lock().await;
         let _admission = self.begin_extension_application()?;
-        let _children = self.subagents().try_configuration_guard()?;
         let diagnostics = self.mcp.reload().await;
         self.refresh_capabilities();
         Ok(ExtensionOutcome::Applied { diagnostics })
@@ -214,7 +218,6 @@ impl SessionController {
     ) -> Result<ExtensionOutcome, String> {
         let _boundary = self.host_operation.lock().await;
         let _admission = self.begin_extension_application()?;
-        let _children = self.subagents().try_configuration_guard()?;
         let statuses = self
             .mcp
             .reconnect(server)
@@ -229,7 +232,6 @@ impl SessionController {
         let _plugins = self.runtime.begin_plugin_operation().await;
         let _boundary = self.host_operation.lock().await;
         let _admission = self.begin_extension_application()?;
-        let _children = self.subagents().try_configuration_guard()?;
         let mut host = self.host.lock().await;
         let host = host.as_mut().ok_or("session is closed")?;
         let mut diagnostics = host.reload_configured_hooks().await?;
