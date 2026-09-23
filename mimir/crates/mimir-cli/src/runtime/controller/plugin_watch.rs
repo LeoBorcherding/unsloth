@@ -1,6 +1,8 @@
-//! Installed plugins reload themselves: a change under `agent_dir/plugins`
-//! (`mimir plugin install`, `mimir plugin dev`) reconciles this session at its
-//! next idle boundary, as `/plugins reload` would.
+//! Plugins follow their sources live: a change under `agent_dir/plugins`
+//! (`mimir plugin install`, `mimir plugin dev`) or to a global or project
+//! `settings.json` (plugin config and policy) reconciles this session at its
+//! next idle boundary, as `/plugins reload` would. Unchanged plugins keep
+//! running.
 
 use std::{
     sync::{Arc, Weak},
@@ -17,14 +19,22 @@ const BUSY_RETRY: Duration = Duration::from_secs(1);
 impl SessionController {
     /// Best effort: without a watcher, `/plugins reload` still works.
     pub(crate) fn watch_plugin_catalog(self: &Arc<Self>) {
-        let catalog = self.runtime.config_store().agent_dir().join("plugins");
+        let agent_dir = self.runtime.config_store().agent_dir().to_path_buf();
+        let catalog = agent_dir.join("plugins");
         if std::fs::create_dir_all(&catalog).is_err() {
             return;
         }
         let (changed, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let relevant = catalog.clone();
         let Ok(mut watcher) =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                if event.is_ok_and(|event| !event.kind.is_access()) {
+                if let Ok(event) = event
+                    && !event.kind.is_access()
+                    && event.paths.iter().any(|path| {
+                        path.starts_with(&relevant)
+                            || path.file_name().is_some_and(|name| name == "settings.json")
+                    })
+                {
                     let _ = changed.send(());
                 }
             })
@@ -33,6 +43,12 @@ impl SessionController {
         };
         if watcher.watch(&catalog, RecursiveMode::Recursive).is_err() {
             return;
+        }
+        // Settings files are replaced atomically, so watch their directories.
+        let _ = watcher.watch(&agent_dir, RecursiveMode::NonRecursive);
+        let project = self.cwd.join(".mimir");
+        if project.is_dir() {
+            let _ = watcher.watch(&project, RecursiveMode::NonRecursive);
         }
         *self
             .plugin_watch

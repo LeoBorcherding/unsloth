@@ -179,3 +179,63 @@ async fn installed_plugins_are_reconciled_without_an_explicit_reload() {
     controller.retire();
     controller.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn plugin_configuration_changes_remount_without_an_explicit_reload() {
+    let (runtime, controller, _temp) =
+        controller_fixture("reload-config", crate::runtime::SessionFrontend::Tui);
+    let agent_dir = runtime.config_store().agent_dir().to_path_buf();
+    let package = agent_dir.join("plugins/example.hello");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("plugin.wasm"),
+        mimir_test_support::guest("hello_tool"),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join(mimir_plugin::MANIFEST_FILE_NAME),
+        "manifest_version = 1\nid = \"example.hello\"\nversion = \"0.1.0\"\nartifact = \"plugin.wasm\"\n",
+    )
+    .unwrap();
+    controller.reload_plugins().await.unwrap();
+    let mount = async || {
+        let host = controller.host.lock().await;
+        host.as_ref()
+            .unwrap()
+            .plugin_snapshot(&crate::runtime::select_plugins(
+                runtime.config_store(),
+                &controller.cwd,
+                false,
+                crate::runtime::SessionFrontend::Tui,
+                mimir_plugin::PluginLifetime::Session,
+            ))
+            .await
+            .entries[0]
+            .live
+            .as_ref()
+            .map(|live| (live.mount_id, live.applied.config.clone()))
+    };
+    let (first, _) = mount().await.unwrap();
+    controller.watch_plugin_catalog();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        r#"{"plugins":{"example.hello":{"config":{"loud":true}}}}"#,
+    )
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some((id, config)) = mount().await
+                && id != first
+            {
+                assert_eq!(config, serde_json::json!({"loud":true}));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the settings watcher remounts the reconfigured plugin");
+    controller.retire();
+    controller.shutdown().await.unwrap();
+}
