@@ -252,37 +252,39 @@ fn creates_private_files_and_atomically_replaces_preserving_existing_mode() {
 
 #[cfg(unix)]
 #[test]
-fn rejects_document_and_directory_symlinks_without_touching_targets() {
+fn symlinked_documents_and_directories_update_their_targets() {
     use std::os::unix::fs::symlink;
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("target.json");
     let path = directory.path().join("settings.json");
-    let snapshot = DocumentSnapshot::read(&path).unwrap();
     fs::write(&target, b"{}").unwrap();
     symlink(&target, &path).unwrap();
-    assert_eq!(
-        DocumentSnapshot::read(&path).unwrap_err().kind(),
-        io::ErrorKind::InvalidInput
+    DocumentSnapshot::read(&path)
+        .unwrap()
+        .update(|value| {
+            value.insert("theme".into(), json!("dark"));
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
     );
     assert_eq!(
-        snapshot.update(|_| Ok(())).unwrap_err().kind(),
-        io::ErrorKind::InvalidInput
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&target).unwrap()).unwrap(),
+        json!({"theme": "dark"})
     );
-    assert_eq!(fs::read(&target).unwrap(), b"{}");
 
     let linked_directory = directory.path().join("linked");
     symlink(directory.path(), &linked_directory).unwrap();
-    assert_eq!(
-        DocumentSnapshot::read(&linked_directory.join("new.json"))
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidInput
-    );
-    let dangling = directory.path().join("dangling.json");
-    symlink(directory.path().join("absent.json"), &dangling).unwrap();
-    assert_eq!(
-        DocumentSnapshot::read(&dangling).unwrap_err().kind(),
-        io::ErrorKind::InvalidInput
-    );
-    assert!(!directory.path().join("absent.json").exists());
+    DocumentSnapshot::read(&linked_directory.join("new.json"))
+        .unwrap()
+        .update(|value| {
+            value.insert("created".into(), json!(true));
+            Ok(())
+        })
+        .unwrap();
+    assert!(directory.path().join("new.json").is_file());
 }

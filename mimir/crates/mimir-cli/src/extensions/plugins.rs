@@ -44,6 +44,7 @@ impl PluginEdit {
         serde_json::to_string_pretty(
             self.0
                 .value()
+                .filter(|value| !value.is_null())
                 .unwrap_or(&serde_json::json!({"enabled": true})),
         )
         .expect("JSON value serializes")

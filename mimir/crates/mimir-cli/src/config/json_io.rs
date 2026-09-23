@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 /// An object document and its exact on-disk revision, including absence.
 ///
 /// Missing files read as empty objects without creating directories. Paths are
-/// made absolute and symlink components are rejected rather than followed or
+/// made absolute and symlinks followed, so the real file is what gets
 /// replaced. Contents are deliberately omitted from Debug (they may be secret).
 #[derive(Clone)]
 pub(crate) struct DocumentSnapshot {
@@ -37,7 +37,7 @@ impl DocumentSnapshot {
                 "configuration path needs a filename",
             ));
         }
-        check_document_path(&path)?;
+        let path = resolve_document_path(&path)?;
         let revision = match fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -193,29 +193,36 @@ fn commit(path: &Path, expected: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> 
 /// Reject links (including dangling links) and non-file destinations before any
 /// read/open. Checking ancestors also prevents a missing file under a linked
 /// directory from escaping the selected configuration location.
-fn check_document_path(path: &Path) -> io::Result<()> {
-    for component in path.ancestors() {
-        let metadata = match fs::symlink_metadata(component) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+/// The real file behind `path`: symlinks (a dotfiles-managed agent directory,
+/// a linked settings file) are followed, so writes replace the target and
+/// leave the link in place. Missing trailing components are kept as given.
+fn resolve_document_path(path: &Path) -> io::Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    let resolved = loop {
+        match fs::canonicalize(existing) {
+            Ok(real) => break real,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+                    return Err(error);
+                };
+                missing.push(name.to_owned());
+                existing = parent;
+            }
             Err(error) => return Err(error),
-        };
-        let valid = if component == path {
-            metadata.is_file()
-        } else {
-            metadata.is_dir()
-        };
-        if !valid || metadata.file_type().is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "{} is a symlink or not a regular configuration path",
-                    component.display()
-                ),
-            ));
         }
+    };
+    let resolved = missing
+        .into_iter()
+        .rev()
+        .fold(resolved, |path, name| path.join(name));
+    if resolved.exists() && !resolved.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", resolved.display()),
+        ));
     }
-    Ok(())
+    Ok(resolved)
 }
 
 pub(super) fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
