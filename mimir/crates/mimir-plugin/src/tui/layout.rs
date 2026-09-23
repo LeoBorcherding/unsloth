@@ -304,14 +304,21 @@ impl TuiBrokerService {
         } else {
             host.input_height.min(height)
         };
-        let header_height = region_height(HostRegion::Header, host.header_height)
-            .min(height.saturating_sub(input_height));
-        let mut remaining = height.saturating_sub(header_height + input_height);
-        let footer_height = region_height(HostRegion::Footer, host.footer_height).min(remaining);
-        remaining -= footer_height;
+        // Plugin scenes stacked in a region never squeeze out the transcript.
+        let reserve = if claims.values().any(|guest| *guest) {
+            host.min_transcript_height
+        } else {
+            0
+        };
+        let mut spare = height.saturating_sub(input_height + reserve);
+        let header_height = region_height(HostRegion::Header, host.header_height).min(spare);
+        spare -= header_height;
+        let footer_height = region_height(HostRegion::Footer, host.footer_height).min(spare);
+        spare -= footer_height;
         let status_height =
-            region_height(HostRegion::ComposerStatus, host.composer_status_height).min(remaining);
-        remaining -= status_height;
+            region_height(HostRegion::ComposerStatus, host.composer_status_height).min(spare);
+        spare -= status_height;
+        let mut remaining = (spare + reserve).min(height.saturating_sub(input_height));
         let menu_height = if terminal {
             0
         } else {
@@ -633,6 +640,9 @@ mod tests {
         broker.sync_owner(y.clone(), header("First")).unwrap();
         let stacked = broker.prepare(80, 24, 0, frame());
         assert_eq!(stacked.frame.header.height, 2);
+        // Stacked plugin headers never take the transcript's last row.
+        let tiny = broker.prepare(80, 6, 0, frame());
+        assert!(tiny.frame.messages.height >= 1, "{:?}", tiny.frame);
         let rows = stacked
             .surfaces
             .iter()
