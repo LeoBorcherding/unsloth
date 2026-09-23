@@ -31,12 +31,7 @@ def run(command, *, cwd=ROOT, env=None, capture=False):
 
 
 def build_host_cli() -> Path:
-    # Resolve Cargo configuration before isolating HOME for the plugin smoke test.
     env = dict(os.environ, CARGO_BUILD_JOBS="4")
-    metadata = json.loads(run([
-        "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
-    ], env=env, capture=True).stdout)
-    env = dict(env, CARGO_TARGET_DIR=metadata["target_directory"])
     built = run([
         "cargo", "build", "--locked", "-p", "mimir-cli", "--message-format=json",
     ], env=env, capture=True)
