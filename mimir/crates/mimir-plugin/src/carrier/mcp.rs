@@ -7,8 +7,8 @@ impl host_mcp_runtime::Host for GuestStore {
         self.activation()
             .mcp_runtime
             .as_ref()
-            .expect("declared MCP Runtime service is available")
-            .catalog()
+            .map(super::super::mcp_runtime::McpRuntimeService::catalog)
+            .unwrap_or_default()
     }
 }
 
@@ -183,7 +183,7 @@ impl GuestStore {
         let service = activation
             .mcp_runtime
             .as_ref()
-            .expect("declared MCP Runtime service is available");
+            .ok_or("MCP Runtime is unavailable")?;
         let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
         let context = operation_context.mcp_call(
             &activation.activation_id,

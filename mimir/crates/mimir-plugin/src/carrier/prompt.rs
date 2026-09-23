@@ -42,11 +42,13 @@ fn skill(name: String, description: String, order: i32) -> SkillDescriptor {
 }
 
 impl GuestStore {
-    fn prompt_registry(&self) -> &mimir_tools::prompt_context::PromptContextRegistry {
+    fn prompt_registry(
+        &self,
+    ) -> Result<&mimir_tools::prompt_context::PromptContextRegistry, String> {
         self.activation()
             .prompt_context
             .as_ref()
-            .expect("declared prompt context service is available")
+            .ok_or_else(|| "Prompt Context is unavailable".to_string())
     }
 
     fn retain_prompt(
@@ -55,7 +57,7 @@ impl GuestStore {
         name: String,
         contribution: PromptContribution,
     ) -> Result<(), String> {
-        let registry = self.prompt_registry().clone();
+        let registry = self.prompt_registry()?.clone();
         let recovery = contribution.clone();
         let recovery_id = {
             let mut ledger = self
@@ -91,6 +93,7 @@ impl GuestStore {
             .get(&rep)
             .ok_or_else(|| wasmtime::format_err!("unknown prompt registration"))?;
         self.prompt_registry()
+            .map_err(wasmtime::Error::msg)?
             .withdraw(&registration.contribution)?;
         self.activation()
             .recovery_ledger
@@ -111,7 +114,7 @@ impl wit::Host for GuestStore {
         order: i32,
     ) -> Result<Resource<wit::Section>, String> {
         let contribution = self
-            .prompt_registry()
+            .prompt_registry()?
             .add_section(
                 self.activation().prompt_owner.clone(),
                 section(name.clone(), content, stability, order),
@@ -136,7 +139,7 @@ impl wit::Host for GuestStore {
             .lazy_skill
             .ok_or("guest did not export a lazy-skill handler")?;
         let contribution = self
-            .prompt_registry()
+            .prompt_registry()?
             .add_skill(
                 self.activation().prompt_owner.clone(),
                 skill(name.clone(), description, order),
@@ -163,7 +166,7 @@ impl wit::HostSection for GuestStore {
             .ok_or("unknown prompt section")?;
         let name = registration.name.clone();
         let contribution = self
-            .prompt_registry()
+            .prompt_registry()?
             .replace_section(
                 self.activation().prompt_owner.clone(),
                 registration.contribution.generation(),
@@ -198,7 +201,7 @@ impl wit::HostSkill for GuestStore {
             .lazy_skill
             .ok_or("guest did not export a lazy-skill handler")?;
         let contribution = self
-            .prompt_registry()
+            .prompt_registry()?
             .replace_skill(
                 self.activation().prompt_owner.clone(),
                 registration.contribution.generation(),

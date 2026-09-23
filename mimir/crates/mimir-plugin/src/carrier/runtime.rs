@@ -80,6 +80,48 @@ impl wit::Host for GuestStore {
     fn configuration(&mut self) -> String {
         self.configuration.clone()
     }
+
+    fn capabilities(&mut self) -> Vec<wit::Capability> {
+        let activation = self.activation();
+        [
+            (activation.tui_broker.is_some(), wit::Capability::Tui),
+            (
+                activation.tool_catalog.is_some(),
+                wit::Capability::ToolCatalog,
+            ),
+            (
+                activation.agent_runtime.is_some(),
+                wit::Capability::AgentRuntime,
+            ),
+            (
+                activation.model_runtime.is_some(),
+                wit::Capability::ModelRuntime,
+            ),
+            (
+                activation.provider_catalog.is_some(),
+                wit::Capability::ProviderCatalog,
+            ),
+            (
+                activation.mcp_runtime.is_some(),
+                wit::Capability::McpRuntime,
+            ),
+            (
+                activation.prompt_context.is_some(),
+                wit::Capability::PromptContext,
+            ),
+            (
+                activation.human_commands.is_some(),
+                wit::Capability::HumanCommands,
+            ),
+            (
+                activation.usage_query.is_some(),
+                wit::Capability::UsageQuery,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(available, capability)| available.then_some(capability))
+        .collect()
+    }
 }
 
 impl wit::HostCallContext for GuestStore {

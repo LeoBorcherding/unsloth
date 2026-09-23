@@ -240,29 +240,26 @@ impl HostImport {
         }
     }
 
+    /// Services present in every root are required. The rest are optional:
+    /// the plugin activates without them, its calls report the Service as
+    /// unavailable, and it reactivates when a provider appears.
     fn add_requirement(self, spec: ComponentSpec) -> ComponentSpec {
         match self {
             import if import.is_host_system() => spec.require(HOST_SYSTEM_SERVICE),
             Self::PluginRuntime | Self::PluginServices => spec.require(PLUGIN_RUNTIME_SERVICE),
             Self::PluginState => spec.require(PLUGIN_STATE_SERVICE),
-            Self::PromptContext => spec.require(PROMPT_CONTEXT_SERVICE),
-            Self::HumanCommands => spec.require(HUMAN_COMMANDS_SERVICE),
             Self::SessionControl | Self::ToolInvocation => {
                 spec.require(crate::session_control::SESSION_CONTROL_SERVICE)
             }
-            Self::AgentRuntime | Self::AgentInterception => spec.require(AGENT_RUNTIME_SERVICE),
-            Self::ToolCatalog => spec.require(TOOL_CATALOG_SERVICE),
-            Self::ModelRuntime => spec.require(MODEL_RUNTIME_SERVICE),
-            Self::ProviderCatalog => spec.require(PROVIDER_CATALOG_SERVICE),
-
-            Self::McpRuntime => spec.require(MCP_RUNTIME_SERVICE),
-
-            // Frontends without a TUI still activate the plugin; its TUI calls
-            // report that the broker is unavailable.
+            Self::PromptContext => spec.optional(PROMPT_CONTEXT_SERVICE),
+            Self::HumanCommands => spec.optional(HUMAN_COMMANDS_SERVICE),
+            Self::AgentRuntime | Self::AgentInterception => spec.optional(AGENT_RUNTIME_SERVICE),
+            Self::ToolCatalog => spec.optional(TOOL_CATALOG_SERVICE),
+            Self::ModelRuntime => spec.optional(MODEL_RUNTIME_SERVICE),
+            Self::ProviderCatalog => spec.optional(PROVIDER_CATALOG_SERVICE),
+            Self::McpRuntime => spec.optional(MCP_RUNTIME_SERVICE),
             Self::TuiBroker | Self::Composer => spec.optional(TUI_BROKER_SERVICE),
-
-            Self::UsageQuery => spec.require(USAGE_QUERY_SERVICE),
-
+            Self::UsageQuery => spec.optional(USAGE_QUERY_SERVICE),
             Self::CommandHandlers | Self::SkillHandlers | Self::AgentHandlers => spec,
             _ => spec.require(HOST_SYSTEM_SERVICE),
         }

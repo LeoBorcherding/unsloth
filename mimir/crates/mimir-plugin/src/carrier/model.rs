@@ -7,8 +7,8 @@ impl host_model_runtime::Host for GuestStore {
         self.activation()
             .model_runtime
             .as_ref()
-            .expect("declared Model Runtime service is available")
-            .catalog()
+            .map(super::super::model_runtime::ModelRuntimeService::catalog)
+            .unwrap_or_default()
     }
 }
 
@@ -28,7 +28,7 @@ impl host_model_runtime::HostWithStore<GuestStore> for wasmtime::component::HasS
         let service = activation
             .model_runtime
             .as_ref()
-            .expect("declared Model Runtime service is available");
+            .ok_or("Model Runtime is unavailable")?;
         let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
         let cancellation = tokio_util::sync::CancellationToken::default();
         let context = operation.model_call(&activation.activation_id, sequence, cancellation);

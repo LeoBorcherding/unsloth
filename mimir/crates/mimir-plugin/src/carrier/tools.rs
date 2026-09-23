@@ -32,6 +32,9 @@ impl GuestStore {
         if contributions.is_empty() {
             return Err("tool publication must contain at least one contribution".into());
         }
+        if self.activation().tool_catalog.is_none() {
+            return Err("Tool Catalog service is unavailable".into());
+        }
         if contributions.len() > 64 {
             return Err("tool publication exceeds the 64-tool limit".into());
         }

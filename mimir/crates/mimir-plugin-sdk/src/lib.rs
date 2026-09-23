@@ -36,7 +36,14 @@ pub mod exports {
 }
 
 pub use bindings::{wit_future, wit_stream};
-pub use raw::plugin_runtime::CallContext;
+pub use raw::plugin_runtime::{CallContext, Capability};
+
+/// Whether this activation has an optional host service. Without it, calls to
+/// that interface fail as unavailable; the plugin reactivates when it appears.
+#[must_use]
+pub fn has(capability: Capability) -> bool {
+    raw::plugin_runtime::capabilities().contains(&capability)
+}
 mod plugin;
 pub use plugin::*;
 pub mod json;

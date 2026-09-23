@@ -15,7 +15,23 @@ interface plugin-runtime {
         cancelled: bool,
     }
     enum severity { info, warning, error }
+    /// Host services a session or runtime may lack. A plugin importing one
+    /// still activates without it; its calls then report it unavailable, and
+    /// the plugin reactivates when the service appears or goes away.
+    enum capability {
+        tui,
+        tool-catalog,
+        agent-runtime,
+        model-runtime,
+        provider-catalog,
+        mcp-runtime,
+        prompt-context,
+        human-commands,
+        usage-query,
+    }
     configuration: func() -> string;
+    /// The optional services this activation imports and has.
+    capabilities: func() -> list<capability>;
     resource call-context {
         snapshot: func() -> result<operation, string>;
         is-cancelled: func() -> bool;

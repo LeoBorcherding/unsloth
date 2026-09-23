@@ -1983,6 +1983,32 @@ async fn distinct_logical_sessions_have_distinct_contexts() {
 }
 
 #[tokio::test]
+async fn runtime_plugin_activates_without_session_only_services() {
+    let temp = tempfile::tempdir().unwrap();
+    let package = temp.path().join("plugins/example.tools");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("mimir-plugin.toml"),
+        "manifest_version = 1\nid = \"example.tools\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("plugin.wasm"),
+        mimir_test_support::guest("hello_tool"),
+    )
+    .unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    // The runtime root has no Tool Catalog: typed tools skip publication.
+    let warnings = runtime.start_plugins(temp.path()).await.unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(runtime.process_plugin_names(), ["example.tools"]);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn sdk_runtime_activation_survives_session_replacement_and_receives_the_invoking_session() {
     let temp = tempfile::tempdir().unwrap();
     let package = temp.path().join("plugins/example.runtime");

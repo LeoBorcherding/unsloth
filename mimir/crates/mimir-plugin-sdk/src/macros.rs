@@ -32,7 +32,8 @@ macro_rules! export {
                     STATE.with(|state| assert!(state.set(::std::rc::Rc::new(plugin)).is_ok(), "plugin activates once"));
                     let tools: ::std::vec::Vec<$crate::raw::tool_catalog::Contribution> =
                         ::std::vec![$($crate::tool::__contribution::<$tool>()),*];
-                    if !tools.is_empty() {
+                    // Runtime activations have no Tool Catalog; tools appear in sessions.
+                    if !tools.is_empty() && $crate::has($crate::Capability::ToolCatalog) {
                         let registration = $crate::raw::tool_catalog::publish(tools)
                             .unwrap_or_else(|error| panic!("tool publication failed: {error}"));
                         TOOLS.with(|slot| *slot.borrow_mut() = Some(registration));

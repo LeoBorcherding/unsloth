@@ -18,7 +18,7 @@ impl Component for GuestComponent {
     fn spec(&self) -> mimir_runtime::ComponentSpec {
         let spec = requirements(&self.imports);
         if self.observer.is_some() {
-            spec.require(AGENT_RUNTIME_SERVICE)
+            spec.optional(AGENT_RUNTIME_SERVICE)
         } else {
             spec
         }
@@ -84,12 +84,18 @@ impl Component for GuestComponent {
             None
         };
         let prompt_context = if imported(HostImport::PromptContext) {
-            Some((*scope.require(PROMPT_CONTEXT_SERVICE).await?).clone())
+            scope
+                .try_require(PROMPT_CONTEXT_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
         let human_commands = if imported(HostImport::HumanCommands) {
-            Some((*scope.require(HUMAN_COMMANDS_SERVICE).await?).clone())
+            scope
+                .try_require(HUMAN_COMMANDS_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
@@ -97,26 +103,26 @@ impl Component for GuestComponent {
             || self.observer.is_some()
             || imported(HostImport::AgentInterception);
         let agent_runtime = if needs_agent_runtime {
-            Some((*scope.require(AGENT_RUNTIME_SERVICE).await?).clone())
+            scope
+                .try_require(AGENT_RUNTIME_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
-        let observation_service = self.observer.is_some().then(|| {
-            agent_runtime
-                .as_ref()
-                .expect("Agent Runtime import has its semantic Service")
-                .observations
-                .clone()
-        });
-        let interception_service = imported(HostImport::AgentInterception).then(|| {
-            agent_runtime
-                .as_ref()
-                .expect("Agent Runtime import has its semantic Service")
-                .interception
-                .clone()
-        });
+        let observation_service = agent_runtime
+            .as_ref()
+            .filter(|_| self.observer.is_some())
+            .map(|runtime| runtime.observations.clone());
+        let interception_service = agent_runtime
+            .as_ref()
+            .filter(|_| imported(HostImport::AgentInterception))
+            .map(|runtime| runtime.interception.clone());
         let tool_catalog = if imported(HostImport::ToolCatalog) {
-            Some((*scope.require(TOOL_CATALOG_SERVICE).await?).clone())
+            scope
+                .try_require(TOOL_CATALOG_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
@@ -132,18 +138,27 @@ impl Component for GuestComponent {
                 None
             };
         let model_runtime = if imported(HostImport::ModelRuntime) {
-            Some((*scope.require(MODEL_RUNTIME_SERVICE).await?).clone())
+            scope
+                .try_require(MODEL_RUNTIME_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
         let provider_catalog = if imported(HostImport::ProviderCatalog) {
-            Some((*scope.require(PROVIDER_CATALOG_SERVICE).await?).clone())
+            scope
+                .try_require(PROVIDER_CATALOG_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
 
         let mcp_runtime = if imported(HostImport::McpRuntime) {
-            Some((*scope.require(MCP_RUNTIME_SERVICE).await?).clone())
+            scope
+                .try_require(MCP_RUNTIME_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
@@ -158,7 +173,10 @@ impl Component for GuestComponent {
         };
 
         let usage_query = if imported(HostImport::UsageQuery) {
-            Some((*scope.require(USAGE_QUERY_SERVICE).await?).clone())
+            scope
+                .try_require(USAGE_QUERY_SERVICE)
+                .await?
+                .map(|service| (*service).clone())
         } else {
             None
         };
