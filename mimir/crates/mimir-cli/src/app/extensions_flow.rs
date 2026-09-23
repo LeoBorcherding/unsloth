@@ -26,7 +26,7 @@ pub(crate) enum ExtensionCompletion {
 enum Request {
     Refresh,
     Edit(ExtensionEntry, ExtensionScope),
-    New(ExtensionTab, ExtensionScope, bool),
+    New(ExtensionTab, ExtensionScope),
     Save(ExtensionEdit, String),
     Toggle(ExtensionEntry, ExtensionScope),
     PrepareRemoval(ExtensionEntry, ExtensionScope),
@@ -99,11 +99,7 @@ impl App {
                 };
                 Request::Edit(entry, manager.scope)
             }
-            ExtensionAction::New | ExtensionAction::Import => Request::New(
-                manager.tab,
-                manager.scope,
-                action == ExtensionAction::Import,
-            ),
+            ExtensionAction::New => Request::New(manager.tab, manager.scope),
             ExtensionAction::Toggle => {
                 let Some(entry) = selected() else {
                     return;
@@ -228,9 +224,9 @@ async fn execute(
                 .extension_edit(&entry, scope)
                 .map(ExtensionCompletion::Edit);
         }
-        Request::New(tab, scope, import) => {
+        Request::New(tab, scope) => {
             return controller
-                .extension_new(tab, scope, import)
+                .extension_new(tab, scope)
                 .map(ExtensionCompletion::Edit);
         }
         Request::PrepareRemoval(entry, scope) => {

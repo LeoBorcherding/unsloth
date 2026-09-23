@@ -61,102 +61,6 @@ impl Fixture {
 }
 
 #[test]
-fn masked_nested_edit_preserves_raw_variables_unknown_fields_and_other_records() {
-    let fixture = Fixture::new();
-    let original = json!({"outside": {"secret": "unrelated-secret"}, "mcpServers": {
-        "docs": {
-            "command": "node", "args": ["argument-secret"], "cwd": "${WORKSPACE_ROOT}",
-            "env": {"PATH": "${PATH}", "TOKEN": "token-secret"},
-            "vendor": {"opaque": "vendor-secret", "number": 123_456_789}, "requestTimeoutMs": 42
-        }, "sibling": {"command": "other-server"}
-    }});
-    fixture.write(1, &original);
-    let inventory = fixture.inventory(true);
-    let draft = inventory.begin_edit(0, true).expect("begin");
-    assert_eq!(draft.name, "docs");
-    assert_eq!(draft.scope, McpConfigScope::Global);
-    assert_eq!(draft.document.path(), fixture.paths[1]);
-    let mut text: Value = serde_json::from_str(&draft.masked_json()).expect("masked JSON");
-    assert_eq!(text["command"], "node");
-    assert_eq!(text["cwd"], "${WORKSPACE_ROOT}");
-    text["requestTimeoutMs"] = json!(50);
-    text["env"]["NEW"] = json!("replacement-secret");
-    text.as_object_mut().expect("object").remove("cwd");
-    let saved = draft.save(&text.to_string(), true).expect("save");
-    let mut expected = original;
-    expected["mcpServers"]["docs"]["requestTimeoutMs"] = json!(50);
-    expected["mcpServers"]["docs"]["env"]["NEW"] = json!("replacement-secret");
-    expected["mcpServers"]["docs"]
-        .as_object_mut()
-        .expect("object")
-        .remove("cwd");
-    assert_eq!(fixture.value(1), expected);
-    assert_eq!(
-        fixture.value(1)["mcpServers"]["docs"]["env"]["PATH"],
-        "${PATH}"
-    );
-    for rendered in [
-        format!("{draft:?}"),
-        format!("{:?}", saved.clone()),
-        saved.masked_json(),
-        format!("{inventory:?}"),
-    ] {
-        for secret in [
-            "argument-secret",
-            "token-secret",
-            "vendor-secret",
-            "123456789",
-            "unrelated-secret",
-            "replacement-secret",
-        ] {
-            assert!(!rendered.contains(secret), "secret escaped redaction");
-        }
-    }
-}
-
-#[test]
-fn moved_copied_foreign_and_embedded_masks_are_rejected_without_writes() {
-    let fixture = Fixture::new();
-    fixture.write(1, &json!({"mcpServers": {"docs": {"command": "command-secret", "args": ["first-secret", "second-secret"]}}}));
-    let inventory = fixture.inventory(true);
-    let draft = inventory.begin_edit(0, true).expect("begin");
-    let original: Value = serde_json::from_str(&draft.masked_json()).expect("JSON");
-    let bytes = fs::read(&fixture.paths[1]).expect("bytes");
-    let mut copied = original.clone();
-    copied["args"][1] = copied["args"][0].clone();
-    let mut moved = original.clone();
-    moved["args"].as_array_mut().expect("array").remove(0);
-    let mut embedded = original.clone();
-    embedded["command"] = json!(format!(
-        "prefix{}",
-        original["args"][0].as_str().expect("mask")
-    ));
-    let mut unknown = original.clone();
-    unknown["vendor"] = json!("[REDACTED]");
-    let foreign = inventory
-        .begin_edit(0, true)
-        .expect("another draft")
-        .masked_json();
-    for text in [
-        copied.to_string(),
-        moved.to_string(),
-        embedded.to_string(),
-        unknown.to_string(),
-        foreign,
-    ] {
-        let error = draft.save(&text, true).expect_err("ambiguous mask");
-        assert!(error.contains("masks"));
-        assert!(!error.contains("command-secret"));
-        assert!(!error.contains("first-secret"));
-        assert!(!error.contains("second-secret"));
-        assert_eq!(fs::read(&fixture.paths[1]).expect("unchanged"), bytes);
-    }
-    draft
-        .save(&original.to_string(), true)
-        .expect("unchanged masks are valid");
-}
-
-#[test]
 fn stale_inventory_record_and_exact_document_revision_refuse_actions() {
     let fixture = Fixture::new();
     fixture.write(1, &json!({"mcpServers": {"docs": {"command": "old"}}}));
@@ -174,7 +78,7 @@ fn stale_inventory_record_and_exact_document_revision_refuse_actions() {
     );
     let bytes = fs::read(&fixture.paths[1]).expect("bytes");
     for result in [
-        draft.save(&draft.masked_json(), true),
+        draft.save(&draft.json(), true),
         draft.set_enabled(false, true),
         draft.remove(true),
         draft.save("null", true),
@@ -286,7 +190,7 @@ fn untrusted_and_revoked_workspace_writes_are_rejected_and_sessions_have_no_targ
         .expect("trusted draft");
     let bytes = fs::read(&fixture.paths[3]).expect("bytes");
     for result in [
-        draft.save(&draft.masked_json(), false),
+        draft.save(&draft.json(), false),
         draft.set_enabled(false, false),
         draft.remove(false),
         draft.save("null", false),
@@ -370,8 +274,6 @@ fn field_nulls_use_runtime_merge_and_edit_validation_does_not_echo_secrets() {
         assert!(!error.contains("password-secret"));
         assert!(!error.contains("unterminated-secret"));
     }
-    assert!(!saved.masked_json().contains("url-secret"));
-    assert!(!format!("{saved:?}").contains("header-secret"));
 }
 
 #[test]

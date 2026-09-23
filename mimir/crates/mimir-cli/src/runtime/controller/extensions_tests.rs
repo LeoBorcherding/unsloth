@@ -259,7 +259,7 @@ async fn application_admission_is_exclusive_and_reopens_on_drop() {
 async fn hook_save_while_busy_is_durable_but_does_not_cancel_or_apply() {
     let (controller, temp) = fixture();
     let edit = controller
-        .extension_new(ExtensionTab::Hooks, ExtensionScope::Workspace, false)
+        .extension_new(ExtensionTab::Hooks, ExtensionScope::Workspace)
         .unwrap();
     let lease = controller.acquire_prompt().unwrap();
     let message = controller
@@ -286,7 +286,7 @@ async fn hook_save_while_busy_is_durable_but_does_not_cancel_or_apply() {
 async fn removal_confirmation_rejects_changed_hook_and_trust_revocation() {
     let (controller, temp) = fixture();
     let edit = controller
-        .extension_new(ExtensionTab::Hooks, ExtensionScope::Workspace, false)
+        .extension_new(ExtensionTab::Hooks, ExtensionScope::Workspace)
         .unwrap();
     controller
         .save_extension(edit.clone(), edit.text())

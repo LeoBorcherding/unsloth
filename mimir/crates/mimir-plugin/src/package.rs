@@ -5,9 +5,7 @@ use crate::PluginRuntime;
 mod installation;
 #[cfg(test)]
 mod mutation_tests;
-pub use installation::{
-    INSTALL_RECEIPT_FILE_NAME, InstallReceipt, PackageCheck, RemoveConfirmation,
-};
+pub use installation::{INSTALL_RECEIPT_FILE_NAME, InstallReceipt, PackageCheck};
 use installation::{catalog_lock, installed_package_path};
 
 use std::{

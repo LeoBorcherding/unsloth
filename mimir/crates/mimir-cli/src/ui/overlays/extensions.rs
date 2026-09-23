@@ -91,9 +91,7 @@ pub(super) fn render(
         ExtensionPage::Details if manager.tab == ExtensionTab::Mcp => {
             "e Edit · t Toggle · d Remove · n Add · c Reconnect · a Apply/reload · Esc back"
         }
-        ExtensionPage::Details => {
-            "e Edit · t Toggle · d Remove · n Add · i Import skill · a Apply · Esc back"
-        }
+        ExtensionPage::Details => "e Edit · t Toggle · d Remove · n Add · a Apply · Esc back",
         ExtensionPage::Editor { .. } => {
             "Ctrl-S Save · Esc Cancel · Save persists; Apply changes the live session when idle"
         }

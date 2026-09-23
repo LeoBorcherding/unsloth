@@ -1,4 +1,4 @@
-pub(crate) mod authoring;
+pub(crate) mod file;
 
 use std::{
     collections::BTreeMap,

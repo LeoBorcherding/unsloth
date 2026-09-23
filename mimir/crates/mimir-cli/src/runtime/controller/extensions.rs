@@ -119,14 +119,9 @@ impl SessionController {
         &self,
         tab: ExtensionTab,
         scope: ExtensionScope,
-        import: bool,
     ) -> Result<ExtensionEdit, String> {
         let trusted = self.configuration().settings.project_trusted;
-        if import && tab == ExtensionTab::Skills {
-            ExtensionEdit::import_skill(scope, &self.cwd, trusted)
-        } else {
-            ExtensionEdit::new(tab, scope, self.runtime.config_store(), &self.cwd, trusted)
-        }
+        ExtensionEdit::new(tab, scope, self.runtime.config_store(), &self.cwd, trusted)
     }
 
     pub(crate) async fn save_extension(
@@ -176,12 +171,7 @@ impl SessionController {
         scope: ExtensionScope,
     ) -> Result<ExtensionEdit, String> {
         if let ExtensionTarget::Plugin { id, .. } = &entry.target {
-            return self
-                .runtime
-                .plugin_engine()
-                .map_err(|error| error.to_string())?
-                .prepare_remove(id, &self.runtime.config_store().agent_dir().join("plugins"))
-                .map(ExtensionEdit::RemovePlugin);
+            return Ok(ExtensionEdit::RemovePlugin(id.clone()));
         }
         self.extension_edit(entry, scope)
     }
@@ -195,11 +185,14 @@ impl SessionController {
             .lock()
             .expect("session lifecycle mutex poisoned")
             .ensure_active()?;
-        if let ExtensionEdit::RemovePlugin(confirmation) = edit {
+        if let ExtensionEdit::RemovePlugin(id) = edit {
             self.runtime
                 .plugin_engine()
                 .map_err(|error| error.to_string())?
-                .remove_confirmed(&confirmation)?;
+                .remove_package(
+                    &id,
+                    &self.runtime.config_store().agent_dir().join("plugins"),
+                )?;
         } else {
             edit.remove(self.configuration().settings.project_trusted, &self.cwd)?;
         }

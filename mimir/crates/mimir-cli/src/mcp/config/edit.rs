@@ -1,35 +1,22 @@
-//! Source-bound MCP edits. Persistence never receives expanded transport values.
-use std::{fmt, io, path::Path};
+//! Source-bound MCP edits. Persistence never receives expanded transport values;
+//! drafts show the raw source definition, including secrets.
+use std::{io, path::Path};
 
 use serde_json::{Map, Value};
 
 use super::{
     inventory::{McpConfigInventory, McpConfigScope, merge_definition},
     parse::{parse_server, validate_server_name},
-    redaction,
 };
 use crate::config::DocumentSnapshot;
 
-/// A secret-safe form draft with an exact target document revision. Only
-/// `masked_json` is renderable. Caller-provided replacement secrets are never
-/// echoed by this API, including validation and persistence failures.
-#[derive(Clone)]
+/// A draft of one source record with an exact target document revision.
+#[derive(Clone, Debug)]
 pub(crate) struct McpEdit {
     document: DocumentSnapshot,
     name: String,
     scope: McpConfigScope,
     inherited: Vec<DocumentSnapshot>,
-    masked: Value,
-}
-
-impl fmt::Debug for McpEdit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("McpEdit")
-            .field("document", &self.document)
-            .field("name", &self.name)
-            .field("scope", &self.scope)
-            .finish_non_exhaustive()
-    }
 }
 
 impl McpConfigInventory {
@@ -105,26 +92,22 @@ impl McpEdit {
         scope: McpConfigScope,
         inherited: Vec<DocumentSnapshot>,
     ) -> Self {
-        let raw = document
-            .value()
-            .get("mcpServers")
-            .and_then(|entries| entries.get(&name))
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Map::new()));
         Self {
             document,
             name,
             scope,
             inherited,
-            masked: redaction::mask(&raw),
         }
     }
 
-    /// Markers are opaque and bound to their original JSON positions. Preserve
-    /// them to keep existing values; replace a marker with a literal to change
-    /// that value. Deleting a key deletes that source field, allowing inheritance.
-    pub(crate) fn masked_json(&self) -> String {
-        serde_json::to_string_pretty(&self.masked).expect("JSON values serialize")
+    /// The raw source record. Deleting a key deletes that source field,
+    /// allowing inheritance.
+    pub(crate) fn json(&self) -> String {
+        let raw = self
+            .original()
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        serde_json::to_string_pretty(&raw).expect("JSON values serialize")
     }
 
     pub(crate) fn save(&self, text: &str, project_trusted: bool) -> Result<Self, String> {
@@ -136,9 +119,8 @@ impl McpEdit {
                 error.column()
             )
         })?;
-        let restored = redaction::restore(edited, Some(&self.masked), self.original())?;
-        self.validate(&restored)?;
-        self.write(Some(restored), project_trusted)
+        self.validate(&edited)?;
+        self.write(Some(edited), project_trusted)
     }
 
     /// Disabling does not require a usable transport. Enabling validates the

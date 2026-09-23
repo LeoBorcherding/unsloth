@@ -3,7 +3,7 @@ use super::{ExtensionScope, ExtensionTab, ExtensionTarget, plugins::PluginEdit};
 use crate::{
     config::{ConfigStore, DocumentSnapshot, HookEdit, SkillPolicyDocument},
     runtime::RuntimeHost,
-    skills::authoring::{SkillFileSnapshot, SkillFiles, SkillRoot},
+    skills::file::SkillFile,
     trust::ProjectResource,
 };
 use std::path::Path;
@@ -14,11 +14,9 @@ pub(crate) enum ExtensionEdit {
     Plugin(PluginEdit),
     Mcp(crate::mcp::McpEdit),
     CreateMcp(ExtensionScope),
-    Skill(SkillFileSnapshot),
-    CreateSkill(SkillFiles),
-    ImportSkill(SkillFiles),
+    Skill(SkillFile),
     InstallPlugin,
-    RemovePlugin(mimir_plugin::RemoveConfirmation),
+    RemovePlugin(String),
 }
 
 impl ExtensionEdit {
@@ -51,17 +49,9 @@ impl ExtensionEdit {
                 .ok_or("server is read-only".into()),
             ExtensionTarget::Skill {
                 path: Some(path), ..
-            } => {
-                for files in skill_roots(cwd, trusted)? {
-                    if path.starts_with(files.root()) {
-                        return files
-                            .read(path)
-                            .map(Self::Skill)
-                            .map_err(|error| error.to_string());
-                    }
-                }
-                Err("skill is outside writable native roots".into())
-            }
+            } => SkillFile::open(path, cwd, trusted)
+                .map(Self::Skill)
+                .map_err(|error| error.to_string()),
             _ => Err("this contribution is read-only".into()),
         }
     }
@@ -86,27 +76,20 @@ impl ExtensionEdit {
                 };
                 HookEdit::new(store, cwd, trusted, &path, "PreToolUse", None).map(Self::Hook)
             }
-            ExtensionTab::Skills => selected_skill_root(scope, cwd, trusted).map(Self::CreateSkill),
+            ExtensionTab::Skills => {
+                Err("add a skill as <skills root>/<name>/SKILL.md, then refresh".into())
+            }
             ExtensionTab::Mcp => Ok(Self::CreateMcp(scope)),
             ExtensionTab::Plugins => unreachable!(),
         }
     }
 
-    pub(crate) fn import_skill(
-        scope: ExtensionScope,
-        cwd: &Path,
-        trusted: bool,
-    ) -> Result<Self, String> {
-        selected_skill_root(scope, cwd, trusted).map(Self::ImportSkill)
-    }
-
     pub(crate) fn text(&self) -> String {
         match self {
             Self::CreateMcp(_) => serde_json::to_string_pretty(&serde_json::json!({"name":"new-server","definition":{"command":"server-command","args":[],"enabled":true}})).expect("JSON serializes"),
-            Self::Hook(edit) => edit.text(), Self::Plugin(edit) => edit.text(), Self::Mcp(edit) => edit.masked_json(),
+            Self::Hook(edit) => edit.text(), Self::Plugin(edit) => edit.text(), Self::Mcp(edit) => edit.json(),
             Self::Skill(edit) => edit.content().into(),
-            Self::CreateSkill(_) => serde_json::to_string_pretty(&serde_json::json!({"name":"new-skill", "content":"---\nname: new-skill\ndescription: Describe this skill\n---\n\nInstructions here.\n"})).expect("JSON serializes"),
-            Self::ImportSkill(_) | Self::InstallPlugin | Self::RemovePlugin(_) => String::new(),
+            Self::InstallPlugin | Self::RemovePlugin(_) => String::new(),
         }
     }
 
@@ -119,20 +102,12 @@ impl ExtensionEdit {
             Self::Plugin(_) => {
                 "Policy JSON: enabled, config, usage (denied/current_session/global); memoryLimitMiB global only."
             }
-            Self::Mcp(_) => {
-                "Edit source JSON; leave masks unchanged to preserve secrets. Removing an override may expose inherited settings."
-            }
+            Self::Mcp(_) => "Edit source JSON. Removing an override may expose inherited settings.",
             Self::CreateMcp(_) => {
                 "JSON: name and definition; creates a source definition or an inherited-name override."
             }
             Self::Skill(_) => {
                 "Edit SKILL.md; references are preserved. Bundled and plugin skill bodies are read-only."
-            }
-            Self::CreateSkill(_) => {
-                "JSON: name and full SKILL.md content; existing directories are never overwritten."
-            }
-            Self::ImportSkill(_) => {
-                "Local source skill directory. References are copied; existing destinations are never overwritten."
             }
             Self::InstallPlugin => {
                 "Local package directory, HTTPS .tgz, or npm:name[@version]. Package installation is global."
@@ -175,28 +150,7 @@ impl ExtensionEdit {
             Self::Mcp(edit) => edit.save(text, trusted).map(|_| ()),
             Self::Skill(edit) => {
                 ensure_skill_trust(edit.path(), cwd, trusted)?;
-                edit.edit(text)
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            }
-            Self::CreateSkill(files) => {
-                ensure_skill_trust(files.root(), cwd, trusted)?;
-                let value: serde_json::Value =
-                    serde_json::from_str(text).map_err(|_| "invalid skill creation JSON")?;
-                files
-                    .create(
-                        value["name"].as_str().ok_or("name required")?,
-                        value["content"].as_str().ok_or("content required")?,
-                    )
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            }
-            Self::ImportSkill(files) => {
-                ensure_skill_trust(files.root(), cwd, trusted)?;
-                files
-                    .import(Path::new(text.trim()))
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                edit.edit(text).map_err(|error| error.to_string())
             }
             Self::InstallPlugin => super::plugins::install(runtime, text.trim(), None)
                 .await
@@ -276,29 +230,6 @@ fn settings_path(
     } else {
         Ok(store.settings_path())
     }
-}
-fn selected_skill_root(
-    scope: ExtensionScope,
-    cwd: &Path,
-    trusted: bool,
-) -> Result<SkillFiles, String> {
-    require_scope(scope, trusted)?;
-    if scope == ExtensionScope::Global {
-        SkillFiles::global(SkillRoot::Mimir)
-    } else {
-        SkillFiles::project(cwd, SkillRoot::Mimir)
-    }
-    .map_err(|error| error.to_string())
-}
-fn skill_roots(cwd: &Path, trusted: bool) -> Result<Vec<SkillFiles>, String> {
-    let mut roots = Vec::new();
-    for root in [SkillRoot::Mimir, SkillRoot::Agents] {
-        roots.push(SkillFiles::global(root).map_err(|error| error.to_string())?);
-        if trusted {
-            roots.push(SkillFiles::project(cwd, root).map_err(|error| error.to_string())?);
-        }
-    }
-    Ok(roots)
 }
 fn ensure_skill_trust(path: &Path, cwd: &Path, trusted: bool) -> Result<(), String> {
     if !trusted && super::inventory::scope(path, cwd) == ExtensionScope::Workspace {

@@ -11,7 +11,6 @@ pub(crate) enum ExtensionAction {
     Refresh,
     Edit,
     New,
-    Import,
     Save,
     Toggle,
     PrepareRemoval,
@@ -280,9 +279,6 @@ impl ExtensionsOverlay {
                 return self.effect(ExtensionAction::Reconnect);
             }
             Some('n') => return self.effect(ExtensionAction::New),
-            Some('i') if self.tab == ExtensionTab::Skills => {
-                return self.effect(ExtensionAction::Import);
-            }
             Some('e') if self.selected_entry().is_some_and(|entry| entry.editable) => {
                 return self.effect(ExtensionAction::Edit);
             }
