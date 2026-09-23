@@ -728,8 +728,6 @@ mod model_runtime_adapter_tests {
 
     /// Captures `count` JSON request bodies. Connections are served concurrently
     /// so stray local probes (unused or `HEAD /` connections) cannot block them.
-    /// Captures `count` JSON request bodies. Connections are served concurrently
-    /// so stray local probes (unused or `HEAD /` connections) cannot block them.
     async fn capture_json_requests(
         listener: tokio::net::TcpListener,
         count: usize,

@@ -37,7 +37,8 @@ impl Commands for Counter {
     }
 }
 
-/// A tool is its input type; the model sees this schema and description.
+// A tool is its input type. Doc comments on it and its fields become the
+// schema descriptions the model reads.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Greet {
     /// Who to greet.

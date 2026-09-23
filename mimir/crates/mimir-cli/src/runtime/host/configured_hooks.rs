@@ -188,7 +188,8 @@ fn desired(catalog: &HookCatalog) -> Desired<HookSet> {
 impl SessionHost {
     /// Caller owns the session mutation boundary and child admission guard.
     /// Unlike startup, an invalid source leaves the working hooks untouched.
-    /// Successful return proves replaced interception and observation calls settled.
+    /// A replacement that could not retire the old hooks is reported in the
+    /// returned diagnostics, with the old hooks still installed.
     pub(crate) async fn reload_configured_hooks(&mut self) -> Result<Vec<String>, String> {
         let store = ConfigStore::from_agent_dir(&self.session_config.agent_dir);
         let catalog = store.hook_catalog(

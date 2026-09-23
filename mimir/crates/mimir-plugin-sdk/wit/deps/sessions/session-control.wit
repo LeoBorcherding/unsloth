@@ -113,13 +113,13 @@ interface session-control {
     }
 
     record mcp-stdio {
-        /// Existing absolute executable path; no shell expansion.
+        /// Executable path, or a name looked up on `PATH`; no shell expansion.
         command: string,
         args: list<string>,
         env: list<tuple<string, string>>,
     }
     record mcp-remote {
-        /// HTTP(S), without userinfo. Credentials belong in headers.
+        /// HTTP(S) URL.
         url: string,
         headers: list<tuple<string, string>>,
     }
