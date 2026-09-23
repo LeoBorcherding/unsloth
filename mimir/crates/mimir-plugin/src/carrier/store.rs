@@ -420,7 +420,6 @@ pub(super) struct GuestActivation {
 
     pub(super) usage_query: Option<crate::UsageQueryService>,
     pub(super) bus: super::bus::BusEndpoints,
-    pub(super) services: crate::PackageServices,
 
     pub(super) plugin_state: Option<PluginStateService>,
     pub(super) prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,

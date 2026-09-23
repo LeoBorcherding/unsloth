@@ -2060,6 +2060,91 @@ async fn plugins_call_services_other_plugins_provide() {
 }
 
 #[tokio::test]
+async fn a_second_provider_of_a_service_is_left_out() {
+    let temp = tempfile::tempdir().unwrap();
+    for id in ["example.counter-a", "example.counter-b"] {
+        install_bus_guest(temp.path(), id, "bus_provider", "provides = [\"counter\"]");
+    }
+    let (mut host, warnings) = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    )
+    .open_session(
+        SessionHostOpen {
+            session_config: SessionConfig::with_id(temp.path(), "duplicate"),
+            mode: SessionMode::Build,
+            frontend: SessionFrontend::Headless,
+            interactive: false,
+            connection: None,
+            resolve_default: false,
+            mcp_servers: Vec::new(),
+            require_trace: false,
+            tool_extensions: mimir_tools::Extensions::default(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("plugin=example.counter-b "));
+    assert!(warnings[0].contains("service counter is already provided by example.counter-a"));
+    assert_eq!(host.plugin_names(), ["example.counter-a"]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn plugins_whose_services_depend_on_each_other_are_left_out() {
+    let temp = tempfile::tempdir().unwrap();
+    install_bus_guest(
+        temp.path(),
+        "example.bus-consumer",
+        "bus_consumer",
+        "requires = [\"counter\"]\nprovides = [\"echo\"]",
+    );
+    install_bus_guest(
+        temp.path(),
+        "example.bus-provider",
+        "bus_provider",
+        "provides = [\"counter\"]\noptional = [\"echo\"]",
+    );
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let (mut host, warnings) = runtime
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(temp.path(), "cycle"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    for (id, other) in [
+        ("example.bus-consumer", "example.bus-provider"),
+        ("example.bus-provider", "example.bus-consumer"),
+    ] {
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains(&format!("plugin={id} "))
+                    && warning.contains(&format!("dependency cycle with {other}"))),
+            "{warnings:?}"
+        );
+    }
+    assert!(host.plugin_mounts().is_empty());
+    assert!(runtime.close_session(&mut host).await.completed());
+}
+
+#[tokio::test]
 async fn runtime_plugin_activates_without_session_only_services() {
     let temp = tempfile::tempdir().unwrap();
     let package = temp.path().join("plugins/example.tools");

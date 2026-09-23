@@ -87,14 +87,9 @@ impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore>
             let (session_id, deadline, cancel) =
                 store.call_context(&context)?.operation.forwarded();
             let endpoint = store.activation().bus.get(&service).cloned().ok_or_else(|| {
-                let package = &store.activation().services;
-                if package.requires.contains(&service) || package.optional.contains(&service) {
-                    format!("service {service} has no provider")
-                } else {
-                    format!(
-                        "service {service} is not declared under [services] requires or optional"
-                    )
-                }
+                format!(
+                    "service {service} has no provider (declare it under [services] requires or optional)"
+                )
             })?;
             Ok::<_, String>((
                 endpoint,

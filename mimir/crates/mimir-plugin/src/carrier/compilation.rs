@@ -80,6 +80,18 @@ impl InstanceFactory {
         &self,
         configuration: String,
     ) -> Result<GuestComponent, CarrierDiagnostic> {
+        if !self.package.services.provides.is_empty()
+            && self
+                .component
+                .get_export_index(None, super::BUS_PROVIDER_EXPORT)
+                .is_none()
+        {
+            return Err(CarrierDiagnostic::new(
+                &self.package,
+                CarrierStage::Linking,
+                "[services] provides requires the mimir:bus/bus-provider export",
+            ));
+        }
         let instance = Arc::new(Mutex::new(None));
 
         let mount_failure = MountFailure::default();

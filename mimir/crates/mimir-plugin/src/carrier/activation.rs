@@ -11,8 +11,6 @@ use crate::USAGE_QUERY_SERVICE;
 
 use super::{BusEndpoint, bus_service_key};
 
-const BUS_PROVIDER_EXPORT: &str = "mimir:bus/bus-provider@1.0.0";
-
 #[expect(
     clippy::too_many_lines,
     reason = "the component lifecycle keeps staged effects and their exact inverse recoveries in one activation operation"
@@ -194,17 +192,6 @@ impl Component for GuestComponent {
             None
         };
         let services = self.factory.package.services.clone();
-        if !services.provides.is_empty()
-            && !self
-                .factory
-                .exported_interfaces()
-                .iter()
-                .any(|name| name == BUS_PROVIDER_EXPORT)
-        {
-            return Err(Box::new(std::io::Error::other(
-                "[services] provides requires the bus-provider export",
-            )));
-        }
         let mut bus = std::collections::HashMap::new();
         for name in &services.requires {
             let endpoint = scope.require(bus_service_key(name)).await?;
@@ -255,7 +242,6 @@ impl Component for GuestComponent {
 
             usage_query,
             bus: Arc::new(bus),
-            services: services.clone(),
             prompt_context: prompt_context.clone(),
 
             agent_runtime,

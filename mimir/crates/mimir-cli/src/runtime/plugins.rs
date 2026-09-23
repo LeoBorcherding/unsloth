@@ -310,6 +310,7 @@ impl PluginSelectionPlan {
             })
             .collect::<Vec<_>>();
         selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
+        reject_service_cycles(&mut selected, frontend, &mut diagnostics);
         diagnostics.sort();
         PluginSelectionPlan {
             selected,
@@ -318,6 +319,99 @@ impl PluginSelectionPlan {
             block_all,
         }
     }
+}
+
+/// Plugins whose `[services]` depend on each other in a loop can never settle:
+/// with `requires` none activates, with `optional` they reactivate forever.
+/// Every plugin on such a loop is left out with a diagnostic naming it, as is
+/// a second provider of a service.
+fn reject_service_cycles(
+    selected: &mut Vec<SelectedPlugin>,
+    frontend: Frontend,
+    diagnostics: &mut Vec<String>,
+) {
+    // The first plugin (by id) to provide a service keeps it.
+    let mut providers = BTreeMap::new();
+    let mut duplicates = BTreeSet::new();
+    for plugin in selected.iter() {
+        for service in &plugin.package.services.provides {
+            if let Some(owner) = providers.get(service.as_str()) {
+                diagnostics.push(attributed(
+                    &plugin.package.id,
+                    &plugin.package.package_path,
+                    frontend,
+                    "services",
+                    &format!("service {service} is already provided by {owner}"),
+                ));
+                duplicates.insert(plugin.package.id.clone());
+            } else {
+                providers.insert(service.as_str(), plugin.package.id.as_str());
+            }
+        }
+    }
+    let uses = |plugin: &SelectedPlugin| {
+        let services = &plugin.package.services;
+        services
+            .requires
+            .iter()
+            .chain(&services.optional)
+            .filter_map(|service| providers.get(service.as_str()).copied())
+            .collect::<BTreeSet<_>>()
+    };
+    let edges = selected
+        .iter()
+        .map(|plugin| (plugin.package.id.as_str(), uses(plugin)))
+        .collect::<BTreeMap<_, _>>();
+    let reaches = |from: &str, to: &str| {
+        let mut stack = vec![from];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            for next in edges.get(id).into_iter().flatten().copied() {
+                if next == to {
+                    return true;
+                }
+                if seen.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+        false
+    };
+    let cyclic = edges
+        .keys()
+        .copied()
+        .filter(|id| reaches(id, id))
+        .collect::<BTreeSet<_>>();
+    let mut cyclic = cyclic
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    for plugin in selected
+        .iter()
+        .filter(|plugin| cyclic.contains(&plugin.package.id))
+    {
+        let others = cyclic
+            .iter()
+            .filter(|id| {
+                **id != plugin.package.id
+                    && reaches(id, &plugin.package.id)
+                    && reaches(&plugin.package.id, id)
+            })
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        diagnostics.push(attributed(
+            &plugin.package.id,
+            &plugin.package.package_path,
+            frontend,
+            "services",
+            &format!(
+                "[services] form a dependency cycle with {}",
+                others.join(", ")
+            ),
+        ));
+    }
+    cyclic.extend(duplicates);
+    selected.retain(|plugin| !cyclic.contains(&plugin.package.id));
 }
 
 /// Check the effective configuration against the manifest's schema.
