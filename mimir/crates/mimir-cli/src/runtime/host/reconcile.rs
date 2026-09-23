@@ -27,16 +27,12 @@ pub(crate) trait ExtensionKind: Sync {
 
     fn component(prepared: &Self::Prepared) -> Arc<dyn Component>;
 
-    /// Runs after a successful mount, before its state is reported.
-    fn mounted(
-        &self,
-        _id: &str,
-        _prepared: &Self::Prepared,
-        _mount: &Arc<MountHandle>,
-        _diagnostics: &mut Vec<String>,
-    ) -> impl Future<Output = ()> + Send {
-        async {}
-    }
+    /// Runs right after a successful mount.
+    fn mounted(&self, _prepared: &Self::Prepared, _mount: &Arc<MountHandle>) {}
+
+    /// Runs once every entry of the pass is mounted, before mount state is
+    /// reported: a consumer mounted before its provider has activated by now.
+    fn settled(&self, _id: &str, _diagnostics: &mut Vec<String>) {}
 }
 
 /// Entries whose removal is withheld, e.g. because their source is invalid.
@@ -234,7 +230,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
                 }
             };
             changed.insert(id.clone());
-            kind.mounted(&id, &prepared, &mount, &mut diagnostics).await;
+            kind.mounted(&prepared, &mount);
             mounted.push((id.clone(), Arc::clone(&mount)));
             self.entries.insert(
                 id,
@@ -247,6 +243,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
         // After every mount, so a consumer mounted before its provider in this
         // pass is not reported missing it.
         for (id, mount) in mounted {
+            kind.settled(&id, &mut diagnostics);
             report_mount_state(&kind.label(&id), &mount, &mut diagnostics).await;
         }
         ReconcileOutcome {

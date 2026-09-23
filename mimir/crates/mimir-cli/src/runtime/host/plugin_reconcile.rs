@@ -48,14 +48,11 @@ impl ExtensionKind for PluginKind<'_> {
         Arc::clone(prepared) as Arc<dyn Component>
     }
 
-    async fn mounted(
-        &self,
-        id: &str,
-        component: &Arc<GuestComponent>,
-        mount: &Arc<MountHandle>,
-        diagnostics: &mut Vec<String>,
-    ) {
+    fn mounted(&self, component: &Arc<GuestComponent>, mount: &Arc<MountHandle>) {
         component.bind_mount(mount);
+    }
+
+    fn settled(&self, id: &str, diagnostics: &mut Vec<String>) {
         diagnostics.extend(self.foundation.take_diagnostics(id).into_iter().filter_map(
             |diagnostic| super::super::plugins::startup_diagnostic(diagnostic, self.frontend),
         ));
