@@ -111,6 +111,8 @@ Usage:
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir acp [--approve|--no-approve]
+  mimir plugin new <directory>
+  mimir plugin dev <directory>
   mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
   mimir plugin check <directory>
   mimir plugin list

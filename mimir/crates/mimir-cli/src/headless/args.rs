@@ -13,6 +13,8 @@ Usage:
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir acp [--approve|--no-approve]
+  mimir plugin new <directory>
+  mimir plugin dev <directory>
   mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
   mimir plugin check <directory>
   mimir plugin list
@@ -46,6 +48,8 @@ pub(crate) enum Command {
         id: String,
         follow: bool,
     },
+    PluginNew(PathBuf),
+    PluginDev(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +133,7 @@ where
                     if matches!(help.as_str(), "-h" | "--help")
                         && matches!(
                             command.as_str(),
-                            "install" | "check" | "list" | "remove" | "logs"
+                            "install" | "check" | "list" | "remove" | "logs" | "new" | "dev"
                         ) =>
                 {
                     Ok(Command::Help)
@@ -149,6 +153,12 @@ where
                 }
                 [command] if command == "list" => Ok(Command::PluginList),
                 [command, id] if command == "remove" => Ok(Command::PluginRemove(id.clone())),
+                [command, directory] if command == "new" => {
+                    Ok(Command::PluginNew(directory.into()))
+                }
+                [command, directory] if command == "dev" => {
+                    Ok(Command::PluginDev(directory.into()))
+                }
                 [command, id] if command == "logs" => Ok(Command::PluginLogs {
                     id: id.clone(),
                     follow: false,
@@ -162,7 +172,7 @@ where
                     })
                 }
                 _ => Err(eyre!(
-                    "expected plugin install, check, list, remove, or logs\n\n{USAGE}"
+                    "expected plugin new, dev, install, check, list, remove, or logs\n\n{USAGE}"
                 )),
             }
         }

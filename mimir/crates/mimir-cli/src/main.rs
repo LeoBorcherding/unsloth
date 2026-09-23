@@ -23,6 +23,7 @@ mod observability;
 mod oauth;
 mod plan;
 mod plugin_commands;
+mod plugin_dev;
 mod runtime;
 mod session;
 mod skills;
@@ -74,6 +75,8 @@ async fn run() -> color_eyre::Result<()> {
         headless::Command::PluginCheck(directory) => plugin_commands::check(&runtime, &directory),
         headless::Command::PluginList => plugin_commands::list(&runtime),
         headless::Command::PluginRemove(id) => plugin_commands::remove(&runtime, &id),
+        headless::Command::PluginNew(directory) => plugin_dev::new_project(&directory),
+        headless::Command::PluginDev(directory) => plugin_dev::dev(&runtime, &directory).await,
         headless::Command::PluginLogs { id, follow } => {
             plugin_commands::logs(&runtime, &id, follow).await
         }

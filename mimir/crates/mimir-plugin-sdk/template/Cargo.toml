@@ -9,6 +9,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 mimir-plugin-sdk = "0.6.1"
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
 
 [workspace]
 

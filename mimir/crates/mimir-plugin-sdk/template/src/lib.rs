@@ -1,5 +1,5 @@
 use mimir_plugin_sdk::{
-    CallContext, Commands, Plugin,
+    CallContext, Commands, Plugin, Tool,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
     raw::human_commands,
 };
@@ -37,4 +37,21 @@ impl Commands for Counter {
     }
 }
 
-mimir_plugin_sdk::export!(Counter, commands);
+/// A tool is its input type; the model sees this schema and description.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct Greet {
+    /// Who to greet.
+    name: String,
+}
+
+impl Tool for Greet {
+    type Plugin = Counter;
+    const NAME: &'static str = "greet";
+    const DESCRIPTION: &'static str = "Greet someone by name.";
+
+    async fn run(self, _: &Counter, _: &CallContext) -> Result<String, String> {
+        Ok(format!("Hello, {}!", self.name))
+    }
+}
+
+mimir_plugin_sdk::export!(Counter, tools: [Greet], commands);

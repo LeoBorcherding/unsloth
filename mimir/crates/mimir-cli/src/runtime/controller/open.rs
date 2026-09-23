@@ -87,6 +87,9 @@ impl RuntimeHost {
                 host,
                 Arc::new(Mutex::new(CancellationToken::new())),
             ));
+            if runtime.frontend != crate::runtime::SessionFrontend::Headless {
+                controller.watch_plugin_catalog();
+            }
             let initialized = controller.persist_goal_changes().await;
             if let Err(error) = initialized {
                 controller.retire();

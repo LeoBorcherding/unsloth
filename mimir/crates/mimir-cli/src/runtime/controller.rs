@@ -8,6 +8,7 @@ mod goals;
 mod open;
 mod plan;
 mod plugin;
+mod plugin_watch;
 mod requests;
 pub(crate) use requests::InputDelivery;
 mod compression;
@@ -215,6 +216,7 @@ pub(crate) struct SessionController {
     _api_observations: mimir_agent::ObservationRegistration,
 
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
+    plugin_watch: StdMutex<Option<notify::RecommendedWatcher>>,
 }
 
 fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
@@ -384,6 +386,7 @@ impl SessionController {
             api_updates,
             _api_observations: api_observations,
             subagents: StdMutex::new(subagents),
+            plugin_watch: StdMutex::new(None),
         }
     }
 
