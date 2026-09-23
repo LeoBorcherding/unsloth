@@ -318,7 +318,7 @@ fn validate_tools(
 
 fn split_frontmatter(markdown: &str) -> Result<(&str, &str), String> {
     mimir_types::markdown::split_frontmatter(markdown).ok_or_else(|| {
-        "definition must start with a YAML frontmatter block delimited by '---' lines".to_string()
+        "definition must start with a YAML frontmatter block opened and closed by '---' lines".to_string()
     })
 }
 
