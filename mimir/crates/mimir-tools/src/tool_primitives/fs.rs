@@ -5,8 +5,6 @@
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
-use tokio::io::AsyncWriteExt;
-
 /// Resolves a path against a working directory without filesystem I/O.
 #[must_use]
 pub fn resolve_path(path: impl AsRef<Path>, working_dir: impl AsRef<Path>) -> PathBuf {
@@ -93,13 +91,9 @@ pub async fn write_file(path: &Path, content: &str) -> Result<(), std::io::Error
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-        .await?;
-    file.write_all(content.as_bytes()).await
+    // `tokio::fs::write` completes the whole write before returning; a
+    // `File::write_all` without `flush` can leave the last chunk in flight.
+    tokio::fs::write(path, content).await
 }
 
 // ─── Tests ─────────────────────────────────────────────────────────────────
