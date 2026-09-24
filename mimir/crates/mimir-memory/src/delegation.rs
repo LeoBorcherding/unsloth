@@ -217,9 +217,9 @@ impl DelegationStore {
             .create(true)
             .append(true)
             .open(&self.path)?;
-        serde_json::to_writer(&mut file, &record)?;
-        file.write_all(b"\n")?;
-        file.flush()?;
+        let mut line = serde_json::to_vec(&record)?;
+        line.push(b'\n');
+        file.write_all(&line)?;
 
         state.revision = revision;
         state.physical_rows = state.physical_rows.saturating_add(1);
@@ -299,18 +299,21 @@ impl DelegationStore {
         }
 
         let commit = (|| -> Result<()> {
-            let mut temp = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)?;
+            let mut temp = io::BufWriter::new(
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp_path)?,
+            );
             for key in &state.order {
                 if let Some(record) = state.latest.get(key) {
                     serde_json::to_writer(&mut temp, record)?;
                     temp.write_all(b"\n")?;
                 }
             }
-            temp.flush()?;
-            temp.sync_all()?;
+            temp.into_inner()
+                .map_err(io::IntoInnerError::into_error)?
+                .sync_all()?;
             #[cfg(test)]
             self.fail_compaction_if_requested(TestCompactionFault::Replace)?;
             crate::atomic_file::replace(&temp_path, &self.path)?;

@@ -278,14 +278,18 @@ pub(super) fn write_atomic_with_parent_sync<T: Serialize>(
         .unwrap_or("cache.json");
     let temp_path = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
     let commit_result = (|| {
-        let mut temp = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temp_path)?;
+        let mut temp = io::BufWriter::new(
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temp_path)?,
+        );
         serde_json::to_writer_pretty(&mut temp, value)?;
         temp.write_all(b"\n")?;
-        temp.sync_all()?;
+        temp.into_inner()
+            .map_err(io::IntoInnerError::into_error)?
+            .sync_all()?;
         mimir_memory::atomic_file::replace(&temp_path, path)
     })();
     if let Err(error) = commit_result {

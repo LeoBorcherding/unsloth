@@ -227,9 +227,9 @@ impl TraceWriter {
             "event": event_name,
             "payload": payload,
         });
-        serde_json::to_writer(&mut self.file, &record)?;
-        self.file.write_all(b"\n")?;
-        self.file.flush()
+        let mut line = serde_json::to_vec(&record)?;
+        line.push(b'\n');
+        self.file.write_all(&line)
     }
 }
 
