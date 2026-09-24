@@ -589,6 +589,10 @@ async fn prepare_model_turn(
 
     let before_checkpoint_tokens = request_input_tokens(&state.request_bundle, &state.analysis);
     if request_needs_checkpoint(&state.request_bundle, &state.analysis, state.context_window) {
+        // A request that no longer fits accepts any reduction, as provider
+        // overflow recovery does; otherwise the turn fails before it is sent.
+        let fits =
+            before_checkpoint_tokens.saturating_add(CONTEXT_SAFETY_TOKENS) < state.context_window;
         let Some(outcome) = process_active_checkpoint(
             agent,
             event_tx,
@@ -596,7 +600,7 @@ async fn prepare_model_turn(
             graceful_cancel,
             execution,
             "assembled request pressure",
-            true,
+            fits,
         )
         .await?
         else {

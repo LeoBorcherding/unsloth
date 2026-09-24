@@ -342,24 +342,28 @@ async fn prepare_active_checkpoint(
     let checkpoint_follow_ups = retained_follow_ups(&snapshot.projected_entries[..raw_start]);
     facts.merge_retained_follow_ups(&checkpoint_follow_ups);
     let started = Instant::now();
-    let Some(cut_index) = active_tool_round_cut(raw_entries) else {
+    let current_chars = message_chars(snapshot.model_messages.iter().cloned());
+    let clears_floor = |cut_index: usize| {
+        let dropped = &raw_entries[..=cut_index];
+        checkpoint_reducing(
+            current_chars.saturating_sub(message_chars(
+                dropped.iter().map(ProjectedSessionEntry::message),
+            )),
+            current_chars,
+            oversized_dropped_entry(dropped),
+            checkpoint_savings_floor(context_window),
+        )
+    };
+    // The latest screenshot stays verbatim only while that still leaves a
+    // worthwhile cut; otherwise it folds into the summary like any result.
+    let Some(cut_index) = active_tool_round_cut(raw_entries, true)
+        .filter(|cut| clears_floor(*cut))
+        .or_else(|| active_tool_round_cut(raw_entries, false))
+    else {
         tracing::debug!(target: "mimir_agent", reason = "no_eligible_history", "active checkpoint preparation skipped");
         return Ok(None);
     };
-    let dropped_chars = message_chars(
-        raw_entries[..=cut_index]
-            .iter()
-            .map(ProjectedSessionEntry::message),
-    );
-    let current_chars = message_chars(snapshot.model_messages.iter().cloned());
-    if savings_floor
-        && !checkpoint_reducing(
-            current_chars.saturating_sub(dropped_chars),
-            current_chars,
-            oversized_dropped_entry(&raw_entries[..=cut_index]),
-            checkpoint_savings_floor(context_window),
-        )
-    {
+    if savings_floor && !clears_floor(cut_index) {
         tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "active checkpoint preparation skipped");
         return Ok(None);
     }
@@ -392,7 +396,6 @@ async fn prepare_active_checkpoint(
         )))
         .chain(observation_messages.iter().cloned()),
     );
-    let current_chars = message_chars(snapshot.model_messages.iter().cloned());
     // Proactive mid-run cuts must clear the automatic projected-savings floor.
     // Overflow recovery
     // accepts any reduction: a small cut still lets the retried request fit.
@@ -434,14 +437,19 @@ async fn prepare_active_checkpoint(
     }))
 }
 
-fn active_tool_round_cut(entries: &[ProjectedSessionEntry]) -> Option<usize> {
+/// Entry index ending the last tool round to fold. `keep_latest_image` moves
+/// the cut before the latest image round so the model still sees it.
+fn active_tool_round_cut(
+    entries: &[ProjectedSessionEntry],
+    keep_latest_image: bool,
+) -> Option<usize> {
     let complete_rounds = complete_tool_rounds(entries);
     let default_cut = complete_rounds
         .len()
         .checked_sub(ACTIVE_RECENT_TOOL_ROUNDS.saturating_add(1))?;
     let cut_round = complete_rounds
         .iter()
-        .rposition(|(start, end)| round_has_images(entries, *start, *end))
+        .rposition(|(start, end)| keep_latest_image && round_has_images(entries, *start, *end))
         .filter(|visual_round| *visual_round <= default_cut)
         .and_then(|visual_round| visual_round.checked_sub(1))
         .unwrap_or(default_cut);
@@ -5925,19 +5933,19 @@ mod tests {
                 Message::tool_result("tool-2", "shell", "recent result", false),
             ),
         ];
-        assert_eq!(active_tool_round_cut(&entries), Some(2));
+        assert_eq!(active_tool_round_cut(&entries, true), Some(2));
 
         entries.push(projected_message(
             "call-3",
             tool_call_message("tool-3", "read_file"),
         ));
-        assert_eq!(active_tool_round_cut(&entries), Some(2));
+        assert_eq!(active_tool_round_cut(&entries, true), Some(2));
 
         entries[2] = projected_message(
             "wrong-result",
             Message::tool_result("other-call", "read_file", "mismatched", false),
         );
-        assert_eq!(active_tool_round_cut(&entries), None);
+        assert_eq!(active_tool_round_cut(&entries, true), None);
     }
     fn early_image_checkpoint_fixture() -> (Arc<SessionProjectionSnapshot>, crate::RawOutputArtifact)
     {
@@ -6081,6 +6089,66 @@ mod tests {
             outcome.tool == mimir_tools::tool_names::VIEW_IMAGE
                 && outcome.outcome.contains("image evidence")
         }));
+    }
+
+    #[tokio::test]
+    async fn a_screenshot_does_not_pin_away_the_savings_floor() {
+        use mimir_types::{ImageSource, ToolResultContent};
+
+        let mut entries = vec![projected_message("task", Message::user("validate the fix"))];
+        for index in 0..8 {
+            let call_id = format!("tool-{index}");
+            let result = if index == 1 {
+                Message::tool_result_with_details(
+                    &call_id,
+                    mimir_tools::tool_names::VIEW_IMAGE,
+                    ToolResultContent::Blocks(vec![ContentBlock::Image {
+                        source: ImageSource::local_path("artifacts/screenshot.png", None),
+                    }]),
+                    false,
+                    serde_json::Value::Null,
+                )
+            } else {
+                Message::tool_result(
+                    &call_id,
+                    "shell",
+                    format!("log {index} {}", "x".repeat(20_000)),
+                    false,
+                )
+            };
+            entries.push(projected_message(
+                &format!("call-{index}"),
+                tool_call_message(
+                    &call_id,
+                    if index == 1 {
+                        mimir_tools::tool_names::VIEW_IMAGE
+                    } else {
+                        "shell"
+                    },
+                ),
+            ));
+            entries.push(projected_message(&format!("result-{index}"), result));
+        }
+        let snapshot = Arc::new(SessionProjectionSnapshot {
+            model_messages: entries.iter().map(ProjectedSessionEntry::message).collect(),
+            projected_entries: entries,
+            ..(*early_image_checkpoint_fixture().0).clone()
+        });
+        let (summary, _) = summary_capture(Duration::ZERO, "validation progress");
+
+        let prepared = prepare_active_checkpoint(
+            snapshot,
+            &summary,
+            &test_cancellation(),
+            None,
+            true,
+            272_000,
+        )
+        .await
+        .expect("active checkpoint preparation should succeed")
+        .expect("a screenshot right after a checkpoint must not block compaction");
+
+        assert_eq!(prepared.source_boundary, "result-6");
     }
 
     #[test]
