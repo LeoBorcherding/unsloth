@@ -2,7 +2,7 @@
 
 pub use mimir_types::{
     ToolDisplayKind, ToolLocation, ToolPresentation, ToolPresentationOverride, ToolPreviewPolicy,
-    ToolResultState,
+    ToolResultState, ToolRowGroup, ToolRowStyle,
 };
 use serde_json::Value;
 

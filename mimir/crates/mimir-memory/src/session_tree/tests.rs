@@ -559,9 +559,11 @@ fn hidden_goal_continuation_is_valid_but_empty_ordinary_requests_are_not() {
     assert!(validate_prompt_command("ordinary", &command).is_err());
     command.plugin_notices.push(mimir_types::PluginNotice {
         plugin: "tracker".into(),
+        name: "Tracker".into(),
         key: "task-7".into(),
         title: "Task 7 review finished".into(),
         body: String::new(),
+        wake: false,
     });
     validate_prompt_command("notice", &command).expect("a notice delivery has no visible text");
 }

@@ -19,8 +19,8 @@ use activity::ToolActivity;
 use metadata::{file_change_profile, tool_display_kind};
 use output::display_text;
 use presentation::{
-    StandaloneLead, ToolDetailPolicy, ToolHeading, exploration_title, standalone_lead,
-    tool_activities, tool_transcript_view,
+    StandaloneLead, ToolDetailPolicy, ToolHeading, exploration_title, row_group_heading,
+    standalone_lead, tool_activities, tool_transcript_view,
 };
 use render::{
     ActivitySummary, file_change_lead_lines, preview_output_rows, search_result_output_lines,
@@ -75,9 +75,6 @@ pub(super) fn tool_lines(
         return result;
     }
 
-    if tool.status == ToolStatus::Done && native_receipt_is_hidden(tool, output_mode) {
-        return RenderedSegment::default();
-    }
     if kind == mimir_tools::ToolDisplayKind::UserRequest
         && tool.status == ToolStatus::Done
         && let Some(response) = &tool.ask_user_response
@@ -120,18 +117,46 @@ pub(super) fn tool_lines(
     segment
 }
 
-fn native_receipt_is_hidden(tool: &ToolCall, mode: ToolOutputMode) -> bool {
-    use mimir_tools::Tool;
+/// Quiet calls show only with details expanded or in full output, unless they failed.
+pub(super) fn tool_is_hidden(tool: &ToolCall, output_mode: ToolOutputMode, details: bool) -> bool {
+    tool.presentation.quiet
+        && tool.status != ToolStatus::Error
+        && output_mode == ToolOutputMode::Preview
+        && !details
+}
 
-    let expected = match tool.name.as_str() {
-        mimir_tools::tool_names::UPDATE_STATUS if mode == ToolOutputMode::Preview => {
-            mimir_tools::status_update::StatusUpdateTool.presentation(&serde_json::Value::Null)
+/// Preview rows for adjacent calls sharing a row group: one `label · items`
+/// row for the calls that did not fail, then each failed call's own row.
+pub(super) fn grouped_row_lines(tools: &[&ToolCall], width: u16) -> Vec<RenderedSegment> {
+    let (failed, members): (Vec<&ToolCall>, Vec<&ToolCall>) =
+        tools.iter().partition(|tool| tool.status.is_error());
+    let mut rows = match members.as_slice() {
+        [] => Vec::new(),
+        [tool] => vec![tool_lines(tool, width, ToolOutputMode::Preview)],
+        members => {
+            let groups = members
+                .iter()
+                .filter_map(|tool| tool.presentation.group.as_ref())
+                .collect::<Vec<_>>();
+            let label = groups.first().map_or("", |group| group.label.as_str());
+            let items = groups
+                .iter()
+                .map(|group| group.item.as_str())
+                .collect::<Vec<_>>();
+            let status = exploration_group_status(members);
+            let heading = row_group_heading(label, &items, width);
+            vec![
+                RenderedSegment::from(tool_header_lines_for_status(status, &heading, width))
+                    .with_pending_header(status == ToolStatus::Running),
+            ]
         }
-        mimir_tools::tool_names::SUBMIT => mimir_tools::submit::SubmitTool
-            .presentation(&serde_json::json!({"name": tool.input.plan_name})),
-        _ => return false,
     };
-    tool.presentation == expected
+    rows.extend(
+        failed
+            .into_iter()
+            .map(|tool| tool_lines(tool, width, ToolOutputMode::Preview)),
+    );
+    rows
 }
 
 fn subagent_result_lines(

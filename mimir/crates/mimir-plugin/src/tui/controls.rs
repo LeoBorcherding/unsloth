@@ -9,6 +9,9 @@ use super::{
 pub struct PreparedContent {
     pub rows: Vec<PreparedRow>,
     pub cursor: Option<SceneRect>,
+    /// Cells of each selected tab and list item and of the focused row handler,
+    /// drawn with the selection background.
+    pub selections: Vec<SceneRect>,
     pub(super) hits: Vec<Hit>,
     pub(super) targets: Vec<(InputHandlerId, Option<String>)>,
     body: SceneRect,
@@ -160,6 +163,8 @@ struct Row {
     spans: Vec<SceneSpan>,
     hits: Vec<Hit>,
     cursor: Option<u16>,
+    /// Columns `(start, width)` of the selected tab or list item in this row.
+    selection: Option<(u16, u16)>,
     focus_anchor: bool,
 }
 
@@ -575,7 +580,11 @@ fn tab_row(
     let mut row = Row::default();
     for position in tab_positions(&widths, columns, selected_index) {
         let item = &items[position.index];
-        let spans = emphasized(&item.label, item.id == selected);
+        let chosen = item.id == selected;
+        if chosen {
+            row.selection = Some((position.start, position.width));
+        }
+        let spans = emphasized(&item.label, chosen);
         let mut label = vec![SceneSpan::plain(" ")];
         label.extend(clip(&spans, usize::from(position.width).saturating_sub(2)));
         label.push(SceneSpan::plain(" "));
@@ -683,6 +692,7 @@ fn list_rows(
         spans.extend(emphasized(&item.label, selected));
         let mut row = Row::text(spans).control(control, columns, Some(item.id.clone()));
         row.focus_anchor = selected;
+        row.selection = selected.then_some((0, columns));
         rows.push(row);
     }
     for _ in items.len().min(usize::from(height))..usize::from(height) {
@@ -869,6 +879,8 @@ fn prepare(
             area: row_area,
             spans: clip(&row.spans, usize::from(area.width)),
         });
+        let focused_row = matches!(focus, Some(SurfaceFocus::Handler(_)))
+            && focus.is_some_and(|focus| row.hits.iter().any(|hit| hit.addresses(focus)));
         for hit in &mut row.hits {
             hit.area.x += area.x;
             hit.area.y = y;
@@ -879,6 +891,14 @@ fn prepare(
                 x: area.x + x,
                 y,
                 width: 1,
+                height: 1,
+            });
+        }
+        if let Some((x, width)) = row.selection.or(focused_row.then_some((0, area.width))) {
+            content.selections.push(SceneRect {
+                x: area.x + x,
+                y,
+                width,
                 height: 1,
             });
         }

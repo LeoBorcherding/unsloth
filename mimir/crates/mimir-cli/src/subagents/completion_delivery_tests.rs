@@ -335,6 +335,7 @@ impl Provider for NoticeDuringRequest {
                 .post(
                     "tracker",
                     crate::runtime::notices::PluginNotice {
+                        name: "Tracker".into(),
                         key: "task-7".into(),
                         title: "Task 7 review finished".into(),
                         body: "Two findings; see the task for details.".into(),
@@ -440,6 +441,12 @@ async fn running_session_receives_notice_at_next_boundary() {
     assert_eq!(boundary[0].display_text(), "");
     assert_eq!(
         user.details[mimir_types::USER_PLUGIN_NOTICES_KEY],
-        serde_json::json!([{"plugin": "tracker", "key": "task-7", "title": "Task 7 review finished"}])
+        serde_json::json!([{
+            "plugin": "tracker",
+            "name": "Tracker",
+            "key": "task-7",
+            "title": "Task 7 review finished",
+            "wake": false,
+        }])
     );
 }

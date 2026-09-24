@@ -228,7 +228,7 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
     let preview = rendered_rows(&tool, 80, ToolOutputMode::Preview);
     let full = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
-    assert_eq!(preview, vec!["◆︎ Read skill: find-docs", "  find-docs"]);
+    assert_eq!(preview, vec!["◆︎ Read skill: find-docs"]);
     assert!(
         full.iter()
             .any(|line| line.contains("# Documentation Lookup"))

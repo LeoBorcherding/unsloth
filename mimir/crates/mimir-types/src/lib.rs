@@ -31,7 +31,8 @@ pub use display_content::{
 };
 pub use tool_presentation::{
     ToolDisplayKind, ToolInvocation, ToolInvocationStart, ToolLocation, ToolPresentation,
-    ToolPresentationOverride, ToolPreviewPolicy, ToolResultState, ToolSemanticContent,
+    ToolPresentationOverride, ToolPreviewPolicy, ToolResultState, ToolRowGroup, ToolRowStyle,
+    ToolSemanticContent,
 };
 
 #[doc(inline)]

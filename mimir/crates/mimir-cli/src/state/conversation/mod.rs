@@ -133,7 +133,13 @@ pub enum TurnPart {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct PluginNoticeRow {
     pub plugin: String,
+    /// The plugin's display name; empty in records that predate it.
+    #[serde(default)]
+    pub name: String,
     pub title: String,
+    /// Notices that did not wake the session are quiet.
+    #[serde(default)]
+    pub wake: bool,
 }
 
 impl PluginNoticeRow {
@@ -151,7 +157,9 @@ impl From<&mimir_types::PluginNotice> for PluginNoticeRow {
     fn from(notice: &mimir_types::PluginNotice) -> Self {
         Self {
             plugin: notice.plugin.clone(),
+            name: notice.name.clone(),
             title: notice.title.clone(),
+            wake: notice.wake,
         }
     }
 }
@@ -173,25 +181,18 @@ pub struct ThinkingPart {
     duration_ms: u64,
     started_at: Option<Instant>,
     stopped: bool,
-    expanded: bool,
 }
 
 impl ThinkingPart {
     /// A live part timed from `started_at`: the model request or the end of the
     /// previous block, not this block's first delta.
-    pub fn streaming(
-        content: impl Into<String>,
-        kind: ThinkingKind,
-        expanded: bool,
-        started_at: Instant,
-    ) -> Self {
+    pub fn streaming(content: impl Into<String>, kind: ThinkingKind, started_at: Instant) -> Self {
         Self {
             content: content.into(),
             kind,
             duration_ms: 0,
             started_at: Some(started_at),
             stopped: false,
-            expanded,
         }
     }
 
@@ -202,7 +203,6 @@ impl ThinkingPart {
             duration_ms,
             started_at: None,
             stopped: true,
-            expanded: false,
         }
     }
 
@@ -232,14 +232,6 @@ impl ThinkingPart {
     /// nothing, so the transcript omits it.
     pub(crate) fn is_negligible(&self) -> bool {
         self.stopped && self.content.trim().is_empty() && self.duration_ms() < 1_000
-    }
-
-    pub const fn is_expanded(&self) -> bool {
-        self.expanded
-    }
-
-    pub(crate) const fn set_expanded(&mut self, expanded: bool) {
-        self.expanded = expanded;
     }
 
     pub(crate) fn finish(&mut self) {
@@ -381,6 +373,10 @@ pub(crate) enum SubagentAnimationOwner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag records an independent fact about one call"
+)]
 pub struct ToolCall {
     pub id: String,
     pub invocation_id: Option<String>,
@@ -395,6 +391,8 @@ pub struct ToolCall {
 
     pub(crate) subagent_steered: bool,
     pub(crate) subagent_folded: bool,
+    /// The failed result's own presentation summarizes the failure.
+    pub(crate) failure_summary: bool,
 
     pub shell_execution: Option<ShellExecutionMetadata>,
     /// Selected runtime state for presentation only; never restored from history.
@@ -494,6 +492,7 @@ pub(crate) struct ToolFinishRestoration {
     restored_display_source: RestoredToolDisplaySource,
     restored_artifact_path: Option<PathBuf>,
     model_compactions: Vec<ToolResultCompaction>,
+    interrupted: bool,
 }
 impl ToolFinishRestoration {
     pub(crate) fn use_live_output(&mut self, output: &str) {
@@ -586,6 +585,7 @@ impl ToolCall {
             subagent_animation_owner: SubagentAnimationOwner::None,
             subagent_steered: false,
             subagent_folded: false,
+            failure_summary: false,
 
             shell_execution: None,
             live_shell_status: None,
@@ -645,10 +645,12 @@ impl ToolCall {
         self.invocation_id = Some(tool.invocation_id.clone());
         self.display_content.clone_from(&tool.display_content);
         self.name.clone_from(&tool.name);
-        self.status = if tool.is_error {
-            ToolStatus::Error
-        } else {
+        self.status = if !tool.is_error {
             ToolStatus::Done
+        } else if restoration.interrupted {
+            ToolStatus::Interrupted
+        } else {
+            ToolStatus::Error
         };
         self.provisional_completion = false;
         self.output.finish(restoration.output);
@@ -665,6 +667,13 @@ impl ToolCall {
         }
 
         self.output_profile = Some(tool.output_profile.clone());
+        self.failure_summary = self.status == ToolStatus::Error
+            && tool.presentation.summary != self.presentation.summary
+            && tool
+                .presentation
+                .summary
+                .as_ref()
+                .is_some_and(|summary| !summary.trim().is_empty());
         self.presentation.clone_from(&tool.presentation);
         if let Some(response) = restoration.ask_user_response {
             self.ask_user_response = Some(response);
@@ -797,6 +806,7 @@ pub(crate) fn decode_tool_finish_restoration(
         restored_display_source: restored.source,
         restored_artifact_path: restored.artifact_path,
         model_compactions,
+        interrupted: details.get("interrupted").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -822,18 +832,28 @@ fn turns_from_messages_with_artifact_root(
                     continue;
                 }
 
-                let turn_index = turns.len();
-                for (part_index, part) in parts.iter().enumerate() {
-                    if let TurnPart::Tool(tool) = part {
-                        if let Some(id) = &tool.invocation_id {
-                            tool_locations.insert(id.clone(), (turn_index, part_index));
-                        }
-                    }
+                // A persisted tool start carries only its call; it joins the
+                // assistant turn that made it, as it did live.
+                let joins_previous = parts.iter().all(|part| matches!(part, TurnPart::Tool(_)))
+                    && turns
+                        .last()
+                        .is_some_and(|turn| turn.role == TurnRole::Assistant);
+                if !joins_previous {
+                    turns.push(Turn {
+                        role: TurnRole::Assistant,
+                        parts: Vec::new(),
+                    });
                 }
-                turns.push(Turn {
-                    role: TurnRole::Assistant,
-                    parts,
-                });
+                let turn_index = turns.len() - 1;
+                let turn = &mut turns[turn_index];
+                for part in parts {
+                    if let TurnPart::Tool(tool) = &part
+                        && let Some(id) = &tool.invocation_id
+                    {
+                        tool_locations.insert(id.clone(), (turn_index, turn.parts.len()));
+                    }
+                    turn.parts.push(part);
+                }
             }
             Role::ToolResult => {
                 apply_tool_result_message(message, &mut turns, &tool_locations, artifact_root);

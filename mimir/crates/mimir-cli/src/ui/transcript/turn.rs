@@ -13,8 +13,8 @@ use super::{
     },
     compaction::compaction_lines,
     tool::{
-        ToolOutputMode, grouped_exploration_lines, grouped_subagent_lines,
-        tool_is_groupable_exploration, tool_is_groupable_subagent, tool_lines,
+        ToolOutputMode, grouped_exploration_lines, grouped_row_lines, grouped_subagent_lines,
+        tool_is_groupable_exploration, tool_is_groupable_subagent, tool_is_hidden, tool_lines,
     },
 };
 
@@ -38,7 +38,10 @@ pub(super) fn parts_output_mode(
         .any(|part| {
             matches!(
                 part,
-                TurnPart::Tool(_) | TurnPart::Checkpoint(_) | TurnPart::SubagentNotice(_)
+                TurnPart::Tool(_)
+                    | TurnPart::Checkpoint(_)
+                    | TurnPart::SubagentNotice(_)
+                    | TurnPart::PluginNotices(_)
             )
         })
         .then_some(mode)
@@ -47,7 +50,7 @@ pub(super) fn parts_output_mode(
 #[derive(Debug, Default, Clone)]
 pub(super) struct PartsRenderCache {
     assistant_markdown: StreamingAssistantMessageCache,
-    configuration: Option<(u16, ToolOutputMode, u64)>,
+    configuration: Option<(u16, ToolOutputMode, bool, u64)>,
     blocks: HashMap<usize, CachedBlock>,
 }
 
@@ -58,10 +61,16 @@ struct CachedBlock {
 }
 
 impl PartsRenderCache {
-    pub(super) fn prepare(&mut self, width: u16, mode: ToolOutputMode, count: usize) {
-        let configuration = (width, mode, theme::theme_revision());
-        if let Some((old_width, old_mode, old_theme)) = self.configuration {
-            if old_width != width || old_theme != configuration.2 {
+    pub(super) fn prepare(
+        &mut self,
+        width: u16,
+        mode: ToolOutputMode,
+        details: bool,
+        count: usize,
+    ) {
+        let configuration = (width, mode, details, theme::theme_revision());
+        if let Some((old_width, old_mode, old_details, old_theme)) = self.configuration {
+            if old_width != width || old_details != details || old_theme != configuration.3 {
                 self.blocks.clear();
             } else if old_mode != mode {
                 self.blocks
@@ -101,23 +110,35 @@ pub(super) fn turn_lines_with_mode(
     width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
-    render_turn(turn, width, output_mode).lines.to_vec()
+    render_turn(turn, width, output_mode, false).lines.to_vec()
 }
 
-pub(super) fn render_turn(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> RenderedSegment {
-    combine_segments(render_turn_segments(turn, width, output_mode, None))
+pub(super) fn render_turn(
+    turn: &Turn,
+    width: u16,
+    output_mode: ToolOutputMode,
+    details: bool,
+) -> RenderedSegment {
+    combine_segments(render_turn_segments(
+        turn,
+        width,
+        output_mode,
+        details,
+        None,
+    ))
 }
 
 pub(super) fn render_turn_segments(
     turn: &Turn,
     width: u16,
     output_mode: ToolOutputMode,
+    details: bool,
     mut cache: Option<&mut PartsRenderCache>,
 ) -> Vec<RenderedSegment> {
     match turn.role {
         TurnRole::User => {
             if let Some(cache) = cache.as_deref_mut() {
-                cache.prepare(width, output_mode, turn.parts.len());
+                cache.prepare(width, output_mode, details, turn.parts.len());
                 if let Some(segments) = cache.get(0, &turn.parts) {
                     return segments;
                 }
@@ -133,12 +154,13 @@ pub(super) fn render_turn_segments(
                 &turn.parts,
                 width,
                 output_mode,
+                details,
                 ThinkingState::Complete,
                 cache,
             )
             .0
         }
-        TurnRole::System => system_turn_segments(turn, width, output_mode, cache),
+        TurnRole::System => system_turn_segments(turn, width, output_mode, details, cache),
     }
 }
 
@@ -192,10 +214,11 @@ fn system_turn_segments(
     turn: &Turn,
     width: u16,
     output_mode: ToolOutputMode,
+    details: bool,
     mut cache: Option<&mut PartsRenderCache>,
 ) -> Vec<RenderedSegment> {
     if let Some(cache) = cache.as_deref_mut() {
-        cache.prepare(width, output_mode, turn.parts.len());
+        cache.prepare(width, output_mode, details, turn.parts.len());
     }
     let mut segments = Vec::new();
     let mut rendered_part = false;
@@ -218,14 +241,20 @@ fn system_turn_segments(
                 }
                 .display_lines(width)
                 .into(),
-                TurnPart::Checkpoint(notice) => compaction_lines(notice, width, output_mode).into(),
+                TurnPart::Checkpoint(notice) => {
+                    compaction_lines(notice, output_mode, details).into()
+                }
                 TurnPart::SubagentNotice(notice) => {
                     super::subagent_notice::notice_lines(notice, width, output_mode)
                 }
                 TurnPart::BranchSummary(content) => TranscriptCell::BranchSummary { content }
                     .display_lines(width)
                     .into(),
-                TurnPart::PluginNotices(notices) => plugin_notice_lines(notices, width),
+                TurnPart::PluginNotices(notices) => plugin_notice_lines(
+                    notices,
+                    width,
+                    output_mode == ToolOutputMode::Full || details,
+                ),
                 _ => {
                     index = next;
                     continue;
@@ -248,19 +277,40 @@ pub(super) fn render_parts(
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
 ) -> Vec<Line<'static>> {
-    combine_segments(render_part_segments(parts, width, output_mode, thinking_state, None).0)
-        .lines
-        .to_vec()
+    render_parts_with_details(parts, width, output_mode, false, thinking_state)
+}
+
+#[cfg(test)]
+pub(super) fn render_parts_with_details(
+    parts: &[TurnPart],
+    width: u16,
+    output_mode: ToolOutputMode,
+    details: bool,
+    thinking_state: ThinkingState,
+) -> Vec<Line<'static>> {
+    combine_segments(
+        render_part_segments(parts, width, output_mode, details, thinking_state, None).0,
+    )
+    .lines
+    .to_vec()
 }
 
 pub(super) fn render_live_parts_segments_with_cache(
     parts: &[TurnPart],
     width: u16,
     output_mode: ToolOutputMode,
+    details: bool,
     thinking_state: ThinkingState,
     live_cache: &mut PartsRenderCache,
 ) -> (Vec<RenderedSegment>, Option<usize>) {
-    render_part_segments(parts, width, output_mode, thinking_state, Some(live_cache))
+    render_part_segments(
+        parts,
+        width,
+        output_mode,
+        details,
+        thinking_state,
+        Some(live_cache),
+    )
 }
 
 // Background notices retain chronological positions without owning foreground activity.
@@ -294,22 +344,65 @@ fn render_part_segments(
     parts: &[TurnPart],
     width: u16,
     output_mode: ToolOutputMode,
+    details: bool,
     thinking_state: ThinkingState,
     mut live_cache: Option<&mut PartsRenderCache>,
 ) -> (Vec<RenderedSegment>, Option<usize>) {
     let mut segments = Vec::new();
     if let Some(cache) = live_cache.as_deref_mut() {
-        cache.prepare(width, output_mode, parts.len());
+        cache.prepare(width, output_mode, details, parts.len());
     }
 
     let foreground_index = foreground_part_index(parts);
     let mut active_thinking_segment = None;
     let mut rendered_part = false;
+    // Collapsed thinking time waiting for the next tool row.
+    let mut folded_thought_ms = None;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
-        if let Some((rendered, next)) =
-            render_group_at(parts, index, width, output_mode, live_cache.as_deref_mut())
-        {
+        match part {
+            TurnPart::Tool(tool) if tool_is_hidden(tool, output_mode, details) => {
+                index += 1;
+                continue;
+            }
+            TurnPart::Thinking(thinking)
+                if !details && !thinking.is_active() && !thinking.is_negligible() =>
+            {
+                match thought_placement(parts, index, output_mode, details) {
+                    ThoughtPlacement::Folded => {
+                        *folded_thought_ms.get_or_insert(0) += thinking.duration_ms();
+                        index += 1;
+                        continue;
+                    }
+                    ThoughtPlacement::Hidden => {
+                        index += 1;
+                        continue;
+                    }
+                    ThoughtPlacement::Row => {}
+                }
+            }
+            _ => {}
+        }
+        let is_tool = matches!(part, TurnPart::Tool(_));
+        if !is_tool && let Some(duration_ms) = folded_thought_ms.take() {
+            // The tool rows it preceded rendered nothing; keep the thought visible.
+            push_rendered_part(
+                &mut segments,
+                &mut rendered_part,
+                thought_row(duration_ms, width),
+            );
+        }
+        if let Some((rendered, next)) = render_group_at(
+            parts,
+            index,
+            width,
+            output_mode,
+            details,
+            live_cache.as_deref_mut(),
+        ) {
+            let mut rendered = [rendered];
+            fold_thought(&mut rendered, &mut folded_thought_ms, width);
+            let [rendered] = rendered;
             push_rendered_part(&mut segments, &mut rendered_part, rendered);
             index = next;
             continue;
@@ -326,80 +419,83 @@ fn render_part_segments(
         let cacheable = !render_active_text
             && !matches!(part, TurnPart::Thinking(thinking) if thinking.is_active());
         let source = std::slice::from_ref(part);
-        if cacheable
-            && let Some(cached) = live_cache
-                .as_deref()
-                .and_then(|cache| cache.get(index, source))
-        {
-            if part_segments_have_lines(&cached) {
-                push_part_segments(&mut segments, &mut rendered_part, cached);
+        let cached = cacheable
+            .then(|| {
+                live_cache
+                    .as_deref()
+                    .and_then(|cache| cache.get(index, source))
+            })
+            .flatten();
+        let mut part_segments = if let Some(cached) = cached {
+            cached
+        } else {
+            #[cfg(test)]
+            if matches!(part, TurnPart::Text(_)) && !render_active_text {
+                TEXT_RENDER_COUNT.set(TEXT_RENDER_COUNT.get() + 1);
             }
-            index += 1;
-            continue;
-        }
-        #[cfg(test)]
-        if matches!(part, TurnPart::Text(_)) && !render_active_text {
-            TEXT_RENDER_COUNT.set(TEXT_RENDER_COUNT.get() + 1);
-        }
-        let part_segments = match part {
-            TurnPart::Text(content) if render_active_text => {
-                let cell = TranscriptCell::Assistant {
-                    content: content.content(),
-                };
-                match live_cache.as_deref_mut() {
-                    Some(cache) => {
-                        cell.display_line_segments_streaming(width, &mut cache.assistant_markdown)
+            let part_segments = match part {
+                TurnPart::Text(content) if render_active_text => {
+                    let cell = TranscriptCell::Assistant {
+                        content: content.content(),
+                    };
+                    match live_cache.as_deref_mut() {
+                        Some(cache) => cell
+                            .display_line_segments_streaming(width, &mut cache.assistant_markdown),
+                        None => vec![RenderedSegment::from(cell.display_lines(width))],
                     }
-                    None => vec![RenderedSegment::from(cell.display_lines(width))],
                 }
-            }
-            TurnPart::Text(content) => vec![RenderedSegment::from(
-                TranscriptCell::Assistant {
-                    content: content.content(),
-                }
-                .display_lines(width),
-            )],
-            // Live parts are dropped at commit; do not flash them meanwhile.
-            TurnPart::Thinking(thinking) if thinking.is_negligible() => Vec::new(),
-            TurnPart::Thinking(thinking) if render_active_thinking => active_thinking_segments(
-                &thinking.content,
-                thinking.is_expanded(),
-                thinking.duration_ms(),
-                thinking.animation_tick(),
-                width,
-            ),
-            TurnPart::Thinking(thinking) => {
-                vec![RenderedSegment::from(thinking_lines(
+                TurnPart::Text(content) => vec![RenderedSegment::from(
+                    TranscriptCell::Assistant {
+                        content: content.content(),
+                    }
+                    .display_lines(width),
+                )],
+                // Live parts are dropped at commit; do not flash them meanwhile.
+                TurnPart::Thinking(thinking) if thinking.is_negligible() => Vec::new(),
+                TurnPart::Thinking(thinking) if render_active_thinking => active_thinking_segments(
                     &thinking.content,
-                    thinking.is_active(),
-                    thinking.is_expanded(),
+                    details,
                     thinking.duration_ms(),
                     thinking.animation_tick(),
                     width,
-                ))]
+                ),
+                TurnPart::Thinking(thinking) => {
+                    vec![RenderedSegment::from(thinking_lines(
+                        &thinking.content,
+                        thinking.is_active(),
+                        details,
+                        thinking.duration_ms(),
+                        thinking.animation_tick(),
+                        width,
+                    ))]
+                }
+                TurnPart::SubagentNotice(notice) => vec![super::subagent_notice::notice_lines(
+                    notice,
+                    width,
+                    output_mode,
+                )],
+                TurnPart::PluginSnapshot(snapshot) => vec![RenderedSegment::from(
+                    TranscriptCell::PluginSnapshot { snapshot }.display_lines(width),
+                )],
+                TurnPart::Tool(tool) => vec![tool_lines(tool, width, output_mode)],
+                TurnPart::PlanReady(preview) => vec![RenderedSegment::from(
+                    TranscriptCell::PlanReady { preview }.display_lines(width),
+                )],
+                TurnPart::WorkDuration(duration) => {
+                    vec![RenderedSegment::from(work_duration_lines(*duration, width))]
+                }
+                TurnPart::Shell(_)
+                | TurnPart::Checkpoint(_)
+                | TurnPart::BranchSummary(_)
+                | TurnPart::PluginNotices(_) => Vec::new(),
+            };
+            if cacheable && let Some(cache) = live_cache.as_deref_mut() {
+                cache.insert(index, source, &part_segments);
             }
-            TurnPart::SubagentNotice(notice) => vec![super::subagent_notice::notice_lines(
-                notice,
-                width,
-                output_mode,
-            )],
-            TurnPart::PluginSnapshot(snapshot) => vec![RenderedSegment::from(
-                TranscriptCell::PluginSnapshot { snapshot }.display_lines(width),
-            )],
-            TurnPart::Tool(tool) => vec![tool_lines(tool, width, output_mode)],
-            TurnPart::PlanReady(preview) => vec![RenderedSegment::from(
-                TranscriptCell::PlanReady { preview }.display_lines(width),
-            )],
-            TurnPart::WorkDuration(duration) => {
-                vec![RenderedSegment::from(work_duration_lines(*duration, width))]
-            }
-            TurnPart::Shell(_)
-            | TurnPart::Checkpoint(_)
-            | TurnPart::BranchSummary(_)
-            | TurnPart::PluginNotices(_) => Vec::new(),
+            part_segments
         };
-        if cacheable && let Some(cache) = live_cache.as_deref_mut() {
-            cache.insert(index, source, &part_segments);
+        if is_tool {
+            fold_thought(&mut part_segments, &mut folded_thought_ms, width);
         }
         let rendered_active_thinking =
             render_active_thinking && part_segments_have_lines(&part_segments);
@@ -414,8 +510,79 @@ fn render_part_segments(
         }
         index = index.saturating_add(1);
     }
+    if let Some(duration_ms) = folded_thought_ms {
+        push_rendered_part(
+            &mut segments,
+            &mut rendered_part,
+            thought_row(duration_ms, width),
+        );
+    }
     (segments, active_thinking_segment)
 }
+
+enum ThoughtPlacement {
+    Row,
+    Folded,
+    Hidden,
+}
+
+/// Collapsed, finished thinking folds into the next visible tool row and hides
+/// with the quiet calls it alone precedes; before text or anything else it
+/// stays a compact row.
+fn thought_placement(
+    parts: &[TurnPart],
+    index: usize,
+    output_mode: ToolOutputMode,
+    details: bool,
+) -> ThoughtPlacement {
+    let mut precedes_hidden = false;
+    for part in &parts[index + 1..] {
+        match part {
+            TurnPart::Tool(tool) if tool_is_hidden(tool, output_mode, details) => {
+                precedes_hidden = true;
+            }
+            TurnPart::Tool(_) => return ThoughtPlacement::Folded,
+            TurnPart::Thinking(thinking) if !thinking.is_active() => {}
+            _ => break,
+        }
+    }
+    if precedes_hidden {
+        ThoughtPlacement::Hidden
+    } else {
+        ThoughtPlacement::Row
+    }
+}
+
+fn thought_row(duration_ms: u64, width: u16) -> RenderedSegment {
+    thinking_lines("", false, false, duration_ms, 0, width).into()
+}
+
+/// Right-aligns folded thinking time, `∴ 5s`, on the first rendered row when it fits.
+fn fold_thought(segments: &mut [RenderedSegment], folded_ms: &mut Option<u64>, width: u16) {
+    let Some(segment) = segments
+        .iter_mut()
+        .find(|segment| !segment.lines.is_empty())
+    else {
+        return;
+    };
+    let Some(duration_ms) = folded_ms.take() else {
+        return;
+    };
+    let label = format!(
+        "∴︎ {}",
+        crate::ui::status_band::format_duration(Duration::from_secs(duration_ms / 1_000))
+    );
+    let mut lines = segment.lines.to_vec();
+    let first = &mut lines[0];
+    let gap = usize::from(width).saturating_sub(first.width() + Span::raw(&label).width());
+    if gap == 0 {
+        return;
+    }
+    first.spans.push(Span::raw(" ".repeat(gap)));
+    first.spans.push(Span::styled(label, theme::muted_style()));
+    segment.lines = lines.into();
+}
+
 fn active_thinking_segments(
     content: &str,
     expanded: bool,
@@ -455,12 +622,32 @@ fn thinking_lines(
     .display_lines(width)
 }
 
-/// One compact row per delivered plugin notice; bodies stay model-only.
-fn plugin_notice_lines(notices: &[crate::state::PluginNoticeRow], width: u16) -> RenderedSegment {
+/// One compact row per plugin delivering notices at this boundary; bodies stay
+/// model-only, and notices that did not wake the session are quiet.
+fn plugin_notice_lines(
+    notices: &[crate::state::PluginNoticeRow],
+    width: u16,
+    show_quiet: bool,
+) -> RenderedSegment {
     use crate::ui::{subagents::single_line, text::width::truncate_to_width};
-    notices
-        .iter()
-        .map(|notice| {
+    let mut rows = Vec::<(&crate::state::PluginNoticeRow, Vec<String>)>::new();
+    for notice in notices.iter().filter(|notice| notice.wake || show_quiet) {
+        let title = single_line(&notice.title);
+        match rows
+            .iter_mut()
+            .find(|(first, _)| first.plugin == notice.plugin)
+        {
+            Some((_, titles)) => titles.push(title),
+            None => rows.push((notice, vec![title])),
+        }
+    }
+    rows.into_iter()
+        .map(|(notice, titles)| {
+            let name = if notice.name.trim().is_empty() {
+                &notice.plugin
+            } else {
+                &notice.name
+            };
             LinkedLine::from(Line::from(vec![
                 Span::styled(
                     truncate_to_width("◇ ", usize::from(width)),
@@ -468,11 +655,7 @@ fn plugin_notice_lines(notices: &[crate::state::PluginNoticeRow], width: u16) ->
                 ),
                 Span::styled(
                     truncate_to_width(
-                        &format!(
-                            "{}: {}",
-                            single_line(&notice.plugin),
-                            single_line(&notice.title)
-                        ),
+                        &format!("{} · {}", single_line(name), titles.join(" · ")),
                         usize::from(width.saturating_sub(2)),
                     ),
                     theme::muted_style(),
@@ -533,6 +716,7 @@ fn render_group_at(
     index: usize,
     width: u16,
     output_mode: ToolOutputMode,
+    details: bool,
     cache: Option<&mut PartsRenderCache>,
 ) -> Option<(RenderedSegment, usize)> {
     if let Some((tools, next)) = super::tool::retained::group_at(parts, index) {
@@ -548,6 +732,16 @@ fn render_group_at(
         return Some((
             cached_group(cache, index, &parts[index..next], || {
                 super::subagent_notice::completion_lines(&notices, width, output_mode)
+            }),
+            next,
+        ));
+    }
+    if output_mode == ToolOutputMode::Preview
+        && let Some((tools, next)) = row_group_at(parts, index, details)
+    {
+        return Some((
+            cached_group(cache, index, &parts[index..next], || {
+                separated(grouped_row_lines(&tools, width))
             }),
             next,
         ));
@@ -601,6 +795,53 @@ fn completion_group_at(
         .collect::<Vec<_>>();
     let next = start + notices.len();
     (!notices.is_empty()).then_some((notices, next))
+}
+
+/// Rows joined by a blank line, as separate parts would be.
+fn separated(rows: Vec<RenderedSegment>) -> RenderedSegment {
+    let mut segments = Vec::new();
+    for row in rows.into_iter().filter(|row| !row.lines.is_empty()) {
+        if !segments.is_empty() {
+            segments.push(RenderedSegment::from(vec![Line::default()]));
+        }
+        segments.push(row);
+    }
+    combine_segments(segments)
+}
+
+/// Adjacent visible calls from one model round that share a row group key.
+fn row_group_at(
+    parts: &[TurnPart],
+    start: usize,
+    details: bool,
+) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
+    let Some(TurnPart::Tool(first)) = parts.get(start) else {
+        return None;
+    };
+    let key = &first.presentation.group.as_ref()?.key;
+    let mut tools = vec![first];
+    let mut index = start + 1;
+    while let Some(TurnPart::Tool(tool)) = parts.get(index) {
+        if !tool_is_hidden(tool, ToolOutputMode::Preview, details) {
+            // A running call learns its round when it finishes.
+            let same_round = match (&first.transcript_group_id, &tool.transcript_group_id) {
+                (Some(first), Some(round)) => first == round,
+                _ => true,
+            };
+            if !same_round
+                || tool
+                    .presentation
+                    .group
+                    .as_ref()
+                    .is_none_or(|group| &group.key != key)
+            {
+                break;
+            }
+            tools.push(tool);
+        }
+        index += 1;
+    }
+    (tools.len() > 1).then_some((tools, index))
 }
 
 fn exploration_group_at(

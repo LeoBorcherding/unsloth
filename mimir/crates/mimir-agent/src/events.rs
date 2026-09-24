@@ -155,6 +155,11 @@ pub enum ToolEvent {
         id: String,
         text: String,
     },
+    /// The running call's owner restyled its transcript row.
+    Styled {
+        id: String,
+        style: mimir_types::ToolRowStyle,
+    },
     ResultCompacted(ToolResultCompaction),
 }
 
@@ -174,6 +179,7 @@ impl ToolEvent {
 
             Self::OutputDelta(_) => "tool_output_delta",
             Self::Progress { .. } => "tool_progress",
+            Self::Styled { .. } => "tool_styled",
             Self::ResultCompacted(_) => "tool_result_compacted",
         }
     }

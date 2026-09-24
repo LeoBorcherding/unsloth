@@ -197,3 +197,38 @@ pub(super) fn file_read_entry(
         content_fingerprint: "file-fingerprint".to_string(),
     }
 }
+
+/// A failed completion for `tool-1` with its final presentation.
+pub(super) fn failed_tool(
+    output: &str,
+    presentation: RuntimeToolPresentation,
+) -> mimir_agent::FinishedTool {
+    crate::state::finished_tool_for_test(
+        "tool-1",
+        "external",
+        output,
+        true,
+        ToolOutputProfile::default(),
+        presentation,
+        None,
+    )
+}
+
+/// Rows of `parts` rendered as one assistant turn, where quiet calls apply.
+pub(super) fn part_rows(
+    parts: &[crate::state::TurnPart],
+    width: u16,
+    mode: ToolOutputMode,
+    details: bool,
+) -> Vec<String> {
+    super::super::super::turn::render_parts_with_details(
+        parts,
+        width,
+        mode,
+        details,
+        super::super::super::cell::ThinkingState::Complete,
+    )
+    .iter()
+    .map(line_text)
+    .collect()
+}

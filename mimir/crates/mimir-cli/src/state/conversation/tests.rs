@@ -656,7 +656,7 @@ fn empty_subsecond_thinking_is_hidden() {
     assert!(ThinkingPart::completed(" ", ThinkingKind::Hidden, 999).is_negligible());
     assert!(!ThinkingPart::completed("brief", ThinkingKind::Hidden, 0).is_negligible());
     assert!(
-        !ThinkingPart::streaming("", ThinkingKind::Hidden, false, std::time::Instant::now())
+        !ThinkingPart::streaming("", ThinkingKind::Hidden, std::time::Instant::now())
             .is_negligible()
     );
 }

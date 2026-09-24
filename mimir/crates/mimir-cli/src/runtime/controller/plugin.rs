@@ -358,10 +358,11 @@ impl PluginSession for SessionAccess {
             .map(|receipt| receipt.id)
     }
 
-    fn notify(&self, plugin: &str, notice: api::Notice) -> Result<(), String> {
+    fn notify(&self, plugin: &str, plugin_name: &str, notice: api::Notice) -> Result<(), String> {
         self.controller()?.notify(
             plugin,
             crate::runtime::notices::PluginNotice {
+                name: plugin_name.to_string(),
                 key: notice.key,
                 title: notice.title,
                 body: notice.body,

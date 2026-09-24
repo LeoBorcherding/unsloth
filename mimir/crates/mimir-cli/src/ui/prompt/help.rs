@@ -29,6 +29,10 @@ const INTERRUPT: HelpItem = HelpItem {
     key: "Esc",
     description: "interrupt",
 };
+const DETAILS: HelpItem = HelpItem {
+    key: "Ctrl+O",
+    description: "details",
+};
 
 pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffer) {
     if area.is_empty() {
@@ -48,9 +52,9 @@ fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
     let items: &[HelpItem] = if compressing {
         &[INTERRUPT]
     } else if streaming {
-        &[INTERRUPT, SEND]
+        &[INTERRUPT, SEND, DETAILS]
     } else {
-        &[SEND, MODE]
+        &[SEND, MODE, DETAILS]
     };
     let mut spans = Vec::new();
     let mut used = 0;
@@ -99,7 +103,10 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_composer_help(&app, area, &mut buffer);
         let text = row_text(&buffer, area);
-        assert_eq!(text.trim_end(), "Enter: send | Shift+Tab: mode");
+        assert_eq!(
+            text.trim_end(),
+            "Enter: send | Shift+Tab: mode | Ctrl+O: details"
+        );
         assert_eq!(buffer[(0, 0)].fg, text_color());
         assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
         assert_eq!(buffer[(7, 0)].fg, subtle_color());
@@ -119,6 +126,10 @@ mod tests {
     fn responsive_help_keeps_complete_prioritized_items() {
         assert_eq!(
             help_line(false, false, 48).to_string(),
+            "Enter: send | Shift+Tab: mode | Ctrl+O: details"
+        );
+        assert_eq!(
+            help_line(false, false, 46).to_string(),
             "Enter: send | Shift+Tab: mode"
         );
         assert_eq!(

@@ -687,6 +687,7 @@ impl WaitForUpdatesTool {
         ToolPresentation::new(ToolDisplayKind::Generic, "Wait for updates")
             .with_running_title("Waiting for updates")
             .with_preview(ToolPreviewPolicy::Compact)
+            .quiet()
     }
 
     /// Concrete claimable input, preferring source counts over stale signal flags.
@@ -1838,6 +1839,10 @@ mod tests {
             runs.completion_is_pending("agent-opaque"),
             "the next boundary, not the wait, claims the completion"
         );
+        assert!(
+            WaitForUpdatesTool::new(runs).presentation(&json!({})).quiet,
+            "a wait row shows only with details"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1898,6 +1903,7 @@ mod tests {
         let notices = crate::runtime::notices::SessionNotices::new(signal);
         context.extensions.insert(notices.clone());
         let notice = |key: &str, wake| crate::runtime::notices::PluginNotice {
+            name: "Tracker".to_string(),
             key: key.to_string(),
             title: "Task changed".to_string(),
             body: String::new(),

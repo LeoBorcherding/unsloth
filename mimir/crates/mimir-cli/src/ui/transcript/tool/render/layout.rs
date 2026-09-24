@@ -21,7 +21,7 @@ use super::super::super::formatting::{
 };
 use super::super::presentation::{ToolHeading, ToolHeadingSummary};
 
-pub(super) const TOOL_HEADER_PREFIX: &str = ASSISTANT_MARKER;
+pub(in crate::ui::transcript::tool) const TOOL_HEADER_PREFIX: &str = ASSISTANT_MARKER;
 pub(super) const TOOL_LEAD_PREFIX: &str = "  ";
 pub(super) const TOOL_BODY_START_PREFIX: &str = "  └ ";
 pub(super) const TOOL_BODY_PREFIX: &str = "    ";
@@ -81,7 +81,7 @@ pub(in crate::ui::transcript::tool) fn tool_header_lines_with_prefix(
     ));
 
     if let Some(summary) = &heading.summary {
-        append_heading_summary(&mut spans, summary);
+        append_heading_summary(&mut spans, summary, status);
     }
 
     wrap::adaptive_wrap_line(
@@ -152,14 +152,27 @@ pub(in crate::ui::transcript::tool) fn styled_tool_lead_line(
         .collect()
 }
 
-fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingSummary) {
+fn append_heading_summary(
+    spans: &mut Vec<Span<'static>>,
+    summary: &ToolHeadingSummary,
+    status: ToolStatus,
+) {
     match summary {
+        // A failed call's summary explains the failure in the error tone.
+        ToolHeadingSummary::Colon(summary) if status == ToolStatus::Error => {
+            spans.push(Span::styled(": ", theme::error_style()));
+            spans.push(Span::styled(summary.clone(), theme::error_style()));
+        }
         ToolHeadingSummary::Colon(summary) => {
             spans.push(Span::styled(": ", theme::muted_style()));
             spans.push(Span::styled(
                 summary.clone(),
                 theme::tool_activity_detail_style(),
             ));
+        }
+        ToolHeadingSummary::Dot(note) => {
+            spans.push(Span::styled(" · ", theme::muted_style()));
+            spans.push(Span::styled(note.clone(), theme::muted_style()));
         }
     }
 }
@@ -348,15 +361,16 @@ pub(super) fn tool_status_style(status: ToolStatus) -> Style {
     match status {
         ToolStatus::Running => theme::running_style(),
         ToolStatus::Done => theme::tool_name_style(),
-        ToolStatus::Error | ToolStatus::Interrupted => theme::error_style(),
+        ToolStatus::Error => theme::error_style(),
+        ToolStatus::Interrupted => theme::muted_style(),
     }
 }
 
 pub(super) fn tool_title_style(status: ToolStatus) -> Style {
-    if status.is_error() {
-        theme::error_style()
-    } else {
-        theme::body_style()
+    match status {
+        ToolStatus::Running | ToolStatus::Done => theme::body_style(),
+        ToolStatus::Error => theme::error_style(),
+        ToolStatus::Interrupted => theme::muted_style(),
     }
 }
 

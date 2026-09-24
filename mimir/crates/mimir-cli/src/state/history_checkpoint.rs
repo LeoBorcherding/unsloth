@@ -13,7 +13,6 @@ pub struct HistoryCheckpointNotice {
     pub after_request_tokens: Option<u64>,
 
     pub measurement_basis: Option<mimir_memory::SessionCompactionMeasurementBasis>,
-    pub expanded: bool,
 }
 
 impl HistoryCheckpointNotice {
@@ -29,7 +28,6 @@ impl HistoryCheckpointNotice {
             after_request_tokens: None,
 
             measurement_basis: None,
-            expanded: false,
         }
     }
 
@@ -50,7 +48,6 @@ impl HistoryCheckpointNotice {
                 .as_ref()
                 .map(|value| value.after_tokens),
             measurement_basis: compaction.measurement.as_ref().map(|value| value.basis),
-            expanded: false,
         }
     }
 
@@ -89,7 +86,6 @@ impl HistoryCheckpointNotice {
         if newer.measurement_basis.is_none() {
             newer.measurement_basis = self.measurement_basis;
         }
-        newer.expanded = self.expanded;
         *self = newer;
     }
 

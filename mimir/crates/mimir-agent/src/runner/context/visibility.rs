@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 pub(super) const CONTEXT_VISIBILITY_DETAILS_KEY: &str = "context_visibility";
 pub(super) const TRANSCRIPT_GROUP_ID_DETAILS_KEY: &str = "transcript_group_id";
 pub(in crate::runner) const DURATION_MS_DETAILS_KEY: &str = "duration_ms";
+const INTERRUPTED_DETAILS_KEY: &str = "interrupted";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +56,7 @@ pub(in crate::runner) fn write_canonical_tool_metadata(
     details: &mut serde_json::Value,
     duration_ms: u64,
     transcript_group_id: &str,
+    interrupted: bool,
 ) {
     write_detail(details, DURATION_MS_DETAILS_KEY, duration_ms);
     write_detail(
@@ -62,6 +64,9 @@ pub(in crate::runner) fn write_canonical_tool_metadata(
         TRANSCRIPT_GROUP_ID_DETAILS_KEY,
         transcript_group_id.to_string(),
     );
+    if interrupted {
+        write_detail(details, INTERRUPTED_DETAILS_KEY, true);
+    }
 }
 
 pub(in crate::runner) fn write_context_visibility_for_result(

@@ -455,25 +455,6 @@ fn non_exploring_shell_preserves_command_output_and_styles() {
 }
 
 #[test]
-fn successful_plan_resubmission_is_hidden_in_favor_of_plan_ready() {
-    for input in [
-        json!({}),
-        json!({"name": ""}),
-        json!({"name": " apodex-research-backend "}),
-    ] {
-        let tool = tool_with_input_presentation(
-            mimir_tools::tool_names::SUBMIT,
-            mimir_tools::submit::SubmitTool.presentation(&input),
-            input,
-            None,
-        );
-        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
-            assert!(tool_lines(&tool, 80, mode).lines.is_empty());
-        }
-    }
-}
-
-#[test]
 fn failed_plan_resubmission_remains_visible() {
     let mut tool = tool_with_input_presentation(
         mimir_tools::tool_names::SUBMIT,

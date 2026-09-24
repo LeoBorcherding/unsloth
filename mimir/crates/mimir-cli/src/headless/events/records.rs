@@ -121,6 +121,11 @@ pub(in crate::headless) fn event_record(
             "id": id,
             "text": text,
         }),
+        EventOutcome::ToolStyled { id, style } => json!({
+            "event": "tool_styled",
+            "id": id,
+            "style": style,
+        }),
         EventOutcome::ToolResultCompacted(compaction) => json!({
             "event": "tool_result_compacted",
             "stage": compaction.stage.as_str(),

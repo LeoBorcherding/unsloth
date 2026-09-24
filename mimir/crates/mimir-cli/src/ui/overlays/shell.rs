@@ -62,7 +62,7 @@ pub(super) fn dialog_layout(
     }
 }
 
-pub(in crate::ui) fn render_dialog_header(label: &str, area: Rect, buf: &mut Buffer) {
+pub(super) fn render_dialog_header(label: &str, area: Rect, buf: &mut Buffer) {
     let mut spans = vec![Span::styled(label, theme::dialog_title_style())];
 
     let label_width = usize::from(label.cell_width());
@@ -178,7 +178,7 @@ pub(super) fn render_selectable_list(
 pub(super) fn modal_block() -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
+        .border_type(BorderType::Rounded)
         .border_style(theme::modal_border_style())
         .style(Style::default().fg(text_color()).bg(modal_bg()))
 }

@@ -18,7 +18,14 @@ pub(super) fn detail_policy(
     output_mode: ToolOutputMode,
 ) -> ToolDetailPolicy {
     if tool.status.is_error() {
-        return ToolDetailPolicy::DefaultOutput;
+        // The row already says why: the owner's failure summary or "interrupted".
+        return if output_mode == ToolOutputMode::Preview
+            && (tool.status == ToolStatus::Interrupted || tool.failure_summary)
+        {
+            ToolDetailPolicy::Hidden
+        } else {
+            ToolDetailPolicy::DefaultOutput
+        };
     }
     if kind == ToolDisplayKind::Agent
         && let Some(policy) = agent_detail_policy(tool, output_mode)

@@ -600,9 +600,11 @@ mod tests {
         let delivered = SessionEvent::Turn(mimir_agent::TurnEvent::PluginNoticesDelivered {
             notices: vec![mimir_types::PluginNotice {
                 plugin: "tracker".into(),
+                name: "Tracker".into(),
                 key: "task-7".into(),
                 title: "Task 7 review finished".into(),
                 body: "Review passed.".into(),
+                wake: true,
             }],
         });
         assert!(translator.translate(&delivered).is_empty());

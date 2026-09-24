@@ -56,9 +56,19 @@ impl ToolInvocation {
         }
     }
 }
-impl wit::Host for GuestStore {
-    fn report(&mut self, context: CallContext, update: wit::Update) -> Result<(), String> {
-        let call = self.call_context(&context)?;
+/// Longest accepted row texts, in characters.
+const ROW_TITLE_CHARS: usize = 120;
+const ROW_GROUP_KEY_CHARS: usize = 64;
+const ROW_GROUP_LABEL_CHARS: usize = 60;
+const ROW_GROUP_ITEM_CHARS: usize = 80;
+
+impl GuestStore {
+    /// The admitted, still-running tool execution that `context` identifies.
+    fn updatable_tool_call(
+        &self,
+        context: &CallContext,
+    ) -> Result<&mimir_tools::ToolContext, String> {
+        let call = self.call_context(context)?;
         if !call.operation.allows_tool_updates() {
             return Err("tool updates are only available during tool execution callbacks".into());
         }
@@ -76,6 +86,49 @@ impl wit::Host for GuestStore {
         {
             return Err("tool update cancelled".into());
         }
+        Ok(tool_context)
+    }
+}
+
+fn row_text(field: &str, text: String, limit: usize) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err(format!("row {field} must not be blank"));
+    }
+    if text.contains(['\n', '\r']) {
+        return Err(format!("row {field} must be one line"));
+    }
+    let chars = text.chars().count();
+    if chars > limit {
+        return Err(format!(
+            "row {field} has {chars} characters; the limit is {limit}"
+        ));
+    }
+    Ok(text)
+}
+
+fn row_style(style: wit::RowStyle) -> Result<mimir_tools::ToolRowStyle, String> {
+    Ok(mimir_tools::ToolRowStyle {
+        title: style
+            .title
+            .map(|title| row_text("title", title, ROW_TITLE_CHARS))
+            .transpose()?,
+        quiet: style.quiet,
+        group: style
+            .group
+            .map(|group| {
+                Ok::<_, String>(mimir_tools::ToolRowGroup {
+                    key: row_text("group key", group.key, ROW_GROUP_KEY_CHARS)?,
+                    label: row_text("group label", group.label, ROW_GROUP_LABEL_CHARS)?,
+                    item: row_text("group item", group.item, ROW_GROUP_ITEM_CHARS)?,
+                })
+            })
+            .transpose()?,
+    })
+}
+
+impl wit::Host for GuestStore {
+    fn report(&mut self, context: CallContext, update: wit::Update) -> Result<(), String> {
+        let tool_context = self.updatable_tool_call(&context)?;
         let update = match update {
             wit::Update::Progress(text) => mimir_tools::ToolUpdate::Progress(text),
             wit::Update::Stdout(bytes) => mimir_tools::ToolUpdate::Output {
@@ -88,6 +141,12 @@ impl wit::Host for GuestStore {
             },
         };
         tool_context.report(update);
+        Ok(())
+    }
+
+    fn style_row(&mut self, context: CallContext, style: wit::RowStyle) -> Result<(), String> {
+        let tool_context = self.updatable_tool_call(&context)?;
+        tool_context.report(mimir_tools::ToolUpdate::Style(row_style(style)?));
         Ok(())
     }
 

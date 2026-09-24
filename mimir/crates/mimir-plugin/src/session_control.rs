@@ -71,11 +71,12 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error when no run can accept guidance.
     fn steer(&self, text: String) -> Result<(), String>;
-    /// Queue `plugin`'s coalesced status notice for this session's model.
+    /// Queue `plugin`'s coalesced status notice for this session's model;
+    /// the transcript attributes it to `plugin_name`.
     ///
     /// # Errors
     /// Returns an error when the notice exceeds its limits or the session retired.
-    fn notify(&self, plugin: &str, notice: Notice) -> Result<(), String>;
+    fn notify(&self, plugin: &str, plugin_name: &str, notice: Notice) -> Result<(), String>;
     async fn configure(&self, change: ConfigurationChange) -> Result<Configuration, String>;
     async fn decide_plan(
         &self,

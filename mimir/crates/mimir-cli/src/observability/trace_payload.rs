@@ -177,6 +177,15 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
                 "otel_operation": "execute_tool",
             }),
         ),
+        ToolEvent::Styled { id, style } => (
+            "tool_styled",
+            json!({
+                "id": id,
+                "quiet": style.quiet,
+                "grouped": style.group.is_some(),
+                "otel_operation": "execute_tool",
+            }),
+        ),
         ToolEvent::ResultCompacted(compaction) => (
             "tool_result_compacted",
             json!({

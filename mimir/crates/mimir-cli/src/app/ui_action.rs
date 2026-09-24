@@ -20,7 +20,7 @@ pub(crate) enum GlobalAction {
     OpenCommands,
     InterruptOrQuit,
     TogglePlanView,
-    ToggleThinking,
+    ToggleDetails,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,7 +162,7 @@ impl UiAction {
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key_event.code, KeyCode::Char('o' | 'O'))
         {
-            return Self::Global(GlobalAction::ToggleThinking);
+            return Self::Global(GlobalAction::ToggleDetails);
         }
 
         match surface {
@@ -530,7 +530,7 @@ mod tests {
                     surface,
                     modified_key(KeyCode::Char('o'), KeyModifiers::CONTROL),
                 ),
-                UiAction::Global(GlobalAction::ToggleThinking)
+                UiAction::Global(GlobalAction::ToggleDetails)
             );
         }
     }

@@ -30,8 +30,8 @@ use super::{
     prepare_transcript_viewport, pulse_pending_headers,
     tool::{self, ToolOutputMode},
     turn::{
-        PartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
-        turn_lines_with_mode,
+        PartsRenderCache, render_live_parts_segments_with_cache, render_parts,
+        render_parts_with_details, turn_lines, turn_lines_with_mode,
     },
 };
 
@@ -671,7 +671,6 @@ fn compaction_outcome() -> crate::state::HistoryCheckpointNotice {
         after_request_tokens: None,
 
         measurement_basis: None,
-        expanded: false,
     }
 }
 
@@ -952,6 +951,7 @@ async fn completion_notice_preserves_foreground_thinking_in_both_render_paths() 
         parts,
         80,
         ToolOutputMode::Preview,
+        false,
         ThinkingState::Streaming,
         &mut PartsRenderCache::default(),
     );
@@ -982,7 +982,7 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
         "checking the **expanded** reasoning body",
         ThinkingKind::Summary,
     );
-    assert!(app.state.toggle_thinking_expansion());
+    app.state.toggle_details();
 
     let mut cache = TranscriptRenderCache::default();
     let first = all_viewport_lines(&app, 80, &mut cache);
@@ -1019,6 +1019,7 @@ async fn completion_notice_keeps_foreground_text_in_streaming_cache() {
         app.state.transcript.progressing_parts(),
         40,
         ToolOutputMode::Preview,
+        false,
         ThinkingState::Streaming,
         &mut cache,
     );
@@ -1037,6 +1038,7 @@ async fn completion_notice_keeps_foreground_text_in_streaming_cache() {
         app.state.transcript.progressing_parts(),
         40,
         ToolOutputMode::Preview,
+        false,
         ThinkingState::Streaming,
         &mut cache,
     );
@@ -1076,6 +1078,7 @@ async fn expanded_subagent_activity_updates_in_place_and_preserves_spawn_model()
             app.state.transcript.progressing_parts(),
             100,
             ToolOutputMode::Full,
+            false,
             ThinkingState::Complete,
             &mut cache,
         );
@@ -1532,18 +1535,14 @@ async fn transcript_viewport_expands_streaming_summary_thinking() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(
-        collapsed
-            .iter()
-            .any(|line| line == "∴︎ Thinking... (0s) (ctrl+o to expand thinking)")
-    );
+    assert!(collapsed.iter().any(|line| line == "∴︎ Thinking... (0s)"));
     assert!(
         !collapsed
             .iter()
             .any(|line| line.contains("I might need a Cargo workspace."))
     );
 
-    assert!(app.state.toggle_thinking_expansion());
+    app.state.toggle_details();
     let expanded = all_viewport_lines(&app, 80, &mut cache)
         .iter()
         .map(line_text)
@@ -1630,7 +1629,7 @@ fn turn_lines_keep_committed_thinking_collapsed() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "∴︎ Thought for 3s (ctrl+o to expand thinking)");
+    assert_eq!(rendered[0], "∴︎ Thought for 3s");
     assert!(
         !rendered
             .iter()
@@ -1661,11 +1660,7 @@ fn turn_lines_keep_committed_thinking_between_text_parts() {
 
     assert!(rendered.iter().any(|line| line == "before"));
     assert!(rendered.iter().any(|line| line == "after"));
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line == "∴︎ Thought for 2s (ctrl+o to expand thinking)")
-    );
+    assert!(rendered.iter().any(|line| line == "∴︎ Thought for 2s"));
     assert!(
         !rendered
             .iter()
@@ -1709,7 +1704,6 @@ fn live_turn_lines_show_active_thinking_timer() {
         TurnPart::Thinking(ThinkingPart::streaming(
             "still checking",
             ThinkingKind::Hidden,
-            false,
             std::time::Instant::now(),
         )),
     ];
@@ -1739,14 +1733,14 @@ fn live_turn_lines_expand_active_raw_thinking() {
     let parts = vec![TurnPart::Thinking(ThinkingPart::streaming(
         "**Considering Cargo workspace**\n\nI might need a Cargo workspace.",
         ThinkingKind::Hidden,
-        true,
         std::time::Instant::now(),
     ))];
 
-    let rendered = render_parts(
+    let rendered = render_parts_with_details(
         &parts,
         80,
         ToolOutputMode::Preview,
+        true,
         ThinkingState::Streaming,
     )
     .iter()
@@ -1855,6 +1849,7 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         &initial_parts,
         40,
         ToolOutputMode::Preview,
+        false,
         ThinkingState::Streaming,
         &mut cache,
     );
@@ -1863,11 +1858,11 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         &[TurnPart::Thinking(ThinkingPart::streaming(
             "stable body".to_string(),
             ThinkingKind::Summary,
-            false,
             std::time::Instant::now(),
         ))],
         40,
         ToolOutputMode::Preview,
+        false,
         ThinkingState::Streaming,
         &mut cache,
     );
@@ -1876,6 +1871,7 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         &final_parts,
         40,
         ToolOutputMode::Preview,
+        false,
         ThinkingState::Streaming,
         &mut cache,
     )
@@ -2263,77 +2259,49 @@ fn text_between_exploration_tools_breaks_groups() {
 }
 
 #[test]
-fn hidden_thinking_between_exploration_tools_breaks_groups() {
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![
-            TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
-            TurnPart::Thinking(ThinkingPart::completed(
-                String::new(),
-                ThinkingKind::Hidden,
-                1_000,
-            )),
-            TurnPart::Tool(search_tool("search-1", "needle", "src")),
-        ],
-    };
+fn thinking_between_exploration_tools_folds_into_the_next_group() {
+    for thinking in [
+        ThinkingPart::completed(String::new(), ThinkingKind::Hidden, 1_000),
+        ThinkingPart::completed(
+            "**Need another lookup**\n\nNeed the second file.",
+            ThinkingKind::Summary,
+            1_000,
+        ),
+    ] {
+        let turn = Turn {
+            role: TurnRole::Assistant,
+            parts: vec![
+                TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
+                TurnPart::Thinking(thinking),
+                TurnPart::Tool(search_tool("search-1", "needle", "src")),
+            ],
+        };
 
-    let rendered = turn_lines(&turn, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered.iter().filter(|line| line == &"◆︎ Explored").count(),
-        2
-    );
-    assert!(rendered.iter().any(|line| line == "  └ Read src/a.rs:1"));
-    assert!(
-        rendered
+        let rendered = turn_lines(&turn, 100)
             .iter()
-            .any(|line| line == "  └ Search needle in src")
-    );
-    assert!(rendered.iter().any(|line| line.contains("Thought for 1s")));
-}
+            .map(line_text)
+            .collect::<Vec<_>>();
 
-#[test]
-fn summary_thinking_between_exploration_tools_is_visible() {
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![
-            TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
-            TurnPart::Thinking(ThinkingPart::completed(
-                "**Need another lookup**\n\nNeed the second file.",
-                ThinkingKind::Summary,
-                0,
-            )),
-            TurnPart::Tool(search_tool("search-1", "needle", "src")),
-        ],
-    };
-
-    let rendered = turn_lines(&turn, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    let first_group = rendered
-        .iter()
-        .position(|line| line == "  └ Read src/a.rs:1")
-        .expect("first exploration group should render");
-    let summary = rendered
-        .iter()
-        .position(|line| line.contains("Thought for 0s"))
-        .expect("collapsed thought should render between groups");
-    let second_group = rendered
-        .iter()
-        .position(|line| line == "  └ Search needle in src")
-        .expect("second exploration group should render");
-
-    assert!(first_group < summary);
-    assert!(summary < second_group);
-    assert_eq!(
-        rendered.iter().filter(|line| line == &"◆︎ Explored").count(),
-        2
-    );
+        let headers = rendered
+            .iter()
+            .filter(|line| line.starts_with("◆︎ Explored"))
+            .collect::<Vec<_>>();
+        assert_eq!(headers.len(), 2, "{rendered:#?}");
+        assert_eq!(headers[0], "◆︎ Explored");
+        assert!(headers[1].ends_with(" ∴︎ 1s"), "{rendered:#?}");
+        assert_eq!(ratatui::text::Span::raw(headers[1].as_str()).width(), 100);
+        assert!(!rendered.iter().any(|line| line.contains("Thought for")));
+        assert!(!rendered.iter().any(|line| line.contains("second file")));
+        let first = rendered
+            .iter()
+            .position(|line| line == "  └ Read src/a.rs:1")
+            .unwrap();
+        let second = rendered
+            .iter()
+            .position(|line| line == "  └ Search needle in src")
+            .unwrap();
+        assert!(first < second);
+    }
 }
 
 #[test]
@@ -3147,8 +3115,11 @@ fn submitted_and_updated_plan_turns_render_only_exact_notice_card() {
                 .map(line_text)
                 .collect::<Vec<_>>();
 
-            assert!(!rendered.iter().any(|line| line.contains("Submit plan")));
-            assert!(!rendered.iter().any(|line| line.contains("Plan submitted")));
+            // The quiet receipt appears only in the full transcript.
+            assert_eq!(
+                rendered.iter().any(|line| line.contains("Submit plan")),
+                mode == ToolOutputMode::Full
+            );
             assert_eq!(
                 rendered
                     .iter()
@@ -3322,11 +3293,11 @@ async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
     let normal = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
     assert!(normal.contains("◆︎ Manual context has been compressed"));
     assert!(!normal.contains("persisted checkpoint"));
-    app.state.transcript.toggle_thinking_expansion();
+    app.state.transcript.toggle_details();
     assert!(
         rendered_text(&all_viewport_lines(&app, 100, &mut cache)).contains("persisted checkpoint")
     );
-    app.state.transcript.toggle_thinking_expansion();
+    app.state.transcript.toggle_details();
 
     app.state.open_latest_assistant_transcript();
     let expanded = rendered_text(&all_viewport_lines(&app, 100, &mut cache));
@@ -3886,6 +3857,7 @@ fn live_block_cache_reuses_unchanged_content_and_refreshes_earlier_updates() {
             &parts,
             width,
             mode,
+            false,
             ThinkingState::Streaming,
             &mut cache,
         )
@@ -3894,6 +3866,7 @@ fn live_block_cache_reuses_unchanged_content_and_refreshes_earlier_updates() {
             &parts,
             width,
             mode,
+            false,
             ThinkingState::Streaming,
             &mut PartsRenderCache::default(),
         )
@@ -3992,4 +3965,152 @@ async fn link_targets_follow_streaming_viewports_and_resize() {
         );
         assert_eq!(cropped.visible_lines[0], full.visible_lines[row.row]);
     }
+}
+
+#[test]
+fn styled_and_interrupted_calls_render_the_same_live_and_on_replay() {
+    let start = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");
+    let style = |item: &str| mimir_types::ToolRowStyle {
+        title: Some("Creating task".into()),
+        quiet: false,
+        group: Some(mimir_types::ToolRowGroup {
+            key: "tasks".into(),
+            label: "Started tasks".into(),
+            item: item.into(),
+        }),
+    };
+    let calls = [
+        ("a", "Bug fix PR", false),
+        ("b", "SFT comparison", false),
+        ("c", "Eval", true),
+    ];
+    let mut live = crate::state::TranscriptState::default();
+    let mut messages = Vec::new();
+    let mut results = Vec::new();
+    for (id, item, interrupted) in calls {
+        live.start_tool(started(
+            id,
+            "create_task",
+            &serde_json::json!({}),
+            start.clone(),
+        ));
+        assert!(live.style_tool(id, &style(item)));
+        if id == "a" {
+            // The running call already reads with its owner's title.
+            let running = render_parts(
+                live.progressing_parts(),
+                80,
+                ToolOutputMode::Preview,
+                ThinkingState::Streaming,
+            );
+            assert_eq!(line_text(&running[0]), "◆︎ Creating task");
+        }
+        let mut presentation = start.clone();
+        style(item).apply(&mut presentation);
+        let mut finished = finished(id, "create_task", "raw result", interrupted, presentation);
+        if interrupted {
+            finished.details["interrupted"] = serde_json::json!(true);
+        }
+        messages.push(
+            mimir_types::ToolInvocationStart {
+                tool_call_id: id.into(),
+                tool_name: "create_task".into(),
+                input: serde_json::json!({}),
+                invocation: mimir_types::ToolInvocation {
+                    id: id.into(),
+                    start: start.clone(),
+                },
+            }
+            .message(),
+        );
+        results.push(Message::ToolResult(mimir_types::ToolResultMessage {
+            tool_call_id: id.into(),
+            tool_name: "create_task".into(),
+            invocation_id: Some(id.into()),
+            presentation: Some(finished.presentation.clone()),
+            display_content: Vec::new(),
+            content: mimir_types::ToolResultContent::Text(finished.result.clone()),
+            is_error: finished.is_error,
+            details: finished.details.clone(),
+        }));
+        live.finish_tool(&finished);
+    }
+    assert!(live.commit_assistant());
+    messages.extend(results);
+    let replayed = turns_from_messages(&messages);
+
+    let live_rows = turn_lines(&live.turns[0], 80)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    let replayed_turn = Turn {
+        role: TurnRole::Assistant,
+        parts: replayed.into_iter().flat_map(|turn| turn.parts).collect(),
+    };
+    let replayed_rows = turn_lines(&replayed_turn, 80)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(live_rows, replayed_rows);
+    assert_eq!(
+        live_rows,
+        [
+            "◆︎ Started tasks · Bug fix PR, SFT comparison",
+            "",
+            "◆︎ Create task · interrupted"
+        ]
+    );
+}
+
+#[test]
+fn replayed_thinking_folds_into_the_call_it_preceded() {
+    let start = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");
+    let finished = finished("a", "create_task", "raw", false, start.clone());
+    // Persisted shape: the model's message, then the host's tool start and result.
+    let messages = [
+        Message::assistant_blocks(vec![
+            mimir_types::ContentBlock::Thinking {
+                thinking: "**Planning**".into(),
+                kind: mimir_types::ThinkingKind::Summary,
+                duration_ms: 8_000,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+                signature: "sig".into(),
+            },
+            mimir_types::ContentBlock::ToolCall {
+                invocation: None,
+                id: "a".into(),
+                name: "create_task".into(),
+                arguments: serde_json::json!({}),
+                raw_arguments: None,
+                provider_data: serde_json::Value::Null,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+            },
+        ]),
+        mimir_types::ToolInvocationStart {
+            tool_call_id: "a".into(),
+            tool_name: "create_task".into(),
+            input: serde_json::json!({}),
+            invocation: mimir_types::ToolInvocation {
+                id: "a".into(),
+                start,
+            },
+        }
+        .message(),
+        Message::ToolResult(mimir_types::ToolResultMessage {
+            tool_call_id: "a".into(),
+            tool_name: "create_task".into(),
+            invocation_id: Some("a".into()),
+            presentation: Some(finished.presentation.clone()),
+            display_content: Vec::new(),
+            content: mimir_types::ToolResultContent::Text(finished.result.clone()),
+            is_error: false,
+            details: finished.details.clone(),
+        }),
+    ];
+
+    let replayed = turns_from_messages(&messages);
+    assert_eq!(replayed.len(), 1);
+    let first = line_text(&turn_lines(&replayed[0], 80)[0]);
+    assert!(first.starts_with("◆︎ Create task"), "{first}");
+    assert!(first.ends_with("∴︎ 8s"), "{first}");
 }

@@ -1225,9 +1225,11 @@ mod tests {
     fn prompt_command_round_trips_plugin_notices() {
         let notice = mimir_types::PluginNotice {
             plugin: "tracker".into(),
+            name: "Tracker".into(),
             key: "task-7".into(),
             title: "Task 7 review finished".into(),
             body: "Review passed.".into(),
+            wake: true,
         };
         let input = RunInput::boundary_follow_up([], [notice.clone()]);
 
@@ -1235,8 +1237,16 @@ mod tests {
         let command = input.prompt_command("prompt-1", PromptCommandStatus::Started);
         let value = serde_json::to_value(&command).unwrap();
         assert_eq!(value["pluginNotices"][0]["title"], "Task 7 review finished");
+        let mut legacy = value.clone();
         let restored: SessionPromptCommand = serde_json::from_value(value).unwrap();
         assert_eq!(restored.plugin_notices, [notice]);
+        // Notices saved before names and wake existed still load.
+        let saved = legacy["pluginNotices"][0].as_object_mut().unwrap();
+        saved.remove("name");
+        saved.remove("wake");
+        let restored: SessionPromptCommand = serde_json::from_value(legacy).unwrap();
+        assert!(restored.plugin_notices[0].name.is_empty());
+        assert!(!restored.plugin_notices[0].wake);
 
         let ordinary =
             RunInput::new("hello").prompt_command("prompt-2", PromptCommandStatus::Queued);

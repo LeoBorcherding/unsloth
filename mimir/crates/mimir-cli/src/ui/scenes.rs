@@ -8,7 +8,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Widget},
+    widgets::{Clear, Paragraph, Widget},
 };
 
 use crate::app::App;
@@ -272,14 +272,17 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
         return;
     }
     Clear.render(area, buffer);
-    let decorated = matches!(
-        surface.kind,
-        SurfaceKind::Overlay { .. } | SurfaceKind::Panel { .. }
-    );
-    let background = if decorated {
-        theme::modal_bg()
-    } else {
-        theme::app_bg()
+    // Panels are set apart by their own padded background; focus tints it toward the accent.
+    let tint = |background| {
+        if surface.focused && matches!(surface.kind, SurfaceKind::Panel { .. }) {
+            theme::focus_tint(background)
+        } else {
+            background
+        }
+    };
+    let background = match surface.kind {
+        SurfaceKind::Overlay { .. } | SurfaceKind::Panel { .. } => tint(theme::modal_bg()),
+        _ => theme::app_bg(),
     };
     buffer.set_style(
         area,
@@ -287,23 +290,12 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
     );
     if matches!(surface.kind, SurfaceKind::Overlay { .. }) && area.width >= 8 && area.height >= 5 {
         super::overlays::render_modal_frame(area, buffer);
-        if area.height >= 7 {
-            super::overlays::render_dialog_header(
-                "Dialog",
-                Rect::new(area.x + 2, area.y + 1, area.width - 4, 1),
-                buffer,
-            );
-        }
-    } else if matches!(surface.kind, SurfaceKind::Panel { .. }) {
-        let border = if surface.focused {
-            theme::modal_border_style().fg(theme::accent_color())
-        } else {
-            theme::modal_border_style()
-        };
-        Block::default()
-            .borders(Borders::LEFT)
-            .border_style(border)
-            .render(area, buffer);
+    }
+    for selection in &surface.content.selections {
+        buffer.set_style(
+            absolute_rect(*selection, origin),
+            Style::default().bg(tint(theme::highlight_bg())),
+        );
     }
     for row in &surface.content.rows {
         Paragraph::new(Line::from(scene_spans(&row.spans)))
@@ -390,21 +382,24 @@ mod tests {
             let mut buffer = Buffer::empty(area);
             render_surface(surface, area, &mut buffer);
             let outer = surface.area;
-            assert_eq!(buffer[(outer.x, outer.y)].symbol(), "┌");
+            assert_eq!(buffer[(outer.x, outer.y)].symbol(), "╭");
             assert!(surface.content_area().y > outer.y);
             let text = buffer
                 .content
                 .iter()
                 .map(ratatui::buffer::Cell::symbol)
                 .collect::<String>();
-            assert!(text.contains("Dialog ╱"));
+            assert!(
+                !text.contains("Dialog"),
+                "the plugin titles its own overlay"
+            );
             assert!(text.contains("Coast"));
             assert!(outer.y + outer.height <= height - 4);
         }
     }
 
     #[test]
-    fn capability_panel_chrome_keeps_content_and_hides_tiny_inspection() {
+    fn capability_panel_background_fills_its_padding_and_hides_tiny_inspection() {
         let broker = TuiBrokerService::new();
         let mut panel = contribution(
             "sidebar",
@@ -427,11 +422,16 @@ mod tests {
             let content = surface.content_area();
             assert_eq!(content.x, surface.area.x + 2);
             assert_eq!(buffer[(content.x, content.y)].symbol(), "S");
-            assert_eq!(buffer[(content.x, content.y)].bg, theme::modal_bg());
+            let panel = absolute_rect(surface.area, area);
+            for position in panel.positions() {
+                assert_eq!(buffer[position].bg, theme::modal_bg(), "{position:?}");
+            }
+            assert!(
+                (panel.y..panel.bottom()).all(|y| buffer[(panel.x, y)].symbol() == " "),
+                "padding replaces the border column"
+            );
             if width == 120 {
                 assert_eq!(surface.area.height, height);
-                assert_eq!(buffer[(surface.area.x, height - 1)].symbol(), "│");
-                assert_eq!(buffer[(content.x, height - 1)].bg, theme::modal_bg());
             } else {
                 assert!(surface.area.height < height);
             }
@@ -445,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn focused_panel_draws_its_border_in_accent() {
+    fn focused_panel_tints_its_backgrounds_toward_the_accent() {
         let broker = TuiBrokerService::new();
         let mut panel = contribution(
             "sidebar",
@@ -465,16 +465,28 @@ mod tests {
             .surfaces
             .remove(0);
         assert!(!surface.focused);
-        for (focused, color) in [
-            (false, theme::modal_border_style().fg.unwrap()),
-            (true, theme::accent_color()),
+        let selected = surface.content.rows[0].area;
+        surface.content.selections.push(selected);
+        let tinted = theme::focus_tint(theme::modal_bg());
+        assert_ne!(tinted, theme::modal_bg());
+        for (focused, background, selection) in [
+            (false, theme::modal_bg(), theme::highlight_bg()),
+            (true, tinted, theme::focus_tint(theme::highlight_bg())),
         ] {
             surface.focused = focused;
             let mut buffer = Buffer::empty(area);
             render_surface(&surface, area, &mut buffer);
-            let border = &buffer[(surface.area.x, surface.area.y)];
-            assert_eq!(border.symbol(), "│");
-            assert_eq!(border.fg, color);
+            let panel = absolute_rect(surface.area, area);
+            assert_eq!(buffer[(panel.x, panel.y)].symbol(), " ");
+            assert_eq!(buffer[(panel.x, panel.y)].bg, background);
+            assert_eq!(buffer[(panel.x, panel.bottom() - 1)].bg, background);
+            let row = absolute_rect(selected, area);
+            assert_eq!(buffer[(row.x, row.y)].symbol(), "S");
+            assert!(
+                (row.x..row.right()).all(|x| buffer[(x, row.y)].bg == selection),
+                "the selection spans its whole row"
+            );
+            assert_ne!(selection, background);
         }
     }
 }

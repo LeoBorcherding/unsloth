@@ -143,8 +143,10 @@ pub(super) fn user_message_with_model_context(
                 .map(|notice| {
                     serde_json::json!({
                         "plugin": notice.plugin,
+                        "name": notice.name,
                         "key": notice.key,
                         "title": notice.title,
+                        "wake": notice.wake,
                     })
                 })
                 .collect(),

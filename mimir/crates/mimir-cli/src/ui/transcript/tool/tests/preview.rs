@@ -31,7 +31,7 @@ fn generic_and_mcp_preview_count_wrapped_rows_and_keep_tail_links() {
 }
 
 #[test]
-fn compact_policy_never_hides_errors_or_interruptions() {
+fn compact_policy_never_hides_errors_and_interruptions_stay_muted() {
     for kind in [
         ToolDisplayKind::FileRead,
         ToolDisplayKind::FileContentSearch,
@@ -42,28 +42,84 @@ fn compact_policy_never_hides_errors_or_interruptions() {
         ToolDisplayKind::Generic,
         ToolDisplayKind::Mcp,
     ] {
-        for status in [ToolStatus::Error, ToolStatus::Interrupted] {
-            let mut tool = tool_with_input_presentation(
-                "external",
-                RuntimeToolPresentation::new(kind, "Owner action")
-                    .with_preview(ToolPreviewPolicy::Compact),
-                json!({"paths": ["src/missing.rs"], "url": "https://example.com"}),
-                Some("Permission denied\none\ntwo\nthree\nfour\nfinal diagnostic"),
-            );
-            tool.status = status;
-            let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview);
-            let text = rendered
-                .lines
+        let mut tool = tool_with_input_presentation(
+            "external",
+            RuntimeToolPresentation::new(kind, "Owner action")
+                .with_preview(ToolPreviewPolicy::Compact),
+            json!({"paths": ["src/missing.rs"], "url": "https://example.com"}),
+            Some("Permission denied\none\ntwo\nthree\nfour\nfinal diagnostic"),
+        );
+        tool.status = ToolStatus::Error;
+        let text = rendered(&tool, 100, ToolOutputMode::Preview);
+        assert!(text.contains("Permission denied"), "{kind:?}: {text}");
+        assert!(text.contains("final diagnostic"), "{kind:?}: {text}");
+        assert!(text.contains("… +2 output lines"), "{kind:?}: {text}");
+        assert!(!super::super::tool_is_groupable_exploration(&tool));
+
+        tool.status = ToolStatus::Interrupted;
+        let preview = tool_lines(&tool, 100, ToolOutputMode::Preview);
+        let rows = preview.lines.iter().map(line_text).collect::<Vec<_>>();
+        assert_eq!(rows[0], "◆︎ Owner action · interrupted", "{kind:?}");
+        assert!(
+            !rows.iter().any(|row| row.contains("Permission denied")),
+            "{kind:?}: {rows:?}"
+        );
+        assert_eq!(preview.lines[0].spans[0].style, theme::muted_style());
+        assert!(
+            preview.lines[0]
+                .spans
                 .iter()
-                .map(line_text)
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(text.contains("Permission denied"), "{kind:?}: {text}");
-            assert!(text.contains("final diagnostic"), "{kind:?}: {text}");
-            assert!(text.contains("… +2 output lines"), "{kind:?}: {text}");
-            assert!(!super::super::tool_is_groupable_exploration(&tool));
-        }
+                .all(|span| span.style.fg != theme::error_style().fg)
+        );
+        let full = rendered(&tool, 100, ToolOutputMode::Full);
+        assert!(full.contains("final diagnostic"), "{kind:?}: {full}");
+        assert!(!super::super::tool_is_groupable_exploration(&tool));
     }
+}
+
+#[test]
+fn owner_failure_summary_replaces_the_raw_body_in_preview() {
+    let mut tool = tool_with_input_presentation(
+        "external",
+        RuntimeToolPresentation::new(ToolDisplayKind::Generic, "Create cohort"),
+        json!({}),
+        None,
+    );
+    let mut finished = tool.presentation.clone();
+    finished.title = "Couldn't create the cohort".into();
+    finished.summary = Some("a check's coverage \"GPU 1\" must be a short id".into());
+    tool.finish(&failed_tool(
+        "{\"error\":{\"code\":\"invalid_identifier\"}}",
+        finished,
+    ));
+    assert_eq!(tool.status, ToolStatus::Error);
+
+    let preview = tool_lines(&tool, 100, ToolOutputMode::Preview);
+    assert_eq!(
+        preview.lines.iter().map(line_text).collect::<Vec<_>>(),
+        ["◆︎ Couldn't create the cohort: a check's coverage \"GPU 1\" must be a short id"]
+    );
+    assert!(
+        preview.lines[0]
+            .spans
+            .iter()
+            .all(|span| span.style.fg == theme::error_style().fg)
+    );
+    let full = rendered(&tool, 100, ToolOutputMode::Full);
+    assert!(full.contains("invalid_identifier"), "{full}");
+
+    // A summary the call already had describes its input, not the failure.
+    let mut described = tool_with_input_presentation(
+        "external",
+        RuntimeToolPresentation::new(ToolDisplayKind::Generic, "Find files").with_summary("*.rs"),
+        json!({}),
+        None,
+    );
+    let presentation = described.presentation.clone();
+    described.finish(&failed_tool("invalid glob", presentation));
+    let preview = rendered(&described, 100, ToolOutputMode::Preview);
+    assert!(preview.starts_with("◆︎ Find files: *.rs"), "{preview}");
+    assert!(preview.contains("invalid glob"), "{preview}");
 }
 
 #[test]
@@ -81,7 +137,7 @@ fn partial_edit_failure_keeps_diff_and_error_reason() {
 }
 
 #[test]
-fn native_status_errors_and_custom_status_presentations_are_visible() {
+fn failing_quiet_calls_stay_visible_but_interrupted_ones_hide() {
     let mut tool = tool_with_input_presentation(
         "update_status",
         mimir_tools::status_update::StatusUpdateTool.presentation(&json!({})),
@@ -89,13 +145,22 @@ fn native_status_errors_and_custom_status_presentations_are_visible() {
         Some("Invalid dependency"),
     );
     tool.status = ToolStatus::Error;
-    let text = rendered(&tool, 80, ToolOutputMode::Preview);
-    assert!(text.contains("Invalid dependency"));
-    tool.status = ToolStatus::Done;
-    tool.presentation.title = "Owner status result".into();
-    let text = rendered(&tool, 80, ToolOutputMode::Preview);
-    assert!(text.contains("Owner status result"));
-    assert!(text.contains("Invalid dependency"));
+    let rows = part_rows(
+        &[crate::state::TurnPart::Tool(tool.clone())],
+        80,
+        ToolOutputMode::Preview,
+        false,
+    );
+    assert_eq!(rows[0], "◆︎ Update status");
+    assert!(rows.iter().any(|row| row.contains("Invalid dependency")));
+
+    tool.status = ToolStatus::Interrupted;
+    let parts = [crate::state::TurnPart::Tool(tool)];
+    assert!(part_rows(&parts, 80, ToolOutputMode::Preview, false).is_empty());
+    assert_eq!(
+        part_rows(&parts, 80, ToolOutputMode::Preview, true),
+        ["◆︎ Update status · interrupted"]
+    );
 }
 
 #[test]

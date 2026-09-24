@@ -215,6 +215,12 @@ impl AppState {
         }
     }
 
+    pub(crate) fn style_tool(&mut self, id: &str, style: &mimir_types::ToolRowStyle) {
+        if self.transcript.style_tool(id, style) {
+            self.view.dirty = true;
+        }
+    }
+
     pub(crate) fn append_tool_output(&mut self, id: &str, bytes: &[u8]) {
         if self.transcript.append_tool_output(id, bytes) {
             self.view.dirty = true;
@@ -503,12 +509,9 @@ impl AppState {
         self.transcript.active_thinking_elapsed_secs()
     }
 
-    pub fn toggle_thinking_expansion(&mut self) -> bool {
-        let changed = self.transcript.toggle_thinking_expansion();
-        if changed {
-            self.view.dirty = true;
-        }
-        changed
+    pub fn toggle_details(&mut self) {
+        self.transcript.toggle_details();
+        self.view.dirty = true;
     }
 
     pub const fn transcript_expansion(&self) -> TranscriptExpansion {

@@ -170,7 +170,12 @@ pub(super) async fn finalize_tool_output(
     }
     if let Some(group) = transcript_group {
         write_context_visibility_for_result(&mut details, &projection.model_text);
-        write_canonical_tool_metadata(&mut details, duration_millis(execution.duration), group);
+        write_canonical_tool_metadata(
+            &mut details,
+            duration_millis(execution.duration),
+            group,
+            execution.interrupted,
+        );
     }
     (
         FinishedTool {
@@ -423,6 +428,7 @@ mod tests {
                 presentation: mimir_tools::view_image::ViewImageTool.presentation(&input),
                 persistence_error: None,
                 duration: Duration::ZERO,
+                interrupted: false,
             }],
             &mut GuidanceQueue::new(),
         )
@@ -518,6 +524,7 @@ mod tests {
                 ),
                 persistence_error: None,
                 duration: Duration::from_millis(5),
+                interrupted: false,
             }],
             &mut guidance,
         )
@@ -594,6 +601,7 @@ mod tests {
                 tool_input: serde_json::Value::Null,
                 result,
                 duration: Duration::from_millis(5),
+                interrupted: false,
             }],
             &mut guidance,
         )

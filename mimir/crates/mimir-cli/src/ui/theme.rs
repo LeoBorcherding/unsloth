@@ -144,6 +144,11 @@ pub(super) fn highlight_bg() -> Color {
     color(tokens::BG_HIGHLIGHT)
 }
 
+/// A focused panel blends its backgrounds about 11% toward the accent.
+pub(super) fn focus_tint(background: Color) -> Color {
+    blend_color(background, accent_color(), 28)
+}
+
 #[cfg(test)]
 pub(super) fn border_color() -> Color {
     color(tokens::BORDER_UNFOCUSED)

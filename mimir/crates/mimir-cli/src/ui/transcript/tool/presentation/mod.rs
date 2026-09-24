@@ -1,5 +1,6 @@
 use crate::state::{ToolCall, ToolStatus};
 use mimir_tools::ToolDisplayKind;
+use ratatui::text::Span;
 
 use super::ToolOutputMode;
 
@@ -34,7 +35,40 @@ impl ToolHeading {
 }
 
 pub(super) enum ToolHeadingSummary {
+    /// `title: summary`, the owner's description of the call or its failure.
     Colon(String),
+    /// `title · note`, a host-authored qualifier such as the members of a row group.
+    Dot(String),
+}
+
+/// `label · item, item`, naming as many items as fit before "N more".
+pub(super) fn row_group_heading(label: &str, items: &[&str], width: u16) -> ToolHeading {
+    let label = single_line(label);
+    let items = items
+        .iter()
+        .map(|item| single_line(item))
+        .collect::<Vec<_>>();
+    let available = usize::from(width)
+        .saturating_sub(Span::raw(super::render::TOOL_HEADER_PREFIX).width())
+        .saturating_sub(Span::raw(&label).width())
+        .saturating_sub(Span::raw(" · ").width());
+    let listed = (1..=items.len())
+        .rev()
+        .map(|shown| {
+            let hidden = items.len() - shown;
+            let listed = items[..shown].join(", ");
+            if hidden == 0 {
+                listed
+            } else {
+                format!("{listed}, {hidden} more")
+            }
+        })
+        .find(|listed| Span::raw(listed).width() <= available)
+        .unwrap_or_else(|| format!("{}, {} more", items[0], items.len() - 1));
+    ToolHeading {
+        title: label,
+        summary: Some(ToolHeadingSummary::Dot(listed)),
+    }
 }
 
 pub(super) struct ToolTranscriptView {
@@ -66,10 +100,17 @@ pub(super) fn tool_transcript_view(
         ),
         _ => single_line(&tool.presentation.title),
     };
-    let summary = non_empty_summary(tool)
-        .map(|summary| single_line(&summary))
-        .filter(|summary| !title.contains(summary));
-    let heading = ToolHeading::plain(title).with_colon_summary(summary);
+    let heading = if tool.status == ToolStatus::Interrupted {
+        ToolHeading {
+            title,
+            summary: Some(ToolHeadingSummary::Dot("interrupted".into())),
+        }
+    } else {
+        let summary = non_empty_summary(tool)
+            .map(|summary| single_line(&summary))
+            .filter(|summary| !title.contains(summary));
+        ToolHeading::plain(title).with_colon_summary(summary)
+    };
 
     ToolTranscriptView {
         heading,
@@ -98,9 +139,9 @@ pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
 
 pub(super) fn standalone_lead(tool: &ToolCall, kind: ToolDisplayKind) -> StandaloneLead {
     match kind {
-        ToolDisplayKind::FileRead => {
-            read_lead(tool).map_or(StandaloneLead::None, StandaloneLead::Text)
-        }
+        ToolDisplayKind::FileRead => read_lead(tool)
+            .filter(|lead| !tool.presentation.title.contains(lead.as_str()))
+            .map_or(StandaloneLead::None, StandaloneLead::Text),
         ToolDisplayKind::FileChange if file_change_profile(tool).is_some() => {
             StandaloneLead::FileChangeProfile
         }

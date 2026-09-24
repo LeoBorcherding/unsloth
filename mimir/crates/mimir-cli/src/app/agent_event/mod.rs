@@ -109,6 +109,7 @@ impl App {
                 .state
                 .append_tool_output(&delta.tool_call_id, &delta.bytes),
             EventOutcome::ToolProgress { id, text } => self.state.update_tool_progress(id, text),
+            EventOutcome::ToolStyled { id, style } => self.state.style_tool(id, style),
             EventOutcome::ToolResultCompacted(compaction) => {
                 self.state.apply_tool_result_compaction(compaction.clone());
             }

@@ -204,9 +204,7 @@ impl App {
             UiAction::Global(GlobalAction::OpenCommands) => self.open_commands(),
             UiAction::Global(GlobalAction::InterruptOrQuit) => self.interrupt_or_quit(),
             UiAction::Global(GlobalAction::TogglePlanView) => self.toggle_plan_view(),
-            UiAction::Global(GlobalAction::ToggleThinking) => {
-                self.state.toggle_thinking_expansion();
-            }
+            UiAction::Global(GlobalAction::ToggleDetails) => self.state.toggle_details(),
             UiAction::Overlay(action) => {
                 self.handle_overlay_key_events(action).await?;
             }

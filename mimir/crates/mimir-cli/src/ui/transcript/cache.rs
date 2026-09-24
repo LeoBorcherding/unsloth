@@ -362,6 +362,7 @@ impl TranscriptRenderCache {
                 turn,
                 width,
                 ToolOutputMode::Preview,
+                state.transcript.details(),
             );
         }
         cache
@@ -462,7 +463,7 @@ impl TranscriptRenderCache {
             // Turn bodies stay as shared part segments, never a flattened copy.
             // Preparing the new mode discards tool/notice blocks but keeps text.
             for (&(_, start, end), (_, parts)) in &mut self.turns {
-                parts.prepare(width, mode, end - start);
+                parts.prepare(width, mode, app.state.transcript.details(), end - start);
             }
             self.segments.retain(|key, _| match key {
                 TranscriptSegmentKey::OptimisticTurn { output_mode, .. } => {
@@ -759,6 +760,7 @@ impl TranscriptRenderCache {
                         },
                         width,
                         output_mode,
+                        app.state.transcript.details(),
                     );
                     assembly.append(rendered, &self.blank_segment(1));
                 }
@@ -775,6 +777,7 @@ impl TranscriptRenderCache {
                     },
                     width,
                     output_mode,
+                    app.state.transcript.details(),
                 );
                 assembly.append(rendered, &self.blank_segment(1));
             }
@@ -789,7 +792,12 @@ impl TranscriptRenderCache {
             let split = anchor.part.min(progressing.len());
             if split > part {
                 assembly.append_separated(
-                    render_live_slice(&progressing[part..split], width, output_mode),
+                    render_live_slice(
+                        &progressing[part..split],
+                        width,
+                        output_mode,
+                        app.state.transcript.details(),
+                    ),
                     &self.blank_segment(1),
                 );
             }
@@ -798,7 +806,12 @@ impl TranscriptRenderCache {
         }
         if part < progressing.len() {
             assembly.append_separated(
-                render_live_slice(&progressing[part..], width, output_mode),
+                render_live_slice(
+                    &progressing[part..],
+                    width,
+                    output_mode,
+                    app.state.transcript.details(),
+                ),
                 &self.blank_segment(1),
             );
         }
@@ -890,8 +903,14 @@ impl TranscriptRenderCache {
 
                 theme_revision: theme::theme_revision(),
             };
-            let lines =
-                self.cached_segment(key, || render_turn(optimistic.turn(), width, output_mode));
+            let lines = self.cached_segment(key, || {
+                render_turn(
+                    optimistic.turn(),
+                    width,
+                    output_mode,
+                    app.state.transcript.details(),
+                )
+            });
             if !lines.lines.is_empty() {
                 segments.push(lines);
                 segments.push(
@@ -944,6 +963,7 @@ impl TranscriptRenderCache {
             turn,
             width,
             output_mode,
+            app.state.transcript.details(),
         )
     }
 
@@ -954,6 +974,7 @@ impl TranscriptRenderCache {
         turn: &Turn,
         width: u16,
         output_mode: ToolOutputMode,
+        details: bool,
     ) -> Vec<RenderedSegment> {
         let cached = self
             .turns
@@ -962,7 +983,7 @@ impl TranscriptRenderCache {
         if cached.0 != version {
             *cached = (version, PartsRenderCache::default());
         }
-        render_turn_segments(turn, width, output_mode, Some(&mut cached.1))
+        render_turn_segments(turn, width, output_mode, details, Some(&mut cached.1))
     }
 
     fn cached_segment<T: Into<RenderedSegment>>(
@@ -1037,6 +1058,7 @@ impl TranscriptRenderCache {
             parts,
             width,
             output_mode,
+            app.state.transcript.details(),
             ThinkingState::Streaming,
             &mut self.live,
         );
@@ -1092,12 +1114,14 @@ fn render_live_slice(
     parts: &[crate::state::TurnPart],
     width: u16,
     output_mode: ToolOutputMode,
+    details: bool,
 ) -> Vec<RenderedSegment> {
     let mut cache = PartsRenderCache::default();
     render_live_parts_segments_with_cache(
         parts,
         width,
         output_mode,
+        details,
         ThinkingState::Streaming,
         &mut cache,
     )

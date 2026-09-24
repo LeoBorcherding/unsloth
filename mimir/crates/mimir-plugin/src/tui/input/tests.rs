@@ -364,6 +364,10 @@ async fn focus_scrolls_a_row_handler_into_view() {
         .unwrap();
     let shown = visible(&broker);
     assert!(shown.contains(&"item 1".to_string()), "{shown:?}");
+    // The focused row is highlighted across the content width.
+    let surface = &broker.prepare(48, 8, 0, HostFrame::default()).surfaces[0];
+    let first = surface.content.rows[0].area;
+    assert_eq!(surface.content.selections, [first]);
     for _ in 1..12 {
         broker.route_input(key(InputKey::Tab)).await.unwrap();
     }
@@ -1069,6 +1073,34 @@ async fn callback_and_inactive_view_refresh_keep_the_exact_control_focus() {
             .input
             .controls
             .contains_key(&(owner, "catalog".into()))
+    );
+}
+
+#[test]
+fn selected_tab_and_list_row_are_highlighted_where_they_are_hit() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("catalog", "1");
+    let generation = add(&broker, &owner, controls_view());
+    broker.select_view(Some(generation)).unwrap();
+    let prepared = broker.prepare(60, 16, 0, HostFrame::default());
+    let content = &prepared.surfaces[0].content;
+    let hit = |control: &str, item: &str| {
+        content
+            .hits
+            .iter()
+            .find(|hit| {
+                hit.control.as_deref() == Some(control) && hit.item.as_deref() == Some(item)
+            })
+            .unwrap()
+            .area
+    };
+    assert_eq!(
+        content.selections,
+        [hit("tabs", "item-0"), hit("models", "item-6")]
+    );
+    assert_eq!(
+        content.selections[1].width,
+        prepared.surfaces[0].content_area().width
     );
 }
 

@@ -78,6 +78,7 @@ pub(crate) async fn store() -> (GuestStore, mimir_runtime::Context) {
     (
         GuestStore::new(
             "com.example.contract".to_string(),
+            "Contract".to_string(),
             String::new(),
             Some(activation),
             super::GuestMemoryLimit::default(),

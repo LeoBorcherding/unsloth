@@ -1,7 +1,7 @@
 use super::support::*;
 
 #[test]
-fn update_status_receipt_is_hidden_but_full_history_retains_active_items() {
+fn update_status_receipt_is_quiet_but_details_and_full_history_retain_active_items() {
     let tool = tool_with_input_presentation(
         "update_status",
         mimir_tools::status_update::StatusUpdateTool.presentation(&json!({})),
@@ -24,10 +24,10 @@ fn update_status_receipt_is_hidden_but_full_history_retains_active_items() {
         Some("Status updated (2 items):\n1. [x] Map repository\n2. [>] Inspect Python package"),
     );
 
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
-    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
-
-    assert!(rendered.is_empty());
+    let parts = [crate::state::TurnPart::Tool(tool.clone())];
+    assert!(part_rows(&parts, 80, ToolOutputMode::Preview, false).is_empty());
+    let details = part_rows(&parts, 80, ToolOutputMode::Preview, true);
+    assert_eq!(details.first().map(String::as_str), Some("◆︎ Update status"));
     let full = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
     assert!(
         full.iter()
@@ -60,9 +60,8 @@ fn update_status_completed_output_is_compact() {
         Some("Status updated (1 items):\n1. [x] Summarize findings"),
     );
 
-    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
-
-    assert!(rendered.is_empty());
+    let parts = [crate::state::TurnPart::Tool(tool.clone())];
+    assert!(part_rows(&parts, 80, ToolOutputMode::Preview, false).is_empty());
     let full = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
     assert!(
         full.iter()
@@ -392,7 +391,7 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
 }
 
 #[test]
-fn read_lead_keeps_path_only_without_range_data() {
+fn read_without_range_data_names_its_path_in_the_title_only() {
     let tool = tool_with_input_kind(
         "read_file",
         ToolDisplayKind::FileRead,
@@ -402,7 +401,7 @@ fn read_lead_keeps_path_only_without_range_data() {
 
     let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
-    assert_eq!(rendered[1], "  src/lib.rs");
+    assert_eq!(rendered, ["◆︎ Read: src/lib.rs"]);
 }
 
 #[test]
@@ -416,6 +415,29 @@ fn read_output_wraps_under_content_column() {
 
     let rendered = rendered_rows(&tool, 24, ToolOutputMode::Full);
 
-    assert_eq!(rendered[2], "  └ a very long line");
-    assert_eq!(rendered[3], "    that wraps cleanly");
+    assert_eq!(rendered[1], "  └ a very long line");
+    assert_eq!(rendered[2], "    that wraps cleanly");
+}
+
+#[test]
+fn failed_read_names_its_path_once() {
+    let input = json!({"paths": ["artifacts/report.json"]});
+    let mut tool = tool_with_input_presentation(
+        mimir_tools::tool_names::READ_FILE,
+        mimir_tools::file_read::ReadFileTool.presentation(&input),
+        input,
+        Some("File not found: artifacts/report.json"),
+    );
+    tool.status = ToolStatus::Error;
+
+    let rows = rendered_rows(&tool, 80, ToolOutputMode::Preview);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.contains("artifacts/report.json"))
+            .count(),
+        2,
+        "{rows:#?}"
+    );
+    assert_eq!(rows[0], "◆︎ Read: artifacts/report.json");
+    assert!(rows[1].contains("File not found"), "{rows:#?}");
 }

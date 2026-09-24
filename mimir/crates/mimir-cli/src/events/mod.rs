@@ -68,6 +68,10 @@ pub(crate) enum EventOutcome<'a> {
         id: &'a str,
         text: &'a str,
     },
+    ToolStyled {
+        id: &'a str,
+        style: &'a mimir_types::ToolRowStyle,
+    },
     ToolResultCompacted(&'a ToolResultCompaction),
     PlanSubmitted(PlanUpdate<'a>),
     PlanUpdated(PlanUpdate<'a>),
@@ -229,6 +233,7 @@ impl<'a> EventOutcome<'a> {
 
             ToolEvent::OutputDelta(delta) => Self::ToolOutputDelta(delta),
             ToolEvent::Progress { id, text } => Self::ToolProgress { id, text },
+            ToolEvent::Styled { id, style } => Self::ToolStyled { id, style },
             ToolEvent::ResultCompacted(compaction) => Self::ToolResultCompacted(compaction),
         }
     }
@@ -416,6 +421,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ToolTerminalAttached { .. }
             | Self::ToolOutputDelta(_)
             | Self::ToolProgress { .. }
+            | Self::ToolStyled { .. }
             | Self::ToolResultCompacted(_)
             | Self::PlanSubmitted(_)
             | Self::PlanUpdated(_)
@@ -604,6 +610,7 @@ impl EventRunState {
             | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
+            | EventOutcome::ToolStyled { .. }
             | EventOutcome::ToolResultCompacted(_)
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
@@ -824,6 +831,7 @@ impl EventRunStats {
             | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
+            | EventOutcome::ToolStyled { .. }
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::ModeSelected { .. }

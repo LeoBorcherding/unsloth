@@ -185,33 +185,27 @@ fn stream_text(transcript: &mut TranscriptState, index: usize, text: &str) {
 }
 
 #[test]
-fn thinking_stop_freezes_and_preserves_expansion() {
+fn details_survive_thinking_stop_and_commit_but_reset_with_history() {
     let mut transcript = TranscriptState::default();
     transcript.apply_stream_event(&StreamEvent::ThinkingDelta {
         index: 0,
         thinking: "raw reasoning".to_string(),
         kind: mimir_types::ThinkingKind::Hidden,
     });
-    assert!(transcript.progressing_parts().iter().any(|part| {
-        matches!(part, TurnPart::Thinking(thinking) if thinking.is_active() && !thinking.is_expanded())
-    }));
+    assert!(!transcript.details());
 
-    assert!(transcript.toggle_thinking_expansion());
+    let generations = (
+        transcript.transcript_generation(),
+        transcript.progressing_generation(),
+    );
+    transcript.toggle_details();
+    assert!(transcript.details());
+    assert!(transcript.transcript_generation() > generations.0);
+    assert!(transcript.progressing_generation() > generations.1);
     transcript.apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 });
-    assert!(transcript.progressing_parts().iter().any(|part| {
-        matches!(part, TurnPart::Thinking(thinking) if !thinking.is_active() && thinking.is_expanded())
-    }));
-
     assert!(transcript.commit_assistant());
-    assert!(matches!(
-        &transcript.turns[0].parts[0],
-        TurnPart::Thinking(thinking) if !thinking.is_active() && thinking.is_expanded()
-    ));
-}
+    assert!(transcript.details());
 
-#[test]
-fn history_replacement_resets_thinking_expansion() {
-    let mut transcript = TranscriptState::default();
     transcript.replace_history(&[Message::assistant_blocks(vec![
         mimir_types::ContentBlock::Thinking {
             thinking: "restored reasoning".to_string(),
@@ -221,27 +215,9 @@ fn history_replacement_resets_thinking_expansion() {
             provider_metadata: mimir_types::ProviderMetadata::default(),
         },
     ])]);
-
-    assert!(transcript.toggle_thinking_expansion());
-    transcript.replace_history(&[Message::assistant_blocks(vec![
-        mimir_types::ContentBlock::Thinking {
-            thinking: "new restored reasoning".to_string(),
-            signature: String::new(),
-            kind: mimir_types::ThinkingKind::Hidden,
-            duration_ms: 2_000,
-            provider_metadata: mimir_types::ProviderMetadata::default(),
-        },
-    ])]);
-    assert!(matches!(
-        &transcript.turns[0].parts[0],
-        TurnPart::Thinking(thinking) if !thinking.is_expanded()
-    ));
-
-    assert!(transcript.toggle_thinking_expansion());
-    assert!(matches!(
-        &transcript.turns[0].parts[0],
-        TurnPart::Thinking(thinking) if thinking.is_expanded()
-    ));
+    assert!(!transcript.details());
+    transcript.toggle_details();
+    assert!(transcript.details());
 }
 
 #[test]

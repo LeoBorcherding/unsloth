@@ -155,6 +155,8 @@ pub(super) fn guest_observation_event(
                 id: id.clone(),
                 text: text.clone(),
             }),
+            // Row styling is transcript presentation; the result carries it.
+            ToolEvent::Styled { .. } => return Ok(None),
             ToolEvent::ResultCompacted(compaction) => {
                 guest::Event::ToolResultCompacted(guest::ToolCompaction {
                     stage: compaction.stage.as_str().to_string(),

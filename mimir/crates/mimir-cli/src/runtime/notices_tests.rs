@@ -7,6 +7,7 @@ use crate::runtime::controller::{InputDelivery, SessionController, SessionUpdate
 
 fn notice(key: &str, title: &str, wake: bool) -> PluginNotice {
     PluginNotice {
+        name: "Tracker".to_string(),
         key: key.to_string(),
         title: title.to_string(),
         body: format!("{title}: details"),

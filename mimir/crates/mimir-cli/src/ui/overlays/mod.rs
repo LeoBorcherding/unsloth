@@ -7,7 +7,7 @@ mod sessions;
 
 mod settings;
 mod shell;
-pub(super) use shell::{render_dialog_header, render_modal_frame};
+pub(super) use shell::render_modal_frame;
 mod stats;
 mod tree;
 

@@ -31,6 +31,8 @@ mod tests {
 
     struct ToolCallIdTool;
 
+    struct RowStylingTool;
+
     struct ReverseCompletionTool {
         release_first: Arc<tokio::sync::Notify>,
     }
@@ -502,6 +504,95 @@ mod tests {
         async fn execute(&self, _input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
             ToolResult::success(ctx.tool_call_id.as_deref().unwrap_or("missing"))
         }
+    }
+
+    #[async_trait]
+    impl Tool for RowStylingTool {
+        fn name(&self) -> &'static str {
+            "RowStyling"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::None
+        }
+
+        async fn execute(&self, _input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            ctx.report(mimir_tools::ToolUpdate::Style(mimir_tools::ToolRowStyle {
+                title: Some("Starting task".into()),
+                quiet: true,
+                group: Some(mimir_tools::ToolRowGroup {
+                    key: "tasks".into(),
+                    label: "Started tasks".into(),
+                    item: "Bug fix".into(),
+                }),
+            }));
+            ToolResult::success("started").with_presentation(
+                mimir_tools::ToolPresentationOverride::default().with_title("Task"),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn row_style_persists_with_the_call_and_cancellation_marks_interruption() {
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(RowStylingTool)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        state.tool_ctx.extensions.insert(agent.event_emitter());
+        let call = |id: &str| vec![(id.to_string(), "RowStyling".to_string(), json!({}))];
+
+        let styled = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &call("styled"),
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await
+        .remove(0);
+        let presentation = &styled.presentation;
+        assert_eq!(presentation.title, "Task");
+        assert_eq!(presentation.running_title.as_deref(), Some("Starting task"));
+        assert!(presentation.quiet);
+        assert_eq!(
+            presentation.group.as_ref().map(|group| group.item.as_str()),
+            Some("Bug fix")
+        );
+        assert!(!styled.interrupted);
+
+        state.tool_ctx.cancel_token.cancel();
+        let cancelled = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &call("cancelled"),
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await
+        .remove(0);
+        assert!(cancelled.result.is_error);
+        assert!(cancelled.interrupted);
+        let (finished, _) = super::super::tool_results::finalize_tool_output(
+            &agent.runtime.tools,
+            &cancelled,
+            Some("tool-round-1"),
+            false,
+        )
+        .await;
+        assert_eq!(finished.details["interrupted"], true);
+        let (finished, _) = super::super::tool_results::finalize_tool_output(
+            &agent.runtime.tools,
+            &styled,
+            Some("tool-round-1"),
+            false,
+        )
+        .await;
+        assert!(finished.details.get("interrupted").is_none());
+        assert!(finished.presentation.quiet);
     }
 
     #[tokio::test(start_paused = true)]

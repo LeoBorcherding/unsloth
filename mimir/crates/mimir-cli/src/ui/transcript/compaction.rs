@@ -9,11 +9,11 @@ use super::formatting::ASSISTANT_MARKER;
 
 pub(super) fn compaction_lines(
     notice: &HistoryCheckpointNotice,
-    _width: u16,
     output_mode: ToolOutputMode,
+    details: bool,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![summary_line(notice)];
-    if output_mode == ToolOutputMode::Preview && !notice.expanded {
+    let mut lines = vec![summary_line(notice, details)];
+    if output_mode == ToolOutputMode::Preview && !details {
         return lines;
     }
     if let Some(reason) = notice.reason.as_deref() {
@@ -44,7 +44,7 @@ pub(super) fn compaction_lines(
     lines
 }
 
-fn summary_line(notice: &HistoryCheckpointNotice) -> Line<'static> {
+fn summary_line(notice: &HistoryCheckpointNotice, details: bool) -> Line<'static> {
     let message = match notice.phase {
         mimir_agent::HistoryCheckpointPhase::Applied => {
             match (notice.before_request_tokens, notice.after_request_tokens) {
@@ -70,7 +70,7 @@ fn summary_line(notice: &HistoryCheckpointNotice) -> Line<'static> {
     };
     let hint = if notice.phase == mimir_agent::HistoryCheckpointPhase::Applied
         && !notice.messages.is_empty()
-        && !notice.expanded
+        && !details
     {
         " (ctrl+o to expand)"
     } else {
@@ -114,7 +114,6 @@ mod tests {
             measurement_basis: Some(
                 mimir_memory::SessionCompactionMeasurementBasis::AssembledRequest,
             ),
-            expanded: false,
         }
     }
 
@@ -129,8 +128,8 @@ mod tests {
     fn preview_identifies_trigger_and_measurement() {
         let manual = compaction_lines(
             &notice(SessionCompactionTrigger::Manual),
-            72,
             ToolOutputMode::Preview,
+            false,
         );
         assert_eq!(
             line_text(&manual[0]),
@@ -138,17 +137,16 @@ mod tests {
         );
         let automatic = compaction_lines(
             &notice(SessionCompactionTrigger::Automatic),
-            72,
             ToolOutputMode::Preview,
+            false,
         );
         assert!(line_text(&automatic[0]).contains("Automatic context compressed"));
     }
 
     #[test]
     fn expanded_notice_uses_exact_persisted_messages() {
-        let mut notice = notice(SessionCompactionTrigger::Automatic);
-        notice.expanded = true;
-        let lines = compaction_lines(&notice, 72, ToolOutputMode::Preview);
+        let notice = notice(SessionCompactionTrigger::Automatic);
+        let lines = compaction_lines(&notice, ToolOutputMode::Preview, true);
         assert_eq!(line_text(&lines[1]), "  user: exact persisted summary");
     }
 }

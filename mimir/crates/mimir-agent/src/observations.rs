@@ -792,7 +792,8 @@ fn tool_call_id(event: &SessionEvent, state: &PublisherState) -> Option<String> 
             | ToolEvent::Started { id, .. }
             | ToolEvent::CompletionStatus { id, .. }
             | ToolEvent::TerminalAttached { id, .. }
-            | ToolEvent::Progress { id, .. },
+            | ToolEvent::Progress { id, .. }
+            | ToolEvent::Styled { id, .. },
         ) => Some(id.clone()),
         SessionEvent::Tool(ToolEvent::Finished(tool)) => Some(tool.id.clone()),
         SessionEvent::Tool(ToolEvent::OutputDelta(delta)) => Some(delta.tool_call_id.clone()),
@@ -878,6 +879,10 @@ impl SessionEventEmitter {
                             bytes,
                         })
                     }
+                    mimir_tools::ToolUpdate::Style(style) => crate::ToolEvent::Styled {
+                        id: id.clone(),
+                        style,
+                    },
                 };
                 events.emit(SessionEvent::Tool(event));
             }));

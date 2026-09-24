@@ -53,6 +53,11 @@ pub struct ToolPresentation {
     /// Public content semantics for frontends that can render richer tool results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic_content: Option<ToolSemanticContent>,
+    /// A quiet call shows only with transcript details expanded, unless it fails.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<ToolRowGroup>,
 }
 
 impl ToolPresentation {
@@ -69,6 +74,8 @@ impl ToolPresentation {
             subagent: None,
 
             semantic_content: None,
+            quiet: false,
+            group: None,
         }
     }
 
@@ -112,6 +119,38 @@ impl ToolPresentation {
     pub const fn with_preview(mut self, preview: ToolPreviewPolicy) -> Self {
         self.preview = preview;
         self
+    }
+
+    #[must_use]
+    pub const fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+}
+
+/// Adjacent calls from one model turn that share `key` render as one row:
+/// "<label> · <item>, <item>".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRowGroup {
+    pub key: String,
+    pub label: String,
+    pub item: String,
+}
+
+/// How a running call's row reads, as its owner set it during execution.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRowStyle {
+    /// Replaces the catalog title while the call runs.
+    pub title: Option<String>,
+    pub quiet: bool,
+    pub group: Option<ToolRowGroup>,
+}
+
+impl ToolRowStyle {
+    pub fn apply(&self, presentation: &mut ToolPresentation) {
+        presentation.running_title.clone_from(&self.title);
+        presentation.quiet = self.quiet;
+        presentation.group.clone_from(&self.group);
     }
 }
 
@@ -264,5 +303,37 @@ mod tests {
         assert_eq!(final_value.preview, ToolPreviewPolicy::Full);
         assert!(final_value.locations.is_empty());
         assert_eq!(final_value.title, "Check finished");
+    }
+
+    #[test]
+    fn row_style_round_trips_and_older_presentations_load_unstyled() {
+        let mut styled = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");
+        ToolRowStyle {
+            title: Some("Creating task".into()),
+            quiet: true,
+            group: Some(ToolRowGroup {
+                key: "tasks".into(),
+                label: "Started tasks".into(),
+                item: "Bug fix".into(),
+            }),
+        }
+        .apply(&mut styled);
+        assert_eq!(styled.running_title.as_deref(), Some("Creating task"));
+        let value = serde_json::to_value(&styled).unwrap();
+        assert_eq!(value["quiet"], true);
+        assert_eq!(value["group"]["label"], "Started tasks");
+        assert_eq!(
+            serde_json::from_value::<ToolPresentation>(value).unwrap(),
+            styled
+        );
+
+        let plain = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");
+        let mut older = serde_json::to_value(&plain).unwrap();
+        assert!(older.get("quiet").is_none() && older.get("group").is_none());
+        older.as_object_mut().unwrap().remove("running_title");
+        assert_eq!(
+            serde_json::from_value::<ToolPresentation>(older).unwrap(),
+            plain
+        );
     }
 }

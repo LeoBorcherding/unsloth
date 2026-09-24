@@ -157,7 +157,7 @@ impl wit::HostSession for GuestStore {
         handle: Resource<wit::Session>,
         notice: wit::Notice,
     ) -> Result<(), String> {
-        session(self, &handle)?.notify(&self.plugin_id, notice)
+        session(self, &handle)?.notify(&self.plugin_id, &self.plugin_name, notice)
     }
     fn answer(
         &mut self,

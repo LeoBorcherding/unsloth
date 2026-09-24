@@ -186,3 +186,107 @@ async fn non_execution_and_expired_contexts_cannot_report() {
     assert!(updates.lock().unwrap().is_empty());
     runtime.shutdown().await;
 }
+
+fn style_row(
+    store: &mut GuestStore,
+    context: &CallContext,
+    style: wit::RowStyle,
+) -> Result<(), String> {
+    <GuestStore as wit::Host>::style_row(store, Resource::new_borrow(context.rep()), style)
+}
+
+fn row_style(title: Option<&str>, group: Option<(&str, &str, &str)>) -> wit::RowStyle {
+    wit::RowStyle {
+        title: title.map(Into::into),
+        quiet: true,
+        group: group.map(|(key, label, item)| wit::RowGroup {
+            key: key.into(),
+            label: label.into(),
+            item: item.into(),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn row_styles_are_validated_and_bound_to_the_call() {
+    let (mut store, runtime) = super::super::contract_tests::store().await;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let context = store.begin_call(
+        operation(&store, "contributed-tool", 1),
+        Some(tool_context("styled", Arc::clone(&updates))),
+        None,
+        None,
+        None,
+        None,
+    );
+    let long = "x".repeat(121);
+    for (style, expected) in [
+        (
+            row_style(Some(&long), None),
+            "title has 121 characters; the limit is 120",
+        ),
+        (row_style(Some("  "), None), "title must not be blank"),
+        (
+            row_style(None, Some(("tasks", "Started\ntasks", "A"))),
+            "group label must be one line",
+        ),
+        (
+            row_style(None, Some((&"k".repeat(65), "Started", "A"))),
+            "group key has 65 characters; the limit is 64",
+        ),
+        (
+            row_style(None, Some(("tasks", "Started", &"i".repeat(81)))),
+            "group item has 81 characters; the limit is 80",
+        ),
+    ] {
+        let error = style_row(&mut store, &context, style).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(updates.lock().unwrap().is_empty());
+
+    style_row(
+        &mut store,
+        &context,
+        row_style(
+            Some("Starting tasks"),
+            Some(("tasks", "Started tasks", "Bug fix")),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        *updates.lock().unwrap(),
+        [(
+            "styled".to_string(),
+            mimir_tools::ToolUpdate::Style(mimir_tools::ToolRowStyle {
+                title: Some("Starting tasks".into()),
+                quiet: true,
+                group: Some(mimir_tools::ToolRowGroup {
+                    key: "tasks".into(),
+                    label: "Started tasks".into(),
+                    item: "Bug fix".into(),
+                }),
+            }),
+        )]
+    );
+
+    store.finish_call(context.rep());
+    assert_eq!(
+        style_row(&mut store, &context, row_style(None, None)).unwrap_err(),
+        "call context has expired"
+    );
+    let hook = store.begin_call(
+        operation(&store, "tool-pre-execution", 2),
+        Some(tool_context("hook", Arc::clone(&updates))),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        style_row(&mut store, &hook, row_style(None, None))
+            .unwrap_err()
+            .contains("only available during tool execution callbacks")
+    );
+    assert_eq!(updates.lock().unwrap().len(), 1);
+    runtime.shutdown().await;
+}

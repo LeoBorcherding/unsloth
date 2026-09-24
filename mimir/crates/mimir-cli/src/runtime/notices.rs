@@ -20,25 +20,21 @@ const MAX_KEY_CHARS: usize = 120;
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_BODY_BYTES: usize = 4 * 1024;
 
-/// A notice as posted by a plugin, before attribution.
+/// A notice as posted by a plugin, before attribution to its id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginNotice {
+    /// The posting plugin's display name.
+    pub(crate) name: String,
     pub(crate) key: String,
     pub(crate) title: String,
     pub(crate) body: String,
     pub(crate) wake: bool,
 }
 
-#[derive(Debug)]
-struct Pending {
-    notice: mimir_types::PluginNotice,
-    wake: bool,
-}
-
 /// Undelivered notices keyed by `(plugin, key)`; a newer notice replaces an older one.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionNotices {
-    pending: Arc<Mutex<Vec<Pending>>>,
+    pending: Arc<Mutex<Vec<mimir_types::PluginNotice>>>,
     boundary: mimir_tools::BoundarySignal,
 }
 
@@ -57,6 +53,7 @@ impl SessionNotices {
     pub(crate) fn post(&self, plugin: &str, notice: PluginNotice) -> Result<bool, String> {
         validate(&notice)?;
         let PluginNotice {
+            name,
             key,
             title,
             body,
@@ -66,15 +63,16 @@ impl SessionNotices {
             let mut pending = self.pending.lock().expect("plugin notice mutex poisoned");
             let existing = pending
                 .iter_mut()
-                .find(|entry| entry.notice.plugin == plugin && entry.notice.key == key);
+                .find(|entry| entry.plugin == plugin && entry.key == key);
             if let Some(entry) = existing {
-                entry.notice.title = title;
-                entry.notice.body = body;
+                entry.name = name;
+                entry.title = title;
+                entry.body = body;
                 entry.wake = wake;
             } else {
                 if pending
                     .iter()
-                    .filter(|entry| entry.notice.plugin == plugin)
+                    .filter(|entry| entry.plugin == plugin)
                     .count()
                     >= MAX_KEYS_PER_PLUGIN
                 {
@@ -82,13 +80,12 @@ impl SessionNotices {
                         "plugin already has {MAX_KEYS_PER_PLUGIN} undelivered notices in this session; reuse a key"
                     ));
                 }
-                pending.push(Pending {
-                    notice: mimir_types::PluginNotice {
-                        plugin: plugin.to_string(),
-                        key,
-                        title,
-                        body,
-                    },
+                pending.push(mimir_types::PluginNotice {
+                    plugin: plugin.to_string(),
+                    name,
+                    key,
+                    title,
+                    body,
                     wake,
                 });
             }
@@ -103,9 +100,6 @@ impl SessionNotices {
     /// Claims every pending notice for one delivery.
     pub(crate) fn take(&self) -> Vec<mimir_types::PluginNotice> {
         std::mem::take(&mut *self.pending.lock().expect("plugin notice mutex poisoned"))
-            .into_iter()
-            .map(|entry| entry.notice)
-            .collect()
     }
 
     #[cfg(test)]
@@ -113,9 +107,7 @@ impl SessionNotices {
         self.pending
             .lock()
             .expect("plugin notice mutex poisoned")
-            .iter()
-            .map(|entry| entry.notice.clone())
-            .collect()
+            .clone()
     }
 
     /// Counts pending notices that asked to wake the session.
@@ -224,6 +216,7 @@ fn plugin_status_notice(status: &PluginStatus) -> (String, PluginNotice) {
     (
         plugin.clone(),
         PluginNotice {
+            name: plugin.clone(),
             key: format!("plugin-status:{plugin}"),
             title: truncate_end_with_marker(&title, MAX_TITLE_CHARS, "…"),
             body,

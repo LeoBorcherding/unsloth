@@ -126,7 +126,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@2.0.0",
+        "mimir:tools/tool-invocation@2.1.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
@@ -621,6 +621,48 @@ mod tests {
         HostImport::SessionControl
             .add_to_linker(&mut linker)
             .unwrap();
+        linker.instantiate_pre(&component).unwrap();
+    }
+
+    #[test]
+    fn tools_2_0_guest_links_against_2_1_host() {
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_component_model_async(true)
+            .concurrency_support(true);
+        let engine = Engine::new(&config).unwrap();
+        // A component built against the 2.0 contract, which has no `style-row`.
+        let bytes = wat::parse_str(
+            r#"(component
+                (type $runtime (instance
+                    (export "call-context" (type (sub resource)))))
+                (import "mimir:plugin-core/plugin-runtime@2.0.0" (instance $runtime (type $runtime)))
+                (alias export $runtime "call-context" (type $call-context))
+                (type $service (instance
+                    (alias outer 1 $call-context (type $context))
+                    (export "call-context" (type $exported (eq $context)))
+                    (type $update (variant
+                        (case "progress" string)
+                        (case "stdout" (list u8))
+                        (case "stderr" (list u8))))
+                    (export "update" (type $update-type (eq $update)))
+                    (type $borrowed (borrow $exported))
+                    (export "report"
+                        (func (param "context" $borrowed) (param "update" $update-type)
+                            (result (result (error string)))))))
+                (import "mimir:tools/tool-invocation@2.0.0" (instance (type $service))))"#,
+        )
+        .unwrap();
+        let component = component::Component::new(&engine, bytes).unwrap();
+        let imports = inspect_imports(&engine, &component).unwrap();
+        assert_eq!(
+            imports,
+            [HostImport::PluginRuntime, HostImport::ToolInvocation]
+        );
+        let mut linker = component::Linker::<GuestStore>::new(&engine);
+        for import in imports {
+            import.add_to_linker(&mut linker).unwrap();
+        }
         linker.instantiate_pre(&component).unwrap();
     }
 

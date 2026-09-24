@@ -1274,7 +1274,7 @@ async fn a_new_attachment_receives_pending_child_completion_from_the_session() {
 }
 
 #[tokio::test]
-async fn plugin_notice_renders_one_row_live_and_on_replay() {
+async fn plugin_notices_render_one_row_per_plugin_live_and_on_replay() {
     fn notice_rows(app: &mut App) -> Vec<String> {
         let area = ratatui::layout::Rect::new(0, 0, 80, 24);
         let mut buffer = ratatui::buffer::Buffer::empty(area);
@@ -1296,28 +1296,44 @@ async fn plugin_notice_renders_one_row_live_and_on_replay() {
             .map(|row| row.trim().to_string())
             .collect()
     }
-    let notice = mimir_types::PluginNotice {
-        plugin: "tracker".into(),
-        key: "task-7".into(),
-        title: "Task 7 review finished".into(),
-        body: "model-only body".into(),
-    };
+    let notice =
+        |plugin: &str, name: &str, key: &str, title: &str, wake| mimir_types::PluginNotice {
+            plugin: plugin.into(),
+            name: name.into(),
+            key: key.into(),
+            title: title.into(),
+            body: "model-only body".into(),
+            wake,
+        };
+    let notices = vec![
+        notice("dev.example.bench", "Workbench", "a", "A finished", true),
+        notice("tracker", "", "status", "Tracker idle", false),
+        notice("dev.example.bench", "Workbench", "b", "B resumed", true),
+    ];
     let mut live = App::new_with_events(EventHandler::new_for_test());
     live.handle_agent_event_for_stream(
         Some(crate::session::ActiveStreamKind::AgentTurn),
         Some(mimir_agent::events::SessionEvent::Turn(
-            mimir_agent::TurnEvent::PluginNoticesDelivered {
-                notices: vec![notice],
-            },
+            mimir_agent::TurnEvent::PluginNoticesDelivered { notices },
         )),
         None,
     );
     assert_eq!(
         notice_rows(&mut live),
-        ["◇ tracker: Task 7 review finished"]
+        ["◇ Workbench · A finished · B resumed"]
     );
+    // Notices that did not wake the session are details; ids stand in for names.
+    live.state.toggle_details();
+    assert_eq!(
+        notice_rows(&mut live),
+        [
+            "◇ Workbench · A finished · B resumed",
+            "◇ tracker · Tracker idle"
+        ]
+    );
+    live.state.toggle_details();
 
-    // Replay rebuilds the same row from the hidden boundary message alone.
+    // Replay rebuilds the same rows from the hidden boundary message alone.
     let hidden = mimir_types::Message::User(mimir_types::UserMessage {
         content: mimir_types::MessageContent::Blocks(vec![
             mimir_types::ContentBlock::DisplayText {
@@ -1329,7 +1345,9 @@ async fn plugin_notice_renders_one_row_live_and_on_replay() {
         ]),
         details: serde_json::json!({
             mimir_types::USER_PLUGIN_NOTICES_KEY: [
-                {"plugin": "tracker", "key": "task-7", "title": "Task 7 review finished"}
+                {"plugin": "dev.example.bench", "name": "Workbench", "key": "a", "title": "A finished", "wake": true},
+                {"plugin": "tracker", "name": "", "key": "status", "title": "Tracker idle", "wake": false},
+                {"plugin": "dev.example.bench", "name": "Workbench", "key": "b", "title": "B resumed", "wake": true},
             ]
         }),
     });
@@ -1338,6 +1356,24 @@ async fn plugin_notice_renders_one_row_live_and_on_replay() {
     assert_eq!(replayed.state.transcript.turns, live.state.transcript.turns);
     assert_eq!(
         notice_rows(&mut replayed),
-        ["◇ tracker: Task 7 review finished"]
+        ["◇ Workbench · A finished · B resumed"]
+    );
+
+    // Rows saved before names and wake existed still load, as quiet id rows.
+    let legacy = mimir_types::Message::User(mimir_types::UserMessage {
+        content: mimir_types::MessageContent::Blocks(Vec::new()),
+        details: serde_json::json!({
+            mimir_types::USER_PLUGIN_NOTICES_KEY: [
+                {"plugin": "tracker", "key": "task-7", "title": "Task 7 review finished"}
+            ]
+        }),
+    });
+    let mut legacy_app = App::new_with_events(EventHandler::new_for_test());
+    legacy_app.state.transcript.replace_history(&[legacy]);
+    assert!(notice_rows(&mut legacy_app).is_empty());
+    legacy_app.state.toggle_details();
+    assert_eq!(
+        notice_rows(&mut legacy_app),
+        ["◇ tracker · Task 7 review finished"]
     );
 }

@@ -268,10 +268,16 @@ impl SubagentRunPresentation {
 pub struct PluginNotice {
     /// Posting plugin identity.
     pub plugin: String,
+    /// Posting plugin's display name; empty in records that predate it.
+    #[serde(default)]
+    pub name: String,
     /// Plugin-chosen coalescing key.
     pub key: String,
     pub title: String,
     pub body: String,
+    /// Whether the notice woke the session rather than waiting for a boundary.
+    #[serde(default)]
+    pub wake: bool,
 }
 
 /// A background subagent completion persisted with a prompt command.

@@ -1,4 +1,4 @@
-package mimir:tools@2.0.0;
+package mimir:tools@2.1.0;
 
 /// Invoke the tools of an owned conversation through its normal execution path.
 interface tool-invocation {
@@ -12,6 +12,13 @@ interface tool-invocation {
         stdout(list<u8>),
         stderr(list<u8>),
     }
+    /// Adjacent calls from one model turn that share `key` render as one row:
+    /// "<label> · <item>, <item>".
+    record row-group { key: string, label: string, item: string }
+    /// How the current call reads in the transcript. `title` replaces the
+    /// catalog title while it runs (the result's presentation sets the final
+    /// one); a quiet call shows only with details expanded, unless it fails.
+    record row-style { title: option<string>, quiet: bool, group: option<row-group> }
 
     resource snapshot {
         %list: func() -> list<tool-definition>;
@@ -22,6 +29,11 @@ interface tool-invocation {
     }
     /// Reports one update using the host-assigned identity of `context`.
     report: func(context: borrow<call-context>, update: update) -> result<_, string>;
+    /// Styles the row of the call identified by `context`; the latest style
+    /// persists with the call. Each text is one non-blank line of at most 120
+    /// characters for the title, 64 for the key, 60 for the label and 80 for
+    /// the item.
+    style-row: func(context: borrow<call-context>, style: row-style) -> result<_, string>;
 
     acquire: async func(context: borrow<call-context>, target: option<borrow<session>>) -> result<snapshot, string>;
     pinned-predecessor: func(context: borrow<call-context>) -> result<option<predecessor>, string>;

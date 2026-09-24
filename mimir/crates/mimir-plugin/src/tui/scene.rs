@@ -228,8 +228,8 @@ impl SurfaceKind {
     #[must_use]
     pub fn content_area(&self, area: SceneRect) -> SceneRect {
         let (horizontal, top, bottom) = match self {
-            Self::Overlay { .. } if area.width >= 8 && area.height >= 7 => (2, 3, 1),
-            Self::Overlay { .. } if area.width >= 8 && area.height >= 5 => (2, 1, 1),
+            Self::Overlay { .. } if area.width >= 8 && area.height >= 7 => (3, 2, 2),
+            Self::Overlay { .. } if area.width >= 8 && area.height >= 5 => (3, 1, 1),
             Self::Panel { .. } => {
                 let padded = u16::from(area.height >= PANEL_PADDED_MIN_HEIGHT);
                 (if area.width >= 6 { 2 } else { 0 }, padded, padded)
@@ -246,7 +246,8 @@ impl SurfaceKind {
 
     pub(super) fn horizontal_chrome(&self) -> u16 {
         match self {
-            Self::Overlay { .. } | Self::Panel { .. } => 4,
+            Self::Overlay { .. } => 6,
+            Self::Panel { .. } => 4,
             _ => 0,
         }
     }

@@ -158,6 +158,7 @@ impl GuestStore {
 impl GuestStore {
     pub(super) fn new(
         plugin_id: String,
+        plugin_name: String,
         configuration: String,
         activation: Option<GuestActivation>,
         memory_limit: super::GuestMemoryLimit,
@@ -234,6 +235,7 @@ impl GuestStore {
                 memory_account,
             ),
             plugin_id,
+            plugin_name,
             configuration,
             next_call_context: 0,
             call_contexts: HashMap::new(),
@@ -387,6 +389,8 @@ pub(crate) struct GuestStore {
         HashMap<u32, (u32, mimir_tools::PinnedTool, crate::ToolInvocation)>,
     pub(super) limits: GuestLimits,
     pub(super) plugin_id: String,
+    /// The manifest's human-readable name, else the id.
+    pub(super) plugin_name: String,
     pub(super) configuration: String,
     pub(super) activation: Option<GuestActivation>,
     next_call_context: u32,

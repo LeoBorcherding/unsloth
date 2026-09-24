@@ -145,6 +145,8 @@ pub(super) fn presentation_from_wit(value: wit::ToolPresentation) -> host::ToolP
         subagent: value.subagent.map(subagent_from_wit),
 
         semantic_content: None,
+        quiet: false,
+        group: None,
     }
 }
 pub(super) fn overrides_to_wit(

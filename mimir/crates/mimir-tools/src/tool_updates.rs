@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use mimir_types::ToolRowStyle;
+
 use crate::ShellOutputStream;
 
 /// One invocation-bound update. The host supplies tool-call attribution.
@@ -12,6 +14,8 @@ pub enum ToolUpdate {
         stream: ShellOutputStream,
         bytes: Vec<u8>,
     },
+    /// Replaces how the call's row reads; the latest style persists with the call.
+    Style(ToolRowStyle),
 }
 
 /// Generic update sink installed by the session event pipeline.
@@ -19,6 +23,7 @@ pub enum ToolUpdate {
 pub struct ToolUpdateEmitter {
     callback: Arc<dyn Fn(ToolUpdate) + Send + Sync>,
     accepting: Arc<Mutex<bool>>,
+    style: Arc<Mutex<Option<ToolRowStyle>>>,
 }
 
 impl ToolUpdateEmitter {
@@ -26,6 +31,7 @@ impl ToolUpdateEmitter {
         Self {
             callback: Arc::new(callback),
             accepting: Arc::new(Mutex::new(true)),
+            style: Arc::default(),
         }
     }
 
@@ -36,8 +42,20 @@ impl ToolUpdateEmitter {
     pub fn emit(&self, update: ToolUpdate) {
         let accepting = self.accepting.lock().expect("tool update emitter lock");
         if *accepting {
+            if let ToolUpdate::Style(style) = &update {
+                *self.style.lock().expect("tool row style lock") = Some(style.clone());
+            }
             (self.callback)(update);
         }
+    }
+
+    /// The latest row style this invocation published.
+    ///
+    /// # Panics
+    /// Panics if a previous publication panic poisoned the style lock.
+    #[must_use]
+    pub fn style(&self) -> Option<ToolRowStyle> {
+        self.style.lock().expect("tool row style lock").clone()
     }
 
     /// Permanently closes this invocation's sink and drains admitted publication.
