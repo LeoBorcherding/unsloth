@@ -73,6 +73,9 @@ pub(crate) const CHECKPOINT_ISSUE_UPDATES_KEY: &str = "checkpoint_issue_updates"
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
 const ACTIVE_CHECKPOINT_FOOTER: &str = "Unchanged anchors in retained visible tool output remain usable. Checkpoint summaries are not anchor sources; if exact anchors are no longer visible, reread the affected path/range with include_anchors=true.\n";
 const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
+/// A screenshot this many tool rounds old or newer stays verbatim; older ones
+/// fold into the checkpoint, which keeps their path for another look.
+const ACTIVE_IMAGE_ROUNDS: usize = 4;
 
 const MIN_CHECKPOINT_SAVINGS_CHARS: usize = 30_000;
 const MIN_CHECKPOINT_SAVINGS_CHARS_BIG: usize = 150_000;
@@ -438,7 +441,7 @@ async fn prepare_active_checkpoint(
 }
 
 /// Entry index ending the last tool round to fold. `keep_latest_image` moves
-/// the cut before the latest image round so the model still sees it.
+/// the cut before a recent image round so the model still sees it.
 fn active_tool_round_cut(
     entries: &[ProjectedSessionEntry],
     keep_latest_image: bool,
@@ -450,7 +453,10 @@ fn active_tool_round_cut(
     let cut_round = complete_rounds
         .iter()
         .rposition(|(start, end)| keep_latest_image && round_has_images(entries, *start, *end))
-        .filter(|visual_round| *visual_round <= default_cut)
+        .filter(|visual_round| {
+            *visual_round <= default_cut
+                && visual_round.saturating_add(ACTIVE_IMAGE_ROUNDS) >= complete_rounds.len()
+        })
         .and_then(|visual_round| visual_round.checked_sub(1))
         .unwrap_or(default_cut);
     complete_rounds.get(cut_round).map(|(_, end)| *end)
@@ -6089,6 +6095,51 @@ mod tests {
             outcome.tool == mimir_tools::tool_names::VIEW_IMAGE
                 && outcome.outcome.contains("image evidence")
         }));
+    }
+
+    #[test]
+    fn only_a_recent_screenshot_holds_the_active_cut() {
+        use mimir_types::{ImageSource, ToolResultContent};
+
+        let rounds = |image_round: usize| {
+            let mut entries = vec![projected_message("task", Message::user("check the UI"))];
+            for index in 0..10 {
+                let call_id = format!("tool-{index}");
+                let (name, content) = if index == image_round {
+                    (
+                        mimir_tools::tool_names::VIEW_IMAGE,
+                        ToolResultContent::Blocks(vec![ContentBlock::Image {
+                            source: ImageSource::local_path("artifacts/screenshot.png", None),
+                        }]),
+                    )
+                } else {
+                    ("shell", ToolResultContent::Text(format!("log {index}")))
+                };
+                entries.push(projected_message(
+                    &format!("call-{index}"),
+                    tool_call_message(&call_id, name),
+                ));
+                entries.push(projected_message(
+                    &format!("result-{index}"),
+                    Message::tool_result_with_details(
+                        &call_id,
+                        name,
+                        content,
+                        false,
+                        serde_json::Value::Null,
+                    ),
+                ));
+            }
+            entries
+        };
+
+        // Round 7 of 10 is recent: the cut stops before it (after round 6).
+        assert_eq!(active_tool_round_cut(&rounds(7), true), Some(14));
+        // Round 2 is old: it folds like any result, keeping the default cut.
+        assert_eq!(
+            active_tool_round_cut(&rounds(2), true),
+            active_tool_round_cut(&rounds(2), false)
+        );
     }
 
     #[tokio::test]
