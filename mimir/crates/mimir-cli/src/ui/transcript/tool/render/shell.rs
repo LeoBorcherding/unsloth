@@ -98,9 +98,25 @@ pub(in crate::ui::transcript) fn shell_lines(
     lines.extend(body);
 
     if mode == ToolOutputMode::Preview {
-        if let Some(exception) = shell::exception(last).filter(|exception| exception != title) {
+        // The red marker already says it failed; the note only adds why, quietly.
+        let exit = last
+            .shell_execution
+            .as_ref()
+            .filter(|shell| !shell.timed_out)
+            .and_then(|shell| shell.exit_code)
+            .filter(|code| *code != 0);
+        let note = exit
+            .map(|code| format!("exit {code}"))
+            .or_else(|| shell::exception(last).filter(|exception| exception != title));
+        if let Some(note) = note {
             lines.push(
-                compact_line(&exception, TOOL_BODY_PREFIX, width, theme::error_style()).into(),
+                compact_line(
+                    &note,
+                    TOOL_BODY_PREFIX,
+                    width,
+                    Style::default().fg(theme::error_color()),
+                )
+                .into(),
             );
         }
     } else {

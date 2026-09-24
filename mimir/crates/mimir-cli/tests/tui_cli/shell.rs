@@ -153,11 +153,7 @@ fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
         "{}",
         frame.contents()
     );
-    assert!(
-        frame.contents().contains("Failed (exit 7)"),
-        "{}",
-        frame.contents()
-    );
+    assert!(frame.contents().contains("exit 7"), "{}", frame.contents());
     assert_output_style(&frame, "FAILURE_OUTPUT");
     assert_success_preview(&frame, "true");
     quit(tui);

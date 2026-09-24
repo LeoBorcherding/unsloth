@@ -185,7 +185,7 @@ fn retained_user_commands_use_command_headings_not_numeric_titles() {
                 .join("\n");
             assert!(text.starts_with("◆︎ Ran "), "{text}");
             assert!(line_text(&rendered.lines[1]).starts_with("  │ "), "{text}");
-            assert!(text.contains("Failed (exit 101)"), "{text}");
+            assert!(text.contains("exit 101"), "{text}");
             assert!(text.contains("error: 3 targets failed:"), "{text}");
             assert!(!text.contains(&session.to_string()), "{text}");
             assert!(!text.contains("untrusted argument"), "{text}");
@@ -196,7 +196,7 @@ fn retained_user_commands_use_command_headings_not_numeric_titles() {
         }
         let full = rendered(&tool, 120, ToolOutputMode::Full);
         assert!(full.contains("✗ (101)"), "{full}");
-        assert!(!full.contains("Failed (exit 101)"), "{full}");
+        assert!(!full.contains("exit 101"), "{full}");
     }
 }
 
@@ -804,7 +804,7 @@ fn finished_rows_keep_their_title_and_report_the_outcome_below() {
     shell.duration_ms = Some(1_234);
     let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Ran rg TODO");
-    assert_eq!(rendered.last().unwrap(), "    Failed (exit 2)");
+    assert_eq!(rendered.last().unwrap(), "    exit 2");
     assert_eq!(
         rendered_rows(&tool, 100, ToolOutputMode::Full)
             .last()

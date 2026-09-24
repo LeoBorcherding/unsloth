@@ -174,7 +174,7 @@ mod tests {
     fn failures_timeouts_cancellation_and_unknown_sessions_remain_visible() {
         let launch = uuid::Uuid::new_v4();
         for (status, expected) in [
-            ("failed", "Failed (exit 7)"),
+            ("failed", "exit 7"),
             ("terminated", "Terminated"),
             ("completed", "(no output)"),
         ] {
@@ -271,10 +271,10 @@ mod tests {
         let rendered = render(&parts, ToolOutputMode::Preview);
         assert_eq!(rendered.matches("Ran cargo test").count(), 1, "{rendered}");
         assert!(rendered.contains("boom"), "{rendered}");
-        assert_eq!(rendered.matches("Failed (exit 7)").count(), 1, "{rendered}");
+        assert_eq!(rendered.matches("exit 7").count(), 1, "{rendered}");
         let full = render(&parts, ToolOutputMode::Full);
         assert!(full.contains("✗ (7)"), "{full}");
-        assert!(!full.contains("Failed (exit 7)"), "{full}");
+        assert!(!full.contains("exit 7"), "{full}");
     }
 
     #[test]
