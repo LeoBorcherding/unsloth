@@ -334,7 +334,7 @@ impl Context {
     }
 
     /// Reports fatal carrier loss, withdraws all live work, and leaves the
-    /// mount in a sticky failed state for inspection and explicit retirement.
+    /// mount failed for inspection until it is restarted or retired.
     pub async fn carrier_failed(&self, id: MountId, message: impl Into<String>) {
         self.inner.clone().carrier_failed(id, message.into()).await;
     }
@@ -684,12 +684,20 @@ impl MountHandle {
     }
 
     /// Handles fatal loss of the carrier backing this mount. Unlike retirement,
-    /// the withdrawn mount remains failed until explicitly retired.
+    /// the withdrawn mount remains failed until it is restarted or retired.
     pub async fn carrier_failed(&self, message: impl Into<String>) {
         self.context
             .clone()
             .carrier_failed(self.id, message.into())
             .await;
+    }
+
+    /// Returns a failed mount to inactive, so it activates again once its
+    /// requirements resolve, and waits until that settles. The failed
+    /// activation was recovered before the mount became failed. Returns
+    /// `false`, changing nothing, unless the mount is failed and not retiring.
+    pub async fn restart(&self) -> bool {
+        self.context.clone().restart(self.id).await
     }
 
     /// Returns the mount's sticky failure after activation recovery settles.
@@ -993,6 +1001,16 @@ impl ContextInner {
         {
             self.mark_stuck_retiring(id).await;
         }
+    }
+
+    async fn restart(self: Arc<Self>, id: MountId) -> bool {
+        let restarted = self.state.lock().await.restart(id);
+        if restarted {
+            self.changed.notify_waiters();
+            self.kick();
+            self.wait_until_settled_for(id).await;
+        }
+        restarted
     }
 
     async fn mark_stuck_retiring(&self, id: MountId) {
@@ -1480,6 +1498,17 @@ impl ContextState {
                 self.diagnostics.push(diagnostic);
             }
         }
+    }
+
+    fn restart(&mut self, id: MountId) -> bool {
+        let Some(record) = self.mounts.get_mut(&id) else {
+            return false;
+        };
+        if self.closing || record.retiring || !matches!(record.state, MountState::Failed(_)) {
+            return false;
+        }
+        record.state = MountState::Inactive;
+        true
     }
 
     fn record_recovery_errors(&mut self, id: MountId, errors: Vec<String>) {

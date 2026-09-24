@@ -49,7 +49,7 @@ pub struct SessionProjectionSnapshot {
 
     pub prompt_commands: Vec<SessionPromptCommand>,
     pub run_lifecycles: Vec<SessionRunLifecycle>,
-    pub latest_completed_run: Option<CompletedRun>,
+    pub latest_terminal_run: Option<TerminalRun>,
     pub run_lifecycle: Option<SessionRunLifecycle>,
     pub file_context_records: Vec<SessionFileContextRecord>,
     pub workspace_runtime_state: WorkspaceRuntimeState,
@@ -57,9 +57,11 @@ pub struct SessionProjectionSnapshot {
     pub usage: Usage,
 }
 
-/// Checkpoint data for the newest completed run.
+/// Checkpoint data for the newest run with any terminal status.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct CompletedRun {
+pub struct TerminalRun {
+    /// How the run ended; interrupted and failed runs are boundaries too.
+    pub status: super::RunLifecycleStatus,
     /// Last message covered by the checkpoint facts.
     pub source_boundary: String,
     /// Exact provider-valid observation messages selected from the run tail.
@@ -223,7 +225,7 @@ impl SessionProjectionSnapshot {
 
         let prompt_commands = prompt_commands_from_path(active_path);
         let run_lifecycles = run_lifecycles_from_path(active_path);
-        let latest_completed_run = completed_run(active_path);
+        let latest_terminal_run = terminal_run(active_path);
         let run_lifecycle = current_run_lifecycle_from_path(active_path);
         let file_context_records = active_file_context_records_from_path(active_path);
         let workspace_runtime_state = workspace_runtime_state_from_path(active_path);
@@ -245,7 +247,7 @@ impl SessionProjectionSnapshot {
 
             prompt_commands,
             run_lifecycles,
-            latest_completed_run,
+            latest_terminal_run,
             run_lifecycle,
             file_context_records,
             workspace_runtime_state,
@@ -293,41 +295,42 @@ fn workspace_state_from_message(message: &Message) -> Option<WorkspaceRuntimeSta
     WorkspaceRuntimeState::from_details(details)
 }
 
-fn completed_run(active_path: &[&SessionEntry]) -> Option<CompletedRun> {
-    let (completed_index, completed) = active_path
+fn terminal_run(active_path: &[&SessionEntry]) -> Option<TerminalRun> {
+    let (terminal_index, terminal) = active_path
         .iter()
         .enumerate()
         .rev()
         .find_map(|(index, entry)| entry.run_lifecycle().map(|run| (index, run)))?;
-    if completed.status != super::RunLifecycleStatus::Completed {
+    if terminal.status == super::RunLifecycleStatus::Started {
         return None;
     }
-    let source_boundary = active_path[..completed_index]
+    let source_boundary = active_path[..terminal_index]
         .iter()
         .rev()
         .find(|entry| entry.can_start_compaction_boundary())?
         .id()
         .to_string();
-    let started_index = active_path[..completed_index]
+    let started_index = active_path[..terminal_index]
         .iter()
         .enumerate()
         .rev()
         .find(|(_, entry)| {
             entry.run_lifecycle().is_some_and(|run| {
-                run.run_id == completed.run_id && run.status == super::RunLifecycleStatus::Started
+                run.run_id == terminal.run_id && run.status == super::RunLifecycleStatus::Started
             })
         })
         .map_or_else(
             || {
-                active_path[..completed_index]
+                active_path[..terminal_index]
                     .iter()
                     .rposition(|entry| entry.run_lifecycle().is_some())
             },
             |(index, _)| Some(index),
         );
     let run_entries =
-        &active_path[started_index.map_or(0, |index| index.saturating_add(1))..completed_index];
-    Some(CompletedRun {
+        &active_path[started_index.map_or(0, |index| index.saturating_add(1))..terminal_index];
+    Some(TerminalRun {
+        status: terminal.status,
         source_boundary,
         observation_messages: observation_messages(run_entries),
     })

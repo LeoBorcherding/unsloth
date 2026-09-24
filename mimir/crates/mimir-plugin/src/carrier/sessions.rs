@@ -38,6 +38,16 @@ fn attach(
     Ok(Resource::new_own(rep))
 }
 
+fn subscribe(
+    mut access: Access<GuestStore>,
+    handle: &Resource<wit::Session>,
+    detail: wit::EventDetail,
+) -> Result<StreamReader<wit::Event>, String> {
+    let events = session(access.get(), handle)?.subscribe(detail)?;
+    let events = super::stream::Events(events, &mimir_types::metrics::PLUGIN_SESSION_EVENTS);
+    StreamReader::new(&mut access, events).map_err(|error| error.to_string())
+}
+
 impl wit::Host for GuestStore {
     fn current(&mut self, context: CallContext) -> Result<Option<Resource<wit::Session>>, String> {
         let operation = operation(self, &context)?;
@@ -141,6 +151,13 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
 impl wit::HostSession for GuestStore {
     fn steer(&mut self, handle: Resource<wit::Session>, text: String) -> Result<(), String> {
         session(self, &handle)?.steer(text)
+    }
+    fn notify(
+        &mut self,
+        handle: Resource<wit::Session>,
+        notice: wit::Notice,
+    ) -> Result<(), String> {
+        session(self, &handle)?.notify(&self.plugin_id, notice)
     }
     fn answer(
         &mut self,
@@ -281,15 +298,35 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             operation(store, &context)?;
             session(store, &handle)
         })?;
-        session.snapshot().await
+        let snapshot = session.snapshot().await?;
+        mimir_types::metrics::PLUGIN_SNAPSHOTS.increment();
+        mimir_types::metrics::PLUGIN_SNAPSHOT_MESSAGES.add(snapshot.messages.len());
+        Ok(snapshot)
+    }
+    async fn status(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+    ) -> Result<wit::SessionStatus, String> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.status().await
     }
     fn subscribe(
-        mut access: Access<GuestStore>,
+        access: Access<GuestStore>,
         handle: Resource<wit::Session>,
     ) -> Result<StreamReader<wit::Event>, String> {
-        let events = session(access.get(), &handle)?.subscribe()?;
-        StreamReader::new(&mut access, super::stream::Events(events))
-            .map_err(|error| error.to_string())
+        subscribe(access, &handle, wit::EventDetail::Full)
+    }
+    fn subscribe_detail(
+        access: Access<GuestStore>,
+        handle: Resource<wit::Session>,
+        detail: wit::EventDetail,
+    ) -> Result<StreamReader<wit::Event>, String> {
+        subscribe(access, &handle, detail)
     }
     async fn prompt(
         accessor: &Accessor<GuestStore>,

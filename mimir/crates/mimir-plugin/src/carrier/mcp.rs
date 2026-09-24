@@ -199,9 +199,11 @@ impl GuestStore {
         let progress = operation.take_events();
         let completion = operation.completion();
         store.mcp_operations.insert(rep, operation);
-        let progress =
-            wasmtime::component::StreamReader::new(&mut access, super::stream::Events(progress))
-                .map_err(|error| error.to_string())?;
+        let progress = wasmtime::component::StreamReader::new(
+            &mut access,
+            super::stream::Events(progress, &mimir_types::metrics::PLUGIN_MCP_EVENTS),
+        )
+        .map_err(|error| error.to_string())?;
         let completion = wasmtime::component::FutureReader::new(&mut access, async move {
             Ok::<_, wasmtime::Error>(completion.await)
         })

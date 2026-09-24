@@ -47,7 +47,6 @@ struct PendingBlock {
     thinking: Option<String>,
     thinking_kind: Option<ThinkingKind>,
     thinking_signature: Option<String>,
-    thinking_started_at: Option<Instant>,
     tool_call_id: Option<String>,
     tool_call_name: Option<String>,
     provider_data: Option<serde_json::Value>,
@@ -70,9 +69,13 @@ pub struct StreamAccumulator {
     usage: Usage,
     model: Option<String>,
     message_id: Option<String>,
+    /// When the previous content block ended, initially the attempt start. A
+    /// thinking block lasts from here, so reasoning before its first delta counts.
+    previous_block_end: Instant,
 }
 
 impl StreamAccumulator {
+    /// Starts accumulating one model attempt.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -82,6 +85,7 @@ impl StreamAccumulator {
             usage: Usage::default(),
             model: None,
             message_id: None,
+            previous_block_end: Instant::now(),
         }
     }
 
@@ -99,9 +103,6 @@ impl StreamAccumulator {
                 provider_data,
             } => {
                 let pending = self.pending_blocks.entry(index).or_default();
-                if block_type == "thinking" {
-                    pending.thinking_started_at.get_or_insert_with(Instant::now);
-                }
                 pending.block_type = Some(block_type);
                 if !provider_data.is_null() {
                     pending.provider_data = Some(provider_data);
@@ -170,7 +171,6 @@ impl StreamAccumulator {
         pending
             .block_type
             .get_or_insert_with(|| "thinking".to_string());
-        pending.thinking_started_at.get_or_insert_with(Instant::now);
         match pending.thinking_kind {
             Some(ThinkingKind::Summary) if kind == ThinkingKind::Hidden => {}
             Some(ThinkingKind::Hidden) if kind == ThinkingKind::Summary => {
@@ -186,6 +186,8 @@ impl StreamAccumulator {
 
     fn finish_content_block(&mut self, index: usize) -> Option<ContentBlock> {
         let pending = self.pending_blocks.remove(&index)?;
+        let ended = Instant::now();
+        let started = std::mem::replace(&mut self.previous_block_end, ended);
         match pending.block_type.as_deref().unwrap_or_default() {
             "text" => {
                 let (provider_metadata, _) = split_provider_data(pending.provider_data);
@@ -217,9 +219,10 @@ impl StreamAccumulator {
                     thinking: pending.thinking.unwrap_or_default(),
                     signature: pending.thinking_signature.unwrap_or_default(),
                     kind: pending.thinking_kind.unwrap_or_default(),
-                    duration_ms: pending.thinking_started_at.map_or(0, |started_at| {
-                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
-                    }),
+                    duration_ms: u64::try_from(
+                        ended.saturating_duration_since(started).as_millis(),
+                    )
+                    .unwrap_or(u64::MAX),
                     provider_metadata,
                 })
             }
@@ -307,7 +310,7 @@ impl StreamAccumulator {
                 pending.text.is_some()
                     || pending.thinking.is_some()
                     || pending.thinking_signature.is_some()
-                    || pending.thinking_started_at.is_some()
+                    || pending.block_type.as_deref() == Some("thinking")
             })
     }
 
@@ -674,6 +677,61 @@ mod tests {
     }
 
     #[test]
+    fn thinking_duration_includes_reasoning_latency() {
+        let mut accumulator = StreamAccumulator::new();
+        // The provider reasoned for two seconds before streaming anything.
+        accumulator.previous_block_end = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(2))
+            .unwrap();
+        for event in [
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "thinking".into(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            },
+            StreamEvent::ContentBlockStop { index: 0 },
+            StreamEvent::ContentBlockStart {
+                index: 1,
+                block_type: "text".into(),
+                id: None,
+                name: None,
+                provider_data: serde_json::Value::Null,
+            },
+            StreamEvent::TextDelta {
+                index: 1,
+                text: "checking".into(),
+            },
+            StreamEvent::ContentBlockStop { index: 1 },
+            StreamEvent::ThinkingDelta {
+                index: 2,
+                thinking: "next step".into(),
+                kind: ThinkingKind::Summary,
+            },
+            StreamEvent::ContentBlockStop { index: 2 },
+        ] {
+            accumulator.process_event(event);
+        }
+
+        let response = accumulator.into_response().unwrap();
+        let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
+            panic!("expected block content");
+        };
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { duration_ms, .. } if *duration_ms >= 2_000
+        ));
+        assert!(
+            matches!(
+                &blocks[2],
+                ContentBlock::Thinking { duration_ms, .. } if *duration_ms < 2_000
+            ),
+            "later thinking starts at the end of the previous block"
+        );
+    }
+
+    #[test]
     fn response_settles_unstopped_thinking_with_required_duration() {
         let mut accumulator = StreamAccumulator::new();
         accumulator.process_event(StreamEvent::ThinkingDelta {
@@ -681,15 +739,9 @@ mod tests {
             thinking: "reasoning".into(),
             kind: ThinkingKind::Hidden,
         });
-        accumulator
-            .pending_blocks
-            .get_mut(&0)
-            .expect("thinking block should be pending")
-            .thinking_started_at = Some(
-            Instant::now()
-                .checked_sub(std::time::Duration::from_millis(1_250))
-                .unwrap(),
-        );
+        accumulator.previous_block_end = Instant::now()
+            .checked_sub(std::time::Duration::from_millis(1_250))
+            .unwrap();
 
         let response = accumulator.into_response().unwrap();
         let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
@@ -709,15 +761,9 @@ mod tests {
             thinking: "reasoning".into(),
             kind: ThinkingKind::Hidden,
         });
-        accumulator
-            .pending_blocks
-            .get_mut(&0)
-            .expect("thinking block should be pending")
-            .thinking_started_at = Some(
-            Instant::now()
-                .checked_sub(std::time::Duration::from_millis(1_250))
-                .unwrap(),
-        );
+        accumulator.previous_block_end = Instant::now()
+            .checked_sub(std::time::Duration::from_millis(1_250))
+            .unwrap();
 
         let response = accumulator.into_cancelled_response("test-model").unwrap();
         let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {

@@ -111,9 +111,10 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
 
     let outcome = app.subagents.outcome("agent-ready").unwrap().unwrap();
     let completion = crate::subagents::runs::completion_context(&outcome, 256).unwrap();
-    app.start_agent_input(mimir_agent::RunInput::subagent_completion_follow_up(vec![
-        completion,
-    ]));
+    app.start_agent_input(mimir_agent::RunInput::boundary_follow_up(
+        vec![completion],
+        [],
+    ));
     drain_until_idle(&mut app).await;
     let request = captured
         .lock()
@@ -198,7 +199,7 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
         })
         .collect();
     app.controller().acquire_prompt().unwrap().spawn(
-        mimir_agent::RunInput::subagent_completion_follow_up(completions),
+        mimir_agent::RunInput::boundary_follow_up(completions, []),
         None,
         None,
     );
@@ -1182,7 +1183,7 @@ async fn subagent_idle_wait_requires_eligible_parent_and_resumes_without_scrolli
     app.handle_session_update(Ok((
         Some("integration".into()),
         crate::runtime::controller::SessionUpdate::Started(Arc::new(
-            mimir_agent::RunInput::subagent_completion_follow_up(vec![completion]),
+            mimir_agent::RunInput::boundary_follow_up(vec![completion], []),
         )),
     )))
     .await;
@@ -1270,4 +1271,73 @@ async fn a_new_attachment_receives_pending_child_completion_from_the_session() {
     assert!(app.state.transcript.turns.iter().flat_map(|turn| &turn.parts).chain(app.state.transcript.progressing_parts()).any(|part| matches!(part,
         crate::state::TurnPart::SubagentNotice(crate::state::SubagentNotice::Completion { completion, delivered: false, .. })
             if completion.run.agent_id == "late-child")));
+}
+
+#[tokio::test]
+async fn plugin_notice_renders_one_row_live_and_on_replay() {
+    fn notice_rows(app: &mut App) -> Vec<String> {
+        let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        crate::ui::render_app_for_test(app, area, &mut buffer);
+        let screen = (area.top()..area.bottom())
+            .map(|row| {
+                (area.left()..area.right())
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            screen.iter().all(|row| !row.contains("model-only body")),
+            "{screen:#?}"
+        );
+        screen
+            .into_iter()
+            .filter(|row| row.contains('◇'))
+            .map(|row| row.trim().to_string())
+            .collect()
+    }
+    let notice = mimir_types::PluginNotice {
+        plugin: "tracker".into(),
+        key: "task-7".into(),
+        title: "Task 7 review finished".into(),
+        body: "model-only body".into(),
+    };
+    let mut live = App::new_with_events(EventHandler::new_for_test());
+    live.handle_agent_event_for_stream(
+        Some(crate::session::ActiveStreamKind::AgentTurn),
+        Some(mimir_agent::events::SessionEvent::Turn(
+            mimir_agent::TurnEvent::PluginNoticesDelivered {
+                notices: vec![notice],
+            },
+        )),
+        None,
+    );
+    assert_eq!(
+        notice_rows(&mut live),
+        ["◇ tracker: Task 7 review finished"]
+    );
+
+    // Replay rebuilds the same row from the hidden boundary message alone.
+    let hidden = mimir_types::Message::User(mimir_types::UserMessage {
+        content: mimir_types::MessageContent::Blocks(vec![
+            mimir_types::ContentBlock::DisplayText {
+                text: String::new(),
+            },
+            mimir_types::ContentBlock::ModelContext {
+                text: "<plugin_notices>model-only body</plugin_notices>".into(),
+            },
+        ]),
+        details: serde_json::json!({
+            mimir_types::USER_PLUGIN_NOTICES_KEY: [
+                {"plugin": "tracker", "key": "task-7", "title": "Task 7 review finished"}
+            ]
+        }),
+    });
+    let mut replayed = App::new_with_events(EventHandler::new_for_test());
+    replayed.state.transcript.replace_history(&[hidden]);
+    assert_eq!(replayed.state.transcript.turns, live.state.transcript.turns);
+    assert_eq!(
+        notice_rows(&mut replayed),
+        ["◇ tracker: Task 7 review finished"]
+    );
 }

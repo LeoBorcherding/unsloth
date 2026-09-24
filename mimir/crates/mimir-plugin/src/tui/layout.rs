@@ -266,7 +266,7 @@ impl TuiBrokerService {
                     .scene
                     .bounds
                     .preferred_width
-                    .saturating_add(surface.kind.chrome_size().0)
+                    .saturating_add(surface.kind.horizontal_chrome())
                     .min(width),
                 Placement::View if terminal => width,
                 _ => host_view.width,
@@ -279,10 +279,10 @@ impl TuiBrokerService {
                     ..SceneRect::default()
                 })
                 .width;
-            surface.desired = scene_height(&surface.scene, columns)
+            let content = scene_height(&surface.scene, columns)
                 .max(surface.scene.bounds.min_height)
-                .min(surface.scene.bounds.max_height)
-                .saturating_add(surface.kind.chrome_size().1);
+                .min(surface.scene.bounds.max_height);
+            surface.desired = content.saturating_add(surface.kind.vertical_chrome(content));
             surface.allocated = surface.desired;
         }
 
@@ -332,21 +332,7 @@ impl TuiBrokerService {
                 .min(remaining.saturating_sub(host.min_transcript_height))
         };
         remaining -= gap;
-        let mut budget = remaining.saturating_sub(host.min_transcript_height);
-        let mut host_slots = HostSlotHeights::default();
-        for surface in &mut selected {
-            let slot = match surface.placement {
-                Placement::AboveTranscript => Some(&mut host_slots.above_transcript),
-                Placement::BelowTranscript => Some(&mut host_slots.below_transcript),
-                Placement::AboveComposer => Some(&mut host_slots.above_composer),
-                _ => None,
-            };
-            if let Some(total) = slot {
-                surface.allocated = surface.desired.min(budget);
-                budget -= surface.allocated;
-                *total += surface.allocated;
-            }
-        }
+        let host_slots = allocate_docked(&mut selected, remaining, host.min_transcript_height);
         let rect = |y, h| SceneRect {
             x: 0,
             y,
@@ -475,7 +461,7 @@ impl TuiBrokerService {
                         .scene
                         .bounds
                         .preferred_width
-                        .saturating_add(surface.kind.chrome_size().0)
+                        .saturating_add(surface.kind.horizontal_chrome())
                         .min(width);
                     SceneRect {
                         x: width.saturating_sub(w) / 2,
@@ -496,8 +482,8 @@ impl TuiBrokerService {
                 scene: surface.scene,
                 area,
                 content: super::PreparedContent::default(),
-
                 inline_anchor: surface.inline_anchor,
+                focused: false,
             });
         }
         surfaces.sort_by_key(|surface| matches!(surface.kind, SurfaceKind::Overlay { .. }));
@@ -519,6 +505,57 @@ impl TuiBrokerService {
             theme_revision,
         }
     }
+}
+
+/// Sizes the surfaces docked above or below the transcript, from the `rows`
+/// the transcript and its docked surfaces share.
+///
+/// Host surfaces come first and leave the transcript `min_transcript` rows.
+/// Plugin surfaces yield to the transcript: together they never take it below
+/// half of `rows`, except that each keeps its first row while any remain, so a
+/// one-line summary stays visible on a small terminal.
+fn allocate_docked(selected: &mut [Selected], rows: u16, min_transcript: u16) -> HostSlotHeights {
+    let docked = |surface: &Selected| {
+        matches!(
+            surface.placement,
+            Placement::AboveTranscript | Placement::BelowTranscript | Placement::AboveComposer
+        )
+    };
+    let guest = |surface: &Selected| matches!(surface.owner, TuiOwner::Guest { .. });
+    let budget = rows.saturating_sub(min_transcript);
+    let mut guests = u16::try_from(
+        selected
+            .iter()
+            .filter(|surface| docked(surface) && guest(surface))
+            .count(),
+    )
+    .unwrap_or(u16::MAX);
+    let mut host_budget = budget.saturating_sub(guests);
+    let mut used = 0u16;
+    for surface in selected.iter_mut().filter(|s| docked(s) && !guest(s)) {
+        surface.allocated = surface.desired.min(host_budget);
+        host_budget -= surface.allocated;
+        used += surface.allocated;
+    }
+    let left = budget - used;
+    let mut allowance = (rows / 2).saturating_sub(used).max(guests).min(left);
+    for surface in selected.iter_mut().filter(|s| docked(s) && guest(s)) {
+        guests -= 1;
+        surface.allocated = surface
+            .desired
+            .min(allowance.saturating_sub(guests.min(allowance)));
+        allowance -= surface.allocated;
+    }
+    let mut slots = HostSlotHeights::default();
+    for surface in selected.iter() {
+        match surface.placement {
+            Placement::AboveTranscript => slots.above_transcript += surface.allocated,
+            Placement::BelowTranscript => slots.below_transcript += surface.allocated,
+            Placement::AboveComposer => slots.above_composer += surface.allocated,
+            _ => {}
+        }
+    }
+    slots
 }
 
 fn scene_height(scene: &SceneSnapshot, columns: u16) -> u16 {
@@ -713,5 +750,113 @@ mod tests {
         );
         broker.withdraw_surface(&owner, generation).unwrap();
         assert!(broker.prepare(80, 24, 0, frame()).selected_view.is_none());
+    }
+
+    #[test]
+    fn short_panels_spend_no_rows_on_padding() {
+        let panel = SurfaceKind::Panel {
+            role: PanelRole::Activity,
+            fill_height: false,
+        };
+        let content_height = |height| {
+            panel
+                .content_area(SceneRect {
+                    width: 40,
+                    height,
+                    ..SceneRect::default()
+                })
+                .height
+        };
+        assert_eq!(content_height(4), 4, "a squeezed panel keeps every row");
+        assert_eq!(content_height(5), 3);
+        assert_eq!(panel.vertical_chrome(2), 0);
+        assert_eq!(panel.vertical_chrome(3), 2);
+
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("board", "1");
+        broker
+            .sync_owner(
+                owner.clone(),
+                vec![contribution("board", panel, "one line")],
+            )
+            .unwrap();
+        let scene = broker.prepare(80, 24, 0, frame());
+        let surface = scene
+            .surfaces
+            .iter()
+            .find(|surface| surface.owner == owner)
+            .expect("the panel is docked");
+        assert_eq!(
+            (surface.area.height, surface.content_area().height),
+            (1, 1),
+            "a one-line panel takes one row"
+        );
+    }
+
+    #[test]
+    fn docked_plugin_surfaces_yield_to_the_transcript_but_keep_their_first_row() {
+        let lines = |count: usize| {
+            (0..count)
+                .map(|row| format!("line {row}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let slot = |id, text: &str| {
+            contribution(
+                id,
+                SurfaceKind::HostSlot {
+                    slot: HostSlot::AboveComposer,
+                },
+                text,
+            )
+        };
+        let broker = TuiBrokerService::new();
+        // A host checklist that alone would fill every spare row.
+        broker
+            .sync_owner(
+                TuiOwner::native("status"),
+                vec![slot("work-status", &lines(20))],
+            )
+            .unwrap();
+        let activity = TuiOwner::guest("activity", "1");
+        broker
+            .sync_owner(activity.clone(), vec![slot("summary", &lines(20))])
+            .unwrap();
+        let height = |scene: &PreparedScene, owner: &TuiOwner| {
+            scene
+                .surfaces
+                .iter()
+                .find(|surface| &surface.owner == owner)
+                .map_or(0, |surface| surface.area.height)
+        };
+
+        for (width, rows) in [(40, 12), (80, 24), (160, 48)] {
+            let scene = broker.prepare(width, rows, 0, frame());
+            let shared = scene.frame.messages.height + scene.host_slots.above_composer;
+            assert!(
+                height(&scene, &activity) >= 1,
+                "{width}x{rows}: the plugin keeps its first row"
+            );
+            assert!(
+                scene.frame.messages.height >= 1,
+                "{width}x{rows}: the transcript keeps its minimum"
+            );
+            assert!(
+                height(&scene, &activity) <= (shared / 2).max(1),
+                "{width}x{rows}: the plugin never takes the transcript's half"
+            );
+        }
+
+        // Without host surfaces competing, the plugin still leaves half the rows.
+        broker
+            .sync_owner(TuiOwner::native("status"), Vec::new())
+            .unwrap();
+        let scene = broker.prepare(80, 24, 0, frame());
+        assert!(scene.frame.messages.height >= height(&scene, &activity));
+        broker
+            .sync_owner(activity.clone(), vec![slot("summary", &lines(3))])
+            .unwrap();
+        let scene = broker.prepare(80, 24, 0, frame());
+        assert_eq!(height(&scene, &activity), 3, "a short slot is not shrunk");
     }
 }

@@ -366,6 +366,56 @@ async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
 }
 
 #[tokio::test]
+async fn owner_release_records_parent_cancelled_but_a_cancel_request_stays_user_cancelled() {
+    for (by_owner, expected, status) in [
+        (
+            false,
+            crate::ExecutionTerminalCause::UserCancelled,
+            mimir_memory::RunLifecycleStatus::Cancelled,
+        ),
+        (
+            true,
+            crate::ExecutionTerminalCause::ParentCancelled,
+            mimir_memory::RunLifecycleStatus::Interrupted,
+        ),
+    ] {
+        let memory = mimir_memory::JsonlSessionStore::temporary();
+        let provider = PendingProvider::default();
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(provider.clone())
+                .memory(memory.clone())
+                .session_id("owner-release")
+                .build()
+                .expect("agent should build"),
+        );
+        let mut stream = agent.run_stream(RunInput::new("wait for the owner"));
+        for _ in 0..20 {
+            if provider.calls() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if by_owner {
+            stream.control().cancel_as_owner();
+        } else {
+            stream.control().cancel();
+        }
+
+        let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
+        assert_eq!(output.stop_reason, StopReason::Cancelled);
+        assert_eq!(output.execution.terminal_cause, expected);
+        let projection = memory
+            .project_session("owner-release", mimir_memory::SessionLeafTarget::Default)
+            .await
+            .expect("cancelled run should project");
+        let run = projection.run_lifecycle.as_ref().expect("run lifecycle");
+        assert_eq!(run.terminal_cause, Some(expected));
+        assert_eq!(run.status, status);
+    }
+}
+
+#[tokio::test]
 async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let provider = OpenPendingStreamProvider::default();
@@ -550,9 +600,9 @@ async fn boundary_source_does_not_claim_after_cancellation() {
             matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
         })
         .await;
-        *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([
+        *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([
             completed_subagent(),
-        ]));
+        ], []));
         if hard_cancel {
             agent.cancel();
         } else {
@@ -586,9 +636,9 @@ async fn boundary_source_does_not_claim_after_cancellation() {
 async fn boundary_source_continues_an_otherwise_finished_run() {
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
     let source_provider = provider.clone();
-    let pending = Arc::new(Mutex::new(Some(RunInput::subagent_completion_follow_up([
+    let pending = Arc::new(Mutex::new(Some(RunInput::boundary_follow_up([
         completed_subagent(),
-    ]))));
+    ], []))));
     let source_pending = pending.clone();
     let agent = Arc::new(
         Agent::builder()
@@ -645,9 +695,9 @@ async fn boundary_source_does_not_preempt_goal_verification_or_claim_after_accep
     wait_for_stream_event(&mut stream, "goal verifier", |event| {
         matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
     }).await;
-    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([
+    *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([
         completed_subagent(),
-    ]));
+    ], []));
     release.notify_one();
     let output = wait_for_stream_completion(&mut stream, "verified completion").await;
     assert!(output.goal_completion.is_some());
@@ -689,7 +739,7 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
     .await;
     let mut completion = completed_subagent();
     completion.usage.input_tokens = 17;
-    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completion]));
+    *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([completion], []));
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
     assert_eq!(agent.auxiliary_usage().input_tokens, 0);
     tool.release.notify_one();
@@ -736,9 +786,9 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
         assert!(!updates[0].1.model_text().contains("<real_time_follow_up>"));
     }
     assert_eq!(agent.auxiliary_usage().input_tokens, 17);
-    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([
+    *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([
         completed_subagent(),
-    ]));
+    ], []));
     assert!(stream.next().await.is_none());
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
     assert!(

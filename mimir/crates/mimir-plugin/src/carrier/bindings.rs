@@ -7,6 +7,8 @@ wasmtime::component::bindgen!({
         "mimir:sessions/session-control.open": store,
         "mimir:sessions/session-control.[method]session.snapshot": store,
         "mimir:sessions/session-control.[method]session.subscribe": store,
+        "mimir:sessions/session-control.[method]session.subscribe-detail": store,
+        "mimir:sessions/session-control.[method]session.status": store,
         "mimir:sessions/session-control.[method]session.prompt": store,
         "mimir:sessions/session-control.[method]session.configure": store,
         "mimir:sessions/session-control.[method]session.decide-plan": store,

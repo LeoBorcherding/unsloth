@@ -126,6 +126,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
+        | TurnPart::PluginNotices(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
@@ -143,6 +144,7 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
+        | TurnPart::PluginNotices(_)
         | TurnPart::BranchSummary(_) => panic!("expected shell part"),
     }
 }
@@ -591,7 +593,7 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
         ContentBlock::Thinking {
             thinking: String::new(),
             kind: ThinkingKind::Hidden,
-            duration_ms: 750,
+            duration_ms: 1_750,
 
             provider_metadata: mimir_types::ProviderMetadata::default(),
             signature: serde_json::json!({
@@ -625,6 +627,38 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             if thinking.content.is_empty() && thinking.kind == ThinkingKind::Hidden
     ));
     assert!(matches!(turns[0].parts[2], TurnPart::Tool(_)));
+}
+
+#[test]
+fn empty_subsecond_thinking_is_hidden() {
+    let signed_thinking = |duration_ms| ContentBlock::Thinking {
+        thinking: String::new(),
+        kind: ThinkingKind::Hidden,
+        duration_ms,
+        provider_metadata: mimir_types::ProviderMetadata::default(),
+        signature: "encrypted".to_string(),
+    };
+    let turns = turns_from_messages(&[Message::assistant_blocks(vec![
+        signed_thinking(999),
+        ContentBlock::Text {
+            text: "answer".to_string(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
+        },
+        signed_thinking(1_000),
+    ])]);
+
+    assert_eq!(turns[0].parts.len(), 2);
+    assert!(matches!(turns[0].parts[0], TurnPart::Text(_)));
+    assert!(matches!(
+        turns[0].parts[1],
+        TurnPart::Thinking(ref thinking) if thinking.duration_ms() == 1_000
+    ));
+    assert!(ThinkingPart::completed(" ", ThinkingKind::Hidden, 999).is_negligible());
+    assert!(!ThinkingPart::completed("brief", ThinkingKind::Hidden, 0).is_negligible());
+    assert!(
+        !ThinkingPart::streaming("", ThinkingKind::Hidden, false, std::time::Instant::now())
+            .is_negligible()
+    );
 }
 
 #[test]
@@ -1218,7 +1252,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 raw_arguments: None,
                 id: "get-result".to_string(),
                 name: "get_subagent_result".to_string(),
-                arguments: serde_json::json!({"agent_id": "agent-42", "wait": true}),
+                arguments: serde_json::json!({"agent_id": "agent-42"}),
                 invocation: invocation(
                     "get-result",
                     ToolPresentation::new(ToolDisplayKind::Agent, "Check agent result")

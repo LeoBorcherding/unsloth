@@ -29,24 +29,24 @@ pub use jsonl::{
 };
 #[doc(inline)]
 pub use paths::{
-    is_valid_session_id, new_session_id, sanitize_session_cwd, session_dir_for_cwd, sessions_root,
-    validate_session_id,
+    AGENT_DIR_ENV, agent_dir, is_valid_session_id, new_session_id, sanitize_session_cwd,
+    session_dir_for_cwd, sessions_root, validate_session_id,
 };
 #[doc(inline)]
 pub use session_tree::{
-    CompletedRun, MAX_PLUGIN_SNAPSHOT_LINES, MAX_PLUGIN_SNAPSHOT_SPANS,
-    MAX_PLUGIN_SNAPSHOT_TEXT_BYTES, PlanLifecycleStatus, PlanNoticeKind, PluginDisplaySnapshot,
-    PluginSnapshotAnchor, PluginSnapshotEmphasis, PluginSnapshotLine, PluginSnapshotSpan,
-    PluginSnapshotTone, ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry,
-    PromptCommandImage, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
-    SessionBranchSummaryRef, SessionCompaction, SessionCompactionDisplay,
-    SessionCompactionMeasurement, SessionCompactionMeasurementBasis, SessionCompactionRef,
-    SessionCompactionTrigger, SessionDisplayEntry, SessionDisplayItem, SessionEntry,
-    SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin, SessionHeader,
-    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
-    SessionPromptCommand, SessionRevision, SessionRevisionLeaf, SessionRunLifecycle,
-    SessionSelection, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
-    SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot, SessionTreeToolInvocation,
+    MAX_PLUGIN_SNAPSHOT_LINES, MAX_PLUGIN_SNAPSHOT_SPANS, MAX_PLUGIN_SNAPSHOT_TEXT_BYTES,
+    PlanLifecycleStatus, PlanNoticeKind, PluginDisplaySnapshot, PluginSnapshotAnchor,
+    PluginSnapshotEmphasis, PluginSnapshotLine, PluginSnapshotSpan, PluginSnapshotTone,
+    ProjectedCompaction, ProjectedMessage, ProjectedSessionEntry, PromptCommandImage,
+    PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef,
+    SessionCompaction, SessionCompactionDisplay, SessionCompactionMeasurement,
+    SessionCompactionMeasurementBasis, SessionCompactionRef, SessionCompactionTrigger,
+    SessionDisplayEntry, SessionDisplayItem, SessionEntry, SessionFileContextRecord,
+    SessionFileContextSource, SessionForkOrigin, SessionHeader, SessionLeafTarget,
+    SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
+    SessionRevision, SessionRevisionLeaf, SessionRunLifecycle, SessionSelection, SessionTranscript,
+    SessionTranscriptCounts, SessionTreeRow, SessionTreeRowContent, SessionTreeRowKind,
+    SessionTreeSnapshot, SessionTreeToolInvocation, TerminalRun,
 };
 #[doc(inline)]
 pub use usage_journal::{

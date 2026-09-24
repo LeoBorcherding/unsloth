@@ -670,7 +670,7 @@ async fn wait_for_plugin_surface(broker: &mimir_plugin::TuiBrokerService) {
 }
 
 #[tokio::test]
-async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachment() {
+async fn plugin_created_session_omits_tui_only_plugins() {
     let temp = tempfile::tempdir().unwrap();
     let id = "com.example.tui-input";
     install_guest(temp.path(), id, &mimir_test_support::guest("tui_input"));
@@ -682,10 +682,16 @@ async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachm
     let mut text = std::fs::read_to_string(&manifest).unwrap();
     text.push_str("frontends = [\"tui\"]\n");
     std::fs::write(manifest, text).unwrap();
+    install_guest(
+        temp.path(),
+        "com.example.hello-tool",
+        &mimir_test_support::guest("hello_tool"),
+    );
     let runtime = RuntimeHost::new(
         ConfigStore::from_agent_dir(temp.path()),
         SessionFrontend::Tui,
     );
+    // Plugins create their sessions headless, even inside a TUI process.
     let (mut host, warnings) = runtime
         .open_session(
             SessionHostOpen {
@@ -703,23 +709,28 @@ async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachm
         )
         .await
         .unwrap();
-    assert_eq!(host.plugin_mounts().len(), 1, "{warnings:?}");
+    assert!(
+        warnings.is_empty(),
+        "inapplicable plugins are not warnings: {warnings:?}"
+    );
+    assert_eq!(host.plugin_names(), ["com.example.hello-tool"]);
     assert!(host.tui_broker().is_none());
     assert!(host.command_snapshot().accept("/quit").is_none());
     let broker = host.attach_tui().await.unwrap();
-    wait_for_plugin_surface(&broker).await;
-    let before_detach = host.command_snapshot();
-    host.detach_tui().await;
-    assert!(broker.snapshot().is_empty());
-    assert!(host.command_snapshot().accept("/quit").is_none());
-    assert!(before_detach.accept("/quit").unwrap().is_err());
-    assert!(host.command_snapshot().accept("/goal").is_some());
-    let reattached = host.attach_tui().await.unwrap();
-    wait_for_plugin_surface(&reattached).await;
     assert!(host.command_snapshot().accept("/quit").is_some());
+    broker.prepare(80, 24, 0, mimir_plugin::HostFrame::default());
+    assert!(broker.snapshot().is_empty());
     host.detach_tui().await;
-    assert!(reattached.snapshot().is_empty());
+    assert!(host.command_snapshot().accept("/quit").is_none());
     assert!(runtime.close_session(&mut host).await.completed());
+
+    let mut tui = open_test_host(&runtime, temp.path(), "tui-owned", SessionFrontend::Tui).await;
+    assert_eq!(
+        tui.plugin_names(),
+        ["com.example.hello-tool", "com.example.tui-input"]
+    );
+    wait_for_plugin_surface(tui.tui_broker().unwrap()).await;
+    assert!(runtime.close_session(&mut tui).await.completed());
 }
 
 #[tokio::test]

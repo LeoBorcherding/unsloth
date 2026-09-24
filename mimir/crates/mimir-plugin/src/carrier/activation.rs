@@ -36,6 +36,7 @@ impl Component for GuestComponent {
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let mount_failure = self.mount_failure.begin(scope.generation());
         let imported = |import| self.imports.contains(&import);
         let prompt_owner = mimir_tools::prompt_context::PromptOwner::guest(
             self.plugin_id.clone(),
@@ -89,6 +90,9 @@ impl Component for GuestComponent {
                 .expect("Plugin Runtime import has its semantic Service")
                 .diagnostics()
         });
+        if let Some(diagnostics) = &diagnostics {
+            mount_failure.log_to(diagnostics.clone(), operation_context.clone());
+        }
         let plugin_state = if imported(HostImport::PluginState) {
             Some((*scope.require(PLUGIN_STATE_SERVICE).await?).clone())
         } else {
@@ -226,7 +230,7 @@ impl Component for GuestComponent {
             publication: Arc::clone(&publication),
             published: published.clone(),
             service_work: self.factory.counters.services.clone(),
-            mount_failure: self.mount_failure.clone(),
+            mount_failure: mount_failure.clone(),
 
             host_system,
             diagnostics,
@@ -363,10 +367,11 @@ impl Component for GuestComponent {
         if let Some(service) = observation_service {
             let plugin_id = self.plugin_id.clone();
             let activation = activation_id;
-            let observer = self
+            let mut observer = self
                 .observer
                 .clone()
                 .expect("observation capability has a guest observer");
+            observer.mount_failure = mount_failure.clone();
             scope
                 .install(Effect::new(move |_| async move {
                     let registration = service
@@ -389,6 +394,7 @@ impl Component for GuestComponent {
         }
         publication.store(true, Ordering::Release);
         published.notify_waiters();
+        mount_failure.activated();
 
         Ok(())
     }

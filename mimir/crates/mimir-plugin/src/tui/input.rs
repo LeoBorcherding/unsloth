@@ -1111,7 +1111,14 @@ impl TuiBrokerService {
         }
         Ok(match outcome {
             InputDisposition::Consumed => InputOutcome::Consumed,
-            InputDisposition::Pass => fallback(&mut state, &input),
+            InputDisposition::Pass => {
+                let focus = state.input.focus.clone();
+                let outcome = fallback(&mut state, generation, &input);
+                if state.input.focus != focus {
+                    self.inner.changes.send_replace(bump_revision(&mut state));
+                }
+                outcome
+            }
         })
     }
 }
@@ -1136,7 +1143,13 @@ fn cycle_focus(state: &mut BrokerState, backwards: bool) {
     state.reveal_focus();
 }
 
-fn fallback(state: &mut BrokerState, input: &TuiInput) -> InputOutcome {
+/// Routes input a guest passed back. An Esc leaves a docked surface for the
+/// composer and stops: it would cancel the running turn there.
+fn fallback(
+    state: &mut BrokerState,
+    generation: ContributionGeneration,
+    input: &TuiInput,
+) -> InputOutcome {
     if let TuiInput::Key {
         key: InputKey::Tab | InputKey::BackTab,
         ..
@@ -1152,6 +1165,20 @@ fn fallback(state: &mut BrokerState, input: &TuiInput) -> InputOutcome {
                 }
             ),
         );
+        InputOutcome::Consumed
+    } else if matches!(
+        input,
+        TuiInput::Key {
+            key: InputKey::Escape,
+            ..
+        }
+    ) && state.contributions.get(&generation).is_some_and(|stored| {
+        matches!(
+            stored.contribution.kind,
+            SurfaceKind::Panel { .. } | SurfaceKind::HostSlot { .. }
+        )
+    }) {
+        state.input.focus = Some(FocusTarget::Host(HostFocus::Composer));
         InputOutcome::Consumed
     } else if state.input.modal.is_some() || state.selected_view.is_some() {
         InputOutcome::Consumed

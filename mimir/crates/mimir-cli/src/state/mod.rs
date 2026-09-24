@@ -32,7 +32,7 @@ pub(crate) use conversation::{
     shell_transcript_output,
 };
 pub use conversation::{
-    PlanReadyPreview, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,
+    PlanReadyPreview, PluginNoticeRow, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,
     ToolContextVisibilityState, ToolStatus, Turn, TurnPart, TurnRole,
 };
 pub use history_checkpoint::{HistoryCheckpointNotice, HistoryCheckpointState};

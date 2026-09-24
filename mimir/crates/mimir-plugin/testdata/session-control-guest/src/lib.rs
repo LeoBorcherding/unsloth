@@ -41,6 +41,15 @@ enum Action {
     Snapshot {
         name: String,
     },
+    /// Without a name, the callback's current session.
+    Status {
+        name: Option<String>,
+    },
+    /// Without a name, the callback's current session.
+    Notify {
+        name: Option<String>,
+        notice: api::Notice,
+    },
     Configure {
         name: String,
         configuration: api::ConfigurationChange,
@@ -165,6 +174,23 @@ impl Commands for Probe {
                 json!({"released": name})
             }
             Action::Snapshot { name } => json!(self.session(&name)?.snapshot(context).await?),
+            Action::Status { name: Some(name) } => {
+                json!(self.session(&name)?.status(context).await?)
+            }
+            Action::Status { name: None } => {
+                json!(mimir_plugin_sdk::session::status(context).await?)
+            }
+            Action::Notify {
+                name: Some(name),
+                notice,
+            } => {
+                self.session(&name)?.notify(&notice)?;
+                json!({"notified": true})
+            }
+            Action::Notify { name: None, notice } => {
+                mimir_plugin_sdk::session::notify(context, &notice)?;
+                json!({"notified": true})
+            }
             Action::Configure {
                 name,
                 configuration,

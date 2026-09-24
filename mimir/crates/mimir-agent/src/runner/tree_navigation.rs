@@ -631,6 +631,7 @@ mod tests {
             skills: Vec::new(),
             subagents: Vec::new(),
             subagent_completions: Vec::new(),
+            plugin_notices: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,

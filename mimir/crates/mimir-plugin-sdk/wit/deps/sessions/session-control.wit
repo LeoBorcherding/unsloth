@@ -98,6 +98,15 @@ interface session-control {
         plan: option<plan-artifact>,
         user-request: option<user-request>,
     }
+    /// Session state without messages, skills, or plan bodies. Prefer it to
+    /// `snapshot` when polling or reconciling request status.
+    record session-status {
+        info: session-info,
+        configuration: configuration,
+        active-request: option<string>,
+        requests: list<request-info>,
+        user-request: option<user-request>,
+    }
     record completion {
         request-id: string,
         stop-reason: string,
@@ -110,6 +119,29 @@ interface session-control {
         configured(configuration),
         /// A slow consumer missed events; retrieve a fresh snapshot.
         resync,
+    }
+    /// `lifecycle` delivers `completed`, `configured`, `resync`, and these
+    /// observations: input-accepted, turn-started, turn-completed, tool-started,
+    /// tool-completion-status, user-request-ready, tool-approval-requested,
+    /// tool-approval-settled, status, model-request-started (per-request token
+    /// estimate and context breakdown, no messages), token-warning,
+    /// model-retry-scheduled, and run-error. Streaming deltas, tool output,
+    /// context projections, display text, and run payloads are filtered by the
+    /// host before reaching the plugin.
+    enum event-detail { full, lifecycle }
+
+    /// Plugin status for the session's model, delivered as hidden context at
+    /// the next model boundary together with subagent completions. It is
+    /// labelled plugin status, never user instruction. A newer notice with the
+    /// same key replaces an undelivered one. `wake` also wakes a waiting or idle
+    /// session; otherwise the notice waits for the next boundary.
+    /// Limits: a non-empty key and title of at most 120 characters each, a
+    /// body of at most 4 KiB, and 32 undelivered keys per plugin in one session.
+    record notice {
+        key: string,
+        title: string,
+        body: string,
+        wake: bool,
     }
 
     record mcp-stdio {
@@ -144,7 +176,13 @@ interface session-control {
         /// Bounded committed model conversation. Zero selects no messages;
         /// limits may not exceed 4096 messages or 4 MiB.
         context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, string>;
+        /// Equivalent to `subscribe-detail(full)`.
         subscribe: func() -> result<stream<event>, string>;
+        subscribe-detail: func(detail: event-detail) -> result<stream<event>, string>;
+        /// Session info, configuration, and request state without messages.
+        status: async func(context: borrow<call-context>) -> result<session-status, string>;
+        /// Queue a notice from this plugin for this session's model.
+        notify: func(notice: notice) -> result<_, string>;
         /// Returns after acceptance. Completion arrives in the event stream.
         /// start rejects a busy session; follow-up queues behind its active work.
         prompt: async func(context: borrow<call-context>, input: input, delivery: delivery) -> result<string, string>;

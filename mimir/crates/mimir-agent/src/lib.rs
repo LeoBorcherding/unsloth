@@ -741,12 +741,17 @@ impl Agent {
         let (control_tx, control_rx) = mpsc::channel(64);
         let (steering_tx, steering_rx) = mpsc::unbounded_channel();
 
-        let steering_gate = events::SteeringGate::default();
+        let steering_gate = events::SteeringGate::with_boundary_signal(
+            self.runtime
+                .tool_extensions
+                .get::<mimir_tools::BoundarySignal>()
+                .map(|signal| signal.as_ref().clone()),
+        );
         let runner_steering_gate = steering_gate.clone();
-        let graceful_cancel = CancellationToken::new();
+        let cancellation = events::RunCancellation::default();
 
         let agent = Arc::clone(self);
-        let runner_cancel = graceful_cancel.clone();
+        let runner_cancel = cancellation.clone();
 
         let task = tokio::spawn(Box::pin(async move {
             let result = Box::pin(runner::run_agent_streaming(
@@ -781,7 +786,7 @@ impl Agent {
             Some(steering_tx),
             Some(observation),
             steering_gate,
-            graceful_cancel,
+            cancellation,
         )
     }
 
@@ -809,10 +814,10 @@ impl Agent {
             close_guard,
         } = self.observe_stream(&event_emitter.activity_id(), event_tx);
         let (control_tx, control_rx) = mpsc::channel(64);
-        let graceful_cancel = CancellationToken::new();
+        let cancellation = events::RunCancellation::default();
 
         let agent = Arc::clone(self);
-        let runner_cancel = graceful_cancel.clone();
+        let runner_cancel = cancellation.graceful.clone();
 
         let task = tokio::spawn(async move {
             let result = runner::navigate_tree_streaming(
@@ -844,7 +849,7 @@ impl Agent {
             None,
             Some(observation),
             events::SteeringGate::default(),
-            graceful_cancel,
+            cancellation,
         )
     }
 

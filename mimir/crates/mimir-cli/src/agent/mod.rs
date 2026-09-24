@@ -444,9 +444,16 @@ impl MimirAgentBuilder {
             )
             .agent_interception(self.interception.clone());
 
-        if let Some(runs) = subagents {
-            builder = builder
-                .boundary_input_source(Arc::new(move || runs.take_pending_completion_input()));
+        let notices = root
+            .then(|| {
+                self.tool_extensions
+                    .get::<crate::runtime::notices::SessionNotices>()
+            })
+            .flatten();
+        if subagents.is_some() || notices.is_some() {
+            builder = builder.boundary_input_source(Arc::new(move || {
+                boundary_follow_up(subagents.as_ref(), notices.as_deref())
+            }));
         }
 
         if session_id == self.session.id
@@ -456,7 +463,10 @@ impl MimirAgentBuilder {
         }
         let tool_extensions = self.agent_tool_extensions();
         if !root {
+            // Children answer to their parent, not the session's user or wakeups.
             tool_extensions.remove::<mimir_tools::ask_user::UserResponderHandle>();
+            tool_extensions.remove::<mimir_tools::BoundarySignal>();
+            tool_extensions.remove::<crate::runtime::notices::SessionNotices>();
         }
         if let Some(access) = mcp_access {
             tool_extensions.insert(access);
@@ -498,6 +508,29 @@ impl MimirAgentBuilder {
 
         Ok(builder.build()?)
     }
+}
+
+/// Claims boundary input for the root agent: a bounded batch of background
+/// completions and every pending plugin notice, delivered as one hidden message.
+pub(crate) fn boundary_follow_up(
+    runs: Option<&SubagentRuns>,
+    notices: Option<&crate::runtime::notices::SessionNotices>,
+) -> Option<mimir_agent::RunInput> {
+    let completions = runs.map(SubagentRuns::take_pending_completions);
+    let notices = notices.map(crate::runtime::notices::SessionNotices::take);
+    let completions = completions.unwrap_or_default();
+    let notices = notices.unwrap_or_default();
+    if completions.is_empty() && notices.is_empty() {
+        return None;
+    }
+    let workers = runs
+        .filter(|_| !completions.is_empty())
+        .map(SubagentRuns::session_worker_presentations);
+    let input = mimir_agent::RunInput::boundary_follow_up(completions, notices);
+    Some(match workers {
+        Some(workers) => input.with_session_workers(workers),
+        None => input,
+    })
 }
 
 fn subagent_role_prompt(instructions: &str, built_in: bool, selection: &ModeCandidates) -> String {

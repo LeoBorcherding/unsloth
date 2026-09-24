@@ -23,7 +23,11 @@ pub(crate) async fn capture(cwd: &Path) -> Result<String, String> {
     use mimir_tools::tool_primitives::git;
 
     if !git::is_git_worktree(cwd) {
-        return Err("Review subagent requires a Git repository".to_string());
+        // Reviews of plain directories still work from the brief and files.
+        return Ok(format!(
+            "## Launch-time Git snapshot\n\nNo Git repository at {}. Inspect the files and evidence named in the brief directly.\n",
+            cwd.display()
+        ));
     }
     let state = read_state(cwd).await?;
     let root = git::repository_root(cwd)
@@ -148,6 +152,17 @@ mod tests {
             staged_stat: String::new(),
             unstaged_stat: "1 file changed".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn review_context_outside_git_is_not_an_error() {
+        let temp = tempfile::tempdir().expect("temp dir");
+
+        let context = capture(temp.path())
+            .await
+            .expect("a review outside Git still launches");
+
+        assert!(context.contains(&format!("No Git repository at {}", temp.path().display())));
     }
 
     #[test]

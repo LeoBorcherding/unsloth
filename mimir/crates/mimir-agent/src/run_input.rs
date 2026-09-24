@@ -2,7 +2,7 @@ use std::{fmt, ops::Range, path::PathBuf, str::FromStr};
 
 use mimir_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use mimir_types::{
-    AcceptedPlanContext, GoalContext, ImageDetail, ImageSource, PlanArtifactIdentity,
+    AcceptedPlanContext, GoalContext, ImageDetail, ImageSource, PlanArtifactIdentity, PluginNotice,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptCommandTextRange,
     PromptIntent, SubagentRunPresentation, TaskIntent,
@@ -18,6 +18,7 @@ pub struct RunInput {
     skills: Vec<RunSkill>,
     subagent_mentions: Vec<RunSubagentMention>,
     subagent_completions: Vec<PromptCommandSubagentCompletion>,
+    plugin_notices: Vec<PluginNotice>,
     session_workers: Vec<SubagentRunPresentation>,
     omitted_session_workers: usize,
     images: Vec<RunImage>,
@@ -111,6 +112,7 @@ impl RunInput {
             skills: Vec::new(),
             subagent_mentions: Vec::new(),
             subagent_completions: Vec::new(),
+            plugin_notices: Vec::new(),
             session_workers: Vec::new(),
             omitted_session_workers: 0,
             images: Vec::new(),
@@ -169,13 +171,16 @@ impl RunInput {
         self
     }
 
-    /// Creates a hidden follow-up containing completed background subagents.
+    /// Creates hidden boundary input carrying completed background subagents
+    /// and plugin status notices; neither is user instruction.
     #[must_use]
-    pub fn subagent_completion_follow_up(
+    pub fn boundary_follow_up(
         completions: impl IntoIterator<Item = PromptCommandSubagentCompletion>,
+        notices: impl IntoIterator<Item = PluginNotice>,
     ) -> Self {
         let mut input = Self::continue_task("");
         input.subagent_completions.extend(completions);
+        input.plugin_notices.extend(notices);
         input
     }
 
@@ -365,6 +370,18 @@ impl RunInput {
         &self.subagent_completions
     }
 
+    /// Returns plugin status notices supplied to the model.
+    #[must_use]
+    pub fn plugin_notices(&self) -> &[PluginNotice] {
+        &self.plugin_notices
+    }
+
+    /// Returns whether this input carries boundary updates rather than only user text.
+    #[must_use]
+    pub fn has_boundary_updates(&self) -> bool {
+        !self.subagent_completions.is_empty() || !self.plugin_notices.is_empty()
+    }
+
     /// Returns the point-in-time session worker snapshot.
     #[must_use]
     pub fn session_workers(&self) -> &[SubagentRunPresentation] {
@@ -408,7 +425,7 @@ impl RunInput {
 
     #[must_use]
     pub(crate) fn model_text(&self) -> String {
-        if self.visible_text.is_empty() && !self.subagent_completions.is_empty() {
+        if self.visible_text.is_empty() && self.has_boundary_updates() {
             return String::new();
         }
         match self.prompt_intent {
@@ -487,6 +504,7 @@ impl RunInput {
                 .map(PromptCommandSubagentMention::from)
                 .collect(),
             subagent_completions: self.subagent_completions().to_vec(),
+            plugin_notices: self.plugin_notices.clone(),
             images: self.images().iter().map(PromptCommandImage::from).collect(),
             prompt_intent: self.prompt_intent(),
             task_intent: self.task_intent().clone(),
@@ -1188,7 +1206,7 @@ mod tests {
         )
         .with_changed_files(["src/auth.rs".to_string()], 2)
         .with_result_truncated(true);
-        let input = RunInput::subagent_completion_follow_up([completion.clone()]);
+        let input = RunInput::boundary_follow_up([completion.clone()], []);
 
         assert!(input.model_text().is_empty());
         let command = input.prompt_command("prompt-1", PromptCommandStatus::Completed);
@@ -1201,6 +1219,32 @@ mod tests {
         assert!(restored.text.is_empty());
         assert_eq!(restored.prompt_intent, PromptIntent::Continue);
         assert_eq!(restored.subagent_completions, [completion]);
+    }
+
+    #[test]
+    fn prompt_command_round_trips_plugin_notices() {
+        let notice = mimir_types::PluginNotice {
+            plugin: "tracker".into(),
+            key: "task-7".into(),
+            title: "Task 7 review finished".into(),
+            body: "Review passed.".into(),
+        };
+        let input = RunInput::boundary_follow_up([], [notice.clone()]);
+
+        assert!(input.model_text().is_empty());
+        let command = input.prompt_command("prompt-1", PromptCommandStatus::Started);
+        let value = serde_json::to_value(&command).unwrap();
+        assert_eq!(value["pluginNotices"][0]["title"], "Task 7 review finished");
+        let restored: SessionPromptCommand = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.plugin_notices, [notice]);
+
+        let ordinary =
+            RunInput::new("hello").prompt_command("prompt-2", PromptCommandStatus::Queued);
+        let value = serde_json::to_value(&ordinary).unwrap();
+        assert!(
+            value.get("pluginNotices").is_none(),
+            "commands without notices keep their existing shape"
+        );
     }
 
     #[test]

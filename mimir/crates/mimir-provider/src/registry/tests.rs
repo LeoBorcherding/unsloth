@@ -49,21 +49,24 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
         Some("max".to_string())
     );
 
-    let sol = chatgpt
-        .model("gpt-6-sol")
-        .expect("GPT-6 Sol should be available offline");
-    assert_eq!(sol.name.as_deref(), Some("GPT-6 Sol"));
-    assert_eq!(sol.context_window, Some(272_000));
-    assert_eq!(sol.max_output_tokens, Some(128_000));
-    assert!(sol.supports_image_input());
-    assert!(sol.capabilities.tool_use);
-    assert!(sol.capabilities.thinking);
-    assert_eq!(
-        sol.thinking_level_map
-            .as_ref()
-            .and_then(|map| map.map(ReasoningEffort::Max)),
-        Some("max".to_string())
-    );
+    for (id, name) in [("gpt-6-luna", "GPT-6 Luna"), ("gpt-6-sol", "GPT-6 Sol")] {
+        let model = chatgpt
+            .model(id)
+            .expect("GPT-6 model should be available offline");
+        assert_eq!(model.name.as_deref(), Some(name));
+        assert_eq!(model.context_window, Some(272_000));
+        assert_eq!(model.max_output_tokens, Some(128_000));
+        assert!(model.supports_image_input());
+        assert!(model.capabilities.tool_use);
+        assert!(model.capabilities.thinking);
+        assert_eq!(
+            model
+                .thinking_level_map
+                .as_ref()
+                .and_then(|map| map.map(ReasoningEffort::Max)),
+            Some("max".to_string())
+        );
+    }
 }
 
 #[test]

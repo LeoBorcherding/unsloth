@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::definition::{
     AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+    WAIT_FOR_UPDATES_TOOL_NAME,
 };
 use super::runs::{SubagentRequest, SubagentRunStatus, SubagentRuns};
 
@@ -44,6 +45,12 @@ pub(crate) struct GetSubagentResultTool {
 
 #[derive(Clone)]
 pub(crate) struct SendSubagentMessageTool {
+    runs: SubagentRuns,
+}
+
+/// Root-only wait for input that the next model boundary delivers.
+#[derive(Clone)]
+pub(crate) struct WaitForUpdatesTool {
     runs: SubagentRuns,
 }
 
@@ -113,10 +120,18 @@ enum SelectedOperation {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ResultInput {
     agent_id: String,
-    #[serde(default)]
-    wait: bool,
+}
+
+const WAIT_FOR_UPDATES_DEFAULT_SECONDS: u16 = 900;
+const WAIT_FOR_UPDATES_MAX_SECONDS: u16 = 3600;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitForUpdatesInput {
+    timeout_seconds: Option<u16>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,7 +230,7 @@ impl AgentTool {
 
     fn background_receipt(status: &str, run_id: &str, attempt: u32) -> String {
         format!(
-            "Background subagent admitted as {status} with ID {run_id}, attempt {attempt}. Use this exact agent_id and attempt with send_subagent_message; status may change before delivery. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically. Continue meaningful independent work; when blocked on the required result, wait with get_subagent_result(wait=true). Do not invent busywork, poll, sleep, or finish before integrating and verifying required results."
+            "Background subagent admitted as {status} with ID {run_id}, attempt {attempt}. Use this exact agent_id and attempt with send_subagent_message; status may change before delivery. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically. Continue meaningful independent work; when blocked on the required result, call wait_for_updates. Do not invent busywork, poll, sleep, or finish before integrating and verifying required results."
         )
     }
 }
@@ -437,7 +452,7 @@ impl Tool for AgentTool {
 
     fn contract(&self) -> ToolContract {
         let capability = format!(
-            "Capability: starts or continues a session-scoped child in the shared working tree. Work directly by default. Honor explicit delegation requests; otherwise delegate only when concrete parallel benefit, context compression, genuine specialization, or risk-justified independent review outweighs launch, coordination, and integration overhead. Size or separability alone is not enough. Background delegation needs meaningful concurrent parent work, not a token task before waiting. Sequential delegation must justify quality or context benefits, not speed. Give each child a concrete objective, relevant context, scope, and expected result. Children run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned: do not duplicate it. The parent must integrate required results and verify the combined outcome. run_in_background defaults to true; explicit false waits for the result. Fresh launch uses a fresh conversation. Continue reuses the terminal worker conversation, including persisted conversation restoration after reopening the same saved session when available. Reopening refreshes current runtime configuration; it does not preserve live processes or automatically resume interrupted work. Revalidate the current workspace. Replace uses a fresh conversation when the assignment needs a different approach. Background completion arrives automatically. Once launched, continue independent work; when blocked on a required result, wait with get_subagent_result(wait=true). Do not poll, sleep, or finish before integrating required results. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
+            "Capability: starts or continues a session-scoped child in the shared working tree. Work directly by default. Honor explicit delegation requests; otherwise delegate only when concrete parallel benefit, context compression, genuine specialization, or risk-justified independent review outweighs launch, coordination, and integration overhead. Size or separability alone is not enough. Background delegation needs meaningful concurrent parent work, not a token task before waiting. Sequential delegation must justify quality or context benefits, not speed. Give each child a concrete objective, relevant context, scope, and expected result. Children run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned: do not duplicate it. The parent must integrate required results and verify the combined outcome. run_in_background defaults to true; explicit false waits for the result. Fresh launch uses a fresh conversation. Continue reuses the terminal worker conversation, including persisted conversation restoration after reopening the same saved session when available. Reopening refreshes current runtime configuration; it does not preserve live processes or automatically resume interrupted work. Revalidate the current workspace. Replace uses a fresh conversation when the assignment needs a different approach. Background completion arrives automatically. Once launched, continue independent work; when blocked on a required result, call wait_for_updates. Do not poll, sleep, or finish before integrating required results. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
             REASONING_LEVELS.join(", "),
             self.capability_catalog()
         );
@@ -598,8 +613,7 @@ impl Tool for GetSubagentResultTool {
         json!({
             "type": "object",
             "properties": {
-                "agent_id": subagent_handle_schema("Subagent handle beginning with `agent-`, returned by the agent tool. Never use a shell session_id."),
-                "wait": {"type": "boolean", "default": false, "description": "Wait until the agent reaches a terminal state."}
+                "agent_id": subagent_handle_schema("Subagent handle beginning with `agent-`, returned by the agent tool. Never use a shell session_id.")
             },
             "required": ["agent_id"],
             "additionalProperties": false
@@ -614,16 +628,13 @@ impl Tool for GetSubagentResultTool {
         explicit_contract(
             self,
             "Retrieve a subagent's retained result.",
-            "Capability: returns the full retained output for a session worker handle. With wait=false (the default), an active run returns one status snapshot without blocking. With wait=true, the call waits for terminal status; cancelling the wait leaves the child running. Foreground launches already return their result directly, and background completion is announced automatically. Retrieve after completion when the preview was truncated, or wait once when the next step requires the active child's result. Do not poll repeatedly or pair this tool with sleeps.",
-            &[
-                r#"{"agent_id":"agent-3f8b2c"}"#,
-                r#"{"agent_id":"agent-3f8b2c","wait":true}"#,
-            ],
+            "Capability: returns the full retained output for a session worker handle. An active run returns one status snapshot without blocking. Foreground launches already return their result directly, and background completion is announced automatically. Retrieve after completion when the preview was truncated. To wait for completion, call wait_for_updates instead. Do not poll repeatedly or pair this tool with sleeps.",
+            &[r#"{"agent_id":"agent-3f8b2c"}"#],
             "Use the exact agent_id from the launch result or completion notification. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not retrieve again unless prior output was compacted or unavailable. Completed, failed, deadline, stopped, and interrupted handles may be continued with the agent tool; queued or running handles must be steered instead.",
         )
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
         let input: ResultInput = match serde_json::from_value(input) {
             Ok(input) => input,
             Err(error) => return contract_error(format!("Invalid result input: {error}")),
@@ -635,56 +646,180 @@ impl Tool for GetSubagentResultTool {
                 return contract_error(error);
             }
         };
-        if !input.wait {
-            return match self.runs.outcome(&agent_id) {
-                Ok(Some(outcome)) => {
-                    let include_usage = self.runs.claim_completion(&agent_id);
-                    outcome_result(
-                        Ok(outcome),
-                        ToolPresentationOverride::default(),
-                        include_usage,
-                    )
-                }
-                Ok(None) => {
-                    let snapshot = self.runs.snapshot(&agent_id);
-                    match snapshot {
-                        Some(snapshot) => {
-                            let timing = snapshot.remaining.map_or_else(
-                                || format!("{}s elapsed", snapshot.elapsed.as_secs()),
-                                |remaining| format!("{}s remaining", remaining.as_secs()),
-                            );
-                            ToolResult::success(format!(
-                                "Subagent {} is {}: {} ({timing}, phase {}, {} tool uses).",
-                                agent_id,
-                                snapshot.status.as_str(),
-                                snapshot.activity,
-                                snapshot.phase,
-                                snapshot.tool_uses
-                            ))
-                        }
-                        .with_presentation(Self::status_presentation(&snapshot).into()),
-                        None => contract_error(format!("Unknown subagent '{agent_id}'")),
-                    }
-                }
-                Err(error) => contract_error(error),
-            };
-        }
-        tokio::select! {
-            result = self.runs.wait(&agent_id) => {
-                let include_usage = result.is_ok() && self.runs.claim_completion(&agent_id);
+        match self.runs.outcome(&agent_id) {
+            Ok(Some(outcome)) => {
+                let include_usage = self.runs.claim_completion(&agent_id);
                 outcome_result(
-                    result,
+                    Ok(outcome),
                     ToolPresentationOverride::default(),
                     include_usage,
                 )
             }
-            () = invocation_deadline(ctx.invocation_deadline) => {
-                ToolResult::error("Stopped waiting at the parent invocation deadline; the background subagent is still running")
-                    .with_presentation(self.presentation_for_id(&agent_id).into())
+            Ok(None) => match self.runs.snapshot(&agent_id) {
+                Some(snapshot) => {
+                    let timing = snapshot.remaining.map_or_else(
+                        || format!("{}s elapsed", snapshot.elapsed.as_secs()),
+                        |remaining| format!("{}s remaining", remaining.as_secs()),
+                    );
+                    ToolResult::success(format!(
+                        "Subagent {} is {}: {} ({timing}, phase {}, {} tool uses).",
+                        agent_id,
+                        snapshot.status.as_str(),
+                        snapshot.activity,
+                        snapshot.phase,
+                        snapshot.tool_uses
+                    ))
+                    .with_presentation(Self::status_presentation(&snapshot).into())
+                }
+                None => contract_error(format!("Unknown subagent '{agent_id}'")),
+            },
+            Err(error) => contract_error(error),
+        }
+    }
+}
+
+impl WaitForUpdatesTool {
+    pub(crate) fn new(runs: SubagentRuns) -> Self {
+        Self { runs }
+    }
+
+    fn presentation() -> ToolPresentation {
+        ToolPresentation::new(ToolDisplayKind::Generic, "Wait for updates")
+            .with_running_title("Waiting for updates")
+            .with_preview(ToolPreviewPolicy::Compact)
+    }
+
+    /// Concrete claimable input, preferring source counts over stale signal flags.
+    fn pending(
+        &self,
+        signal: &mimir_tools::BoundarySignal,
+        notices: Option<&crate::runtime::notices::SessionNotices>,
+    ) -> Vec<String> {
+        let mut pending = Vec::new();
+        if signal.pending().steering {
+            pending.push("user guidance".to_string());
+        }
+        let completions = self.runs.pending_completion_count();
+        if completions > 0 {
+            pending.push(counted(completions, "subagent completion"));
+        }
+        let notices = notices.map_or(0, crate::runtime::notices::SessionNotices::waking);
+        if notices > 0 {
+            pending.push(counted(notices, "plugin wake notice"));
+        }
+        pending
+    }
+
+    fn active_workers(&self) -> usize {
+        self.runs
+            .snapshots()
+            .iter()
+            .filter(|snapshot| snapshot.background && !snapshot.status.is_terminal())
+            .count()
+    }
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for WaitForUpdatesTool {
+    fn name(&self) -> &str {
+        WAIT_FOR_UPDATES_TOOL_NAME
+    }
+
+    fn presentation(&self, _input: &Value) -> ToolPresentation {
+        Self::presentation()
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": WAIT_FOR_UPDATES_MAX_SECONDS,
+                    "default": WAIT_FOR_UPDATES_DEFAULT_SECONDS,
+                    "description": "Longest wait before returning with no update. Background work continues after a timeout."
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn permission_level(&self) -> PermissionLevel {
+        PermissionLevel::ReadOnly
+    }
+
+    fn contract(&self) -> ToolContract {
+        explicit_contract(
+            self,
+            "Wait for user guidance, subagent completions, or plugin wake notices.",
+            "Capability: blocks until input for this session is ready, then returns what is pending; that input is delivered with this result at the next model boundary. Returns at once when something is already pending, and otherwise on user guidance, a background subagent completion, a plugin wake notice, timeout (default 900 s, maximum 3600 s), or cancellation. Use it only when no useful independent work remains; it replaces polling, sleeps, and repeated status checks. A timeout leaves background work running.",
+            &["{}", r#"{"timeout_seconds":300}"#],
+            "Read the delivered input before acting. After a timeout, decide whether waiting is still useful before calling again.",
+        )
+    }
+
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+        let input: WaitForUpdatesInput = match serde_json::from_value(input) {
+            Ok(input) => input,
+            Err(error) => return contract_error(format!("Invalid wait input: {error}")),
+        };
+        let seconds = input
+            .timeout_seconds
+            .unwrap_or(WAIT_FOR_UPDATES_DEFAULT_SECONDS);
+        if !(1..=WAIT_FOR_UPDATES_MAX_SECONDS).contains(&seconds) {
+            return contract_error(format!(
+                "timeout_seconds must be 1–{WAIT_FOR_UPDATES_MAX_SECONDS}"
+            ));
+        }
+        let Some(signal) = ctx.extensions.get::<mimir_tools::BoundarySignal>() else {
+            return contract_error(
+                "wait_for_updates is available only to the session's root agent".to_string(),
+            );
+        };
+        let notices = ctx
+            .extensions
+            .get::<crate::runtime::notices::SessionNotices>();
+        let presentation = Self::presentation();
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(u64::from(seconds));
+        loop {
+            // Observe before checking sources so a racing signal still wakes this wait.
+            let observed = signal.generation();
+            let pending = self.pending(&signal, notices.as_deref());
+            if !pending.is_empty() {
+                return ToolResult::success(format!(
+                    "Updates are ready: {}. They are delivered with this result; read them before acting.",
+                    pending.join(", ")
+                ))
+                .with_presentation(presentation.with_summary(pending.join(", ")).into());
             }
-            () = ctx.cancel_token.cancelled() => {
-                ToolResult::error("Stopped waiting; the background subagent is still running")
-                    .with_presentation(self.presentation_for_id(&agent_id).into())
+            tokio::select! {
+                biased;
+                () = ctx.cancel_token.cancelled() => {
+                    return ToolResult::error("Stopped waiting for updates; background work continues")
+                        .with_presentation(presentation.into());
+                }
+                () = invocation_deadline(ctx.invocation_deadline) => {
+                    return ToolResult::error("Stopped waiting at the parent invocation deadline; background work continues")
+                        .with_presentation(presentation.into());
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    return ToolResult::success(format!(
+                        "No updates arrived within {seconds}s; {} still active. Continue useful work, or wait again only if the next step still depends on an update.",
+                        counted(self.active_workers(), "background subagent")
+                    ))
+                    .with_presentation(presentation.with_summary("no updates").into());
+                }
+                () = signal.changed_after(observed) => {}
             }
         }
     }
@@ -781,7 +916,7 @@ impl Tool for SendSubagentMessageTool {
                     Some(GuidanceNotDeliveredReason::Finalizing) => (
                         "not_delivered",
                         Some("finalizing"),
-                        "Wait for completion with get_subagent_result(wait=true), then integrate the result. Do not retry steering this attempt.",
+                        "Wait for its completion with wait_for_updates, then integrate the result. Do not retry steering this attempt.",
                     ),
                 };
                 ToolResult::success(
@@ -957,6 +1092,11 @@ mod tests {
         assert_eq!(
             result.pointer("/properties/agent_id/pattern"),
             Some(&json!(SUBAGENT_HANDLE_PATTERN))
+        );
+        assert_eq!(
+            result["properties"].as_object().unwrap().len(),
+            1,
+            "waiting belongs to wait_for_updates: {result}"
         );
         assert_eq!(
             steering.pointer("/properties/agent_id/pattern"),
@@ -1136,7 +1276,8 @@ mod tests {
         let tools = [
             Box::new(AgentTool::new(runs.clone())) as Box<dyn Tool>,
             Box::new(GetSubagentResultTool::new(runs.clone())),
-            Box::new(SendSubagentMessageTool::new(runs)),
+            Box::new(SendSubagentMessageTool::new(runs.clone())),
+            Box::new(WaitForUpdatesTool::new(runs)),
         ];
         let contracts = tools
             .iter()
@@ -1190,7 +1331,7 @@ mod tests {
                     "concurrently up to the limit",
                     "exclusively child-owned",
                     "integrate required results",
-                    "when blocked on a required result, wait with get_subagent_result(wait=true)",
+                    "when blocked on a required result, call wait_for_updates",
                     "run_in_background defaults to true",
                     "persisted conversation restoration",
                 ],
@@ -1201,7 +1342,8 @@ mod tests {
                 &result.usage,
                 &[
                     "full retained output",
-                    "cancelling the wait leaves the child running",
+                    "status snapshot without blocking",
+                    "call wait_for_updates instead",
                     "background completion is announced automatically",
                     "Do not poll repeatedly",
                 ],
@@ -1395,7 +1537,7 @@ mod tests {
         assert!(receipt.contains("do not duplicate that work"));
         assert!(receipt.contains("Completion arrives automatically"));
         assert!(receipt.contains("poll, sleep, or finish before integrating"));
-        assert!(receipt.contains("wait with get_subagent_result(wait=true)"));
+        assert!(receipt.contains("call wait_for_updates"));
         assert!(receipt.contains("when blocked on the required result"));
         assert!(receipt.contains("Continue meaningful independent work"));
         assert!(receipt.contains("Do not invent busywork"));
@@ -1634,5 +1776,156 @@ mod tests {
             error: error.map(ToOwned::to_owned),
             changed_files: Vec::new(),
         }
+    }
+
+    fn wait_context(extensions: mimir_tools::Extensions) -> ToolContext {
+        ToolContext {
+            working_dir: std::env::current_dir().unwrap(),
+            session_id: "wait-session".to_string(),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            tool_call_id: None,
+            invocation_id: None,
+            invocation_deadline: None,
+            session_mode: mimir_types::SessionMode::Build,
+            tool_runtime: mimir_tools::ToolRuntimeState::new(),
+            extensions,
+        }
+    }
+
+    fn root_wait_context() -> (ToolContext, mimir_tools::BoundarySignal) {
+        let extensions = mimir_tools::Extensions::default();
+        let signal = mimir_tools::BoundarySignal::default();
+        extensions.insert(signal.clone());
+        (wait_context(extensions), signal)
+    }
+
+    #[test]
+    fn get_subagent_result_schema_has_no_wait() {
+        let tool = GetSubagentResultTool::new(SubagentRuns::new("schema", 1, |_| {}));
+        let schema = tool.input_schema();
+        assert_eq!(schema["required"], json!(["agent_id"]));
+        assert!(schema.pointer("/properties/wait").is_none());
+        assert!(schema.pointer("/properties/timeout_seconds").is_none());
+        assert!(
+            serde_json::from_value::<ResultInput>(json!({"agent_id": "agent-a", "wait": true}))
+                .is_err(),
+            "the removed parameter is rejected, not ignored"
+        );
+        let contract = tool.contract();
+        assert_eq!(contract.examples, [r#"{"agent_id":"agent-3f8b2c"}"#]);
+    }
+
+    #[tokio::test]
+    async fn wait_for_updates_returns_immediately_when_completion_pending() {
+        let runs = SubagentRuns::new("wait-session", 1, |_| {});
+        runs.insert_snapshot_for_test(
+            test_outcome(SubagentRunStatus::Completed, None, None).snapshot,
+        );
+        let (context, _signal) = root_wait_context();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            WaitForUpdatesTool::new(runs.clone()).execute(json!({}), &context),
+        )
+        .await
+        .expect("pending input returns without waiting");
+        assert!(!result.is_error, "{}", result.content);
+        assert!(
+            result.content.contains("1 subagent completion"),
+            "{}",
+            result.content
+        );
+        assert!(
+            runs.completion_is_pending("agent-opaque"),
+            "the next boundary, not the wait, claims the completion"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_updates_returns_on_steering_signal_and_times_out_otherwise() {
+        let runs = SubagentRuns::new("wait-session", 1, |_| {});
+        let tool = WaitForUpdatesTool::new(runs);
+        let (context, signal) = root_wait_context();
+
+        let timed_out = tool.execute(json!({"timeout_seconds": 5}), &context).await;
+        assert!(!timed_out.is_error, "{}", timed_out.content);
+        assert!(timed_out.content.contains("No updates arrived within 5s"));
+
+        let waiting = tool.execute(json!({}), &context);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        signal.signal(mimir_tools::BoundaryUpdate::Steering);
+        let woke = waiting.await;
+        assert!(woke.content.contains("user guidance"), "{}", woke.content);
+
+        // A stale completion signal without claimable work does not end the wait.
+        signal.mark_consumed(signal.generation());
+        signal.signal(mimir_tools::BoundaryUpdate::SubagentCompletion);
+        let stale = tool.execute(json!({"timeout_seconds": 1}), &context).await;
+        assert!(
+            stale.content.contains("No updates arrived"),
+            "{}",
+            stale.content
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_for_updates_is_root_only_and_bounded() {
+        let tool = WaitForUpdatesTool::new(SubagentRuns::new("wait-session", 1, |_| {}));
+        let child = tool
+            .execute(json!({}), &wait_context(mimir_tools::Extensions::default()))
+            .await;
+        assert!(child.is_error);
+        assert!(child.content.contains("root agent"));
+        let (context, _signal) = root_wait_context();
+        for timeout in [0, 3601] {
+            let result = tool
+                .execute(json!({"timeout_seconds": timeout}), &context)
+                .await;
+            assert!(result.is_error, "{timeout}");
+        }
+        let cancelled = {
+            context.cancel_token.cancel();
+            tool.execute(json!({}), &context).await
+        };
+        assert!(cancelled.is_error);
+        assert!(cancelled.content.contains("Stopped waiting"));
+    }
+
+    #[tokio::test]
+    async fn wait_for_updates_returns_on_wake_notice() {
+        let tool = WaitForUpdatesTool::new(SubagentRuns::new("wait-session", 1, |_| {}));
+        let (context, signal) = root_wait_context();
+        let notices = crate::runtime::notices::SessionNotices::new(signal);
+        context.extensions.insert(notices.clone());
+        let notice = |key: &str, wake| crate::runtime::notices::PluginNotice {
+            key: key.to_string(),
+            title: "Task changed".to_string(),
+            body: String::new(),
+            wake,
+        };
+
+        let waiting = tool.execute(json!({"timeout_seconds": 60}), &context);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        notices.post("tracker", notice("status", false)).unwrap();
+        tokio::task::yield_now().await;
+        assert!(
+            futures::poll!(waiting.as_mut()).is_pending(),
+            "status notices wait for the next boundary"
+        );
+        notices.post("tracker", notice("review", true)).unwrap();
+        let woke = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .expect("a wake notice ends the wait");
+        assert!(
+            woke.content.contains("1 plugin wake notice"),
+            "{}",
+            woke.content
+        );
+        assert_eq!(
+            notices.take().len(),
+            2,
+            "the boundary, not the wait, claims notices"
+        );
     }
 }

@@ -9,7 +9,7 @@ use std::{
 
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use fs2::FileExt;
-use mimir_types::{MimirError, Result, Usage};
+use mimir_types::{MimirError, Result, Usage, metrics};
 use serde::{Deserialize, Serialize};
 
 /// The global append-only usage journal.
@@ -237,7 +237,11 @@ impl UsageJournal {
         }
         file.write_all(&lines)?;
         file.flush()?;
+        let fsync_started = std::time::Instant::now();
         file.sync_all()?;
+        metrics::USAGE_JOURNAL_FSYNCS.increment();
+        metrics::USAGE_JOURNAL_FSYNC_MICROS.add_duration(fsync_started.elapsed());
+        metrics::USAGE_JOURNAL_APPENDED_BYTES.add(lines.len());
         if !existed
             && let Some(parent) = self
                 .path

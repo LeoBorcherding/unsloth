@@ -6,7 +6,7 @@ use super::{
 };
 use super::{JsonlSessionStore, active_summary_target, validate_summary_header_session_id};
 use crate::{SessionRevision, SessionRevisionLeaf, contained_fs::ContainedDir};
-use mimir_types::{MimirError, Result};
+use mimir_types::{MimirError, Result, metrics};
 
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
@@ -126,6 +126,7 @@ impl JsonlSessionStore {
         let mut line = serde_json::to_string(entry)?;
         line.push('\n');
         file.write_all(line.as_bytes()).await?;
+        metrics::JSONL_APPENDED_BYTES.add(line.len());
         Ok(())
     }
 
@@ -135,7 +136,10 @@ impl JsonlSessionStore {
         mut file: tokio::fs::File,
     ) -> Result<()> {
         file.flush().await?;
+        let fsync_started = std::time::Instant::now();
         file.sync_data().await?;
+        metrics::JSONL_FSYNCS.increment();
+        metrics::JSONL_FSYNC_MICROS.add_duration(fsync_started.elapsed());
         let file = file.into_std().await;
         root.validate_mutable_file(&file)?;
         #[cfg(test)]

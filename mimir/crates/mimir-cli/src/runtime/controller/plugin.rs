@@ -278,55 +278,18 @@ impl PluginSession for SessionAccess {
             &controller.session_id,
             projection.latest_plan_lifecycle.as_ref(),
         )?;
-        let lifecycle = controller
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned");
-        let user_request = controller
-            .user_requests
-            .lock()
-            .expect("session question state mutex poisoned")
-            .as_ref()
-            .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
-        let queued = controller.follow_ups.ids();
-
-        let presentation = controller.presentation();
-        let skills = skill_descriptions(&presentation.prompt_context);
+        let api::SessionStatus {
+            info,
+            configuration,
+            active_request,
+            requests,
+            user_request,
+        } = session_status(&controller, &projection);
         Ok(api::Snapshot {
-            info: api::SessionInfo {
-                id: controller.session_id.clone(),
-                cwd: controller.cwd.display().to_string(),
-                title: None,
-                live: !lifecycle.retiring,
-            },
-            configuration: configuration(&controller.configuration()),
-            active_request: lifecycle.active_request.clone(),
-            requests: projection
-                .prompt_commands
-                .iter()
-                .map(|command| {
-                    use mimir_memory::PromptCommandStatus as Status;
-                    let status = if lifecycle.active_request.as_deref()
-                        == Some(command.command_id.as_str())
-                    {
-                        api::RequestStatus::Running
-                    } else {
-                        match command.status {
-                            Status::Completed => api::RequestStatus::Completed,
-                            Status::Cancelled => api::RequestStatus::Cancelled,
-                            Status::Errored => api::RequestStatus::Failed,
-                            Status::Queued if queued.contains(&command.command_id) => {
-                                api::RequestStatus::Queued
-                            }
-                            Status::Queued | Status::Started => api::RequestStatus::Interrupted,
-                        }
-                    };
-                    api::RequestInfo {
-                        id: command.command_id.clone(),
-                        status,
-                    }
-                })
-                .collect(),
+            info,
+            configuration,
+            active_request,
+            requests,
             messages: projection
                 .display_items
                 .iter()
@@ -338,15 +301,19 @@ impl PluginSession for SessionAccess {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
 
-            skills,
+            skills: skill_descriptions(&controller.presentation().prompt_context),
             plan,
-            user_request: user_request
-                .as_ref()
-                .map(crate::runtime::host::observation::guest_user_request),
+            user_request,
         })
     }
 
-    fn subscribe(&self) -> Result<mpsc::Receiver<api::Event>, String> {
+    async fn status(&self) -> Result<api::SessionStatus, String> {
+        let controller = self.controller()?;
+        let projection = controller.projection().await?;
+        Ok(session_status(&controller, &projection))
+    }
+
+    fn subscribe(&self, detail: api::EventDetail) -> Result<mpsc::Receiver<api::Event>, String> {
         let controller = self.controller()?;
         let mut updates = controller.api_updates.subscribe();
         let (sender, receiver) = mpsc::channel(64);
@@ -360,6 +327,10 @@ impl PluginSession for SessionAccess {
                         Err(broadcast::error::RecvError::Closed) => return,
                     },
                 };
+                // Filter before queueing so skipped events never reach guest memory.
+                if detail == api::EventDetail::Lifecycle && !lifecycle_event(&event) {
+                    continue;
+                }
                 if sender.send(event).await.is_err() {
                     return;
                 }
@@ -385,6 +356,18 @@ impl PluginSession for SessionAccess {
             )
             .await
             .map(|receipt| receipt.id)
+    }
+
+    fn notify(&self, plugin: &str, notice: api::Notice) -> Result<(), String> {
+        self.controller()?.notify(
+            plugin,
+            crate::runtime::notices::PluginNotice {
+                key: notice.key,
+                title: notice.title,
+                body: notice.body,
+                wake: notice.wake,
+            },
+        )
     }
 
     fn steer(&self, text: String) -> Result<(), String> {
@@ -440,6 +423,87 @@ impl PluginSession for SessionAccess {
         if let Ok(controller) = self.controller() {
             controller.cancel();
         }
+    }
+}
+
+/// Status shared by snapshots; it never converts conversation messages.
+fn session_status(
+    controller: &super::SessionController,
+    projection: &mimir_memory::SessionProjectionSnapshot,
+) -> api::SessionStatus {
+    let lifecycle = controller
+        .lifecycle
+        .lock()
+        .expect("session lifecycle mutex poisoned");
+    let user_request = controller
+        .user_requests
+        .lock()
+        .expect("session question state mutex poisoned")
+        .as_ref()
+        .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
+    let queued = controller.follow_ups.ids();
+    api::SessionStatus {
+        info: api::SessionInfo {
+            id: controller.session_id.clone(),
+            cwd: controller.cwd.display().to_string(),
+            title: None,
+            live: !lifecycle.retiring,
+        },
+        configuration: configuration(&controller.configuration()),
+        active_request: lifecycle.active_request.clone(),
+        requests: projection
+            .prompt_commands
+            .iter()
+            .map(|command| {
+                use mimir_memory::PromptCommandStatus as Status;
+                let status =
+                    if lifecycle.active_request.as_deref() == Some(command.command_id.as_str()) {
+                        api::RequestStatus::Running
+                    } else {
+                        match command.status {
+                            Status::Completed => api::RequestStatus::Completed,
+                            Status::Cancelled => api::RequestStatus::Cancelled,
+                            Status::Errored => api::RequestStatus::Failed,
+                            Status::Queued if queued.contains(&command.command_id) => {
+                                api::RequestStatus::Queued
+                            }
+                            Status::Queued | Status::Started => api::RequestStatus::Interrupted,
+                        }
+                    };
+                api::RequestInfo {
+                    id: command.command_id.clone(),
+                    status,
+                }
+            })
+            .collect(),
+        user_request: user_request
+            .as_ref()
+            .map(crate::runtime::host::observation::guest_user_request),
+    }
+}
+
+/// Lifecycle subscribers observe request and tool progress, not streamed content.
+fn lifecycle_event(event: &api::Event) -> bool {
+    use mimir_plugin::session_observation::Event as Observed;
+    match event {
+        api::Event::Completed(_) | api::Event::Configured(_) | api::Event::Resync => true,
+        api::Event::Display(_) => false,
+        api::Event::Observation(observation) => matches!(
+            observation.event,
+            Observed::InputAccepted(_)
+                | Observed::TurnStarted(_)
+                | Observed::TurnCompleted(_)
+                | Observed::ToolStarted(_)
+                | Observed::ToolCompletionStatus(_)
+                | Observed::UserRequestReady(_)
+                | Observed::ToolApprovalRequested(_)
+                | Observed::ToolApprovalSettled(_)
+                | Observed::Status(_)
+                | Observed::ModelRequestStarted(_)
+                | Observed::TokenWarning(_)
+                | Observed::ModelRetryScheduled(_)
+                | Observed::RunError(_)
+        ),
     }
 }
 

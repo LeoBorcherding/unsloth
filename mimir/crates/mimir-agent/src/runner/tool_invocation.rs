@@ -256,6 +256,9 @@ impl ToolInvocationBroker {
     ) -> ToolResult {
         let runtime = &self.runtime;
         let metadata = &self.metadata;
+        // Only calls nested under a model or user tool call are evidence of the
+        // conversation's work. Ambient plugin calls keep their rows and results.
+        let attributable = context.extensions.get::<ToolInvocationLineage>().is_some();
         let events = context.extensions.get::<crate::SessionEventEmitter>();
         let nested_artifacts = context.extensions.get::<NestedArtifactPublications>();
         let _call = match runtime.try_call_guard() {
@@ -326,6 +329,7 @@ impl ToolInvocationBroker {
             runtime,
             events.as_deref(),
             metadata.message_count,
+            attributable,
         )
         .await;
         if let Some(publications) = nested_artifacts {
@@ -346,6 +350,7 @@ async fn finalize_nested_tool(
     runtime: &crate::ToolExecutionRuntime,
     events: Option<&crate::SessionEventEmitter>,
     message_count: usize,
+    attributable: bool,
 ) -> ToolResult {
     if let Some(error) = execution.persistence_error {
         return ToolResult::error(error);
@@ -354,6 +359,7 @@ async fn finalize_nested_tool(
         runtime,
         &execution,
         Some(&format!("tool-round-{message_count}")),
+        attributable,
     )
     .await;
     if let Some(events) = events {
@@ -486,19 +492,13 @@ async fn run_single_tool(
     executed_input = request.tool_input.clone();
     request.presentation = tool.presentation(&executed_input);
 
-    if let Some(reason) = tool_policy::availability_denial(
+    if let Some(result) = tool_policy::availability_denial(
         request.mode_selection,
         tool,
         request.origin,
         &request.tool_ctx,
     ) {
-        return finish_tool_execution_observed(
-            request,
-            executed_input,
-            ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::PolicyDenied),
-            start,
-        )
-        .await;
+        return finish_tool_execution_observed(request, executed_input, result, start).await;
     }
 
     if let Some(result) = invocation_preflight_error(
@@ -747,13 +747,10 @@ fn invocation_guard_error(
     {
         return Some(ToolResult::error(error).with_retry_policy(ToolRetryPolicy::ContractRejected));
     }
-    if let Some(reason) =
+    if let Some(result) =
         tool_policy::model_execution_denial(mode_selection, tool.tool(), origin, context, input)
     {
-        return Some(
-            ToolResult::error(format!("Permission denied: {reason}"))
-                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
-        );
+        return Some(result);
     }
     if approved_input.is_some_and(|approved| approved != input) {
         return Some(

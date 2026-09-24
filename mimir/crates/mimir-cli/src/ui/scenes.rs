@@ -295,9 +295,14 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
             );
         }
     } else if matches!(surface.kind, SurfaceKind::Panel { .. }) {
+        let border = if surface.focused {
+            theme::modal_border_style().fg(theme::accent_color())
+        } else {
+            theme::modal_border_style()
+        };
         Block::default()
             .borders(Borders::LEFT)
-            .border_style(theme::modal_border_style())
+            .border_style(border)
             .render(area, buffer);
     }
     for row in &surface.content.rows {
@@ -437,5 +442,39 @@ mod tests {
                 .surfaces
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn focused_panel_draws_its_border_in_accent() {
+        let broker = TuiBrokerService::new();
+        let mut panel = contribution(
+            "sidebar",
+            0,
+            scene_from_lines(vec![Line::from("Session")], 32, 1),
+        );
+        panel.kind = SurfaceKind::Panel {
+            role: PanelRole::Inspection,
+            fill_height: true,
+        };
+        broker
+            .sync_owner(TuiOwner::guest("sidebar", "1"), vec![panel])
+            .unwrap();
+        let area = Rect::new(0, 0, 120, 40);
+        let mut surface = broker
+            .prepare(120, 40, 0, HostFrame::default())
+            .surfaces
+            .remove(0);
+        assert!(!surface.focused);
+        for (focused, color) in [
+            (false, theme::modal_border_style().fg.unwrap()),
+            (true, theme::accent_color()),
+        ] {
+            surface.focused = focused;
+            let mut buffer = Buffer::empty(area);
+            render_surface(&surface, area, &mut buffer);
+            let border = &buffer[(surface.area.x, surface.area.y)];
+            assert_eq!(border.symbol(), "│");
+            assert_eq!(border.fg, color);
+        }
     }
 }

@@ -10,7 +10,14 @@ interface tui-broker {
     /// without requiring another callback into the waiting guest Activation.
     ask: async func(question: question) -> result<question-answer, string>;
 
-    resource input-handler { constructor(); }
+    /// A guest-created input callback that scenes, lines and controls borrow.
+    resource input-handler {
+        constructor();
+        /// Stable for the handler's lifetime and unique within its activation.
+        /// The owned handle and every borrow passed to `tui-input-handler.input`
+        /// report the same value, so a guest can tell which handler fired.
+        id: func() -> u64;
+    }
     resource surface-handle;
     record callback { handler: borrow<input-handler>, enabled: bool, focusable: bool }
     flags modifiers { control, alt, shift, super-key }

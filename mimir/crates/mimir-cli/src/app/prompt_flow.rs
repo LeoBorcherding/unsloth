@@ -437,8 +437,10 @@ impl App {
         let result = self.controller().execute_session_action(action).await;
         match result {
             Ok(crate::runtime::controller::SessionCommandCompletion::Reloaded(message)) => {
+                // The status line stays visible above a running turn's output.
+                self.state
+                    .set_status(message.lines().next().unwrap_or_default().to_string());
                 self.state.push_system(message);
-                self.state.set_status("Plugins reconciled");
             }
             Ok(crate::runtime::controller::SessionCommandCompletion::CompressionStarted {
                 request_id,

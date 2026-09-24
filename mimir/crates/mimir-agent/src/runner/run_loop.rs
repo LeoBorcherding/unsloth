@@ -36,6 +36,8 @@ use super::{
     tool_state::ToolExecutionState,
 };
 
+const POST_RUN_HISTORY_PREPARATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
     let event_tx = agent.event_emitter().new_activity();
@@ -43,7 +45,6 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
     let (_steering_tx, steering_rx) = mpsc::unbounded_channel();
 
     let steering_gate = crate::events::SteeringGate::default();
-    let graceful_cancel = CancellationToken::new();
     let result = Box::pin(run_agent_streaming(
         agent,
         input,
@@ -51,7 +52,7 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
         control_rx,
         steering_rx,
         steering_gate,
-        graceful_cancel,
+        crate::events::RunCancellation::default(),
     ))
     .await;
 
@@ -107,8 +108,12 @@ pub async fn run_agent_streaming(
     mut steering_rx: mpsc::UnboundedReceiver<RunInput>,
 
     steering_gate: crate::events::SteeringGate,
-    graceful_cancel: CancellationToken,
+    cancellation: crate::events::RunCancellation,
 ) -> Result<AgentOutput> {
+    let crate::events::RunCancellation {
+        graceful: graceful_cancel,
+        by_owner,
+    } = cancellation;
     let requested_mode = agent.mode();
 
     history::load_session_history(agent, &event_tx).await?;
@@ -149,7 +154,7 @@ pub async fn run_agent_streaming(
     );
 
     agent.flush_goal_changes().await?;
-    let execution = ExecutionController::new(input.execution_window());
+    let execution = ExecutionController::new(input.execution_window()).cancelled_by_owner(by_owner);
     emit_agent_event(
         agent,
         &event_tx,
@@ -447,7 +452,7 @@ async fn run_turn_loop(
 
     pause_goal_after_interruption(agent, &state.last_stop_reason).await?;
 
-    let terminal_cause = terminal_cause_for_stop_reason(&state.last_stop_reason);
+    let terminal_cause = terminal_cause_for_stop_reason(&state.last_stop_reason, execution);
     let output = finalize_output(
         agent,
         state.last_stop_reason,
@@ -827,12 +832,18 @@ async fn finish_streaming_run(
     .await;
     lifecycle_result?;
     if run_lifecycle_status(&result) == RunLifecycleStatus::Completed {
-        // Preparation is best effort here; a later run retries from persisted history.
-        let _ = agent
-            .runtime
-            .history_compression
-            .prepare_after_run(agent)
-            .await;
+        // Preparation is best effort and retries from persisted history on the
+        // next run. It must not indefinitely delay the terminal event after the
+        // completed run has already been recorded.
+        if tokio::time::timeout(
+            POST_RUN_HISTORY_PREPARATION_TIMEOUT,
+            agent.runtime.history_compression.prepare_after_run(agent),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!(session_id = ?agent.conversation.session_id, "post-run history preparation timed out");
+        }
     }
     result
 }
@@ -860,8 +871,20 @@ async fn apply_pending_steering(
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
 ) -> Result<bool> {
+    // Read before draining: a signal racing with the drain stays pending.
+    let boundary = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_tools::BoundarySignal>();
+    let generation = boundary.as_ref().map(|signal| signal.generation());
+    let consume = || {
+        if let (Some(signal), Some(generation)) = (&boundary, generation) {
+            signal.mark_consumed(generation);
+        }
+    };
     let applied = apply_pending_steering_from(agent, event_tx, steering_rx, Vec::new()).await?;
     let Some(source) = &agent.runtime.boundary_input_source else {
+        consume();
         return Ok(applied);
     };
     agent.flush_goal_changes().await?;
@@ -873,7 +896,9 @@ async fn apply_pending_steering(
     {
         return Ok(applied);
     }
-    let Some(input) = source() else {
+    let input = source();
+    consume();
+    let Some(input) = input else {
         return Ok(applied);
     };
     append_boundary_input(agent, event_tx, &input).await?;
@@ -931,7 +956,27 @@ async fn append_boundary_input(
     for completion in input.subagent_completions() {
         record_auxiliary_usage_event(agent, event_tx, &completion.usage).await;
     }
+    emit_plugin_notices(agent, event_tx, input).await;
     Ok(())
+}
+
+/// Frontends show one row per delivered notice at the boundary that delivered it.
+async fn emit_plugin_notices(
+    agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
+    input: &RunInput,
+) {
+    if input.plugin_notices().is_empty() {
+        return;
+    }
+    emit_agent_event(
+        agent,
+        event_tx,
+        SessionEvent::Turn(crate::TurnEvent::PluginNoticesDelivered {
+            notices: input.plugin_notices().to_vec(),
+        }),
+    )
+    .await;
 }
 
 struct StreamingRunState {
@@ -1131,7 +1176,7 @@ async fn select_mode_for_run(
 ) -> Result<SelectedMode> {
     if input.prompt_intent() == PromptIntent::Continue
         && input.visible_text().is_empty()
-        && !input.subagent_completions().is_empty()
+        && input.has_boundary_updates()
         && let Some(selected) = agent.selected_mode()
         && selected.compatible_with_session_mode(requested_mode)
         && (!matches!(
@@ -1444,7 +1489,7 @@ fn effective_input_for_run(agent: &Agent, input: RunInput) -> RunInput {
     match input.prompt_intent() {
         PromptIntent::Continue
             if input.visible_text().trim().is_empty()
-                && input.subagent_completions().is_empty()
+                && !input.has_boundary_updates()
                 && !matches!(input.task_intent(), TaskIntent::Goal { .. }) =>
         {
             input.with_effective_visible_text(continuation_visible_text(agent))
@@ -1561,6 +1606,7 @@ async fn load_context_for_run(
         )
         .await?;
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
+    emit_plugin_notices(agent, event_tx, &input).await;
 
     emit_projected_context_snapshot(agent, event_tx, 0).await;
     Ok((

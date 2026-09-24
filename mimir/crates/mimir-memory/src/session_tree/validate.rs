@@ -233,6 +233,7 @@ pub(crate) fn validate_prompt_command(id: &str, command: &SessionPromptCommand) 
         && matches!(&command.task_intent, mimir_types::TaskIntent::Goal { goal } if !goal.id.as_str().trim().is_empty());
     if command.text.trim().is_empty()
         && command.subagent_completions.is_empty()
+        && command.plugin_notices.is_empty()
         && !goal_continuation
     {
         return Err(MimirError::Config(format!(

@@ -58,11 +58,14 @@ impl SessionController {
         let trusted = self.configuration().settings.project_trusted;
         let store = self.runtime.config_store();
         let catalog = CatalogScan::scan(&store.agent_dir().join("plugins"));
+        // Never wait behind a model/configuration operation just to open a view.
+        let locked = self.host.try_lock().ok();
+        let host = locked.as_ref().and_then(|host| host.as_ref());
         let session = PluginSelectionPlan::from_catalog(
             store,
             &self.cwd,
             trusted,
-            Frontend::Tui,
+            host.map_or(Frontend::Tui, crate::runtime::SessionHost::frontend),
             PluginLifetime::Session,
             &catalog,
         );
@@ -77,10 +80,7 @@ impl SessionController {
         let mut plugins = Vec::new();
         let mut hooks = None;
         let mut skills = None;
-        // Never wait behind a model/configuration operation just to open a view.
-        if let Ok(host) = self.host.try_lock()
-            && let Some(host) = host.as_ref()
-        {
+        if let Some(host) = host {
             plugins.push(host.plugin_snapshot(&session).await);
             skills = Some(SkillSnapshot {
                 inventory: host.prompt_context_inventory(),
@@ -89,6 +89,7 @@ impl SessionController {
             });
             hooks = Some(host.configured_hooks_snapshot().await);
         }
+        drop(locked);
         let mut inventory = ExtensionInventory::default();
         if let Some(snapshot) = self.runtime.process_plugin_snapshot(&runtime).await {
             plugins.push(snapshot);

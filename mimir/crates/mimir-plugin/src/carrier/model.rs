@@ -41,9 +41,11 @@ impl host_model_runtime::HostWithStore<GuestStore> for wasmtime::component::HasS
         let events = inference.take_events();
         let completion = inference.completion();
         store.model_inferences.insert(rep, inference);
-        let events =
-            wasmtime::component::StreamReader::new(&mut access, super::stream::Events(events))
-                .map_err(|error| error.to_string())?;
+        let events = wasmtime::component::StreamReader::new(
+            &mut access,
+            super::stream::Events(events, &mimir_types::metrics::PLUGIN_MODEL_EVENTS),
+        )
+        .map_err(|error| error.to_string())?;
         let completion = wasmtime::component::FutureReader::new(&mut access, async move {
             Ok::<_, wasmtime::Error>(completion.await)
         })

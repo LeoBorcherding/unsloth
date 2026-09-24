@@ -253,6 +253,9 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             "steering_applied",
             json!({"command_id": command_id, "text": visible_text}),
         ),
+        TurnEvent::PluginNoticesDelivered { notices } => {
+            ("plugin_notices_delivered", plugin_notices(notices))
+        }
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),
         TurnEvent::Completed {
             turn,
@@ -324,6 +327,16 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             }),
         ),
     }
+}
+
+/// Delivered notices by identity; bodies stay out of traces.
+fn plugin_notices(notices: &[mimir_types::PluginNotice]) -> Value {
+    json!({
+        "notices": notices
+            .iter()
+            .map(|notice| json!({"plugin": notice.plugin, "key": notice.key, "title": notice.title}))
+            .collect::<Vec<_>>(),
+    })
 }
 
 fn context_event_payload(event: &ContextEvent) -> (&'static str, Value) {

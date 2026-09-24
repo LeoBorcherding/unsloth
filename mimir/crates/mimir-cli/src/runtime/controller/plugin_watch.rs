@@ -7,7 +7,7 @@
 //! the session opens is picked up by `/plugins reload`.
 
 use std::{
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
 };
 
@@ -17,8 +17,38 @@ use super::SessionController;
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
 const BUSY_RETRY: Duration = Duration::from_secs(1);
+const RELOAD_DEFERRED: &str = "Plugins will reload when the current work finishes.";
 
 impl SessionController {
+    /// `/plugins reload`. Running work refuses reconciliation, so the reload
+    /// then waits for the session to become idle and displays its outcome.
+    pub(crate) async fn reload_plugins(self: &Arc<Self>) -> Result<String, String> {
+        match self.reconcile_plugins().await {
+            Ok(outcome) => Ok(super::reload_message(&outcome)),
+            Err(error) if is_busy(&error) && !self.is_retiring() => {
+                if !self.reload_deferred.swap(true, Ordering::AcqRel) {
+                    let controller = Arc::downgrade(self);
+                    tokio::spawn(async move {
+                        let outcome = reconcile_when_idle(&controller).await;
+                        let Some(session) = controller.upgrade() else {
+                            return;
+                        };
+                        session.reload_deferred.store(false, Ordering::Release);
+                        match outcome {
+                            Some(Ok(outcome)) => session.display(super::reload_message(&outcome)),
+                            Some(Err(error)) => {
+                                session.display(format!("Plugin reload failed: {error}"));
+                            }
+                            None => {}
+                        }
+                    });
+                }
+                Ok(RELOAD_DEFERRED.to_string())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Best effort: without a watcher, `/plugins reload` still works.
     pub(crate) fn watch_plugin_catalog(self: &Arc<Self>) {
         let agent_dir = self.runtime.config_store().agent_dir().to_path_buf();

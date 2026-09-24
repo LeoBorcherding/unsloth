@@ -21,6 +21,7 @@ mimir-memory.workspace = true
 nix.workspace = true
 
 mimir-tools.workspace = true
+mimir-types.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,13 +35,13 @@ toml.workspace = true
 
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
 [dev-dependencies]
 mimir-test-support.workspace = true
-mimir-types.workspace = true
 wat.workspace = true
 
 [target.'cfg(windows)'.dependencies]

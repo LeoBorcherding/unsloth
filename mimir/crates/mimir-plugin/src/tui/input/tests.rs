@@ -257,6 +257,122 @@ async fn escape_from_inline_focus_returns_to_composer_without_guest_callback() {
 }
 
 #[tokio::test]
+async fn escape_passed_back_by_a_docked_surface_returns_to_composer_and_stops() {
+    for kind in [
+        SurfaceKind::Panel {
+            role: PanelRole::Inspection,
+            fill_height: false,
+        },
+        SurfaceKind::HostSlot {
+            slot: crate::tui::HostSlot::AboveComposer,
+        },
+    ] {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("monitor", "1");
+        let (_context, _mount, handler) = source(&broker, &owner).await;
+        let generation = add(&broker, &owner, contribution("monitor", kind));
+        assert!(!prepare(&broker).surfaces[0].focused);
+        broker
+            .focus(
+                &owner,
+                generation,
+                &SurfaceFocus::Handler(InputHandlerId(1)),
+            )
+            .unwrap();
+        assert!(prepare(&broker).surfaces[0].focused);
+        *handler.outcome.lock().unwrap() = Some(Ok(InputDisposition::Pass));
+        let mut changes = broker.subscribe();
+        changes.mark_unchanged();
+
+        assert_eq!(
+            broker.route_input(key(InputKey::Escape)).await.unwrap(),
+            InputOutcome::Consumed
+        );
+        assert_eq!(handler.events.lock().unwrap().len(), 1);
+        assert_eq!(
+            broker.focus_target(),
+            Some(FocusTarget::Host(HostFocus::Composer))
+        );
+        assert!(changes.has_changed().unwrap());
+        assert!(!prepare(&broker).surfaces[0].focused);
+        // Only an Esc typed at the composer reaches it.
+        assert_eq!(
+            broker.route_input(key(InputKey::Escape)).await.unwrap(),
+            InputOutcome::Native(HostFocus::Composer)
+        );
+        assert_eq!(handler.events.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn focus_scrolls_a_row_handler_into_view() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("rows", "1");
+    let (_context, _mount, _handler) = source(&broker, &owner).await;
+    let mut rows = contribution(
+        "rows",
+        SurfaceKind::View {
+            title: "Rows".into(),
+            extent: super::super::ViewExtent::Content,
+        },
+    );
+    let scene = &mut rows.scenes.as_mut().unwrap().wide;
+    scene.bounds.max_height = 30;
+    scene.callbacks = (1..=12)
+        .map(|id| SceneCallback {
+            handler: InputHandlerId(id),
+            enabled: true,
+            focusable: true,
+        })
+        .collect();
+    scene.blocks = (1..=12)
+        .map(|id| {
+            SceneBlock::Line(SceneLine {
+                spans: vec![SceneSpan::plain(format!("item {id}"))],
+                callback: Some(InputHandlerId(id)),
+            })
+        })
+        .collect();
+    let generation = add(&broker, &owner, rows);
+    broker.select_view(Some(generation)).unwrap();
+    let visible = |broker: &TuiBrokerService| {
+        broker.prepare(48, 8, 0, HostFrame::default()).surfaces[0]
+            .content
+            .rows
+            .iter()
+            .map(|row| row.spans.iter().map(|span| span.text.as_str()).collect())
+            .collect::<Vec<String>>()
+    };
+    assert!(!visible(&broker).contains(&"item 12".to_string()));
+
+    broker
+        .focus(
+            &owner,
+            generation,
+            &SurfaceFocus::Handler(InputHandlerId(12)),
+        )
+        .unwrap();
+    let shown = visible(&broker);
+    assert!(shown.contains(&"item 12".to_string()), "{shown:?}");
+    assert!(!shown.contains(&"item 1".to_string()), "{shown:?}");
+    broker
+        .focus(
+            &owner,
+            generation,
+            &SurfaceFocus::Handler(InputHandlerId(1)),
+        )
+        .unwrap();
+    let shown = visible(&broker);
+    assert!(shown.contains(&"item 1".to_string()), "{shown:?}");
+    for _ in 1..12 {
+        broker.route_input(key(InputKey::Tab)).await.unwrap();
+    }
+    assert_eq!(broker.focus_target(), Some(target(&owner, generation, 12)));
+    let shown = visible(&broker);
+    assert!(shown.contains(&"item 12".to_string()), "{shown:?}");
+}
+
+#[tokio::test]
 async fn modal_scope_pointer_addressing_reserved_keys_and_exactly_once_dismissal() {
     let broker = TuiBrokerService::new();
     let a = TuiOwner::guest("a", "1");

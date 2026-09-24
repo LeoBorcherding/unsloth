@@ -183,7 +183,9 @@ impl SessionController {
         Ok(())
     }
 
-    fn start_next(self: &Arc<Self>) {
+    /// Admits the next queued request, or a delivery run for wake notices when
+    /// nothing is queued. Every lease release calls this again.
+    pub(super) fn start_next(self: &Arc<Self>) {
         let next = {
             let mut lifecycle = self
                 .lifecycle
@@ -192,14 +194,22 @@ impl SessionController {
             if lifecycle.retiring || lifecycle.active_request.is_some() {
                 return;
             }
-            let Some(follow_up) = self.follow_ups.pop_ready() else {
+            if let Some(follow_up) = self.follow_ups.pop_ready() {
+                let id = follow_up.command_id().to_string();
+                lifecycle
+                    .begin_prompt(id.clone())
+                    .expect("idle active session accepts a queued request");
+                (self.prompt_lease(id), follow_up.into_input())
+            } else if self.notices.waking() > 0 && !lifecycle.configuring {
+                let id = format!("prompt-{}", mimir_memory::new_session_id());
+                lifecycle
+                    .begin_prompt(id.clone())
+                    .expect("idle active session accepts a wake run");
+                let input = RunInput::boundary_follow_up(Vec::new(), self.notices.take());
+                (self.prompt_lease(id), input)
+            } else {
                 return;
-            };
-            let id = follow_up.command_id().to_string();
-            lifecycle
-                .begin_prompt(id.clone())
-                .expect("idle active session accepts a queued request");
-            (self.prompt_lease(id), follow_up.into_input())
+            }
         };
         next.0.spawn(next.1, None, None);
     }

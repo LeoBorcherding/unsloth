@@ -366,14 +366,16 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
     } else {
         format!(" · ⇊{}", run.compactions)
     };
-    let context = run.context_percent.unwrap_or_default();
+    let context = run
+        .context_percent
+        .map_or_else(|| "ctx —".to_string(), |percent| format!("ctx {percent}%"));
     let full = format!(
-        "{remaining} · {} tools · {} token ({context}%{compactions})",
+        "{remaining} · {} tools · {} token ({context}{compactions})",
         run.tool_uses,
         compact_count(run.tokens)
     );
     let compact = format!(
-        "{remaining} · {} tools · {} · {context}%{compactions}",
+        "{remaining} · {} tools · {} · {context}",
         run.tool_uses,
         compact_count(run.tokens)
     );
@@ -737,7 +739,7 @@ mod tests {
                 120,
                 vec![
                     "● Agents",
-                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
+                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k token (ctx 8% · ⇊2)",
                 ],
             ),
             (
@@ -745,7 +747,7 @@ mod tests {
                 80,
                 vec![
                     "● Agents",
-                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
+                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k · ctx 8%",
                 ],
             ),
         ];

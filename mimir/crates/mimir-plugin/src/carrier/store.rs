@@ -3,7 +3,7 @@ use super::{
     GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestRecoveryEntry,
     GuestRecoveryLedger, GuestToolExecutionNext, HumanCommandsService, McpRuntimeService,
     ModelRuntimeService, MountFailure, OwnedProcess, PluginStateService, ProviderCatalogService,
-    StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
+    StateCursor, ToolCatalogService, TuiBrokerService,
 };
 use super::{
     AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestProviderCallback,
@@ -11,6 +11,7 @@ use super::{
     MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation, ModelInference, Mutex, OperationContext,
     OptionalExports, Resource, StoreLimitsBuilder, ToolCatalogMutation, agent_types, bindings, tui,
 };
+use super::{GuestLimits, PluginMemory};
 use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
@@ -160,6 +161,7 @@ impl GuestStore {
         configuration: String,
         activation: Option<GuestActivation>,
         memory_limit: super::GuestMemoryLimit,
+        memory_account: Arc<PluginMemory>,
     ) -> Self {
         let host_system = activation
             .as_ref()
@@ -220,14 +222,17 @@ impl GuestStore {
             tool_snapshots: HashMap::new(),
             next_tool_predecessor_rep: 0,
             tool_predecessors: HashMap::new(),
-            limits: StoreLimitsBuilder::new()
-                .memory_size(memory_limit.0)
-                .table_elements(MAX_TABLE_ELEMENTS)
-                .instances(MAX_CORE_INSTANCES)
-                .memories(MAX_MEMORIES)
-                .tables(MAX_TABLES)
-                .trap_on_grow_failure(true)
-                .build(),
+            limits: GuestLimits::new(
+                StoreLimitsBuilder::new()
+                    .memory_size(memory_limit.0)
+                    .table_elements(MAX_TABLE_ELEMENTS)
+                    .instances(MAX_CORE_INSTANCES)
+                    .memories(MAX_MEMORIES)
+                    .tables(MAX_TABLES)
+                    .trap_on_grow_failure(true)
+                    .build(),
+                memory_account,
+            ),
             plugin_id,
             configuration,
             next_call_context: 0,
@@ -380,7 +385,7 @@ pub(crate) struct GuestStore {
     pub(super) next_tool_predecessor_rep: u32,
     pub(super) tool_predecessors:
         HashMap<u32, (u32, mimir_tools::PinnedTool, crate::ToolInvocation)>,
-    pub(super) limits: StoreLimits,
+    pub(super) limits: GuestLimits,
     pub(super) plugin_id: String,
     pub(super) configuration: String,
     pub(super) activation: Option<GuestActivation>,

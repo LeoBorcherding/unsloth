@@ -15,6 +15,7 @@ mod execution;
 mod goal;
 pub mod markdown;
 mod message;
+pub mod metrics;
 pub mod mode;
 mod plan;
 mod runtime_context;
@@ -58,7 +59,8 @@ pub use message::{
     IMAGE_SOURCE_TYPE_SESSION_ARTIFACT, ImageDetail, ImageSource, Message, MessageContent,
     MessageMetadata, OpenAiResponsesMetadata, OpenAiResponsesPhase, ProviderMetadata,
     RequestTokenAnchor, Role, SystemMessage, TOOL_RESULT_MODEL_GUIDANCE_KEY, ThinkingKind,
-    ToolResultContent, ToolResultMessage, USER_SELECTED_MENTION_RANGES_KEY, UserMessage,
+    ToolResultContent, ToolResultMessage, USER_PLUGIN_NOTICES_KEY,
+    USER_SELECTED_MENTION_RANGES_KEY, UserMessage,
 };
 #[doc(inline)]
 pub use mode::{
@@ -67,9 +69,9 @@ pub use mode::{
 #[doc(inline)]
 pub use plan::{
     AcceptedPlanContext, PlanArtifactIdentity, PlanDeliveryStage, PlanProposal, PlanTab,
-    PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
-    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptCommandTextRange,
-    PromptIntent, SubagentRunPresentation, SubagentRunStatus, TaskIntent,
+    PluginNotice, PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind,
+    PromptCommandSkill, PromptCommandSubagentCompletion, PromptCommandSubagentMention,
+    PromptCommandTextRange, PromptIntent, SubagentRunPresentation, SubagentRunStatus, TaskIntent,
 };
 #[doc(inline)]
 pub use runtime_context::{

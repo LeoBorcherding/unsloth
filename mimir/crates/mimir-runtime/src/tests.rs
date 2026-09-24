@@ -1378,6 +1378,37 @@ async fn carrier_fatal_loss_recovers_owner_and_leaves_sticky_failure_without_har
 }
 
 #[tokio::test]
+async fn restart_reactivates_only_a_failed_mount() {
+    let registry = Registry::default();
+    let (context, provider) = context_with_registry(registry.clone()).await;
+    let definition = Arc::new(Episode::new(["restarted"]));
+    let mount = context
+        .mount(definition.clone())
+        .await
+        .expect("carrier-backed mount");
+    assert!(!mount.restart().await, "an active mount is not restarted");
+
+    mount.carrier_failed("guest instance lost").await;
+    assert!(mount.failure().await.is_some());
+    assert!(registry.live().is_empty());
+
+    assert!(mount.restart().await);
+    assert!(mount.failure().await.is_none());
+    assert_eq!(definition.outputs(mount.id()).len(), 2);
+    assert_eq!(
+        registry.live(),
+        vec![definition.outputs(mount.id())[1].clone()]
+    );
+    assert_eq!(registry.installed_labels(), ["restarted", "restarted"]);
+
+    mount.carrier_failed("guest instance lost again").await;
+    context.retire(mount.id()).await;
+    assert!(!mount.restart().await, "a retired mount stays gone");
+    assert!(registry.live().is_empty());
+    provider.retire().await;
+}
+
+#[tokio::test]
 async fn shutdown_waits_for_quiescence_and_recovers_every_mount() {
     let context = Context::new();
     let first = Arc::new(QuiescenceComponent::default());

@@ -912,6 +912,7 @@ async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
         skills: Vec::new(),
         subagents: Vec::new(),
         subagent_completions: Vec::new(),
+        plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::RealtimeFollowUp,
         task_intent: mimir_types::TaskIntent::AutoRoute,

@@ -57,9 +57,13 @@ pub(super) async fn record_tool_results(
         {
             guidance.push_tool_outcome(outcome_guidance);
         }
-        let (mut finished, reductions) =
-            finalize_tool_output(&agent.runtime.tools, &execution, Some(&transcript_group_id))
-                .await;
+        let (mut finished, reductions) = finalize_tool_output(
+            &agent.runtime.tools,
+            &execution,
+            Some(&transcript_group_id),
+            true,
+        )
+        .await;
         for event in reductions {
             emit_completed_tool_event(agent, event_tx, event).await;
         }
@@ -121,10 +125,12 @@ pub(super) async fn record_tool_results(
 
 /// Project one effective invocation once. Callers retain ownership of transcript
 /// commitment and publish the finished event only after their persistence succeeds.
+/// Only `attributable` calls become recent evidence; workspace effects always apply.
 pub(super) async fn finalize_tool_output(
     runtime: &crate::ToolExecutionRuntime,
     execution: &ToolExecutionResult,
     transcript_group: Option<&str>,
+    attributable: bool,
 ) -> (FinishedTool, Vec<SessionEvent>) {
     let result = &execution.result;
     let projection = tool_output::project_tool_output_with_runtime(
@@ -158,6 +164,7 @@ pub(super) async fn finalize_tool_output(
         &execution.tool_input,
         result,
         execution.duration,
+        attributable,
     ) {
         workspace_state.write_to_details(&mut details);
     }
@@ -254,6 +261,7 @@ pub(super) fn record_runtime_observation_with(
     tool_input: &serde_json::Value,
     result: &ToolResult,
     duration: Duration,
+    attributable: bool,
 ) -> Option<mimir_tools::WorkspaceRuntimeState> {
     let mut workspace_changed = false;
     if !result.is_error
@@ -287,16 +295,17 @@ pub(super) fn record_runtime_observation_with(
         workspace_changed = true;
     }
 
-    let observation = execution_state::observation_from_tool_result(
-        tool_name,
-        command,
-        result.shell_execution.as_ref(),
-        &result.output_profile,
-        result.is_error,
-        Some(result.retry_policy.as_str()),
-        Some(duration_millis(duration)),
-    );
-    tool_runtime.record_runtime_observation(observation);
+    if attributable {
+        tool_runtime.record_runtime_observation(execution_state::observation_from_tool_result(
+            tool_name,
+            command,
+            result.shell_execution.as_ref(),
+            &result.output_profile,
+            result.is_error,
+            Some(result.retry_policy.as_str()),
+            Some(duration_millis(duration)),
+        ));
+    }
     workspace_changed.then(|| tool_runtime.workspace_runtime_state())
 }
 
@@ -624,6 +633,7 @@ mod tests {
             &serde_json::json!({"action": "inspect", "session_id": 1234}),
             &result,
             Duration::from_millis(1),
+            true,
         );
         let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
         assert_eq!(workspace.validations.len(), 1);
@@ -640,6 +650,7 @@ mod tests {
             &serde_json::json!({"action": "inspect", "session_id": 1234}),
             &terminated,
             Duration::from_millis(1),
+            true,
         );
         let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
         assert_eq!(workspace.validations.len(), 2);
@@ -733,6 +744,7 @@ mod tests {
             &serde_json::Value::Null,
             &change,
             Duration::from_millis(1),
+            true,
         );
         let passed = ToolResult::success("ok").with_shell_metadata(serde_json::json!({
             "command": "cargo test -p demo",
@@ -745,6 +757,7 @@ mod tests {
             &serde_json::json!({"command": "cargo test -p demo"}),
             &passed,
             Duration::from_millis(1),
+            true,
         );
         let failed = ToolResult::error("failed").with_shell_metadata(serde_json::json!({
             "command": "cargo test -p demo",
@@ -757,6 +770,7 @@ mod tests {
             &serde_json::json!({"command": "cargo test -p demo"}),
             &failed,
             Duration::from_millis(1),
+            true,
         );
 
         let snapshot = agent.runtime.tools.tool_runtime.workspace_runtime_state();
@@ -795,6 +809,7 @@ mod tests {
             &serde_json::json!({"command": "printf generated > src/generated.rs"}),
             &shell,
             Duration::from_millis(1),
+            true,
         );
 
         assert_eq!(agent.runtime.tools.tool_runtime.workspace_revision(), 0);

@@ -1,13 +1,16 @@
 //! Background preparation and stable-revision session history processing.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use futures::{StreamExt, stream};
 use mimir_memory::{
-    CompletedRun, JsonlSessionStore, ProjectedSessionEntry, RunLifecycleStatus, SessionAppendItem,
+    JsonlSessionStore, ProjectedSessionEntry, RunLifecycleStatus, SessionAppendItem,
     SessionCompaction, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
     SessionCompactionTrigger, SessionProjectionSnapshot, SessionRevision,
-    SessionRevisionAppendOutcome,
+    SessionRevisionAppendOutcome, TerminalRun,
 };
 
 use mimir_provider::{CompletionRequest, ProviderOptions};
@@ -79,6 +82,8 @@ const OVERSIZED_OBSERVATION_CHARS: usize = 300_000;
 #[derive(Debug, Default)]
 pub(crate) struct HistoryProcessor {
     preparation: parking_lot::Mutex<Option<PreparationTask>>,
+    #[cfg(test)]
+    post_run_gate: parking_lot::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 pub(crate) struct ActiveCheckpointContext<'a> {
@@ -119,8 +124,12 @@ impl Drop for PreparationTask {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CheckpointKind {
-    CompletedRun,
-    ActiveRun,
+    /// Before the next run, after the latest run completed.
+    Completed,
+    /// Before the next run, after the latest run was interrupted, cancelled, or failed.
+    Stopped,
+    /// During an active run, at a complete tool-round boundary.
+    Active,
 }
 
 #[derive(Debug)]
@@ -133,6 +142,63 @@ struct PreparedCheckpoint {
     kind: CheckpointKind,
     represented_observation_sequence: Option<u64>,
     status: Option<mimir_tools::status_update::StatusSnapshot>,
+    timing: CheckpointTiming,
+}
+
+/// Wall-clock phases of one checkpoint, logged once at `mimir::compaction`.
+#[derive(Debug, Default, Clone, Copy)]
+struct CheckpointTiming {
+    /// The snapshot load that fed preparation.
+    load: Duration,
+    /// Foreground wait for a background preparation that was reused.
+    background_wait: Option<Duration>,
+    /// Summary calls plus fact assembly.
+    prepare: Duration,
+    summary_jobs: SummaryJobTiming,
+    /// The rolling conversation summary call, when one was made.
+    final_summary: Option<Duration>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct SummaryJobTiming {
+    count: usize,
+    slowest: Duration,
+    /// Wall time of all jobs, which run with bounded concurrency.
+    wall: Duration,
+}
+
+impl CheckpointTiming {
+    fn log(
+        &self,
+        agent: &Agent,
+        trigger: SessionCompactionTrigger,
+        kind: CheckpointKind,
+        result: &Result<crate::HistoryCompressionOutcome>,
+        apply: Duration,
+    ) {
+        let outcome = match result {
+            Ok(crate::HistoryCompressionOutcome::Applied { .. }) => "applied",
+            Ok(_) => "session_changed",
+            Err(MimirError::Cancelled) => "cancelled",
+            Err(_) => "failed",
+        };
+        tracing::debug!(
+            target: "mimir::compaction",
+            session_id = %agent.session_id(),
+            ?trigger,
+            ?kind,
+            %outcome,
+            load_ms = self.load.as_millis(),
+            background_wait_ms = self.background_wait.map(|wait| wait.as_millis()),
+            prepare_ms = self.prepare.as_millis(),
+            summary_jobs = self.summary_jobs.count,
+            slowest_job_ms = self.summary_jobs.slowest.as_millis(),
+            jobs_ms = self.summary_jobs.wall.as_millis(),
+            final_summary_ms = self.final_summary.map(|call| call.as_millis()),
+            apply_ms = apply.as_millis(),
+            "checkpoint"
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -189,38 +255,48 @@ impl CompressionCancellation {
 
 async fn prepare_checkpoint(
     snapshot: Arc<SessionProjectionSnapshot>,
-    completed_run: CompletedRun,
+    load: Duration,
+    terminal_run: TerminalRun,
     summary: &SummaryRuntime,
     cancellation: &CompressionCancellation,
 ) -> Result<PreparedCheckpoint> {
-    let (facts, usage) = CheckpointFacts::from_snapshot(&snapshot, summary, cancellation).await?;
+    let started = Instant::now();
+    let (facts, usage, mut timing) =
+        CheckpointFacts::from_snapshot(&snapshot, summary, cancellation).await?;
     cancellation.check()?;
+    timing.load = load;
+    timing.prepare = started.elapsed();
     Ok(PreparedCheckpoint {
         source_revision: snapshot.revision(),
-        source_boundary: completed_run.source_boundary,
-        observation_messages: completed_run.observation_messages,
+        source_boundary: terminal_run.source_boundary,
+        observation_messages: terminal_run.observation_messages,
         facts,
         usage,
-        kind: CheckpointKind::CompletedRun,
+        kind: if terminal_run.status == RunLifecycleStatus::Completed {
+            CheckpointKind::Completed
+        } else {
+            CheckpointKind::Stopped
+        },
         status: mimir_tools::status_update::latest_status_from_messages(&snapshot.model_messages),
         represented_observation_sequence: None,
+        timing,
     })
 }
 
-/// Candidate state for applying a completed-run checkpoint.
+/// Candidate state for applying a terminal-run checkpoint.
 enum PreparedCandidate {
     Ready(Box<PreparedCheckpoint>),
     /// Pressure fired, but projected savings do not clear the automatic
     /// floor.
     BelowFloor(&'static str),
-    /// No eligible completed run, or preparation is unavailable.
+    /// No eligible terminal run, or preparation is unavailable.
     NotEligible,
 }
 
-/// Applies the automatic savings floor to a prepared completed-run
+/// Applies the automatic savings floor to a prepared terminal-run
 /// checkpoint. Manual compression bypasses the floor: the user explicitly
 /// requested the rewrite.
-fn completed_candidate(
+fn terminal_candidate(
     prepared: PreparedCheckpoint,
     current: &Arc<SessionProjectionSnapshot>,
     trigger: SessionCompactionTrigger,
@@ -229,9 +305,7 @@ fn completed_candidate(
     if trigger == SessionCompactionTrigger::Automatic {
         let candidate_chars = message_chars(
             std::iter::once(Message::user(
-                prepared
-                    .facts
-                    .render_for(trigger, CheckpointKind::CompletedRun),
+                prepared.facts.render_for(trigger, prepared.kind),
             ))
             .chain(prepared.observation_messages.iter().cloned()),
         );
@@ -267,6 +341,7 @@ async fn prepare_active_checkpoint(
         .saturating_sub(raw_entries.len());
     let checkpoint_follow_ups = retained_follow_ups(&snapshot.projected_entries[..raw_start]);
     facts.merge_retained_follow_ups(&checkpoint_follow_ups);
+    let started = Instant::now();
     let Some(cut_index) = active_tool_round_cut(raw_entries) else {
         tracing::debug!(target: "mimir_agent", reason = "no_eligible_history", "active checkpoint preparation skipped");
         return Ok(None);
@@ -288,17 +363,14 @@ async fn prepare_active_checkpoint(
         tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "active checkpoint preparation skipped");
         return Ok(None);
     }
-    let mut usage = facts
+    let (mut usage, summary_jobs) = facts
         .ingest_messages(&raw_entries[..=cut_index], summary, cancellation)
         .await?;
-    let conversation_usage = facts
+    let (conversation_usage, final_summary) = facts
         .roll_conversation_summary(&raw_entries[..=cut_index], summary, cancellation)
         .await?;
     usage.merge(&conversation_usage);
 
-    let retained_tail = &raw_entries[cut_index.saturating_add(1)..];
-    let retained_tail_follow_ups = retained_follow_ups(retained_tail);
-    facts.merge_retained_follow_ups(&retained_tail_follow_ups);
     facts.ingest_subagents(&snapshot);
     facts.limit();
 
@@ -306,21 +378,17 @@ async fn prepare_active_checkpoint(
         &snapshot.projected_entries[..raw_start],
         &checkpoint_follow_ups,
     );
+    // The retained tail stays verbatim, including follow-ups the task has not
+    // finished acting on; they fold into the current task at a later checkpoint.
     observation_messages.extend(
-        retained_tail
+        raw_entries[cut_index.saturating_add(1)..]
             .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                !retained_tail_follow_ups
-                    .iter()
-                    .any(|follow_up| follow_up.removable_indices.contains(index))
-            })
-            .map(|(_, entry)| entry.message()),
+            .map(ProjectedSessionEntry::message),
     );
     let candidate_chars = message_chars(
         std::iter::once(Message::user(facts.render_for(
             SessionCompactionTrigger::Automatic,
-            CheckpointKind::ActiveRun,
+            CheckpointKind::Active,
         )))
         .chain(observation_messages.iter().cloned()),
     );
@@ -349,7 +417,7 @@ async fn prepare_active_checkpoint(
         observation_messages,
         facts,
         usage,
-        kind: CheckpointKind::ActiveRun,
+        kind: CheckpointKind::Active,
         status: mimir_tools::status_update::latest_status_from_messages(
             &snapshot.projected_entries[..=raw_start + cut_index]
                 .iter()
@@ -357,6 +425,12 @@ async fn prepare_active_checkpoint(
                 .collect::<Vec<_>>(),
         ),
         represented_observation_sequence,
+        timing: CheckpointTiming {
+            prepare: started.elapsed(),
+            summary_jobs,
+            final_summary,
+            ..CheckpointTiming::default()
+        },
     }))
 }
 
@@ -482,9 +556,11 @@ fn retained_follow_ups(entries: &[ProjectedSessionEntry]) -> Vec<RetainedFollowU
                     semantic_user_turn(&message.model_text())
                     && !prompt.is_empty()
                 {
+                    // Rendering bounds older follow-ups; the newest one is the
+                    // latest user instruction and must survive whole.
                     retained.push(RetainedFollowUp {
                         fact: FollowUpFact {
-                            prompt: bounded_follow_up_prompt(&prompt, TASK_CHARS),
+                            prompt,
                             response: None,
                         },
                         removable_indices: vec![index],
@@ -590,9 +666,9 @@ fn checkpoint_savings_floor(context_window: u64) -> usize {
         .min(MIN_CHECKPOINT_SAVINGS_CHARS)
 }
 
-fn completed_possible_savings(
+fn terminal_possible_savings(
     snapshot: &SessionProjectionSnapshot,
-    run: &CompletedRun,
+    run: &TerminalRun,
     window: u64,
 ) -> bool {
     let retained = message_chars(run.observation_messages.iter().cloned());
@@ -620,7 +696,14 @@ impl HistoryProcessor {
     pub(crate) const fn new() -> Self {
         Self {
             preparation: parking_lot::Mutex::new(None),
+            #[cfg(test)]
+            post_run_gate: parking_lot::Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_post_run_preparation(&self, gate: tokio::sync::oneshot::Receiver<()>) {
+        *self.post_run_gate.lock() = Some(gate);
     }
 
     pub(crate) async fn settle(&self) {
@@ -631,27 +714,35 @@ impl HistoryProcessor {
         }
     }
 
-    /// Starts preparation after a completed run is durably recorded.
+    /// Starts preparation after a terminal run is durably recorded.
     pub(crate) async fn prepare_after_run(&self, agent: &Agent) -> Result<()> {
+        #[cfg(test)]
+        let gate = { self.post_run_gate.lock().take() };
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
         let Some(memory) = agent.integrations.memory.as_ref() else {
             return Ok(());
         };
+        let load_started = Instant::now();
         let snapshot = load_snapshot(memory, agent.session_id()).await?;
+        let load = load_started.elapsed();
         if !crate::history_compression::checkpoint_input_pressure(
             projected_prompt_tokens(&snapshot),
             agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
         ) {
             return Ok(());
         }
-        let Some(completed_run) =
+        let Some(terminal_run) =
             checkpoint_eligible(&snapshot, SessionCompactionTrigger::Automatic)
         else {
             return Ok(());
         };
 
-        if !completed_possible_savings(
+        if !terminal_possible_savings(
             &snapshot,
-            &completed_run,
+            &terminal_run,
             agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
         ) {
             tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "checkpoint preparation skipped");
@@ -670,13 +761,13 @@ impl HistoryProcessor {
             handle: tokio::spawn(async move {
                 let cancellation =
                     CompressionCancellation::new(&task_cancel, &task_cancel, &shutdown);
-                prepare_checkpoint(snapshot, completed_run, &summary, &cancellation).await
+                prepare_checkpoint(snapshot, load, terminal_run, &summary, &cancellation).await
             }),
         });
         Ok(())
     }
 
-    /// Applies prepared completed history before the next persisted input.
+    /// Applies prepared terminal-run history before the next persisted input.
     pub(crate) async fn process_before_run(
         &self,
         agent: &Agent,
@@ -860,7 +951,9 @@ impl HistoryProcessor {
             .tool_runtime
             .latest_runtime_observation_sequence();
         let preparation = async {
+            let load_started = Instant::now();
             let snapshot = load_snapshot(memory, agent.session_id()).await?;
+            let load = load_started.elapsed();
             if !snapshot
                 .run_lifecycle
                 .as_ref()
@@ -877,6 +970,12 @@ impl HistoryProcessor {
                 agent.model_context_window(agent.model.model.as_deref().unwrap_or_default()),
             )
             .await
+            .map(|prepared| {
+                prepared.map(|mut prepared| {
+                    prepared.timing.load = load;
+                    prepared
+                })
+            })
         };
         let prepared = preparation.await?;
         let Some(prepared) = prepared else {
@@ -1003,7 +1102,7 @@ impl HistoryProcessor {
         cancellation.check()?;
         let before = load_snapshot(memory(agent)?, agent.session_id()).await?;
         let before_tokens = projected_prompt_tokens(&before);
-        // `completed_candidate` only returns BelowFloor for automatic
+        // `terminal_candidate` only returns BelowFloor for automatic
         // checkpoints; manual compression forces the rewrite.
         let PreparedCandidate::Ready(prepared) = self
             .prepared_checkpoint(agent, SessionCompactionTrigger::Manual, &cancellation)
@@ -1084,10 +1183,11 @@ impl HistoryProcessor {
                 })
                 .and_then(std::convert::identity);
             match result {
-                Ok(prepared) => {
+                Ok(mut prepared) => {
+                    prepared.timing.background_wait = Some(wait_started.elapsed());
                     let current = load_snapshot(memory(agent)?, agent.session_id()).await?;
                     if prepared.source_revision == current.revision() {
-                        return Ok(completed_candidate(
+                        return Ok(terminal_candidate(
                             prepared,
                             &current,
                             trigger,
@@ -1108,14 +1208,16 @@ impl HistoryProcessor {
         }
 
         cancellation.check()?;
+        let load_started = Instant::now();
         let snapshot = load_snapshot(memory(agent)?, agent.session_id()).await?;
+        let load = load_started.elapsed();
         cancellation.check()?;
-        let Some(completed_run) = checkpoint_eligible(&snapshot, trigger) else {
+        let Some(terminal_run) = checkpoint_eligible(&snapshot, trigger) else {
             tracing::debug!(target: "mimir_agent", reason = "no_eligible_history", "checkpoint preparation skipped");
             return Ok(PreparedCandidate::NotEligible);
         };
         if trigger == SessionCompactionTrigger::Automatic
-            && !completed_possible_savings(&snapshot, &completed_run, context_window)
+            && !terminal_possible_savings(&snapshot, &terminal_run, context_window)
         {
             tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "checkpoint preparation skipped");
             return Ok(PreparedCandidate::BelowFloor(
@@ -1126,13 +1228,14 @@ impl HistoryProcessor {
         let wait_started = std::time::Instant::now();
         let prepared = prepare_checkpoint(
             snapshot,
-            completed_run,
+            load,
+            terminal_run,
             &agent.runtime.summary,
             cancellation,
         )
         .await?;
         tracing::debug!(target: "mimir_agent", preparation_reused = false, foreground_wait_ms = wait_started.elapsed().as_millis(), "checkpoint preparation completed");
-        Ok(completed_candidate(
+        Ok(terminal_candidate(
             prepared,
             &current,
             trigger,
@@ -1162,34 +1265,23 @@ impl HistoryProcessor {
             diagnostics,
             false,
         );
+        let PreparedCheckpoint {
+            source_revision,
+            source_boundary,
+            observation_messages,
+            facts,
+            usage,
+            kind,
+            represented_observation_sequence,
+            status,
+            timing,
+        } = prepared;
+        let apply_started = Instant::now();
         let result: Result<crate::HistoryCompressionOutcome> = async {
             cancellation.check()?;
-            let PreparedCheckpoint {
-                source_revision,
-                source_boundary,
-                observation_messages,
-                facts,
-                usage,
-                kind,
-                represented_observation_sequence,
-                status,
-            } = prepared;
-            let checkpoint_text = facts.render_for(trigger, kind);
-            let mut checkpoint_details =
-                crate::runner::tool_output::checkpoint_artifact_details(&facts.artifacts);
-            checkpoint_details["history_checkpoint"] = serde_json::Value::Bool(true);
-            checkpoint_details[mimir_tools::status_update::STATUS_SNAPSHOT_DETAILS_KEY] =
-                serde_json::json!(status);
-
-            checkpoint_details["subagent_ingestion_boundary"] = serde_json::json!({
-                "entry": facts.subagent_entry_boundary,
-                "command": facts.subagent_command_boundary,
-            });
-            checkpoint_details[CHECKPOINT_ISSUE_UPDATES_KEY] =
-                serde_json::json!(facts.issue_updates(trigger));
             let mut messages = vec![Message::user_with_details(
-                checkpoint_text,
-                checkpoint_details,
+                facts.render_for(trigger, kind),
+                facts.message_details(trigger, status.as_ref()),
             )];
             if trigger == SessionCompactionTrigger::Automatic {
                 messages.extend(observation_messages);
@@ -1244,6 +1336,7 @@ impl HistoryProcessor {
             ))
         }
         .await;
+        timing.log(agent, trigger, kind, &result, apply_started.elapsed());
         if let Err(error) = &result {
             emit_checkpoint(
                 event_tx,
@@ -1314,21 +1407,21 @@ fn projected_prompt_tokens(snapshot: &SessionProjectionSnapshot) -> u64 {
 fn checkpoint_eligible(
     snapshot: &SessionProjectionSnapshot,
     trigger: SessionCompactionTrigger,
-) -> Option<CompletedRun> {
-    let completed_run = snapshot.latest_completed_run.clone()?;
+) -> Option<TerminalRun> {
+    let terminal_run = snapshot.latest_terminal_run.clone()?;
     let latest_checkpoint = snapshot
         .latest_compaction
         .as_ref()
         .map(|entry| &entry.compaction);
     match latest_checkpoint {
         Some(checkpoint)
-            if checkpoint.source_boundary == completed_run.source_boundary
+            if checkpoint.source_boundary == terminal_run.source_boundary
                 && (trigger == SessionCompactionTrigger::Automatic
                     || checkpoint.trigger == SessionCompactionTrigger::Manual) =>
         {
             None
         }
-        _ => Some(completed_run),
+        _ => Some(terminal_run),
     }
 }
 
@@ -1587,6 +1680,25 @@ impl<'a> CheckpointFactEvent<'a> {
 }
 
 impl CheckpointFacts {
+    /// Details of the checkpoint message: artifacts, the status snapshot, the
+    /// subagent ingestion boundary and the preserved issue updates.
+    fn message_details(
+        &self,
+        trigger: SessionCompactionTrigger,
+        status: Option<&mimir_tools::status_update::StatusSnapshot>,
+    ) -> serde_json::Value {
+        let mut details = crate::runner::tool_output::checkpoint_artifact_details(&self.artifacts);
+        details["history_checkpoint"] = serde_json::Value::Bool(true);
+        details[mimir_tools::status_update::STATUS_SNAPSHOT_DETAILS_KEY] =
+            serde_json::json!(status);
+        details["subagent_ingestion_boundary"] = serde_json::json!({
+            "entry": self.subagent_entry_boundary,
+            "command": self.subagent_command_boundary,
+        });
+        details[CHECKPOINT_ISSUE_UPDATES_KEY] = serde_json::json!(self.issue_updates(trigger));
+        details
+    }
+
     fn issue_updates(&self, trigger: SessionCompactionTrigger) -> Vec<String> {
         if !self.issue_updates.is_empty() {
             return crate::history_compression::bounded_issue_updates(self.issue_updates.clone());
@@ -1608,18 +1720,23 @@ impl CheckpointFacts {
         snapshot: &SessionProjectionSnapshot,
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
-    ) -> Result<(Self, Usage)> {
+    ) -> Result<(Self, Usage, CheckpointTiming)> {
         let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
-        let mut usage = facts
+        let (mut usage, summary_jobs) = facts
             .ingest_messages(raw_entries, summary, cancellation)
             .await?;
-        let conversation_usage = facts
+        let (conversation_usage, final_summary) = facts
             .roll_conversation_summary(raw_entries, summary, cancellation)
             .await?;
         usage.merge(&conversation_usage);
         facts.ingest_subagents(snapshot);
         facts.limit();
-        Ok((facts, usage))
+        let timing = CheckpointTiming {
+            summary_jobs,
+            final_summary,
+            ..CheckpointTiming::default()
+        };
+        Ok((facts, usage, timing))
     }
 
     /// Rolls the narrative conversation summary forward with one bounded
@@ -1628,12 +1745,13 @@ impl CheckpointFacts {
     /// the previous narrative rolls forward unchanged; on any failure,
     /// timeout, or invalid answer the previous narrative remains historical;
     /// deterministic facts and newer user decisions take precedence.
+    /// Also returns how long the summary call took, when one was made.
     async fn roll_conversation_summary(
         &mut self,
         dropped: &[ProjectedSessionEntry],
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
-    ) -> Result<Usage> {
+    ) -> Result<(Usage, Option<Duration>)> {
         let turns: Vec<String> = dropped.iter().filter_map(dropped_turn_text).collect();
         // Trivially small deltas are already captured verbatim by the
         // deterministic task facts; an LLM call would be pure waste, the
@@ -1641,7 +1759,7 @@ impl CheckpointFacts {
         if short_turn_delta(&turns) {
             self.narrative_carried_forward |=
                 self.conversation_summary.is_some() && !turns.is_empty();
-            return Ok(Usage::default());
+            return Ok((Usage::default(), None));
         }
         cancellation.check()?;
         let prior = format!(
@@ -1649,15 +1767,18 @@ impl CheckpointFacts {
             self.conversation_summary.as_deref().unwrap_or_default(),
             self.discoveries.join("\n"),
             bounded(
-                &self.render_for(
+                // The summarizer reads tasks chronologically; only the working
+                // model needs the current task last.
+                &self.render_with(
                     SessionCompactionTrigger::Automatic,
-                    CheckpointKind::ActiveRun
+                    CheckpointKind::Active,
+                    false
                 ),
                 6000
             )
         );
         self.narrative_carried_forward = true;
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let input = conversation_summary_input(
             Some(&prior),
             &turns,
@@ -1679,6 +1800,7 @@ impl CheckpointFacts {
         let completion = summary
             .complete_with_timeout(request, TOOL_SUMMARY_TIMEOUT, cancellation.cancelled())
             .await;
+        let call = started.elapsed();
         let usage = match completion {
             crate::summary_runtime::TimedSummaryCompletion::Completed(completion) => {
                 summary
@@ -1725,7 +1847,7 @@ impl CheckpointFacts {
             }
         };
         cancellation.check()?;
-        Ok(usage)
+        Ok((usage, Some(call)))
     }
 
     async fn ingest_messages(
@@ -1733,7 +1855,7 @@ impl CheckpointFacts {
         entries: &[ProjectedSessionEntry],
         summary: &SummaryRuntime,
         cancellation: &CompressionCancellation,
-    ) -> Result<Usage> {
+    ) -> Result<(Usage, SummaryJobTiming)> {
         let events = entries
             .iter()
             .filter_map(CheckpointFactEvent::from_entry)
@@ -1746,8 +1868,16 @@ impl CheckpointFacts {
                 }
                 _ => None,
             })
-            .collect();
-        let summaries = summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?;
+            .collect::<Vec<_>>();
+        let started = Instant::now();
+        let count = jobs.iter().filter(|(_, eligible)| *eligible).count();
+        let (summaries, slowest) =
+            summarize_jobs(summary, jobs, TOOL_SUMMARY_TIMEOUT, cancellation).await?;
+        let timing = SummaryJobTiming {
+            count,
+            slowest,
+            wall: started.elapsed(),
+        };
         let mut usage = Usage::default();
         let mut summaries = summaries.into_iter().map(|(summary, call_usage)| {
             usage.merge(&call_usage);
@@ -1774,7 +1904,7 @@ impl CheckpointFacts {
             }
         }
         cancellation.check()?;
-        Ok(usage)
+        Ok((usage, timing))
     }
 
     fn merge_retained_follow_ups(&mut self, retained: &[RetainedFollowUp]) {
@@ -2055,17 +2185,42 @@ impl CheckpointFacts {
 
     #[cfg(test)]
     fn render(&self, trigger: SessionCompactionTrigger) -> String {
-        self.render_for(trigger, CheckpointKind::CompletedRun)
+        self.render_for(trigger, CheckpointKind::Completed)
     }
 
     fn render_for(&self, trigger: SessionCompactionTrigger, kind: CheckpointKind) -> String {
+        self.render_with(trigger, kind, kind == CheckpointKind::Active)
+    }
+
+    /// `current_task_last` renders the newest task as the final section, where
+    /// the model reads it immediately before the retained recent tool rounds.
+    fn render_with(
+        &self,
+        trigger: SessionCompactionTrigger,
+        kind: CheckpointKind,
+        current_task_last: bool,
+    ) -> String {
         let mut output = String::from(CHECKPOINT_HEADER);
         match kind {
-            CheckpointKind::CompletedRun => output.push_str("\nDeterministic facts from completed tasks. Continue from them without treating this as a new user request.\n"),
-            CheckpointKind::ActiveRun => output.push_str("\nDeterministic facts checkpointed during the active task. Continue the same task from these facts and the retained recent tool rounds.\n"),
+            CheckpointKind::Completed => output.push_str("\nDeterministic facts from completed tasks. Continue from them without treating this as a new user request.\n"),
+            CheckpointKind::Stopped => output.push_str("\nDeterministic facts from earlier tasks; the latest run stopped before it finished. Continue from them without treating this as a new user request.\n"),
+            CheckpointKind::Active => output.push_str("\nDeterministic facts checkpointed during the active task. Continue the same task from these facts and the retained recent tool rounds.\n"),
         }
         let tasks = selected_tasks(&self.tasks, trigger);
-        push_task_section(&mut output, &tasks, TASK_SECTION_CHARS);
+        let (older, newest) = match tasks.split_last() {
+            Some((newest, older)) => (
+                older,
+                serde_json::to_string(&bounded_task_record(newest, true)).ok(),
+            ),
+            None => (tasks.as_slice(), None),
+        };
+        let current = if current_task_last {
+            push_task_section(&mut output, older, None, TASK_SECTION_CHARS);
+            newest
+        } else {
+            push_task_section(&mut output, older, newest, TASK_SECTION_CHARS);
+            None
+        };
         push_json_section(
             &mut output,
             "COMMANDS AND RESULTS",
@@ -2117,8 +2272,13 @@ impl CheckpointFacts {
         push_discoveries_section(&mut output, &self.discoveries);
 
         output.push_str(UNRESOLVED_FOOTER);
-        if kind == CheckpointKind::ActiveRun {
+        if kind == CheckpointKind::Active {
             output.push_str(ACTIVE_CHECKPOINT_FOOTER);
+        }
+        if let Some(line) = current {
+            output.push_str("\n## CURRENT TASK\n");
+            output.push_str(&line);
+            output.push('\n');
         }
         strip_anchor_tokens(&output)
     }
@@ -2161,7 +2321,7 @@ impl CheckpointFacts {
                         continue;
                     }
                     match section {
-                        "PREVIOUS TASKS" => parse_push(line, &mut facts.tasks),
+                        "PREVIOUS TASKS" | "CURRENT TASK" => parse_push(line, &mut facts.tasks),
                         "COMMANDS AND RESULTS" => parse_push(line, &mut facts.commands),
                         "VIEWED CODE" => parse_push(line, &mut facts.viewed_code),
                         "CHANGES" => parse_push(line, &mut facts.changes),
@@ -2189,6 +2349,7 @@ fn is_checkpoint_section_heading(heading: &str) -> bool {
     matches!(
         heading,
         "PREVIOUS TASKS"
+            | "CURRENT TASK"
             | "COMMANDS AND RESULTS"
             | "VIEWED CODE"
             | "CHANGES"
@@ -2244,31 +2405,52 @@ fn parse_push<T: for<'de> Deserialize<'de>>(line: &str, output: &mut Vec<T>) {
     }
 }
 
-fn push_task_section(output: &mut String, tasks: &[TaskFact], max_chars: usize) {
-    let lines = select_bounded_lines(
-        tasks
+/// Older records fill the remaining budget newest first; the newest task's
+/// record is never evicted by the section budget.
+fn push_task_section(
+    output: &mut String,
+    older: &[TaskFact],
+    newest: Option<String>,
+    max_chars: usize,
+) {
+    let reserved = newest
+        .as_ref()
+        .map_or(0, |line| line.chars().count().saturating_add(1));
+    let mut lines = select_bounded_lines(
+        older
             .iter()
             .rev()
-            .filter_map(|task| serde_json::to_string(&bounded_task_record(task)).ok()),
-        max_chars,
+            .filter_map(|task| serde_json::to_string(&bounded_task_record(task, false)).ok()),
+        max_chars.saturating_sub(reserved),
         false,
     );
+    lines.reverse();
+    lines.extend(newest);
     if lines.is_empty() {
         return;
     }
     output.push_str("\n## PREVIOUS TASKS\n");
-    for line in lines.into_iter().rev() {
+    for line in lines {
         output.push_str(&line);
         output.push('\n');
     }
 }
 
-fn bounded_task_record(task: &TaskFact) -> TaskFact {
+/// Trims older follow-ups first, then the longest remaining field. The current
+/// task's newest follow-up is the latest user instruction: it is never shortened
+/// and does not count against the record budget.
+fn bounded_task_record(task: &TaskFact, current: bool) -> TaskFact {
     let mut task = task.clone();
-    while task_record_chars(&task) > TASK_RECORD_CHARS {
+    let protected_chars = task
+        .follow_ups
+        .last()
+        .filter(|_| current)
+        .and_then(|follow_up| serde_json::to_string(&follow_up.prompt).ok())
+        .map_or(0, |prompt| prompt.chars().count());
+    while task_record_chars(&task) > TASK_RECORD_CHARS.saturating_add(protected_chars) {
         if task.follow_ups.len() > 1 {
             task.follow_ups.remove(0);
-        } else if !shorten_longest_task_field(&mut task) {
+        } else if !shorten_longest_task_field(&mut task, current) {
             break;
         }
     }
@@ -2279,7 +2461,8 @@ fn task_record_chars(task: &TaskFact) -> usize {
     serde_json::to_string(task).map_or(usize::MAX, |record| record.chars().count())
 }
 
-fn shorten_longest_task_field(task: &mut TaskFact) -> bool {
+fn shorten_longest_task_field(task: &mut TaskFact, keep_newest_follow_up: bool) -> bool {
+    let newest_follow_up = task.follow_ups.len().checked_sub(1);
     let mut longest = (0usize, task.request.chars().count());
     if task
         .outcome
@@ -2296,7 +2479,8 @@ fn shorten_longest_task_field(task: &mut TaskFact) -> bool {
     }
     for (index, follow_up) in task.follow_ups.iter().enumerate() {
         let prompt_slot = index.saturating_mul(2).saturating_add(2);
-        if follow_up.prompt.chars().count() > longest.1 {
+        let protected = keep_newest_follow_up && Some(index) == newest_follow_up;
+        if !protected && follow_up.prompt.chars().count() > longest.1 {
             longest = (prompt_slot, follow_up.prompt.chars().count());
         }
         let response_chars = follow_up
@@ -2533,33 +2717,44 @@ fn summary_eligible(retention: &crate::ToolRetentionFacts) -> bool {
         || (retention.file_changes.is_empty() && retention.source_reads.is_empty())
 }
 
+/// Summarizes eligible jobs in order; also returns the slowest job's duration.
 async fn summarize_jobs<T: AsRef<str> + Send>(
     summary: &SummaryRuntime,
     jobs: Vec<(T, bool)>,
     timeout: Duration,
     cancellation: &CompressionCancellation,
-) -> Result<Vec<(Option<String>, Usage)>> {
+) -> Result<(Vec<(Option<String>, Usage)>, Duration)> {
     let mut pending = Vec::with_capacity(jobs.len());
     for (text, eligible) in jobs {
         let cancellation = cancellation.clone();
         pending.push(async move {
-            if eligible {
+            let started = Instant::now();
+            let result = if eligible {
                 summarize_tool_response(Some(summary), text.as_ref(), timeout, &cancellation)
                     .await
                     .map(|(text, usage)| (Some(text), usage))
             } else {
                 Ok((None, Usage::default()))
-            }
+            };
+            (result, started.elapsed())
         });
     }
     // Settle every admitted summary even when one job is cancelled or fails.
     // Early-returning collection would drop sibling usage and cleanup paths.
-    stream::iter(pending)
+    let settled = stream::iter(pending)
         .buffered(TOOL_SUMMARY_CONCURRENCY)
         .collect::<Vec<_>>()
-        .await
+        .await;
+    let slowest = settled
+        .iter()
+        .map(|(_, elapsed)| *elapsed)
+        .max()
+        .unwrap_or_default();
+    let results = settled
         .into_iter()
-        .collect()
+        .map(|(result, _)| result)
+        .collect::<Result<_>>()?;
+    Ok((results, slowest))
 }
 
 async fn summarize_tool_response(
@@ -3324,7 +3519,7 @@ mod tests {
             mimir_types::PromptCommandSubagentCompletion::from_run(terminal, "Found auth callers")
                 .with_changed_files(["src/auth.rs".to_string()], 2)
                 .with_result_truncated(true);
-        let command = crate::RunInput::subagent_completion_follow_up([completion])
+        let command = crate::RunInput::boundary_follow_up([completion], [])
             .prompt_command("completion", mimir_memory::PromptCommandStatus::Completed);
         let model_messages = entries.iter().map(ProjectedSessionEntry::message).collect();
         let snapshot = SessionProjectionSnapshot {
@@ -3345,7 +3540,7 @@ mod tests {
             goal: None,
             prompt_commands: vec![command],
             run_lifecycles: Vec::new(),
-            latest_completed_run: None,
+            latest_terminal_run: None,
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
@@ -3437,7 +3632,7 @@ mod tests {
             goal: None,
             prompt_commands: Vec::new(),
             run_lifecycles: Vec::new(),
-            latest_completed_run: None,
+            latest_terminal_run: None,
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
@@ -3811,11 +4006,12 @@ mod tests {
         let (summary, _) = summary_capture(Duration::ZERO, "remote call completed");
         let mut facts = CheckpointFacts::default();
 
-        facts
+        let (_, jobs) = facts
             .ingest_messages(&entries, &summary, &test_cancellation())
             .await
             .expect("gateway results should ingest");
 
+        assert_eq!(jobs.count, 2);
         assert_eq!(facts.tool_outcomes.len(), 2);
         assert_eq!(facts.tool_outcomes[0].tool, "ue.blueprint");
         assert_eq!(facts.tool_outcomes[1].tool, "ue.level");
@@ -3825,9 +4021,11 @@ mod tests {
     async fn summary_requests_use_model_clip_inputs_and_bound_concurrency() {
         let (runtime, provider) = summary_capture(Duration::from_millis(10), "captured facts");
         let jobs = (0..8).map(|_| ("x".repeat(2_000), true)).collect();
-        let results = summarize_jobs(&runtime, jobs, Duration::from_secs(1), &test_cancellation())
-            .await
-            .expect("summaries should complete");
+        let (results, slowest) =
+            summarize_jobs(&runtime, jobs, Duration::from_secs(1), &test_cancellation())
+                .await
+                .expect("summaries should complete");
+        assert!(slowest >= Duration::from_millis(10));
         assert!(
             results
                 .iter()
@@ -3875,9 +4073,10 @@ mod tests {
         let jobs = (0..8)
             .map(|index| (format!("job-{index} {}", "x".repeat(200)), true))
             .collect();
-        let results = summarize_jobs(&runtime, jobs, Duration::from_secs(1), &test_cancellation())
-            .await
-            .expect("summaries should complete");
+        let (results, _) =
+            summarize_jobs(&runtime, jobs, Duration::from_secs(1), &test_cancellation())
+                .await
+                .expect("summaries should complete");
         for (index, (result, _)) in results.iter().enumerate() {
             assert!(
                 result
@@ -3994,7 +4193,7 @@ mod tests {
         ];
         let snapshot = active_snapshot("rolling-summary", entries);
 
-        let (facts, usage) =
+        let (facts, usage, _) =
             CheckpointFacts::from_snapshot(&snapshot, &summary, &test_cancellation())
                 .await
                 .expect("summary checkpoint should prepare");
@@ -4082,7 +4281,7 @@ mod tests {
             "cache-scope".to_string(),
             "session".to_string(),
         );
-        let (facts, usage) =
+        let (facts, usage, _) =
             CheckpointFacts::from_snapshot(&snapshot, &failing, &test_cancellation())
                 .await
                 .expect("failed summary roll should keep deterministic facts");
@@ -4093,7 +4292,7 @@ mod tests {
 
         // Empty completion: the same fallback, with observed usage.
         let (empty, _) = summary_capture(Duration::ZERO, "");
-        let (facts, usage) =
+        let (facts, usage, _) =
             CheckpointFacts::from_snapshot(&snapshot, &empty, &test_cancellation())
                 .await
                 .expect("empty summary roll should keep deterministic facts");
@@ -4112,7 +4311,7 @@ mod tests {
 
         // Unparseable output without section headers: the same fallback.
         let (plain, _) = summary_capture(Duration::ZERO, "just prose without sections");
-        let (facts, _) = CheckpointFacts::from_snapshot(&snapshot, &plain, &test_cancellation())
+        let (facts, _, _) = CheckpointFacts::from_snapshot(&snapshot, &plain, &test_cancellation())
             .await
             .expect("unparseable summary roll should keep deterministic facts");
         assert_eq!(facts.conversation_summary, prior.conversation_summary);
@@ -4198,7 +4397,7 @@ mod tests {
         ];
         let snapshot = active_snapshot("summary-usage", entries);
 
-        let (facts, usage) =
+        let (facts, usage, _) =
             CheckpointFacts::from_snapshot(&snapshot, &summary, &test_cancellation())
                 .await
                 .expect("summary roll should complete");
@@ -4222,10 +4421,9 @@ mod tests {
         };
         let checkpoint = ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
             entry_id: "checkpoint".to_string(),
-            message: Message::user(prior.render_for(
-                SessionCompactionTrigger::Automatic,
-                CheckpointKind::ActiveRun,
-            )),
+            message: Message::user(
+                prior.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+            ),
         });
         let mut entries = vec![
             checkpoint,
@@ -4270,6 +4468,8 @@ mod tests {
             ["Retained tool rounds stay verbatim.".to_string()]
         );
         assert_eq!(prepared.usage.input_tokens, 7);
+        assert!(prepared.timing.final_summary.is_some());
+        assert!(prepared.timing.prepare >= prepared.timing.summary_jobs.wall);
 
         // Exactly one conversation-summary request, fed with the prior
         // narrative and only the turns dropping out of verbatim history.
@@ -4316,7 +4516,7 @@ mod tests {
             ),
         ];
         let snapshot = active_snapshot("rolling-first", entries);
-        let (first, _) =
+        let (first, _, _) =
             CheckpointFacts::from_snapshot(&snapshot, &first_summary, &test_cancellation())
                 .await
                 .expect("first summary roll should complete");
@@ -4350,7 +4550,7 @@ mod tests {
             ),
         ];
         let snapshot = active_snapshot("rolling-second", entries);
-        let (second, _) =
+        let (second, _, _) =
             CheckpointFacts::from_snapshot(&snapshot, &second_summary, &test_cancellation())
                 .await
                 .expect("second summary roll should complete");
@@ -4381,12 +4581,14 @@ mod tests {
         ];
         let snapshot = active_snapshot("trivial-delta", entries);
 
-        let (facts, usage) =
+        let (facts, usage, timing) =
             CheckpointFacts::from_snapshot(&snapshot, &summary, &test_cancellation())
                 .await
                 .expect("trivial delta should prepare");
 
         assert!(provider.requests.lock().expect("capture lock").is_empty());
+        assert_eq!(timing.summary_jobs.count, 0);
+        assert_eq!(timing.final_summary, None);
         assert_eq!(
             facts.conversation_summary.as_deref(),
             Some("Prior narrative rolls forward.")
@@ -4625,7 +4827,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_candidate_applies_floor_only_to_automatic_checkpoints() {
+    fn terminal_candidate_applies_floor_only_to_automatic_checkpoints() {
         let entries = vec![projected_message("m1", Message::user("x".repeat(20_000)))];
         let current = active_snapshot("candidate-floor", entries);
         let prepared = || PreparedCheckpoint {
@@ -4634,15 +4836,16 @@ mod tests {
             observation_messages: Vec::new(),
             facts: CheckpointFacts::default(),
             usage: Usage::default(),
-            kind: CheckpointKind::CompletedRun,
+            kind: CheckpointKind::Completed,
             status: None,
             represented_observation_sequence: None,
+            timing: CheckpointTiming::default(),
         };
         // The checkpoint renders far below the dropped history, so automatic
         // checkpoints refuse the marginal rewrite that would kill the warm
         // prompt prefix cache.
         assert!(matches!(
-            completed_candidate(
+            terminal_candidate(
                 prepared(),
                 &current,
                 SessionCompactionTrigger::Automatic,
@@ -4652,7 +4855,7 @@ mod tests {
         ));
         // Manual compression forces the rewrite regardless of savings.
         assert!(matches!(
-            completed_candidate(
+            terminal_candidate(
                 prepared(),
                 &current,
                 SessionCompactionTrigger::Manual,
@@ -5122,16 +5325,23 @@ mod tests {
     #[test]
     fn oversized_previous_task_record_is_bounded() {
         let facts = CheckpointFacts {
-            tasks: vec![TaskFact {
-                request: "request".repeat(TASK_RECORD_CHARS),
-                follow_ups: (0..3)
-                    .map(|_| FollowUpFact {
-                        prompt: "update".repeat(TASK_RECORD_CHARS),
-                        response: None,
-                    })
-                    .collect(),
-                outcome: Some("answer".repeat(TASK_RECORD_CHARS)),
-            }],
+            tasks: vec![
+                TaskFact {
+                    request: "request".repeat(TASK_RECORD_CHARS),
+                    follow_ups: (0..3)
+                        .map(|_| FollowUpFact {
+                            prompt: "update".repeat(TASK_RECORD_CHARS),
+                            response: None,
+                        })
+                        .collect(),
+                    outcome: Some("answer".repeat(TASK_RECORD_CHARS)),
+                },
+                TaskFact {
+                    request: "newer task".to_string(),
+                    follow_ups: Vec::new(),
+                    outcome: None,
+                },
+            ],
             ..CheckpointFacts::default()
         };
         let rendered = facts.render(SessionCompactionTrigger::Automatic);
@@ -5213,7 +5423,7 @@ mod tests {
             goal: None,
             prompt_commands: Vec::new(),
             run_lifecycles: Vec::new(),
-            latest_completed_run: None,
+            latest_terminal_run: None,
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
@@ -5246,10 +5456,11 @@ mod tests {
     }
 
     fn active_checkpoint_entries(prepared: PreparedCheckpoint) -> Vec<ProjectedSessionEntry> {
-        let checkpoint_message = Message::user(prepared.facts.render_for(
-            SessionCompactionTrigger::Automatic,
-            CheckpointKind::ActiveRun,
-        ));
+        let checkpoint_message = Message::user(
+            prepared
+                .facts
+                .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+        );
         let checkpoint_messages = std::iter::once(checkpoint_message)
             .chain(prepared.observation_messages)
             .collect::<Vec<_>>();
@@ -5331,25 +5542,24 @@ mod tests {
         .await
         .expect("first active checkpoint should prepare")
         .expect("first active checkpoint should reduce history");
-        assert_answered_follow_up(&first.facts, prompt, response);
+        // The follow-up is still in the retained tail, so it stays verbatim.
+        assert!(first.facts.tasks[0].follow_ups.is_empty());
         let first_context = first
             .observation_messages
             .iter()
             .map(Message::model_text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(!first_context.contains("<real_time_follow_up>"));
+        assert!(first_context.contains("<real_time_follow_up>"));
         assert!(first_context.contains(response));
         let first_finalization_context = format!(
             "{}\n{first_context}",
-            first.facts.render_for(
-                SessionCompactionTrigger::Automatic,
-                CheckpointKind::ActiveRun,
-            )
+            first
+                .facts
+                .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active,)
         );
         assert_eq!(first_finalization_context.matches(prompt).count(), 1);
-        assert_eq!(first_finalization_context.matches(response).count(), 2);
-        assert!(!first_finalization_context.contains("<real_time_follow_up>"));
+        assert_eq!(first_finalization_context.matches(response).count(), 1);
 
         let mut second_entries = active_checkpoint_entries(first);
         append_large_tool_rounds(&mut second_entries, 3..5, "later output");
@@ -5367,10 +5577,11 @@ mod tests {
         .expect("second active checkpoint should reduce history");
         assert_answered_follow_up(&second.facts, prompt, response);
 
-        let finalization_context = std::iter::once(Message::user(second.facts.render_for(
-            SessionCompactionTrigger::Automatic,
-            CheckpointKind::ActiveRun,
-        )))
+        let finalization_context = std::iter::once(Message::user(
+            second
+                .facts
+                .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+        ))
         .chain(second.observation_messages)
         .map(|message| message.model_text())
         .collect::<Vec<_>>()
@@ -5380,6 +5591,54 @@ mod tests {
         assert!(!finalization_context.contains("<real_time_follow_up>"));
         assert!(finalization_context.contains("\"follow_ups\""));
     }
+    #[tokio::test]
+    async fn active_checkpoint_keeps_latest_follow_up_verbatim() {
+        let follow_up = Message::user(format!(
+            "<issue_update><real_time_follow_up>Start the live acceptance now. {}</real_time_follow_up></issue_update>",
+            "Keep the pinned head and report what was not tested. ".repeat(60)
+        ));
+        let acknowledgement = Message::assistant("Starting the live acceptance.");
+        let mut entries = vec![projected_message(
+            "task",
+            Message::user("<issue_description>ship the fix</issue_description>"),
+        )];
+        append_large_tool_rounds(&mut entries, 0..2, "tool output");
+        entries.push(projected_message("follow-up", follow_up.clone()));
+        entries.push(projected_message(
+            "acknowledgement",
+            acknowledgement.clone(),
+        ));
+        append_large_tool_rounds(&mut entries, 2..3, "live output");
+        let (summary, _) = summary_capture(Duration::ZERO, "");
+
+        let prepared = prepare_active_checkpoint(
+            active_snapshot("verbatim-follow-up", entries),
+            &summary,
+            &test_cancellation(),
+            None,
+            false,
+            128_000,
+        )
+        .await
+        .expect("active checkpoint should prepare")
+        .expect("active checkpoint should reduce history");
+
+        assert!(follow_up.model_text().chars().count() > TASK_CHARS);
+        assert!(
+            prepared.observation_messages.contains(&follow_up),
+            "the newest follow-up stays verbatim and whole"
+        );
+        assert!(prepared.observation_messages.contains(&acknowledgement));
+        assert!(prepared.facts.tasks[0].follow_ups.is_empty());
+        let checkpoint = prepared
+            .facts
+            .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active);
+        let (_, current) = checkpoint
+            .split_once("\n## CURRENT TASK\n")
+            .expect("the active checkpoint ends with its current task");
+        assert!(current.contains("ship the fix"));
+    }
+
     #[test]
     fn retained_delegated_follow_up_preserves_authoritative_mandate_after_long_prior_attempt() {
         let mandate = format!(
@@ -5400,29 +5659,114 @@ mod tests {
         assert_eq!(retained.len(), 1);
         let retained_prompt = &retained[0].fact.prompt;
         assert!(retained_prompt.contains("Implement the current delegated assignment."));
-        assert!(retained_prompt.contains("- Preserve existing edits."));
         assert!(retained_prompt.contains("- Do not modify mimir-zg."));
-        assert!(!retained_prompt.contains("stale prior work"));
+        assert!(
+            retained_prompt.contains("stale prior work"),
+            "folding keeps the newest follow-up whole"
+        );
 
-        assert!(!retained_prompt.contains("stale delegated mandate"));
-
-        assert!(retained_prompt.chars().count() <= TASK_CHARS);
-
-        let facts = CheckpointFacts {
-            tasks: vec![TaskFact {
-                request: "r".repeat(1_300),
-                follow_ups: vec![retained[0].fact.clone()],
-                outcome: Some("o".repeat(1_300)),
-            }],
+        let delegated = TaskFact {
+            request: "r".repeat(1_300),
+            follow_ups: vec![retained[0].fact.clone()],
+            outcome: Some("o".repeat(1_300)),
+        };
+        let current = CheckpointFacts {
+            tasks: vec![delegated.clone()],
             ..CheckpointFacts::default()
         };
         let recovered =
-            CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Automatic));
+            CheckpointFacts::recover(&current.render(SessionCompactionTrigger::Automatic));
+        assert_eq!(&recovered.tasks[0].follow_ups[0].prompt, retained_prompt);
+
+        // Once a newer task supersedes it, bounding keeps only the authoritative mandate.
+        let superseded = CheckpointFacts {
+            tasks: vec![
+                delegated,
+                TaskFact {
+                    request: "newer task".to_string(),
+                    follow_ups: Vec::new(),
+                    outcome: None,
+                },
+            ],
+            ..CheckpointFacts::default()
+        };
+        let recovered =
+            CheckpointFacts::recover(&superseded.render(SessionCompactionTrigger::Automatic));
         let rendered_prompt = &recovered.tasks[0].follow_ups[0].prompt;
-        assert!(rendered_prompt.chars().count() < retained_prompt.chars().count());
         assert!(rendered_prompt.contains("Implement the current delegated assignment."));
         assert!(rendered_prompt.contains("- Preserve existing edits."));
         assert!(rendered_prompt.contains("- Do not modify mimir-zg."));
+        assert!(!rendered_prompt.contains("stale prior work"));
+        assert!(!rendered_prompt.contains("stale delegated mandate"));
+    }
+
+    #[test]
+    fn checkpoint_facts_round_trip_current_task() {
+        let newest = format!(
+            "Start the live acceptance now. {}",
+            "Report what was not tested. ".repeat(300)
+        );
+        let facts = CheckpointFacts {
+            tasks: vec![
+                TaskFact {
+                    request: "earlier task".to_string(),
+                    follow_ups: Vec::new(),
+                    outcome: Some("done".to_string()),
+                },
+                TaskFact {
+                    request: "active request ".repeat(400),
+                    follow_ups: vec![
+                        FollowUpFact {
+                            prompt: "older follow-up ".repeat(400),
+                            response: Some("acknowledged".to_string()),
+                        },
+                        FollowUpFact {
+                            prompt: newest.clone(),
+                            response: None,
+                        },
+                    ],
+                    outcome: None,
+                },
+            ],
+            ..CheckpointFacts::default()
+        };
+
+        let rendered =
+            facts.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active);
+        let current = rendered
+            .find("\n## CURRENT TASK\n")
+            .expect("an active checkpoint names its current task");
+        assert!(
+            current > rendered.find("\n## UNRESOLVED WORK\n").unwrap(),
+            "the current task is the final section"
+        );
+        assert!(rendered[..current].contains("earlier task"));
+        assert!(!rendered[..current].contains("active request"));
+
+        let recovered = CheckpointFacts::recover(&rendered);
+        assert_eq!(recovered.tasks.len(), 2);
+        assert_eq!(recovered.tasks[0], facts.tasks[0]);
+        let current_task = &recovered.tasks[1];
+        assert_eq!(
+            current_task
+                .follow_ups
+                .iter()
+                .map(|follow_up| follow_up.prompt.as_str())
+                .collect::<Vec<_>>(),
+            [newest.as_str()],
+            "older follow-ups are trimmed first; the newest is never shortened"
+        );
+        assert!(current_task.request.starts_with("active request"));
+        assert!(current_task.request.chars().count() < facts.tasks[1].request.chars().count());
+        assert_eq!(
+            recovered.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+            rendered
+        );
+
+        let terminal =
+            recovered.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Stopped);
+        assert!(!terminal.contains("## CURRENT TASK"));
+        assert_eq!(CheckpointFacts::recover(&terminal).tasks, recovered.tasks);
     }
 
     #[test]
@@ -5686,7 +6030,7 @@ mod tests {
             goal: None,
             prompt_commands: Vec::new(),
             run_lifecycles: Vec::new(),
-            latest_completed_run: None,
+            latest_terminal_run: None,
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
@@ -5713,10 +6057,9 @@ mod tests {
         .await
         .expect("active checkpoint preparation should succeed")
         .expect("the early image must not permanently block a legal checkpoint");
-        let checkpoint_text = prepared.facts.render_for(
-            SessionCompactionTrigger::Automatic,
-            CheckpointKind::ActiveRun,
-        );
+        let checkpoint_text = prepared
+            .facts
+            .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active);
         let recovery_details =
             crate::runner::tool_output::checkpoint_artifact_details(&prepared.facts.artifacts);
         let candidate_chars = message_chars(
@@ -5742,10 +6085,10 @@ mod tests {
 
     #[test]
     fn repeated_active_checkpoint_retains_only_previous_recent_tool_round() {
-        let summary = Message::user(CheckpointFacts::default().render_for(
-            SessionCompactionTrigger::Automatic,
-            CheckpointKind::ActiveRun,
-        ));
+        let summary = Message::user(
+            CheckpointFacts::default()
+                .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+        );
         let messages = vec![
             summary,
             Message::user("active task"),
@@ -5793,10 +6136,8 @@ mod tests {
             ..CheckpointFacts::default()
         };
 
-        let rendered = facts.render_for(
-            SessionCompactionTrigger::Automatic,
-            CheckpointKind::ActiveRun,
-        );
+        let rendered =
+            facts.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active);
 
         assert!(rendered.contains("src/lib.rs"));
         assert!(rendered.contains("10"));

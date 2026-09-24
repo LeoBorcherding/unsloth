@@ -843,3 +843,43 @@ async fn active_thinking_keeps_visual_frame_cadence() {
     assert!(delay >= Duration::from_millis(15), "{delay:?}");
     assert!(delay <= Duration::from_millis(25), "{delay:?}");
 }
+
+#[tokio::test]
+async fn hidden_continuation_start_echoes_no_empty_user_row() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    // `/goal resume` continues the goal without user text.
+    app.handle_session_update(Ok((
+        Some("goal-resume".into()),
+        crate::runtime::controller::SessionUpdate::Started(Arc::new(
+            mimir_agent::RunInput::continue_task(""),
+        )),
+    )))
+    .await;
+    assert!(
+        !app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.role == crate::state::TurnRole::User),
+        "{:?}",
+        app.state.transcript.turns
+    );
+
+    app.handle_session_update(Ok((
+        Some("typed".into()),
+        crate::runtime::controller::SessionUpdate::Started(Arc::new(mimir_agent::RunInput::new(
+            "next step",
+        ))),
+    )))
+    .await;
+    assert_eq!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .filter(|turn| turn.role == crate::state::TurnRole::User)
+            .map(crate::state::Turn::text_content)
+            .collect::<Vec<_>>(),
+        ["next step"]
+    );
+}

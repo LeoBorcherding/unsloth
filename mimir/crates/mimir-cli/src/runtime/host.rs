@@ -146,6 +146,9 @@ impl SessionHostShutdownOutcome {
 pub(crate) struct SessionHost {
     pub(crate) session_config: SessionConfig,
     pub(crate) mode: SessionMode,
+    /// Selects this session's plugins: a session plugins create is headless
+    /// even inside a TUI process, so TUI-only plugins are not mounted in it.
+    frontend: SessionFrontend,
 
     interactive: bool,
     pub(crate) connected_provider: Option<Connection>,
@@ -362,6 +365,10 @@ impl SessionHost {
         self.plugin_loader.names()
     }
 
+    pub(crate) const fn frontend(&self) -> SessionFrontend {
+        self.frontend
+    }
+
     async fn reconcile_plugins(
         &mut self,
         runtime: &RuntimeHost,
@@ -370,7 +377,7 @@ impl SessionHost {
             runtime.config_store(),
             &self.session_config.cwd,
             self.session_config.project_trusted,
-            runtime.frontend,
+            self.frontend,
             mimir_plugin::PluginLifetime::Session,
         );
         self.plugin_loader
@@ -379,7 +386,7 @@ impl SessionHost {
                 &self.context,
                 self.foundation.as_ref(),
                 &selection,
-                runtime.frontend,
+                self.frontend,
             )
             .await
     }
@@ -498,7 +505,7 @@ impl SessionHost {
             config_store,
             &request.session_config.cwd,
             request.session_config.project_trusted,
-            runtime.frontend,
+            request.frontend,
             mimir_plugin::PluginLifetime::Session,
         );
         let mut connection = if let Some((provider, model)) = requested_connection {
@@ -556,17 +563,15 @@ impl SessionHost {
 
         let (completion_tx, completion_rx) = mpsc::unbounded_channel();
         let updates = super::controller::updates::SessionUpdates::new();
-        let completion_updates = updates.clone();
+        let boundary = mimir_tools::BoundarySignal::default();
+        request.tool_extensions.insert(boundary.clone());
+        request
+            .tool_extensions
+            .insert(super::notices::SessionNotices::new(boundary.clone()));
         let subagents = SubagentRuns::new(
             request.session_config.id.clone(),
             request.session_config.subagents.max_concurrent,
-            move |completion| {
-                let _ = completion_tx.send(completion.clone());
-                completion_updates.send((
-                    None,
-                    super::controller::SessionUpdate::WorkerCompleted(completion.run_id),
-                ));
-            },
+            completion_sink(completion_tx, updates.clone(), boundary),
         );
         if let Err(error) = subagents
             .profiles()
@@ -810,7 +815,7 @@ impl SessionHost {
         let foundation = Arc::new(
             FoundationHost::new(
                 config_store.agent_dir().join("plugin-state"),
-                runtime.frontend,
+                request.frontend,
                 &request.session_config.id,
                 &request.session_config.cwd,
                 prompt_context.clone(),
@@ -845,7 +850,11 @@ impl SessionHost {
             None
         };
 
-        let mut plugin_loader = plugin_reconcile::PluginLoader::default();
+        let mut plugin_loader =
+            plugin_reconcile::PluginLoader::reporting_to(super::notices::plugin_status_sink(
+                Arc::downgrade(&runtime.sessions),
+                Some(request.session_config.id.clone()),
+            ));
         warnings.extend(
             plugin_loader
                 .reconcile(
@@ -853,7 +862,7 @@ impl SessionHost {
                     &context,
                     foundation.as_ref(),
                     &plugin_selection,
-                    runtime.frontend,
+                    request.frontend,
                 )
                 .await
                 .diagnostics,
@@ -936,6 +945,7 @@ impl SessionHost {
             Self {
                 session_config: request.session_config,
                 mode: request.mode,
+                frontend: request.frontend,
 
                 interactive: request.interactive,
                 connected_provider: connection,
@@ -1015,17 +1025,14 @@ impl SessionHost {
     pub(crate) fn for_test(session_config: SessionConfig) -> Self {
         let (completion_tx, completion_rx) = mpsc::unbounded_channel();
         let updates = super::controller::updates::SessionUpdates::new();
-        let completion_updates = updates.clone();
+        let tool_extensions = mimir_tools::Extensions::default();
+        let boundary = mimir_tools::BoundarySignal::default();
+        tool_extensions.insert(boundary.clone());
+        tool_extensions.insert(super::notices::SessionNotices::new(boundary.clone()));
         let subagents = SubagentRuns::new(
             session_config.id.clone(),
             session_config.subagents.max_concurrent,
-            move |completion| {
-                let _ = completion_tx.send(completion.clone());
-                completion_updates.send((
-                    None,
-                    super::controller::SessionUpdate::WorkerCompleted(completion.run_id),
-                ));
-            },
+            completion_sink(completion_tx, updates.clone(), boundary),
         );
         let mcp = McpRuntime::empty();
         let session_tools = crate::agent::tools::session_tool_catalog(
@@ -1079,6 +1086,7 @@ impl SessionHost {
 
         Self {
             mode: SessionMode::Build,
+            frontend: SessionFrontend::Tui,
 
             interactive: true,
             memory,
@@ -1122,7 +1130,7 @@ impl SessionHost {
             foundation,
             plugin_loader: plugin_reconcile::PluginLoader::default(),
 
-            tool_extensions: mimir_tools::Extensions::default(),
+            tool_extensions,
             completion_rx: Arc::new(tokio::sync::Mutex::new(completion_rx)),
             updates,
             shutdown: false,
@@ -1478,7 +1486,7 @@ impl SessionHost {
         let completions = self.ready_plan_completions().await;
         for batch in completions.chunks(COMPLETION_FOLLOW_UP_MAX_ITEMS) {
             let command_id = format!("prompt-headless-{}", mimir_memory::new_session_id());
-            let command = RunInput::subagent_completion_follow_up(batch.to_vec())
+            let command = RunInput::boundary_follow_up(batch.to_vec(), [])
                 .prompt_command(command_id, mimir_memory::PromptCommandStatus::Started);
             self.session.append_prompt_command(command).await?;
         }
@@ -1621,6 +1629,23 @@ impl SessionHost {
         active
     }
 }
+/// Background completions queue parent delivery, refresh worker views, and wake
+/// a parent waiting at its model boundary.
+fn completion_sink(
+    completions: mpsc::UnboundedSender<SubagentCompletion>,
+    updates: super::controller::updates::SessionUpdates,
+    boundary: mimir_tools::BoundarySignal,
+) -> impl Fn(SubagentCompletion) + Send + Sync + 'static {
+    move |completion| {
+        let _ = completions.send(completion.clone());
+        boundary.signal(mimir_tools::BoundaryUpdate::SubagentCompletion);
+        updates.send((
+            None,
+            super::controller::SessionUpdate::WorkerCompleted(completion.run_id),
+        ));
+    }
+}
+
 pub(crate) async fn next_subagent_follow_up_for(
     subagents: &SubagentRuns,
     completion_rx: &mut mpsc::UnboundedReceiver<SubagentCompletion>,

@@ -8,9 +8,10 @@ use tokio::sync::mpsc;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Answer, Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
-    ContextSnapshot, Delivery, Event, Input, McpRemote, McpServer, McpStdio, McpTransport, Mode,
-    ModelChoice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question, QuestionOption,
-    RequestInfo, RequestStatus, SessionInfo, SessionPage, SkillDescription, Snapshot, UserRequest,
+    ContextSnapshot, Delivery, Event, EventDetail, Input, McpRemote, McpServer, McpStdio,
+    McpTransport, Mode, ModelChoice, Notice, PlanArtifact, PlanDecision, PlanStatus,
+    ProviderChoice, Question, QuestionOption, RequestInfo, RequestStatus, SessionInfo, SessionPage,
+    SessionStatus, SkillDescription, Snapshot, UserRequest,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -48,22 +49,33 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired or storage cannot be read.
     async fn snapshot(&self) -> Result<Snapshot, String>;
+    /// Read session and request state without converting messages.
+    ///
+    /// # Errors
+    /// Returns an error if the session has retired or storage cannot be read.
+    async fn status(&self) -> Result<SessionStatus, String>;
     /// Read a bounded committed model conversation without mutating it.
     async fn context_snapshot(
         &self,
         selection: ContextSelection,
     ) -> Result<ContextSnapshot, String>;
-    /// Subscribe to changes while this attachment remains live.
+    /// Subscribe to changes while this attachment remains live. `Lifecycle`
+    /// filters events before they are queued for the plugin.
     ///
     /// # Errors
     /// Returns an error if the session has retired.
-    fn subscribe(&self) -> Result<mpsc::Receiver<Event>, String>;
+    fn subscribe(&self, detail: EventDetail) -> Result<mpsc::Receiver<Event>, String>;
     async fn prompt(&self, input: Input, delivery: Delivery) -> Result<String, String>;
     /// Add guidance to the active model run.
     ///
     /// # Errors
     /// Returns an error when no run can accept guidance.
     fn steer(&self, text: String) -> Result<(), String>;
+    /// Queue `plugin`'s coalesced status notice for this session's model.
+    ///
+    /// # Errors
+    /// Returns an error when the notice exceeds its limits or the session retired.
+    fn notify(&self, plugin: &str, notice: Notice) -> Result<(), String>;
     async fn configure(&self, change: ConfigurationChange) -> Result<Configuration, String>;
     async fn decide_plan(
         &self,

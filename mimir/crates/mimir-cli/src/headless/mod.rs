@@ -199,7 +199,7 @@ mod tests {
         );
         assert_eq!(first_batch[0].agent_id(), "agent-one");
         assert_eq!(first_batch[3].agent_id(), "agent-four");
-        let input = RunInput::subagent_completion_follow_up(first_batch)
+        let input = RunInput::boundary_follow_up(first_batch, [])
             .with_session_workers(runs.session_worker_presentations());
         assert!(input.visible_text().is_empty());
 
@@ -225,8 +225,7 @@ mod tests {
             ExecutionBudgetSource::ConfiguredRoot,
         );
         let initial = RunInput::new("task").with_execution_window(window.clone());
-        let follow_up =
-            RunInput::subagent_completion_follow_up(Vec::new()).with_execution_window(window);
+        let follow_up = RunInput::boundary_follow_up(Vec::new(), []).with_execution_window(window);
         assert_eq!(initial.execution_window(), follow_up.execution_window());
     }
 

@@ -150,6 +150,88 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
     assert_eq!(agent.usage().input_tokens, 348_000);
     assert_eq!(agent.usage().output_tokens, 15);
 }
+
+#[tokio::test]
+async fn before_run_checkpoint_after_interrupted_run_fits_272k() {
+    const WINDOW: u64 = 272_000;
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let session_id = "interrupted-resume-272k";
+    // A run that died mid-task, recorded under a larger window. Plain turns
+    // leave no complete tool round, so only a before-run boundary can shrink it.
+    let mut entries = vec![
+        mimir_memory::SessionAppendItem::Message(Message::user("migrate the exporter")),
+        mimir_memory::SessionAppendItem::RunLifecycle(test_run_lifecycle(
+            "interrupted-run",
+            mimir_memory::RunLifecycleStatus::Started,
+        )),
+    ];
+    entries.extend((0..4).map(|index| {
+        mimir_memory::SessionAppendItem::Message(Message::assistant(format!(
+            "OLD_TURN_{index} {}",
+            "progress ".repeat(40_000)
+        )))
+    }));
+    entries.extend(
+        ["checked the exporter", "next: rerun the export"]
+            .map(|text| mimir_memory::SessionAppendItem::Message(Message::assistant(text))),
+    );
+    memory
+        .append_entries(
+            session_id,
+            mimir_memory::SessionAppendParent::Active,
+            &entries,
+        )
+        .await
+        .expect("interrupted history should persist");
+    let projection = memory
+        .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
+        .await
+        .expect("interrupted history should project");
+    assert!(
+        crate::context_analyzer::analyze_context(None, None, &projection.model_messages)
+            .total_tokens
+            > WINDOW
+    );
+    let provider = CapturingProvider::with_context_window([StopReason::EndTurn], WINDOW);
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .memory(memory.clone())
+            .session_id(session_id)
+            .model("model")
+            .build()
+            .expect("agent should build"),
+    );
+    agent.restore_session_projection(&projection);
+
+    let events = collect_stream_events(Arc::clone(&agent), "continue the migration").await;
+
+    assert_completed_automatic_checkpoint_events(&events);
+    let token_estimate = events
+        .iter()
+        .find_map(|event| match event {
+            SessionEvent::Turn(TurnEvent::ModelRequestStarted { token_estimate, .. }) => {
+                Some(*token_estimate)
+            }
+            _ => None,
+        })
+        .expect("the resumed run should reach the model");
+    assert!(token_estimate < WINDOW, "request estimate {token_estimate}");
+    let requests = provider.requests();
+    let model_context = requests
+        .last()
+        .expect("the resumed run should call the model")
+        .messages
+        .iter()
+        .map(Message::model_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(model_context.contains("the latest run stopped before it finished"));
+    assert!(model_context.contains("migrate the exporter"));
+    assert!(model_context.contains("next: rerun the export"));
+    assert!(model_context.contains("continue the migration"));
+    assert!(!model_context.contains("OLD_TURN_0"));
+}
 #[tokio::test]
 async fn provider_calibration_prevents_early_compaction_and_preserves_raw_anchor() {
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
@@ -269,14 +351,24 @@ async fn accepted_plan_intent_is_retained_system_context() {
 
     let requests = captured.requests();
     let system = crate::runner::retained_context::text(&requests[0]);
-    assert!(requests[0].instructions.stable.as_deref().unwrap().contains("base"));
+    assert!(
+        requests[0]
+            .instructions
+            .stable
+            .as_deref()
+            .unwrap()
+            .contains("base")
+    );
     assert!(requests[0].instructions.request_local.is_none());
     assert!(system.contains("The user accepted the saved plan"));
     assert!(system.contains("[CURRENT_SESSION_PLAN]\n# Plan\nShip the typed plan protocol"));
     assert!(system.contains("You are operating in [CODE] mode."));
     assert!(!system.contains("Selected-mode set"));
     assert!(agent.messages().iter().any(|message| {
-        matches!(message, Message::System(_)) && message.model_text().contains("Ship the typed plan protocol")
+        matches!(message, Message::System(_))
+            && message
+                .model_text()
+                .contains("Ship the typed plan protocol")
     }));
 }
 
@@ -337,11 +429,15 @@ async fn max_tokens_continuation_is_retained_system_context() {
     let requests = captured.requests();
     assert_eq!(requests.len(), 2);
     assert!(
-        crate::runner::retained_context::text(&requests[1]).contains("Continue from exactly where you stopped.")
+        crate::runner::retained_context::text(&requests[1])
+            .contains("Continue from exactly where you stopped.")
     );
     assert!(requests[1].instructions.request_local.is_none());
     assert!(agent.messages().iter().any(|message| {
-        matches!(message, Message::System(_)) && message.model_text().contains("Continue from exactly where you stopped.")
+        matches!(message, Message::System(_))
+            && message
+                .model_text()
+                .contains("Continue from exactly where you stopped.")
     }));
 }
 
@@ -658,7 +754,10 @@ async fn silent_stream_error_exhausts_stream_retries_then_persisted() {
         assert_eq!(retries.len(), 3);
         assert!(retries.iter().all(|retry| retry.max_attempts == 3));
         assert_eq!(
-            retries.iter().map(|retry| retry.attempt).collect::<Vec<_>>(),
+            retries
+                .iter()
+                .map(|retry| retry.attempt)
+                .collect::<Vec<_>>(),
             [1, 2, 3]
         );
     }
@@ -840,7 +939,11 @@ async fn silent_model_stream_exhausts_stream_retries_then_terminates() {
             .saturating_mul(4)
             .saturating_add(Duration::from_secs(7))
     );
-    assert_eq!(provider.calls(), 4, "silence exhausts the stream retry budget");
+    assert_eq!(
+        provider.calls(),
+        4,
+        "silence exhausts the stream retry budget"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1149,8 +1252,8 @@ async fn retry_refusal_reports_hard_deadline_boundary() {
     let stream_error = MimirError::ProviderStream {
         failure: ProviderFailure::retryable("stream stalled", None),
     };
-    let stream_plan = retry_plan(&stream_error, false, 3, 0)
-        .expect("stream-attempt budget must be independent");
+    let stream_plan =
+        retry_plan(&stream_error, false, 3, 0).expect("stream-attempt budget must be independent");
     assert!(matches!(stream_plan.request, RetryRequest::Unchanged));
     assert!(
         retry_refusal_reason(&execution, &stream_error, stream_plan).is_some(),
@@ -1165,14 +1268,15 @@ fn stream_retry_budget_bounds_identical_request_retries() {
     };
     let plans = (0..3)
         .map(|count| {
-            retry_plan(&error, true, 3, count).expect(
-                "stream failures retry the same request regardless of assistant state",
-            )
+            retry_plan(&error, true, 3, count)
+                .expect("stream failures retry the same request regardless of assistant state")
         })
         .collect::<Vec<_>>();
-    assert!(plans
-        .iter()
-        .all(|plan| matches!(plan.request, RetryRequest::Unchanged)));
+    assert!(
+        plans
+            .iter()
+            .all(|plan| matches!(plan.request, RetryRequest::Unchanged))
+    );
     assert!(plans.iter().all(|plan| plan.max_retries == 3));
     assert_eq!(plans[0].wait_delay(&error), Duration::from_secs(1));
     assert_eq!(plans[1].wait_delay(&error), Duration::from_secs(2));

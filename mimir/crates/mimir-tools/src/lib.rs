@@ -13,6 +13,7 @@
 pub mod anchor_edit;
 mod anchored_document;
 pub mod ask_user;
+mod boundary_signal;
 
 pub mod catalog;
 mod context;
@@ -55,6 +56,8 @@ mod web;
 pub mod web_fetch;
 pub mod web_search;
 
+#[doc(inline)]
+pub use boundary_signal::{BoundarySignal, BoundaryUpdate, BoundaryUpdates};
 #[doc(inline)]
 pub use catalog::{
     CommittedTool, PinnedTool, ToolCatalog, ToolCatalogBatch, ToolCatalogError,

@@ -2,7 +2,10 @@
 use super::conversation::turns_from_messages;
 #[cfg(test)]
 use mimir_types::Message;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use mimir_agent::{
     FinishedTool,
@@ -125,6 +128,10 @@ struct ProgressingTranscript {
     ids: ToolIdTracker,
     stream_blocks: HashMap<usize, ProgressingBlock>,
     thinking_expanded: bool,
+    /// Where the next thinking block's time starts: the model request, or the
+    /// end of the previous block. Reasoning summaries arrive in one burst after
+    /// the model has already reasoned, so their own first delta measures ~0 s.
+    clock_origin: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -498,6 +505,15 @@ impl TranscriptState {
         );
     }
 
+    pub(crate) fn push_plugin_notices(
+        &mut self,
+        notices: Vec<super::conversation::PluginNoticeRow>,
+    ) {
+        if !notices.is_empty() {
+            self.push_turn(TurnRole::System, vec![TurnPart::PluginNotices(notices)]);
+        }
+    }
+
     pub(crate) fn push_subagent_completion(
         &mut self,
         completion: mimir_types::PromptCommandSubagentCompletion,
@@ -710,6 +726,10 @@ impl TranscriptState {
         self.mark_transcript_changed();
     }
 
+    pub(crate) fn begin_model_request(&mut self) {
+        self.progressing.clock_origin = Some(Instant::now());
+    }
+
     pub(crate) fn begin_model_attempt(&mut self) {
         self.model_attempt_checkpoint = Some(ModelAttemptCheckpoint {
             part_count: self.progressing.parts.len(),
@@ -729,6 +749,7 @@ impl TranscriptState {
             .collect::<Vec<_>>();
         self.progressing.parts.extend(notices);
         self.progressing.stream_blocks = checkpoint.stream_blocks;
+        self.progressing.clock_origin = Some(Instant::now());
         self.mark_progressing_changed();
     }
 
@@ -1349,6 +1370,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
+        | TurnPart::PluginNotices(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1461,6 +1483,7 @@ impl ProgressingTranscript {
                         String::new(),
                         thinking_kind,
                         self.thinking_expanded,
+                        Instant::now(),
                     ))
                 }
             };
@@ -1478,6 +1501,7 @@ impl ProgressingTranscript {
         let Some(block) = self.stream_blocks.remove(&index) else {
             return false;
         };
+        self.clock_origin = Some(Instant::now());
         let Some(TurnPart::Thinking(thinking)) = self.parts.get_mut(block.part_index) else {
             return false;
         };
@@ -1567,6 +1591,7 @@ impl ProgressingTranscript {
             String::new(),
             kind,
             self.thinking_expanded,
+            self.clock_origin.unwrap_or_else(Instant::now),
         )));
         self.stream_blocks.insert(
             index,
@@ -1652,12 +1677,14 @@ impl ProgressingTranscript {
         self.settle_thinking();
         self.ids.clear();
         self.stream_blocks.clear();
+        self.clock_origin = None;
         let mut parts = std::mem::take(&mut self.parts)
             .into_iter()
             .filter(|part| match part {
                 TurnPart::Text(text) => !text.is_empty(),
                 TurnPart::Thinking(thinking) => {
-                    !thinking.content.is_empty() || thinking.is_stopped()
+                    (!thinking.content.is_empty() || thinking.is_stopped())
+                        && !thinking.is_negligible()
                 }
                 TurnPart::Tool(_)
                 | TurnPart::PlanReady(_)
@@ -1666,6 +1693,7 @@ impl ProgressingTranscript {
                 | TurnPart::Checkpoint(_)
                 | TurnPart::SubagentNotice(_)
                 | TurnPart::PluginSnapshot(_)
+                | TurnPart::PluginNotices(_)
                 | TurnPart::BranchSummary(_) => true,
             })
             .collect::<Vec<_>>();
@@ -1684,6 +1712,7 @@ impl ProgressingTranscript {
         self.parts.clear();
         self.ids.clear();
         self.stream_blocks.clear();
+        self.clock_origin = None;
 
         self.thinking_expanded = false;
     }

@@ -802,7 +802,6 @@ pub fn canonical_session_files(sandbox: &ProcessSandbox) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for root in [
         sandbox.project().join(".mimir/agent/sessions"),
-        sandbox.root().join(".mimir/agent/sessions"),
         sandbox.agent_dir().join("sessions"),
     ] {
         collect_jsonl_files(&root, &mut files);

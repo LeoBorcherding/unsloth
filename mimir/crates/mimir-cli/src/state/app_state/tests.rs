@@ -25,6 +25,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
+        | TurnPart::PluginNotices(_)
         | TurnPart::BranchSummary(_) => panic!("expected tool part"),
     }
 }

@@ -65,6 +65,9 @@ pub trait Observations: Plugin {
 }
 
 pub trait Tui: Plugin {
+    /// Handles input that reached one of this activation's handlers. `handler`
+    /// is a fresh borrow, so compare `handler.id()` with the `id()` of the
+    /// handlers you retain to tell which one fired.
     async fn input(
         &self,
         context: &CallContext,

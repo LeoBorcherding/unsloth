@@ -188,6 +188,13 @@ pub trait Tool: Send + Sync + std::any::Any {
         true
     }
 
+    /// Explains why an unavailable tool's provider is down, as opposed to the
+    /// tool being unsupported or hidden. Calls then fail as
+    /// [`ToolRetryPolicy::Unavailable`](crate::ToolRetryPolicy::Unavailable).
+    fn outage(&self) -> Option<String> {
+        None
+    }
+
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 

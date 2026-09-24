@@ -134,7 +134,7 @@ pub(super) async fn execute_tool_once(
         return finished;
     };
     let (finished, reductions) =
-        super::tool_results::finalize_tool_output(&agent.runtime.tools, &result, None).await;
+        super::tool_results::finalize_tool_output(&agent.runtime.tools, &result, None, true).await;
     for event in reductions {
         event_emitter.emit(event);
     }

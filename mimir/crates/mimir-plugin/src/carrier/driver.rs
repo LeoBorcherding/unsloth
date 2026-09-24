@@ -9,6 +9,13 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use wasmtime::component::{Accessor, AccessorTask};
 
+/// How long a cancelled guest call may take to return before its activation
+/// fails. A guest cannot observe cancellation while it is inside a synchronous
+/// host call, such as a Plugin State access that parses or rewrites its whole
+/// namespace, so this covers the slowest such call. Fuel yielding keeps a
+/// spinning guest from starving the host meanwhile.
+const CANCELLATION_GRACE: super::Duration = super::Duration::from_secs(10);
+
 pub(super) type CallFuture<'a, T> = Pin<Box<dyn Future<Output = wasmtime::Result<T>> + Send + 'a>>;
 type Action = Box<
     dyn for<'a> FnOnce(
@@ -87,7 +94,7 @@ impl Driver {
                 .and_then(|result| result)
                 .map_err(|error| format!("guest execution failed: {error:#}"));
             if let Err(error) = &outcome {
-                failure.report(error.clone());
+                failure.report("execution", error.clone());
             }
             completed.send_replace(Some(outcome));
             let store = instance.store.data_mut();
@@ -265,6 +272,7 @@ impl AccessorTask<GuestStore> for Task {
             action,
         } = call;
         let activation = accessor.with(|mut access| access.get().activation().clone());
+        let point = call.point;
         if call.cancel.is_cancelled() {
             return Ok(());
         }
@@ -274,7 +282,7 @@ impl AccessorTask<GuestStore> for Task {
         let cancelled = CancellationToken::new();
         let deadline = call.deadline;
         let operation = activation.context.call(
-            call.point,
+            point,
             activation.next_operation.fetch_add(1, Ordering::Relaxed),
             call.tool_context
                 .as_ref()
@@ -333,8 +341,10 @@ impl AccessorTask<GuestStore> for Task {
             tokio::select! {
                 biased;
                 () = completed.cancelled() => {},
-                () = tokio::time::sleep(super::Duration::from_secs(1)) => {
-                    watchdog_failure.report(format!("guest {} did not return after cancellation", call.point));
+                () = tokio::time::sleep(CANCELLATION_GRACE) => {
+                    let grace = CANCELLATION_GRACE.as_secs();
+                    let message = format!("guest {point} did not return {grace} s after cancellation");
+                    watchdog_failure.report(point, message);
                     stop.cancel();
                 },
             }
@@ -343,7 +353,7 @@ impl AccessorTask<GuestStore> for Task {
         drop(completion_guard);
         accessor.with(|mut access| access.get().finish_call(rep));
         if let Err(error) = outcome {
-            failure.report(format!("guest {} trapped: {error:#}", call.point));
+            failure.report(point, format!("guest {point} trapped: {error:#}"));
         }
         Ok(())
     }

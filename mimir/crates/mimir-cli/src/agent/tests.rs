@@ -22,6 +22,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
 use crate::subagents::definition::{
     AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+    WAIT_FOR_UPDATES_TOOL_NAME,
 };
 
 use super::{
@@ -832,6 +833,7 @@ fn parent_toolset_installs_mimir_subagent_tools() {
         AGENT_TOOL_NAME,
         GET_SUBAGENT_RESULT_TOOL_NAME,
         SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        WAIT_FOR_UPDATES_TOOL_NAME,
     ] {
         assert!(names.iter().any(|tool| tool == name));
     }
@@ -849,6 +851,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
         AGENT_TOOL_NAME,
         GET_SUBAGENT_RESULT_TOOL_NAME,
         SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        WAIT_FOR_UPDATES_TOOL_NAME,
     ] {
         assert!(!general_names.iter().any(|name| name == forbidden));
     }
@@ -1039,6 +1042,7 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         AGENT_TOOL_NAME,
         GET_SUBAGENT_RESULT_TOOL_NAME,
         SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        WAIT_FOR_UPDATES_TOOL_NAME,
         mimir_tools::tool_names::EDIT_FILE,
         mimir_tools::tool_names::SHELL,
         mimir_tools::tool_names::SUBMIT,

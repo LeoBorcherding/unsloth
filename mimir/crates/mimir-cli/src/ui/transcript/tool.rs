@@ -158,16 +158,6 @@ fn subagent_result_lines(
         .then(|| grouped_subagent_lines(&[tool], width, output_mode))
 }
 
-pub(super) fn tool_is_active_subagent_wait(tool: &ToolCall) -> bool {
-    tool.name == crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
-        && matches!(
-            tool.input.subagent,
-            Some(crate::state::SubagentToolInput::Result { wait: true, .. })
-        )
-        && !tool.status.is_finished()
-        && tool.presentation.subagent.is_some()
-}
-
 pub(super) fn tool_is_groupable_exploration(tool: &ToolCall) -> bool {
     let kind = tool_display_kind(tool);
     if tool.status.is_error()

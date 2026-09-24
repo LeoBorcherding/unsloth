@@ -154,6 +154,58 @@ async fn run_emits_factual_execution_lifecycle_in_order() {
     assert!(finished < complete);
 }
 
+#[tokio::test(start_paused = true)]
+async fn stalled_optional_history_preparation_does_not_hold_terminal_result() {
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("stalled-post-run-preparation")
+            .build()
+            .expect("agent should build"),
+    );
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    agent
+        .runtime
+        .history_compression
+        .hold_post_run_preparation(blocked);
+
+    let mut stream = agent.run_stream(RunInput::new("hello"));
+    loop {
+        match stream.next().await {
+            Some(SessionEvent::Run(RunEvent::ExecutionFinished(_))) => break,
+            Some(_) => {}
+            None => panic!("stream ended before durable run completion"),
+        }
+    }
+    let projection = memory
+        .project_session(
+            "stalled-post-run-preparation",
+            mimir_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("completed run should remain durable while preparation is blocked");
+    assert_eq!(
+        projection.run_lifecycle.as_ref().map(|run| run.status),
+        Some(mimir_memory::RunLifecycleStatus::Completed)
+    );
+
+    let output = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            match stream.next().await {
+                Some(SessionEvent::Run(RunEvent::Complete(output))) => break output,
+                Some(_) => {}
+                None => panic!("stream ended without a terminal result"),
+            }
+        }
+    })
+    .await
+    .expect("best-effort preparation must not hold the terminal result");
+    assert_eq!(output.stop_reason, StopReason::EndTurn);
+    drop(release);
+}
+
 #[tokio::test]
 async fn typed_file_change_preserves_one_deadline_and_updates_next_request_context() {
     let temp = tempfile::tempdir().expect("tempdir should be created");

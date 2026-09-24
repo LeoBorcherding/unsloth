@@ -33,6 +33,7 @@ scraper = "0.27"
 encoding_rs = "0.8"
 
 image = { workspace = true }
+gif = { workspace = true }
 htmd = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }

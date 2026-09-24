@@ -97,8 +97,8 @@ impl App {
                 self.state.update_tool_completion_status(id, is_error);
             }
 
+            EventOutcome::ModelRequestStarted(_) => self.state.transcript.begin_model_request(),
             EventOutcome::ToolTerminalAttached { .. }
-            | EventOutcome::ModelRequestStarted(_)
             | EventOutcome::CacheDecision(_)
             | EventOutcome::TokenWarning
             | EventOutcome::Lifecycle(
@@ -144,6 +144,15 @@ impl App {
                 command_id,
                 visible_text,
             } => self.handle_steering_applied(command_id, visible_text),
+            EventOutcome::PluginNoticesDelivered(notices) => {
+                // Like steering, delivery follows the preceding model/tool work.
+                if self.state.transcript.commit_assistant() {
+                    self.state.stats.record_assistant_turn();
+                }
+                self.state
+                    .transcript
+                    .push_plugin_notices(notices.iter().map(Into::into).collect());
+            }
             EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
             EventOutcome::ContextSnapshot(snapshot) => self.handle_context_snapshot(snapshot),
             EventOutcome::HistoryCheckpoint(checkpoint) => {
@@ -325,6 +334,7 @@ mod tests {
             | TurnPart::Checkpoint(_)
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
+            | TurnPart::PluginNotices(_)
             | TurnPart::BranchSummary(_) => {
                 panic!("expected tool part");
             }

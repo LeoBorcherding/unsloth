@@ -84,6 +84,7 @@ pub(crate) enum EventOutcome<'a> {
         command_id: Option<&'a str>,
         visible_text: &'a str,
     },
+    PluginNoticesDelivered(&'a [mimir_types::PluginNotice]),
     TurnStarted {
         turn: u32,
     },
@@ -276,6 +277,7 @@ impl<'a> EventOutcome<'a> {
                 command_id: command_id.as_deref(),
                 visible_text,
             },
+            TurnEvent::PluginNoticesDelivered { notices } => Self::PluginNoticesDelivered(notices),
             TurnEvent::Started { turn } => Self::TurnStarted { turn: *turn },
             TurnEvent::Completed {
                 turn,
@@ -420,6 +422,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ModeSelected { .. }
             | Self::InputAccepted { .. }
             | Self::SteeringApplied { .. }
+            | Self::PluginNoticesDelivered(_)
             | Self::HistoryCheckpoint(_)
             | Self::HistoryCheckpointMeasurement(_)
             | Self::ContextProjection { .. }
@@ -606,6 +609,7 @@ impl EventRunState {
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::InputAccepted { .. }
             | EventOutcome::SteeringApplied { .. }
+            | EventOutcome::PluginNoticesDelivered(_)
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::ModelRequestStarted(_)
             | EventOutcome::ContextSnapshot(_)
@@ -825,6 +829,7 @@ impl EventRunStats {
             | EventOutcome::ModeSelected { .. }
             | EventOutcome::InputAccepted { .. }
             | EventOutcome::SteeringApplied { .. }
+            | EventOutcome::PluginNoticesDelivered(_)
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::TurnCompleted { .. }
             | EventOutcome::ModelResponseStarted { .. }

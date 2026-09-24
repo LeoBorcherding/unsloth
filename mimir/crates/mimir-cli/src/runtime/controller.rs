@@ -207,6 +207,7 @@ pub(crate) struct SessionController {
     pub(crate) tool_extensions: mimir_tools::Extensions,
     pub(crate) mcp: crate::mcp::McpRuntime,
     pub(crate) follow_ups: crate::session::FollowUpQueue,
+    notices: crate::runtime::notices::SessionNotices,
     completion_rx: Arc<
         Mutex<tokio::sync::mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>>,
     >,
@@ -217,6 +218,8 @@ pub(crate) struct SessionController {
 
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
     plugin_watch: StdMutex<Option<notify::RecommendedWatcher>>,
+    /// A `/plugins reload` refused by running work waits for the session to idle.
+    reload_deferred: std::sync::atomic::AtomicBool,
 }
 
 fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
@@ -296,6 +299,11 @@ impl SessionController {
         );
         let commands = host.commands.clone();
         let tool_extensions = host.tool_extensions.clone();
+        let notices = tool_extensions
+            .get::<crate::runtime::notices::SessionNotices>()
+            .expect("session hosts install their plugin notice queue")
+            .as_ref()
+            .clone();
         let mcp = host.mcp.clone();
         let completion_rx = host.completion_rx.clone();
         let context_window = std::sync::atomic::AtomicU64::new(
@@ -310,45 +318,7 @@ impl SessionController {
         let presentation = StdMutex::new(Arc::new(presentation));
         let updates = host.updates.clone();
         let (api_updates, _) = tokio::sync::broadcast::channel(256);
-        let api_observations = {
-            let updates = api_updates.clone();
-            let frontend_updates = host.updates.clone();
-            host.observation_broker().observe(
-                mimir_agent::ObservationOwner::native("session-control"),
-                move |observation| {
-                    // Model and worker drivers forward their own events. Independent
-                    // tool activities enter through the same broker and frontend stream.
-                    if observation.source.parent_agent_id.is_none()
-                        && observation.source.agent_id != observation.source.session_id
-                        && matches!(observation.event, SessionEvent::Tool(_))
-                    {
-                        frontend_updates.send((
-                            observation
-                                .source
-                                .command_invocation
-                                .as_deref()
-                                .map(str::to_owned),
-                            SessionUpdate::Event {
-                                event: Arc::new(observation.event.clone()),
-                                kind: crate::session::ActiveStreamKind::AgentTurn,
-                                plan: None,
-                            },
-                        ));
-                    }
-                    if updates.receiver_count() != 0 {
-                        match crate::runtime::host::observation::guest_observation(&observation) {
-                            Ok(Some(guest)) => {
-                                let _ = updates
-                                    .send(mimir_plugin::session_control::Event::Observation(guest));
-                            }
-                            Ok(None) => {}
-                            Err(error) => return std::future::ready(Err(error)),
-                        }
-                    }
-                    std::future::ready(Ok(()))
-                },
-            )
-        };
+        let api_observations = Self::forward_observations(&host, &api_updates);
         Self {
             runtime,
             tool_runtime: host.tool_runtime.clone(),
@@ -380,6 +350,7 @@ impl SessionController {
             tool_extensions,
             mcp,
             follow_ups: crate::session::FollowUpQueue::default(),
+            notices,
             completion_rx,
 
             updates,
@@ -387,7 +358,53 @@ impl SessionController {
             _api_observations: api_observations,
             subagents: StdMutex::new(subagents),
             plugin_watch: StdMutex::new(None),
+            reload_deferred: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Forwards independent tool activity to the frontend stream and every
+    /// observation to plugin session subscribers.
+    fn forward_observations(
+        host: &SessionHost,
+        api_updates: &tokio::sync::broadcast::Sender<mimir_plugin::session_control::Event>,
+    ) -> mimir_agent::ObservationRegistration {
+        let updates = api_updates.clone();
+        let frontend_updates = host.updates.clone();
+        host.observation_broker().observe(
+            mimir_agent::ObservationOwner::native("session-control"),
+            move |observation| {
+                // Model and worker drivers forward their own events. Independent
+                // tool activities enter through the same broker and frontend stream.
+                if observation.source.parent_agent_id.is_none()
+                    && observation.source.agent_id != observation.source.session_id
+                    && matches!(observation.event, SessionEvent::Tool(_))
+                {
+                    frontend_updates.send((
+                        observation
+                            .source
+                            .command_invocation
+                            .as_deref()
+                            .map(str::to_owned),
+                        SessionUpdate::Event {
+                            event: Arc::new(observation.event.clone()),
+                            kind: crate::session::ActiveStreamKind::AgentTurn,
+                            plan: None,
+                        },
+                    ));
+                }
+                if updates.receiver_count() != 0 {
+                    match crate::runtime::host::observation::guest_observation(&observation) {
+                        Ok(Some(guest)) => {
+                            let _ = updates
+                                .send(mimir_plugin::session_control::Event::Observation(guest));
+                        }
+                        Ok(None) => {}
+                        Err(error) => return std::future::ready(Err(error)),
+                    }
+                }
+                std::future::ready(Ok(()))
+            },
+        )
     }
 
     async fn restore_branch(
@@ -500,12 +517,6 @@ impl SessionController {
                 message.clone(),
             ));
         self.publish_update(SessionUpdate::Display(message));
-    }
-
-    pub(crate) async fn reload_plugins(&self) -> Result<String, String> {
-        self.reconcile_plugins()
-            .await
-            .map(|outcome| reload_message(&outcome))
     }
 
     pub(crate) async fn reconcile_plugins(&self) -> Result<super::host::ReconcileOutcome, String> {
@@ -778,7 +789,7 @@ impl SessionController {
         reason = "Session prompt handling keeps command routing, execution, and response settlement together"
     )]
     async fn run_prompt(
-        &self,
+        self: &Arc<Self>,
         input: RunInput,
         token: &CancellationToken,
         preempt: &CancellationToken,
@@ -1070,7 +1081,12 @@ impl SessionController {
                     tokio::select! {
                         biased;
                         () = token.cancelled() => {
-                            stream.control().cancel();
+                            // Retirement is the owner releasing the session, not a cancel request.
+                            if self.is_retiring() {
+                                stream.control().cancel_as_owner();
+                            } else {
+                                stream.control().cancel();
+                            }
                             cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
                             continue;
                         }
@@ -1147,6 +1163,8 @@ impl SessionController {
                         drop(locked);
                         let subagents = self.subagents();
                         let mut completions = self.completion_rx.lock().await;
+                        // Background work keeps this request open; a wake notice
+                        // continues it early with whatever is ready.
                         let follow_up = loop {
                             let follow_up = tokio::select! {
                                 biased;
@@ -1157,11 +1175,18 @@ impl SessionController {
                                     return Ok(PromptOutcome::new(StopReason::Cancelled));
                                 }
                                 follow_up = crate::runtime::host::next_subagent_follow_up_for(&subagents, &mut completions, &self.session_id, execution_window.as_ref()) => follow_up,
+                                () = self.notices.wake_pending() => SessionHostFollowUp::Ready(Vec::new()),
                             };
-                            if matches!(&follow_up, SessionHostFollowUp::Ready(completions) if completions.is_empty()) {
-                                continue;
+                            match follow_up {
+                                SessionHostFollowUp::Ready(completions) => {
+                                    let notices = self.notices.take();
+                                    if completions.is_empty() && notices.is_empty() {
+                                        continue;
+                                    }
+                                    break Some(RunInput::boundary_follow_up(completions, notices));
+                                }
+                                SessionHostFollowUp::Finished => break None,
                             }
-                            break follow_up;
                         };
 
                         drop(completions);
@@ -1169,8 +1194,8 @@ impl SessionController {
                         let host = locked.as_mut().ok_or_else(|| String::from("session is closed"))?;
                         self.publish_update(SessionUpdate::WorkersChanged);
                         match follow_up {
-                            SessionHostFollowUp::Ready(completions) => {
-                                let input = host.session().preserve_active_goal(RunInput::subagent_completion_follow_up(completions));
+                            Some(follow_up) => {
+                                let input = host.session().preserve_active_goal(follow_up);
                                 stream = host.start(
                                     input.clone(),
                                     execution_window.as_ref(),
@@ -1184,7 +1209,7 @@ impl SessionController {
                                 self.publish_presentation(host);
                                 self.publish_update(SessionUpdate::Started(Arc::new(input)));
                             }
-                            SessionHostFollowUp::Finished => {
+                            None => {
                                 return Ok(PromptOutcome::new(stop_reason));
                             }
                         }
@@ -1210,6 +1235,25 @@ impl SessionController {
             self.recover_after_hard_cancel().await?;
         }
         result
+    }
+
+    /// Queues `plugin`'s notice for this session's model. A wake notice also
+    /// ends a boundary wait or, when the session is idle, starts a delivery run.
+    /// Host code may call this on a plugin's behalf, for example to report its
+    /// failure or restart.
+    pub(crate) fn notify(
+        self: &Arc<Self>,
+        plugin: &str,
+        notice: crate::runtime::notices::PluginNotice,
+    ) -> Result<(), String> {
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        if self.notices.post(plugin, notice)? {
+            self.start_next();
+        }
+        Ok(())
     }
 
     pub(crate) async fn persist_goal_changes(&self) -> Result<(), String> {

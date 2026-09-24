@@ -401,8 +401,11 @@ pub(super) fn tool_result_to_wit(result: &ToolResult) -> Result<wit::ToolResult,
         output_profile: structured_value_to_wit(&result.output_profile, "output profile")?,
         presentation: result.presentation.as_ref().map(overrides_to_wit),
         display_content: result.display_content.iter().map(display_to_wit).collect(),
+        // The WIT contract has no outage policy: a later call may succeed.
         retry_policy: match result.retry_policy {
-            ToolRetryPolicy::Retryable => wit::ToolRetryPolicy::Retryable,
+            ToolRetryPolicy::Retryable | ToolRetryPolicy::Unavailable => {
+                wit::ToolRetryPolicy::Retryable
+            }
             ToolRetryPolicy::ContractRejected => wit::ToolRetryPolicy::ContractRejected,
             ToolRetryPolicy::PolicyDenied => wit::ToolRetryPolicy::PolicyDenied,
         },
@@ -441,10 +444,14 @@ pub(super) fn apply_tool_result(
         .metadata
         .as_ref()
         .and_then(ShellExecutionMetadata::from_metadata);
-    result.retry_policy = match effective.retry_policy {
-        wit::ToolRetryPolicy::Retryable => ToolRetryPolicy::Retryable,
-        wit::ToolRetryPolicy::ContractRejected => ToolRetryPolicy::ContractRejected,
-        wit::ToolRetryPolicy::PolicyDenied => ToolRetryPolicy::PolicyDenied,
+    result.retry_policy = match (effective.retry_policy, result.retry_policy) {
+        // An unchanged lowered outage stays an outage.
+        (wit::ToolRetryPolicy::Retryable, ToolRetryPolicy::Unavailable) => {
+            ToolRetryPolicy::Unavailable
+        }
+        (wit::ToolRetryPolicy::Retryable, _) => ToolRetryPolicy::Retryable,
+        (wit::ToolRetryPolicy::ContractRejected, _) => ToolRetryPolicy::ContractRejected,
+        (wit::ToolRetryPolicy::PolicyDenied, _) => ToolRetryPolicy::PolicyDenied,
     };
     result.model_guidance = effective.model_guidance;
     Ok(result)
@@ -1221,6 +1228,21 @@ mod tests {
             nodes: vec![json::JsonNode::Null, json::JsonNode::Array(vec![0, 0])],
         };
         assert!(json_from_wit(aliased).is_err());
+    }
+
+    #[test]
+    fn an_unchanged_outage_survives_interception_but_a_rewrite_replaces_it() {
+        let outage = ToolResult::error("Tool 'x' is unavailable: provider plugin is down")
+            .with_retry_policy(ToolRetryPolicy::Unavailable);
+        let lowered = tool_result_to_wit(&outage).expect("result projects");
+        assert_eq!(lowered.retry_policy, wit::ToolRetryPolicy::Retryable);
+        let unchanged = apply_tool_result(outage.clone(), lowered.clone()).expect("applies");
+        assert_eq!(unchanged.retry_policy, ToolRetryPolicy::Unavailable);
+
+        let mut denied = lowered;
+        denied.retry_policy = wit::ToolRetryPolicy::PolicyDenied;
+        let denied = apply_tool_result(outage, denied).expect("applies");
+        assert_eq!(denied.retry_policy, ToolRetryPolicy::PolicyDenied);
     }
 
     fn anchored_request() -> CompletionRequest {

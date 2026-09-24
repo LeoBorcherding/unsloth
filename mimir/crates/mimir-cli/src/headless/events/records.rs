@@ -165,6 +165,10 @@ pub(in crate::headless) fn event_record(
             command_id,
             visible_text,
         } => json!({ "event": "steering_applied", "command_id": command_id, "text": visible_text }),
+        EventOutcome::PluginNoticesDelivered(notices) => json!({
+            "event": "plugin_notices",
+            "count": notices.len(),
+        }),
         EventOutcome::TurnStarted { turn } => json!({
             "event": "turn_start",
             "turn": turn,

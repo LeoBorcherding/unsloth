@@ -146,7 +146,7 @@ async fn identical_stuck_retirement_is_settled_before_remounting() {
     let mount = context.mount(blocker.clone()).await.unwrap();
     let old_id = mount.id();
     let mut loader = PluginLoader::default();
-    loader.0.insert_mounted(
+    loader.reconciler.insert_mounted(
         selected.package.id.clone(),
         selected.clone(),
         Arc::new(mount),

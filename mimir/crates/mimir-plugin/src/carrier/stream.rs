@@ -1,4 +1,5 @@
 //! Transfer a host operation's bounded event channel into a component stream.
+use mimir_types::metrics::Counter;
 use std::{
     pin::Pin,
     task::{Context, Poll},
@@ -9,7 +10,8 @@ use wasmtime::{
     component::{Destination, StreamProducer, StreamResult},
 };
 
-pub(super) struct Events<T>(pub(super) mpsc::Receiver<T>);
+/// Events from a host channel, each counted as the guest takes it.
+pub(super) struct Events<T>(pub(super) mpsc::Receiver<T>, pub(super) &'static Counter);
 
 impl<T: Send + Sync + Unpin + 'static, D> StreamProducer<D> for Events<T> {
     type Item = T;
@@ -27,6 +29,7 @@ impl<T: Send + Sync + Unpin + 'static, D> StreamProducer<D> for Events<T> {
         }
         match self.0.poll_recv(cx) {
             Poll::Ready(Some(event)) => {
+                self.1.increment();
                 destination.set_buffer(Some(event));
                 Poll::Ready(Ok(StreamResult::Completed))
             }

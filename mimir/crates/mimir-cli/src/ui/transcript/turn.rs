@@ -14,8 +14,7 @@ use super::{
     compaction::compaction_lines,
     tool::{
         ToolOutputMode, grouped_exploration_lines, grouped_subagent_lines,
-        tool_is_active_subagent_wait, tool_is_groupable_exploration, tool_is_groupable_subagent,
-        tool_lines,
+        tool_is_groupable_exploration, tool_is_groupable_subagent, tool_lines,
     },
 };
 
@@ -178,6 +177,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<LinkedLine> {
             | TurnPart::WorkDuration(_)
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
+            | TurnPart::PluginNotices(_)
             | TurnPart::BranchSummary(_)
             | TurnPart::Checkpoint(_) => {}
         }
@@ -225,6 +225,7 @@ fn system_turn_segments(
                 TurnPart::BranchSummary(content) => TranscriptCell::BranchSummary { content }
                     .display_lines(width)
                     .into(),
+                TurnPart::PluginNotices(notices) => plugin_notice_lines(notices, width),
                 _ => {
                     index = next;
                     continue;
@@ -358,6 +359,8 @@ fn render_part_segments(
                 }
                 .display_lines(width),
             )],
+            // Live parts are dropped at commit; do not flash them meanwhile.
+            TurnPart::Thinking(thinking) if thinking.is_negligible() => Vec::new(),
             TurnPart::Thinking(thinking) if render_active_thinking => active_thinking_segments(
                 &thinking.content,
                 thinking.is_expanded(),
@@ -390,7 +393,10 @@ fn render_part_segments(
             TurnPart::WorkDuration(duration) => {
                 vec![RenderedSegment::from(work_duration_lines(*duration, width))]
             }
-            TurnPart::Shell(_) | TurnPart::Checkpoint(_) | TurnPart::BranchSummary(_) => Vec::new(),
+            TurnPart::Shell(_)
+            | TurnPart::Checkpoint(_)
+            | TurnPart::BranchSummary(_)
+            | TurnPart::PluginNotices(_) => Vec::new(),
         };
         if cacheable && let Some(cache) = live_cache.as_deref_mut() {
             cache.insert(index, source, &part_segments);
@@ -447,6 +453,34 @@ fn thinking_lines(
         animation_tick,
     }
     .display_lines(width)
+}
+
+/// One compact row per delivered plugin notice; bodies stay model-only.
+fn plugin_notice_lines(notices: &[crate::state::PluginNoticeRow], width: u16) -> RenderedSegment {
+    use crate::ui::{subagents::single_line, text::width::truncate_to_width};
+    notices
+        .iter()
+        .map(|notice| {
+            LinkedLine::from(Line::from(vec![
+                Span::styled(
+                    truncate_to_width("◇ ", usize::from(width)),
+                    theme::system_marker_style(),
+                ),
+                Span::styled(
+                    truncate_to_width(
+                        &format!(
+                            "{}: {}",
+                            single_line(&notice.plugin),
+                            single_line(&notice.title)
+                        ),
+                        usize::from(width.saturating_sub(2)),
+                    ),
+                    theme::muted_style(),
+                ),
+            ]))
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn push_rendered_part(
@@ -581,15 +615,7 @@ fn subagent_group_at(
     parts: &[TurnPart],
     start: usize,
 ) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
-    let Some(TurnPart::Tool(first)) = parts.get(start) else {
-        return None;
-    };
-    let predicate = if tool_is_active_subagent_wait(first) {
-        tool_is_active_subagent_wait
-    } else {
-        tool_is_groupable_subagent
-    };
-    let (tools, index) = contiguous_tool_group(parts, start, predicate, false);
+    let (tools, index) = contiguous_tool_group(parts, start, tool_is_groupable_subagent, false);
     (!tools.is_empty()).then_some((tools, index))
 }
 

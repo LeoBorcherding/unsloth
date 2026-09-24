@@ -222,7 +222,8 @@ pub fn parse_disk_skill(skill_file: &Path, content: &str) -> Result<LoadedSkill,
 
 fn parse_skill_doc(content: &str) -> Result<(DiskSkillFrontmatter, String), String> {
     let (yaml, body) = mimir_types::markdown::split_frontmatter(content).ok_or_else(|| {
-        "SKILL.md must start with a YAML frontmatter block opened and closed by '---' lines".to_string()
+        "SKILL.md must start with a YAML frontmatter block opened and closed by '---' lines"
+            .to_string()
     })?;
     let yaml = yaml.trim();
     let body = body.trim_start_matches(['\n', '\r']).to_string();

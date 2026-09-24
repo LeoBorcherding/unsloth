@@ -3,7 +3,7 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({ path: "../../../mimir-plugin-sdk/wit", inline: r#"package mimir:fixture;
-    world fixture { include mimir:plugin/component@2.0.0; export mimir:tui/tui-input-handler@4.0.0; }"#, world: "fixture", generate_all });
+    world fixture { include mimir:plugin/component@2.0.0; export mimir:tui/tui-input-handler@4.1.0; }"#, world: "fixture", generate_all });
 
 use exports::mimir::tui::tui_input_handler;
 use mimir::tui::tui_broker as tui;
@@ -11,13 +11,32 @@ use std::cell::RefCell;
 
 struct GuestUi;
 struct State {
-    handler: tui::InputHandler,
+    first: tui::InputHandler,
+    second: tui::InputHandler,
     surface: tui::SurfaceHandle,
     calls: usize,
+    /// Which retained handler the latest input borrowed, by its host identity.
+    fired: &'static str,
 }
 thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
 
-fn scene(handler: &tui::InputHandler, calls: usize) -> tui::Contribution<'_> {
+fn line(text: String, handler: &tui::InputHandler) -> tui::Block<'_> {
+    tui::Block::Line(tui::Line {
+        spans: vec![tui::Span {
+            text,
+            tone: tui::Tone::Normal,
+            emphasis: tui::Emphasis::Plain,
+        }],
+        callback: Some(handler),
+    })
+}
+
+fn scene<'a>(
+    first: &'a tui::InputHandler,
+    second: &'a tui::InputHandler,
+    calls: usize,
+    fired: &str,
+) -> tui::Contribution<'a> {
     tui::Contribution {
         stable_id: "fixture".into(),
         author_order: 0,
@@ -30,22 +49,21 @@ fn scene(handler: &tui::InputHandler, calls: usize) -> tui::Contribution<'_> {
                     bounds: tui::Bounds {
                         min_width: 1,
                         preferred_width: 40,
-                        min_height: 1,
-                        max_height: 1,
+                        min_height: 2,
+                        max_height: 2,
                     },
-                    callbacks: vec![tui::Callback {
-                        handler,
-                        enabled: true,
-                        focusable: true,
-                    }],
-                    blocks: vec![tui::Block::Line(tui::Line {
-                        spans: vec![tui::Span {
-                            text: format!("calls:{calls}"),
-                            tone: tui::Tone::Normal,
-                            emphasis: tui::Emphasis::Plain,
-                        }],
-                        callback: Some(handler),
-                    })],
+                    callbacks: [first, second]
+                        .into_iter()
+                        .map(|handler| tui::Callback {
+                            handler,
+                            enabled: true,
+                            focusable: true,
+                        })
+                        .collect(),
+                    blocks: vec![
+                        line(format!("calls:{calls} fired:{fired}"), first),
+                        line("second".into(), second),
+                    ],
                 },
                 narrow: None,
                 tiny: None,
@@ -56,18 +74,22 @@ fn scene(handler: &tui::InputHandler, calls: usize) -> tui::Contribution<'_> {
 
 impl exports::mimir::plugin_core::lifecycle::Guest for GuestUi {
     async fn activate(_context: &mimir::plugin_core::plugin_runtime::CallContext) {
-        let handler = tui::InputHandler::new();
+        let first = tui::InputHandler::new();
+        let second = tui::InputHandler::new();
+        assert_ne!(first.id(), second.id(), "handler identities are unique");
         // Without an attached TUI the plugin stays active and shows nothing;
         // attaching one reactivates it.
-        let Ok(mut surfaces) = tui::commit(&[scene(&handler, 0)]) else {
+        let Ok(mut surfaces) = tui::commit(&[scene(&first, &second, 0, "none")]) else {
             return;
         };
         let surface = surfaces.remove(0);
         STATE.with(|state| {
             *state.borrow_mut() = Some(State {
-                handler,
+                first,
+                second,
                 surface,
                 calls: 0,
+                fired: "none",
             });
         });
     }
@@ -79,7 +101,7 @@ impl tui_input_handler::Guest for GuestUi {
         reason = "the generated WIT guest ABI fixes this callback as async while this deterministic fixture completes synchronously"
     )]
     async fn input(
-        _handler: &tui::InputHandler,
+        handler: &tui::InputHandler,
         _context: &mimir::plugin_core::plugin_runtime::CallContext,
         surface: &tui::SurfaceHandle,
         event: tui::InputEvent,
@@ -88,6 +110,15 @@ impl tui_input_handler::Guest for GuestUi {
             let mut state = state.borrow_mut();
             let state = state.as_mut().unwrap();
             state.calls += 1;
+            // The borrow is a fresh handle; only its identity names the handler.
+            let id = handler.id();
+            state.fired = if id == state.first.id() {
+                "first"
+            } else if id == state.second.id() {
+                "second"
+            } else {
+                "unknown"
+            };
             match event {
                 tui::InputEvent::Key(tui::Keyboard {
                     key: tui::Key::Character('t'),
@@ -119,9 +150,14 @@ impl tui_input_handler::Guest for GuestUi {
             }
             tui::refresh(&[tui::SceneRefresh {
                 surface,
-                contribution: scene(&state.handler, state.calls),
+                contribution: scene(&state.first, &state.second, state.calls, state.fired),
             }])?;
-            tui::focus(&state.surface, &tui::FocusTarget::Handler(&state.handler))?;
+            let focused = if state.fired == "second" {
+                &state.second
+            } else {
+                &state.first
+            };
+            tui::focus(&state.surface, &tui::FocusTarget::Handler(focused))?;
             Ok(tui::Disposition::Consumed)
         })
     }

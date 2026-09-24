@@ -20,7 +20,7 @@ pub(super) mod callback {
         world: "tui-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/tui-broker@4.0.0": super::wit,
+            "mimir:tui/tui-broker@4.1.0": super::wit,
             "mimir:plugin-core/plugin-runtime@2.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -83,7 +83,9 @@ impl GuestStore {
                     !self.tui_resources.callbacks.contains(&handler.0)
                 }) {
                     let message = "TUI scene refers to a dropped handler resource".to_string();
-                    self.activation().mount_failure.report(message.clone());
+                    self.activation()
+                        .mount_failure
+                        .report("tui", message.clone());
                     return Err(message);
                 }
             }
@@ -139,6 +141,7 @@ impl wit::HostInputHandler for GuestStore {
     fn new(&mut self) -> Resource<wit::InputHandler> {
         if !self.tui_resources.has_handler_export {
             self.activation().mount_failure.report(
+                "tui",
                 "interactive TUI contribution requires the exact tui-input-handler export"
                     .to_string(),
             );
@@ -148,15 +151,22 @@ impl wit::HostInputHandler for GuestStore {
         Resource::new_own(rep)
     }
 
+    /// The host representation is already this handler's identity: the owned
+    /// handle and every borrow the host passes to `input` share it.
+    fn id(&mut self, handler: Resource<wit::InputHandler>) -> u64 {
+        u64::from(handler.rep())
+    }
+
     fn drop(&mut self, handler: Resource<wit::InputHandler>) -> wasmtime::Result<()> {
         self.tui_resources.callbacks.remove(&handler.rep());
         if let Some(activation) = &self.activation
             && let Some(broker) = &activation.tui_broker
             && broker.references_handler(&self.tui_owner(), InputHandlerId(handler.rep()))
         {
-            activation
-                .mount_failure
-                .report("TUI handler dropped while referenced by a current scene".to_string());
+            activation.mount_failure.report(
+                "tui",
+                "TUI handler dropped while referenced by a current scene".to_string(),
+            );
         }
         Ok(())
     }
@@ -168,7 +178,7 @@ pub(super) mod completion_callback {
         world: "completion-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/composer@4.0.0": super::composer_wit,
+            "mimir:tui/composer@4.1.0": super::composer_wit,
             "mimir:plugin-core/plugin-runtime@2.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -285,9 +295,10 @@ impl GuestStore {
 impl composer_wit::HostCompletionProvider for GuestStore {
     fn new(&mut self) -> Resource<composer_wit::CompletionProvider> {
         if !self.tui_resources.has_completion_export {
-            self.activation()
-                .mount_failure
-                .report("completion provider requires the exact completion-handler export".into());
+            self.activation().mount_failure.report(
+                "tui",
+                "completion provider requires the exact completion-handler export".into(),
+            );
         }
         let rep = self.next_callback_rep();
         self.tui_resources.completion_callbacks.insert(rep);

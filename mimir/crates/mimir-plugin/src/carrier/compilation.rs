@@ -5,8 +5,8 @@ use super::{
     Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Duration,
     Engine, GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
     GuestStore, HashMap, InstanceFactory, MountFailure, Mutex, OptionalExports, Ordering, Package,
-    Path, PluginRuntime, RuntimeCounters, Sha256, Store, component, fmt, fs, inspect_imports, tui,
-    validate_exports,
+    Path, PluginRuntime, PluginStatusSink, RuntimeCounters, Sha256, Store, component, fmt, fs,
+    inspect_imports, tui, validate_exports,
 };
 
 impl fmt::Debug for InstanceFactory {
@@ -30,6 +30,14 @@ impl InstanceFactory {
     #[must_use]
     pub fn with_activation_timeout(mut self, timeout: Duration) -> Self {
         self.activation_timeout = Some(timeout);
+        self
+    }
+
+    /// Receive the carrier failures and supervised restarts of this factory's
+    /// mounts, e.g. to tell the user a plugin is down or back.
+    #[must_use]
+    pub fn with_status_sink(mut self, sink: PluginStatusSink) -> Self {
+        self.status_sink = Some(sink);
         self
     }
     #[must_use]
@@ -94,7 +102,7 @@ impl InstanceFactory {
         }
         let instance = Arc::new(Mutex::new(None));
 
-        let mount_failure = MountFailure::default();
+        let mount_failure = MountFailure::new(self.package.id.clone(), self.status_sink.clone());
 
         #[cfg(test)]
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
@@ -164,6 +172,7 @@ impl InstanceFactory {
                 configuration,
                 activation,
                 self.memory_limit,
+                self.counters.wasm_memory.account(&self.package.id),
             ),
         );
         store.data_mut().callback_exports = OptionalExports::present(&pre);
@@ -337,6 +346,7 @@ impl PluginRuntime {
             memory_limit: super::GuestMemoryLimit::default(),
             imports: imports.into(),
             activation_timeout: self.activation_timeout,
+            status_sink: None,
         };
         factory.preinstantiate()?;
         Ok(factory)
@@ -361,6 +371,11 @@ impl PluginRuntime {
 
     pub fn delivered_observation_count(&self) -> usize {
         self.counters.delivered_observations.load(Ordering::SeqCst)
+    }
+
+    /// Wasm linear memory of each plugin instantiated by this runtime.
+    pub fn wasm_memory(&self) -> Vec<crate::GuestMemoryUsage> {
+        self.counters.wasm_memory.usage()
     }
 }
 

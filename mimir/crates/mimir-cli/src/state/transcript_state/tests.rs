@@ -141,6 +141,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
+        | TurnPart::PluginNotices(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
@@ -244,7 +245,7 @@ fn history_replacement_resets_thinking_expansion() {
 }
 
 #[test]
-fn commit_preserves_stopped_empty_thinking_but_drops_unfinished_placeholder() {
+fn commit_drops_brief_empty_thinking_and_unfinished_placeholder() {
     let mut stopped = TranscriptState::default();
     stopped.apply_stream_event(&StreamEvent::ContentBlockStart {
         index: 0,
@@ -255,11 +256,15 @@ fn commit_preserves_stopped_empty_thinking_but_drops_unfinished_placeholder() {
         provider_data: serde_json::Value::Null,
     });
     stopped.apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 });
+    stream_text(&mut stopped, 1, "answer");
     assert!(stopped.commit_assistant());
-    assert!(matches!(
-        &stopped.turns[0].parts[0],
-        TurnPart::Thinking(thinking) if thinking.content.is_empty() && thinking.is_stopped()
-    ));
+    assert!(
+        stopped.turns[0]
+            .parts
+            .iter()
+            .all(|part| !matches!(part, TurnPart::Thinking(_))),
+        "stopped empty sub-second thinking is noise"
+    );
 
     let mut unfinished = TranscriptState::default();
     unfinished.apply_stream_event(&StreamEvent::ContentBlockStart {
@@ -272,6 +277,45 @@ fn commit_preserves_stopped_empty_thinking_but_drops_unfinished_placeholder() {
     });
     assert!(!unfinished.commit_assistant());
     assert!(unfinished.turns.is_empty());
+}
+
+#[test]
+fn live_thinking_is_timed_from_the_model_request_not_its_first_delta() {
+    let mut transcript = TranscriptState::default();
+    transcript.begin_model_request();
+    // The model reasoned for four seconds before its summary streamed in one burst.
+    transcript.progressing.clock_origin =
+        std::time::Instant::now().checked_sub(Duration::from_secs(4));
+    for index in [0, 1] {
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index,
+            block_type: "thinking".to_string(),
+            id: None,
+            name: None,
+            presentation: None,
+            provider_data: serde_json::Value::Null,
+        });
+        transcript.apply_stream_event(&StreamEvent::ThinkingDelta {
+            index,
+            thinking: "**Checking the plan**".to_string(),
+            kind: ThinkingKind::Summary,
+        });
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStop { index });
+    }
+    stream_text(&mut transcript, 2, "answer");
+    assert!(transcript.commit_assistant());
+
+    let durations = transcript.turns[0]
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            TurnPart::Thinking(thinking) => Some(thinking.duration_ms()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(durations[0] >= 4_000, "{durations:?}");
+    // The second block starts where the first ended, not at the request.
+    assert!(durations[1] < 1_000, "{durations:?}");
 }
 
 #[test]
@@ -1760,7 +1804,7 @@ fn subagent_explicit_retrieval_keeps_model_result_separate_from_raw_output() {
     transcript.start_tool(started(
         "get",
         "get_subagent_result",
-        &serde_json::json!({"agent_id":"run", "wait":true}),
+        &serde_json::json!({"agent_id":"run"}),
         ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     let mut result = finished(
@@ -1871,7 +1915,7 @@ fn explicit_retrieval_enriches_and_reuses_pending_completion() {
     transcript.start_tool(started(
         "get",
         "get_subagent_result",
-        &serde_json::json!({"agent_id":"worker","wait":true}),
+        &serde_json::json!({"agent_id":"worker"}),
         ToolPresentation::new(ToolDisplayKind::Agent, "Explore project").with_subagent(run.clone()),
     ));
     transcript.finish_tool(&finished(
@@ -1927,7 +1971,7 @@ fn repeated_terminal_retrievals_keep_one_completion_without_an_automatic_notice(
         transcript.start_tool(started(
             id,
             "get_subagent_result",
-            &serde_json::json!({"agent_id":"worker","wait":true}),
+            &serde_json::json!({"agent_id":"worker"}),
             ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
                 .with_subagent(run.clone()),
         ));

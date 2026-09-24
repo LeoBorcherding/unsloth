@@ -1,7 +1,10 @@
 use crate::mcp::McpTool;
 use crate::session::SessionConfig;
 use crate::subagents::{
-    definition::{AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME},
+    definition::{
+        AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        WAIT_FOR_UPDATES_TOOL_NAME,
+    },
     runs::SubagentRuns,
     tools as subagent_tools,
 };
@@ -72,7 +75,10 @@ pub(crate) fn session_tool_catalog(
         subagent_tools::GetSubagentResultTool::new(subagents.clone()),
     ));
     add_native(std::sync::Arc::new(
-        subagent_tools::SendSubagentMessageTool::new(subagents),
+        subagent_tools::SendSubagentMessageTool::new(subagents.clone()),
+    ));
+    add_native(std::sync::Arc::new(
+        subagent_tools::WaitForUpdatesTool::new(subagents),
     ));
     catalog
         .add(
@@ -112,6 +118,7 @@ pub(crate) fn tool_view_for_agent(
                         AGENT_TOOL_NAME
                             | GET_SUBAGENT_RESULT_TOOL_NAME
                             | SEND_SUBAGENT_MESSAGE_TOOL_NAME
+                            | WAIT_FOR_UPDATES_TOOL_NAME
                     ))
                 && policy.as_ref().is_none_or(|policy| policy.allows(name))
         }))

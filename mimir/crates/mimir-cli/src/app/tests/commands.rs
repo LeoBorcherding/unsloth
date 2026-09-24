@@ -54,7 +54,7 @@ async fn busy_command_menus_offer_native_observability_and_extensions() {
             .into_iter()
             .map(|item| item.name)
             .collect();
-        assert_eq!(names, ["stats", "extensions"]);
+        assert_eq!(names, ["stats", "extensions", "plugins"]);
     }
     app.controller().cancel();
     drain_until_idle(&mut app).await;
@@ -181,7 +181,7 @@ async fn open_command_menus_follow_busy_and_idle_transitions() {
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions"]
+            ["stats", "extensions", "plugins"]
         );
         app.state.view.is_streaming = false;
         app.refresh_command_availability();

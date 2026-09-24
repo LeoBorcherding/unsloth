@@ -381,18 +381,20 @@ mod tests {
 
     #[test]
     fn config_uses_cwd_folder_under_mimir_root() {
-        let config = SessionConfig::with_id(Path::new("/home/alice/code/unsloth"), "session-a");
+        let config = SessionConfig::with_id(Path::new("/home/alice/code/project"), "session-a");
 
         assert_eq!(config.id, "session-a");
         assert_eq!(config.thinking_effort, ThinkingEffort::default());
-        assert!(config.dir.ends_with(Path::new(
-            ".mimir/agent/sessions/--home-alice-code-unsloth--"
-        )));
+        assert!(
+            config
+                .dir
+                .ends_with(Path::new("sessions/--home-alice-code-project--"))
+        );
         assert!(config.file_path().ends_with(Path::new(
-            ".mimir/agent/sessions/--home-alice-code-unsloth--/session-a.jsonl"
+            "sessions/--home-alice-code-project--/session-a.jsonl"
         )));
         assert!(config.trace_path().ends_with(Path::new(
-            ".mimir/agent/sessions/--home-alice-code-unsloth--/session-a.trace.jsonl"
+            "sessions/--home-alice-code-project--/session-a.trace.jsonl"
         )));
     }
     #[test]

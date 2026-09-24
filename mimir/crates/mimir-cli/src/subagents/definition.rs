@@ -13,6 +13,7 @@ use crate::session::ThinkingEffort;
 pub(crate) const AGENT_TOOL_NAME: &str = "agent";
 pub(crate) const GET_SUBAGENT_RESULT_TOOL_NAME: &str = "get_subagent_result";
 pub(crate) const SEND_SUBAGENT_MESSAGE_TOOL_NAME: &str = "send_subagent_message";
+pub(crate) const WAIT_FOR_UPDATES_TOOL_NAME: &str = "wait_for_updates";
 
 const GENERAL_PURPOSE_DESCRIPTION: &str =
     "Implementation and general delegated work with full coding tools.";
@@ -257,12 +258,13 @@ fn builtin(role: mimir_types::SubagentRole) -> NativeProfile {
     )
 }
 
-fn always_denied_tools() -> [&'static str; 4] {
+fn always_denied_tools() -> [&'static str; 5] {
     [
         mimir_tools::tool_names::ASK_USER,
         AGENT_TOOL_NAME,
         GET_SUBAGENT_RESULT_TOOL_NAME,
         SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+        WAIT_FOR_UPDATES_TOOL_NAME,
     ]
 }
 
@@ -318,7 +320,8 @@ fn validate_tools(
 
 fn split_frontmatter(markdown: &str) -> Result<(&str, &str), String> {
     mimir_types::markdown::split_frontmatter(markdown).ok_or_else(|| {
-        "definition must start with a YAML frontmatter block opened and closed by '---' lines".to_string()
+        "definition must start with a YAML frontmatter block opened and closed by '---' lines"
+            .to_string()
     })
 }
 

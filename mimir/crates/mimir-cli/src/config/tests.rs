@@ -2,6 +2,7 @@ use super::*;
 
 use super::hooks::project_hooks_path;
 
+use mimir_memory::AGENT_DIR_ENV;
 use mimir_tools::web_search::WebSearchProvider;
 use std::{fs, sync::Mutex, time::Duration};
 

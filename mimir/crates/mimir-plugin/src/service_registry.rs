@@ -106,7 +106,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@2.0.0",
+        "mimir:sessions/session-control@2.1.0",
         HostImport::SessionControl,
         "session_control",
     ),
@@ -156,12 +156,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "mcp_runtime",
     ),
     entry(
-        "mimir:tui/tui-broker@4.0.0",
+        "mimir:tui/tui-broker@4.1.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@4.0.0",
+        "mimir:tui/composer@4.1.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -573,7 +573,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["4.0.1", "4.1.0"] {
+        for version in ["4.1.1", "4.2.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -591,6 +591,74 @@ mod tests {
                 import.add_to_linker(&mut linker).unwrap();
             }
             linker.instantiate_pre(&component).unwrap();
+        }
+    }
+
+    #[test]
+    fn sessions_2_0_guest_links_against_2_1_host() {
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_component_model_async(true)
+            .concurrency_support(true);
+        let engine = Engine::new(&config).unwrap();
+        // A component built against the 2.0 contract, without rebuilding it.
+        let bytes = wat::parse_str(
+            r#"(component
+                (type $service (instance
+                    (export "session" (type $session (sub resource)))
+                    (export "[method]session.steer"
+                        (func (param "self" (borrow $session)) (param "text" string)
+                            (result (result (error string)))))
+                    (export "[method]session.cancel-all"
+                        (func (param "self" (borrow $session))))))
+                (import "mimir:sessions/session-control@2.0.0" (instance (type $service))))"#,
+        )
+        .unwrap();
+        let component = component::Component::new(&engine, bytes).unwrap();
+        let imports = inspect_imports(&engine, &component).unwrap();
+        assert_eq!(imports, [HostImport::SessionControl]);
+        let mut linker = component::Linker::<GuestStore>::new(&engine);
+        HostImport::SessionControl
+            .add_to_linker(&mut linker)
+            .unwrap();
+        linker.instantiate_pre(&component).unwrap();
+    }
+
+    #[test]
+    fn tui_4_0_guest_links_against_4_1_host() {
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_component_model_async(true)
+            .concurrency_support(true);
+        let engine = Engine::new(&config).unwrap();
+        // A component built against the 4.0 contract, whose handler resource
+        // has no `id`, without rebuilding it; 4.1 guests may import `id`.
+        for (version, id) in [
+            ("4.0.0", ""),
+            (
+                "4.1.0",
+                r#"(export "[method]input-handler.id"
+                    (func (param "self" (borrow $handler)) (result u64)))"#,
+            ),
+        ] {
+            let bytes = wat::parse_str(format!(
+                r#"(component
+                    (type $service (instance
+                        (export "input-handler" (type $handler (sub resource)))
+                        (type $owned (own $handler))
+                        (export "[constructor]input-handler" (func (result $owned)))
+                        {id}))
+                    (import "mimir:tui/tui-broker@{version}" (instance (type $service))))"#,
+            ))
+            .unwrap();
+            let component = component::Component::new(&engine, bytes).unwrap();
+            let imports = inspect_imports(&engine, &component).unwrap();
+            assert_eq!(imports, [HostImport::TuiBroker], "{version}");
+            let mut linker = component::Linker::<GuestStore>::new(&engine);
+            HostImport::TuiBroker.add_to_linker(&mut linker).unwrap();
+            linker
+                .instantiate_pre(&component)
+                .unwrap_or_else(|error| panic!("tui-broker@{version}: {error}"));
         }
     }
 

@@ -208,6 +208,21 @@ impl LiveSessions {
         Ok(Arc::downgrade(&entry.controller))
     }
 
+    /// Every published incarnation that is not retiring, without acquiring
+    /// attachment ownership.
+    pub(crate) fn live(&self) -> Vec<Arc<SessionController>> {
+        let state = self.state.lock().expect("session registry mutex poisoned");
+        if state.closed {
+            return Vec::new();
+        }
+        state
+            .active
+            .values()
+            .filter(|entry| entry.attachment.strong_count() > 0)
+            .map(|entry| Arc::clone(&entry.controller))
+            .collect()
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Arc<SessionAttachment>> {
         let state = self.state.lock().expect("session registry mutex poisoned");
         if state.closed {

@@ -595,6 +595,20 @@ mod tests {
     }
 
     #[test]
+    fn plugin_notices_stay_hidden_from_acp_clients() {
+        let mut translator = EventTranslator::new("/repo", 100);
+        let delivered = SessionEvent::Turn(mimir_agent::TurnEvent::PluginNoticesDelivered {
+            notices: vec![mimir_types::PluginNotice {
+                plugin: "tracker".into(),
+                key: "task-7".into(),
+                title: "Task 7 review finished".into(),
+                body: "Review passed.".into(),
+            }],
+        });
+        assert!(translator.translate(&delivered).is_empty());
+    }
+
+    #[test]
     fn usage_uses_latest_context() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 200_000);
         translator.translate(&SessionEvent::Usage(UsageEvent::Cumulative {
@@ -860,7 +874,7 @@ mod tests {
             if update.tool_call_id.to_string() == "launch-call"
                 && update.fields.status == Some(agent_client_protocol::schema::v1::ToolCallStatus::InProgress)));
 
-        let control_input = serde_json::json!({"agent_id": "agent-run", "wait": true});
+        let control_input = serde_json::json!({"agent_id": "agent-run"});
         let control_presentation =
             ToolPresentation::new(ToolDisplayKind::Agent, "Explore: Trace callers");
         assert!(
@@ -965,7 +979,7 @@ mod tests {
     #[test]
     fn unknown_subagent_control_and_cancellation_remain_visible() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
-        let input = serde_json::json!({"agent_id": "unknown", "wait": false});
+        let input = serde_json::json!({"agent_id": "unknown"});
         let presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Retrieve child result");
         let created = translator.tool_started(
             "get_subagent_result",
@@ -1162,8 +1176,7 @@ mod tests {
                     status == SubagentRunStatus::Failed,
                     presentation.clone().with_subagent(run.clone()),
                 ));
-                let control =
-                    serde_json::json!({"agent_id":"child","message":"guidance","wait":true});
+                let control = serde_json::json!({"agent_id":"child","message":"guidance"});
                 let presentation = presentation.with_subagent(run);
                 assert!(
                     translator
@@ -1224,7 +1237,7 @@ mod tests {
                 .len(),
             1
         );
-        let control = serde_json::json!({"agent_id":"child","wait":true});
+        let control = serde_json::json!({"agent_id":"child"});
         assert!(
             translator
                 .tool_started("get_subagent_result", "retrieve", &control, &presentation)

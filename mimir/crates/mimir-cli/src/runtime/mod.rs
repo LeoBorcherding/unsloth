@@ -4,6 +4,7 @@ pub(crate) mod config;
 pub(crate) mod controller;
 mod events;
 mod host;
+pub(crate) mod notices;
 mod plugins;
 pub(crate) use events::SessionEventPersistence;
 #[cfg(test)]

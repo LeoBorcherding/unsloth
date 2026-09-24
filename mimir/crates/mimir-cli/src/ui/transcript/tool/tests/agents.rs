@@ -63,7 +63,7 @@ fn subagent_full_retrieval_renders_model_projection_without_another_cap() {
     let mut tool = tool_with_input_presentation(
         "get_subagent_result",
         RuntimeToolPresentation::new(ToolDisplayKind::Agent, "Get agent result"),
-        json!({"agent_id":"run", "wait": true}),
+        json!({"agent_id":"run"}),
         Some("Longer raw response that was not delivered"),
     );
     tool.output_projection = Some(mimir_agent::ToolOutputProjection {

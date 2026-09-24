@@ -8,6 +8,10 @@ use serde_json::{Map, Value};
 /// User-message details key for exact selected mention byte ranges.
 pub const USER_SELECTED_MENTION_RANGES_KEY: &str = "selected_mention_ranges";
 
+/// User-message details key listing delivered plugin notices as
+/// `[{plugin, key, title}]`, for transcript rows without the notice bodies.
+pub const USER_PLUGIN_NOTICES_KEY: &str = "pluginNotices";
+
 // ─── Roles ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]

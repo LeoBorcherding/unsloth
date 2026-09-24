@@ -89,12 +89,16 @@ impl App {
                 let promoted = input
                     .prompt_command_id()
                     .is_some_and(|id| self.state.promote_optimistic_user(id));
-                let automatic = !input.subagent_completions().is_empty();
+                let automatic = input.has_boundary_updates();
                 self.state.transcript.set_subagent_waiting(0);
                 for completion in input.subagent_completions() {
                     self.state.push_subagent_completion(completion.clone());
                 }
-                if !automatic && self.pending_turn_input_echo.is_none() {
+                // A goal resume or other hidden continuation has no user text to echo.
+                if !automatic
+                    && !input.visible_text().trim().is_empty()
+                    && self.pending_turn_input_echo.is_none()
+                {
                     let text = crate::state::TextPart::new(
                         input.visible_text(),
                         input.selected_mention_ranges().cloned(),

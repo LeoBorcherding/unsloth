@@ -178,6 +178,10 @@ impl Tool for GuestTool {
         self.gate.is_accepting() && self.publication.load(Ordering::Acquire)
     }
 
+    fn outage(&self) -> Option<String> {
+        self.guest.outage()
+    }
+
     fn contract(&self) -> ToolContract {
         self.contract.clone()
     }

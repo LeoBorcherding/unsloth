@@ -1581,7 +1581,9 @@ async fn ordinary_prompts_do_not_reconfigure_the_session() {
         &app.attachment.controller.configuration().settings.id,
     )
     .unwrap();
-    let mut events = session.subscribe().unwrap();
+    let mut events = session
+        .subscribe(mimir_plugin::session_control::EventDetail::Full)
+        .unwrap();
     for text in ["Investigate the parser", "Now check the edge case"] {
         app.start_agent_input(mimir_agent::RunInput::new(text));
         drain_until_idle(&mut app).await;

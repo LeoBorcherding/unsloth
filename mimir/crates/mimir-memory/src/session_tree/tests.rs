@@ -128,6 +128,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
             skills: Vec::new(),
             subagents: Vec::new(),
             subagent_completions: Vec::new(),
+            plugin_notices: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Continue,
             task_intent: TaskIntent::AutoRoute,
@@ -413,6 +414,7 @@ fn prompt_command_entry(
             skills: Vec::new(),
             subagents: Vec::new(),
             subagent_completions: Vec::new(),
+            plugin_notices: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
@@ -540,6 +542,7 @@ fn hidden_goal_continuation_is_valid_but_empty_ordinary_requests_are_not() {
         skills: vec![],
         subagents: vec![],
         subagent_completions: vec![],
+        plugin_notices: Vec::new(),
         images: vec![],
         prompt_intent: PromptIntent::Continue,
         task_intent: TaskIntent::Goal {
@@ -554,6 +557,13 @@ fn hidden_goal_continuation_is_valid_but_empty_ordinary_requests_are_not() {
     command.prompt_intent = PromptIntent::Continue;
     command.task_intent = TaskIntent::AutoRoute;
     assert!(validate_prompt_command("ordinary", &command).is_err());
+    command.plugin_notices.push(mimir_types::PluginNotice {
+        plugin: "tracker".into(),
+        key: "task-7".into(),
+        title: "Task 7 review finished".into(),
+        body: String::new(),
+    });
+    validate_prompt_command("notice", &command).expect("a notice delivery has no visible text");
 }
 
 #[test]
@@ -573,6 +583,7 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
         skills: Vec::new(),
         subagents: Vec::new(),
         subagent_completions: vec![completion.clone()],
+        plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: PromptIntent::Continue,
         task_intent: TaskIntent::AutoRoute,
@@ -1418,6 +1429,7 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
         skills: Vec::new(),
         subagents: Vec::new(),
         subagent_completions: Vec::new(),
+        plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: PromptIntent::Continue,
         task_intent: TaskIntent::AutoRoute,
@@ -1512,7 +1524,7 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
 }
 
 #[test]
-fn unfinished_latest_run_blocks_completed_run_checkpoint() {
+fn unfinished_latest_run_blocks_terminal_run_checkpoint() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("completed task")),
         message_entry("02", Some("01"), Message::assistant("completed answer")),
@@ -1540,62 +1552,60 @@ fn unfinished_latest_run_blocks_completed_run_checkpoint() {
     )
     .expect("unfinished run should project without becoming checkpoint eligible");
 
-    assert!(snapshot.latest_completed_run.is_none());
+    assert!(snapshot.latest_terminal_run.is_none());
     assert_eq!(
         snapshot.run_lifecycle.map(|run| run.run_id),
         Some("run-unfinished".to_string())
     );
 }
 
-fn snapshot_with_later_terminal_run(status: RunLifecycleStatus) -> SessionProjectionSnapshot {
-    let transcript = transcript(vec![
-        message_entry("01", None, Message::user("completed task")),
-        message_entry("02", Some("01"), Message::assistant("completed answer")),
-        SessionEntry::new_run_lifecycle(
-            "03".to_string(),
-            Some("02".to_string()),
-            "2026-06-24T12:00:03.000Z".to_string(),
-            run_lifecycle("run-completed", RunLifecycleStatus::Completed),
-        ),
-        message_entry("04", Some("03"), Message::user("later task")),
-        SessionEntry::new_run_lifecycle(
-            "05".to_string(),
-            Some("04".to_string()),
-            "2026-06-24T12:00:05.000Z".to_string(),
-            run_lifecycle("run-later", status),
-        ),
-    ]);
-
-    SessionProjectionSnapshot::from_transcript(
-        "session-a",
-        5,
-        &transcript,
-        &SessionLeafTarget::Default,
-    )
-    .expect("terminal run should project without becoming checkpoint eligible")
-}
-
 #[test]
-fn terminal_non_completion_statuses_block_completed_run_checkpoint() {
-    for (name, status) in [
-        (
-            "cancelled_latest_run_blocks_completed_run_checkpoint",
-            RunLifecycleStatus::Cancelled,
-        ),
-        (
-            "errored_latest_run_blocks_completed_run_checkpoint",
-            RunLifecycleStatus::Errored,
-        ),
+fn cancelled_run_is_a_checkpoint_boundary() {
+    for status in [
+        RunLifecycleStatus::Cancelled,
+        RunLifecycleStatus::Interrupted,
+        RunLifecycleStatus::Errored,
     ] {
-        let snapshot = snapshot_with_later_terminal_run(status);
-        assert!(
-            snapshot.latest_completed_run.is_none(),
-            "case: {name} must exclude the earlier completed run"
-        );
+        let transcript = transcript(vec![
+            message_entry("01", None, Message::user("completed task")),
+            message_entry("02", Some("01"), Message::assistant("completed answer")),
+            SessionEntry::new_run_lifecycle(
+                "03".to_string(),
+                Some("02".to_string()),
+                "2026-06-24T12:00:03.000Z".to_string(),
+                run_lifecycle("run-completed", RunLifecycleStatus::Completed),
+            ),
+            message_entry("04", Some("03"), Message::user("later task")),
+            SessionEntry::new_run_lifecycle(
+                "05".to_string(),
+                Some("04".to_string()),
+                "2026-06-24T12:00:05.000Z".to_string(),
+                run_lifecycle("run-later", RunLifecycleStatus::Started),
+            ),
+            message_entry("06", Some("05"), Message::assistant("partial work")),
+            SessionEntry::new_run_lifecycle(
+                "07".to_string(),
+                Some("06".to_string()),
+                "2026-06-24T12:00:07.000Z".to_string(),
+                run_lifecycle("run-later", status),
+            ),
+        ]);
+        let terminal = SessionProjectionSnapshot::from_transcript(
+            "session-a",
+            7,
+            &transcript,
+            &SessionLeafTarget::Default,
+        )
+        .expect("terminal run should project")
+        .latest_terminal_run
+        .unwrap_or_else(|| panic!("{status:?} run must be a checkpoint boundary"));
+
+        assert_eq!(terminal.status, status);
+        assert_eq!(terminal.source_boundary, "06");
         assert_eq!(
-            snapshot.run_lifecycle.as_ref().map(|run| run.status),
-            Some(status),
-            "case: {name} must retain the latest terminal lifecycle"
+            terminal.observation_messages,
+            [Message::assistant("partial work")],
+            "{status:?} run keeps only its own tail"
         );
     }
 }
@@ -1739,7 +1749,7 @@ fn newest_plan_terminal_observation_disables_the_entire_tail() {
 }
 
 #[test]
-fn completed_run_exposes_selected_observation_messages_and_boundary() {
+fn terminal_run_exposes_selected_observation_messages_and_boundary() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("new task")),
         SessionEntry::new_run_lifecycle(
@@ -1765,9 +1775,10 @@ fn completed_run_exposes_selected_observation_messages_and_boundary() {
         &SessionLeafTarget::Default,
     )
     .expect("completed run should project")
-    .latest_completed_run
+    .latest_terminal_run
     .expect("completed run should be checkpoint eligible");
 
+    assert_eq!(completed.status, RunLifecycleStatus::Completed);
     assert_eq!(completed.source_boundary, "04");
     assert_eq!(
         completed.observation_messages,

@@ -202,6 +202,8 @@ pub(super) fn guest_observation_event(
                     text: visible_text.clone(),
                 })
             }
+            // Notices are this session's plugin input, not an observable turn event.
+            TurnEvent::PluginNoticesDelivered { .. } => return Ok(None),
             TurnEvent::Started { turn } => {
                 guest::Event::TurnStarted(guest::TurnStarted { turn: *turn })
             }

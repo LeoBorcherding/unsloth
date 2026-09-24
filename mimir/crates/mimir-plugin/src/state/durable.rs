@@ -5,9 +5,11 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::Path,
+    time::Instant,
 };
 
 use fs2::FileExt;
+use mimir_types::metrics;
 use serde::{Deserialize, Serialize};
 
 use super::{StateError, StoredEntry, StoredNamespace, state_io, validate_key};
@@ -95,6 +97,7 @@ fn lock_namespace(directory: &Path) -> Result<File, StateError> {
 }
 
 fn read_namespace(directory: &Path) -> Result<StoredNamespace, StateError> {
+    metrics::PLUGIN_STATE_READS.increment();
     let bytes = match fs::read(directory.join("state.json")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -102,6 +105,7 @@ fn read_namespace(directory: &Path) -> Result<StoredNamespace, StateError> {
         }
         Err(error) => return Err(state_io(error)),
     };
+    metrics::PLUGIN_STATE_READ_BYTES.add(bytes.len());
     let persisted: PersistedNamespace = serde_json::from_slice(&bytes)
         .map_err(|error| StateError::Unavailable(error.to_string()))?;
     let mut entries = BTreeMap::new();
@@ -138,13 +142,20 @@ fn write_namespace(directory: &Path, namespace: &StoredNamespace) -> Result<(), 
     };
     let bytes = serde_json::to_vec(&persisted)
         .map_err(|error| StateError::Unavailable(error.to_string()))?;
+    metrics::PLUGIN_STATE_WRITES.increment();
+    metrics::PLUGIN_STATE_WRITTEN_BYTES.add(bytes.len());
     let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(state_io)?;
     temporary.write_all(&bytes).map_err(state_io)?;
+    let fsync_started = Instant::now();
     temporary.as_file().sync_all().map_err(state_io)?;
+    metrics::PLUGIN_STATE_FSYNC_MICROS.add_duration(fsync_started.elapsed());
     let temporary = temporary.into_temp_path();
     mimir_memory::atomic_file::replace(&temporary, &directory.join("state.json"))
         .map_err(state_io)?;
     // The rename replaced the destination; the temporary path no longer exists.
     let _ = temporary.keep();
-    mimir_memory::atomic_file::sync_parent(directory).map_err(state_io)
+    let fsync_started = Instant::now();
+    let synced = mimir_memory::atomic_file::sync_parent(directory).map_err(state_io);
+    metrics::PLUGIN_STATE_FSYNC_MICROS.add_duration(fsync_started.elapsed());
+    synced
 }

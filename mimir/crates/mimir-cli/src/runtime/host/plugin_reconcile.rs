@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use mimir_plugin::{FoundationHost, GuestComponent};
+use mimir_plugin::{FoundationHost, GuestComponent, PluginStatusSink};
 use mimir_runtime::{Component, Context, MountHandle};
 
 use super::super::plugins::SelectedPlugin;
@@ -26,6 +26,7 @@ struct PluginKind<'a> {
     runtime: &'a RuntimeHost,
     foundation: &'a FoundationHost,
     frontend: SessionFrontend,
+    status: Option<&'a PluginStatusSink>,
 }
 
 impl ExtensionKind for PluginKind<'_> {
@@ -41,7 +42,7 @@ impl ExtensionKind for PluginKind<'_> {
     }
 
     async fn prepare(&self, selected: &SelectedPlugin) -> Result<Arc<GuestComponent>, String> {
-        prepare(self.runtime, selected, self.frontend).await
+        prepare(self.runtime, selected, self.frontend, self.status).await
     }
 
     fn component(prepared: &Arc<GuestComponent>) -> Arc<dyn Component> {
@@ -59,34 +60,58 @@ impl ExtensionKind for PluginKind<'_> {
     }
 }
 
-#[derive(Debug, Default)]
-pub(super) struct PluginLoader(Reconciler<SelectedPlugin>);
+#[derive(Default)]
+pub(super) struct PluginLoader {
+    reconciler: Reconciler<SelectedPlugin>,
+    /// Receives the carrier failures and restarts of every plugin this root mounts.
+    status: Option<PluginStatusSink>,
+}
+
+impl std::fmt::Debug for PluginLoader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PluginLoader")
+            .field("reconciler", &self.reconciler)
+            .field("reports_status", &self.status.is_some())
+            .finish()
+    }
+}
 
 impl PluginLoader {
+    pub(super) fn reporting_to(status: PluginStatusSink) -> Self {
+        Self {
+            reconciler: Reconciler::default(),
+            status: Some(status),
+        }
+    }
+
     /// Short Context queries only: no reconciliation, filesystem reads,
     /// execution lease or guest calls.
     pub(super) async fn snapshot(&self, selection: &PluginSelectionPlan) -> PluginLoaderSnapshot {
         PluginLoaderSnapshot {
-            entries: self.0.snapshot::<PluginKind>(&selection.desired()).await,
+            entries: self
+                .reconciler
+                .snapshot::<PluginKind>(&selection.desired())
+                .await,
             selection_diagnostics: selection.diagnostics().to_vec(),
         }
     }
 
     pub(super) fn names(&self) -> Vec<String> {
-        self.0.ids()
+        self.reconciler.ids()
     }
 
     #[cfg(test)]
     pub(super) fn mount(&self, id: &str) -> Option<Arc<MountHandle>> {
-        self.0.mount(id)
+        self.reconciler.mount(id)
     }
 
     #[cfg(test)]
     pub(super) fn mounts(&self) -> Vec<(String, Arc<MountHandle>)> {
-        self.0
+        self.reconciler
             .ids()
             .into_iter()
-            .filter_map(|id| Some((id.clone(), self.0.mount(&id)?)))
+            .filter_map(|id| Some((id.clone(), self.reconciler.mount(&id)?)))
             .collect()
     }
 
@@ -102,12 +127,15 @@ impl PluginLoader {
             runtime,
             foundation,
             frontend,
+            status: self.status.as_ref(),
         };
-        self.0.reconcile(&kind, context, &selection.desired()).await
+        self.reconciler
+            .reconcile(&kind, context, &selection.desired())
+            .await
     }
 
     pub(super) async fn report_stuck_retirements(&self, lifetime: &str) -> Vec<String> {
-        self.0
+        self.reconciler
             .report_stuck_retirements(&format!("{lifetime} plugin"))
             .await
     }
@@ -117,6 +145,7 @@ async fn prepare(
     runtime: &RuntimeHost,
     selected: &SelectedPlugin,
     frontend: SessionFrontend,
+    status: Option<&PluginStatusSink>,
 ) -> Result<Arc<GuestComponent>, String> {
     let engine = runtime.plugin_runtime.as_ref().map_err(|error| format!(
         "plugin={} path={} frontend={} stage=runtime: Wasmtime engine initialization failed: {error}",
@@ -136,6 +165,9 @@ async fn prepare(
     let mut factory = factory.with_memory_limit(selected.memory_limit);
     if let Some(timeout) = selected.activation_timeout {
         factory = factory.with_activation_timeout(timeout);
+    }
+    if let Some(status) = status {
+        factory = factory.with_status_sink(Arc::clone(status));
     }
     let component = factory
         .instantiate_with_configuration(selected.config.to_string())

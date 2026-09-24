@@ -1,7 +1,7 @@
 use super::{
     BTreeMap, BrokerState, ControlEvent, Emphasis, FocusTarget, InputHandlerId, InputKey,
-    PointerAction, PreparedSurface, SceneBlock, SceneControl, SceneRect, SceneSpan, Tone, TuiInput,
-    UnicodeWidthStr,
+    PointerAction, PreparedSurface, SceneBlock, SceneControl, SceneRect, SceneSpan, SurfaceFocus,
+    Tone, TuiInput, UnicodeWidthStr,
 };
 
 /// Shared drawing and input geometry, prepared once for the current viewport.
@@ -13,7 +13,8 @@ pub struct PreparedContent {
     pub(super) targets: Vec<(InputHandlerId, Option<String>)>,
     body: SceneRect,
     body_height: usize,
-    body_targets: Vec<(String, usize)>,
+    /// The body row that reveals each focusable row handler or control.
+    body_targets: Vec<(SurfaceFocus, usize)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +103,19 @@ pub(super) struct Hit {
 impl Hit {
     pub fn contains(&self, x: u16, y: u16) -> bool {
         x >= self.area.x && y == self.area.y && x < self.area.x.saturating_add(self.area.width)
+    }
+
+    fn addresses(&self, focus: &SurfaceFocus) -> bool {
+        match focus {
+            SurfaceFocus::Handler(handler) => self.control.is_none() && self.handler == *handler,
+            SurfaceFocus::Control(control) => self.control.as_ref() == Some(control),
+        }
+    }
+
+    fn focus(&self) -> SurfaceFocus {
+        self.control
+            .clone()
+            .map_or(SurfaceFocus::Handler(self.handler), SurfaceFocus::Control)
     }
 }
 
@@ -204,30 +218,59 @@ fn width(spans: &[SceneSpan]) -> usize {
     spans.iter().map(|span| span.text.width()).sum()
 }
 
+/// Fits `spans` into `limit` columns and ends text that does not fit in "…".
 fn clip(spans: &[SceneSpan], limit: usize) -> Vec<SceneSpan> {
+    let (kept, cut) = truncate(spans, limit);
+    if !cut || limit == 0 {
+        return kept;
+    }
+    let (mut kept, _) = truncate(spans, limit - 1);
+    while let Some(last) = kept.last_mut() {
+        last.text.truncate(last.text.trim_end().len());
+        if !last.text.is_empty() {
+            break;
+        }
+        kept.pop();
+    }
+    match kept.last_mut() {
+        Some(last) => last.text.push('…'),
+        None => kept.push(SceneSpan {
+            text: "…".into(),
+            ..spans[0].clone()
+        }),
+    }
+    kept
+}
+
+/// Keeps the leading graphemes that fit `limit` columns and reports whether
+/// anything but whitespace was cut.
+fn truncate(spans: &[SceneSpan], limit: usize) -> (Vec<SceneSpan>, bool) {
     use unicode_segmentation::UnicodeSegmentation as _;
     let mut remaining = limit;
     let mut exhausted = false;
-    spans
-        .iter()
-        .filter_map(|span| {
-            let mut result = span.clone();
-            result.text = span
-                .text
-                .graphemes(true)
-                .take_while(|grapheme| {
-                    let columns = grapheme.width();
-                    if exhausted || columns > remaining {
-                        exhausted = true;
-                        return false;
-                    }
-                    remaining -= columns;
-                    true
-                })
-                .collect();
-            (!result.text.is_empty()).then_some(result)
-        })
-        .collect()
+    let mut cut = false;
+    let mut kept = Vec::new();
+    for span in spans {
+        let mut text = String::new();
+        for grapheme in span.text.graphemes(true) {
+            let columns = grapheme.width();
+            if exhausted || columns > remaining {
+                exhausted = true;
+                cut |= !grapheme.chars().all(char::is_whitespace);
+            } else {
+                remaining -= columns;
+                text.push_str(grapheme);
+            }
+        }
+        if !text.is_empty() {
+            kept.push(SceneSpan {
+                text,
+                tone: span.tone,
+                emphasis: span.emphasis,
+            });
+        }
+    }
+    (kept, cut)
 }
 
 fn emphasized(spans: &[SceneSpan], selected: bool) -> Vec<SceneSpan> {
@@ -409,8 +452,11 @@ fn paragraph_rows(spans: &[SceneSpan], columns: u16) -> Vec<Row> {
 }
 
 /// Measurement and rendering share grapheme boundaries and wrap decisions.
-/// A cluster crossing a style boundary takes the style of its first scalar.
-/// The measuring caller need not allocate rows or individual grapheme strings.
+/// Rows wrap at whitespace, which a wrap drops; indentation after a newline
+/// stays. A word wider than the row breaks between graphemes, and no-break
+/// spaces join words. A cluster crossing a style boundary takes the style of
+/// its first scalar. The measuring caller need not allocate rows or individual
+/// grapheme strings.
 pub(super) fn layout_paragraph(
     spans: &[SceneSpan],
     columns: u16,
@@ -421,35 +467,88 @@ pub(super) fn layout_paragraph(
         return 0;
     }
     let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+    let mut wrap = Wrap {
+        columns: usize::from(columns),
+        row: 0,
+        occupied: 0,
+        spaces: Vec::new(),
+        word: Vec::new(),
+        emit: |row, grapheme, span: usize| emit(row, grapheme, &spans[span]),
+    };
     let mut span_index = 0;
     let mut span_end = spans.first().map_or(0, |span| span.text.len());
-    let mut row = 0;
-    let mut occupied = 0;
     for (offset, grapheme) in text.grapheme_indices(true) {
         while offset >= span_end {
             span_index += 1;
             span_end += spans[span_index].text.len();
         }
         if grapheme == "\n" || grapheme == "\r\n" {
-            row += 1;
-            occupied = 0;
-            continue;
-        }
-        // An indivisible wide grapheme cannot fit a one-column allocation.
-        let grapheme = if grapheme.width() > usize::from(columns) {
-            "�"
+            wrap.place_word();
+            wrap.spaces.clear();
+            wrap.row += 1;
+            wrap.occupied = 0;
+        } else if grapheme
+            .chars()
+            .all(|ch| ch.is_whitespace() && !matches!(ch, '\u{a0}' | '\u{2007}' | '\u{202f}'))
+        {
+            wrap.place_word();
+            wrap.spaces.push((grapheme, span_index));
+        } else if grapheme.width() > wrap.columns {
+            // An indivisible wide grapheme cannot fit a one-column allocation.
+            wrap.word.push(("�", span_index));
         } else {
-            grapheme
-        };
-        let size = grapheme.width();
-        if occupied + size > usize::from(columns) {
-            row += 1;
-            occupied = 0;
+            wrap.word.push((grapheme, span_index));
         }
-        emit(row, grapheme, &spans[span_index]);
-        occupied += size;
     }
-    row + 1
+    wrap.place_word();
+    wrap.row + 1
+}
+
+/// Places the words of one paragraph for [`layout_paragraph`].
+struct Wrap<'t, F> {
+    columns: usize,
+    row: usize,
+    occupied: usize,
+    /// Whitespace before `word`: dropped by a wrap, drawn only before a word.
+    spaces: Vec<(&'t str, usize)>,
+    word: Vec<(&'t str, usize)>,
+    emit: F,
+}
+
+impl<'t, F: FnMut(usize, &'t str, usize)> Wrap<'t, F> {
+    fn place_word(&mut self) {
+        if self.word.is_empty() {
+            return;
+        }
+        let word: usize = self.word.iter().map(|(grapheme, _)| grapheme.width()).sum();
+        let spaces: usize = self
+            .spaces
+            .iter()
+            .map(|(grapheme, _)| grapheme.width())
+            .sum();
+        // A word wider than any row starts where it is instead.
+        if self.occupied > 0 && self.occupied + spaces + word > self.columns && word <= self.columns
+        {
+            self.row += 1;
+            self.occupied = 0;
+            self.spaces.clear();
+        }
+        for (grapheme, span) in self.spaces.drain(..) {
+            // Whitespace alone never opens a row.
+            if self.occupied + grapheme.width() <= self.columns {
+                (self.emit)(self.row, grapheme, span);
+                self.occupied += grapheme.width();
+            }
+        }
+        for (grapheme, span) in self.word.drain(..) {
+            if self.occupied + grapheme.width() > self.columns {
+                self.row += 1;
+                self.occupied = 0;
+            }
+            (self.emit)(self.row, grapheme, span);
+            self.occupied += grapheme.width();
+        }
+    }
 }
 
 fn activity_calendar_rows(days: &[super::ActivityDay], columns: u16) -> Vec<Row> {
@@ -546,7 +645,8 @@ fn field_row(
     } else {
         vec![SceneSpan::plain(&field.value[field.start..])]
     };
-    spans.extend(clip(&shown, usize::from(available)));
+    // The value scrolls with its cursor, so its cut edge carries no ellipsis.
+    spans.extend(truncate(&shown, usize::from(available)).0);
     let mut row = Row::text(spans).control(control, columns, None);
     row.hits[0].area.x = prefix;
     row.hits[0].area.width = available;
@@ -627,41 +727,62 @@ impl BrokerState {
             .retain(|key, _| self.current.contains_key(key));
         let previous_focus = self.input.focus.clone();
         for surface in surfaces.iter_mut() {
-            let focus = match &self.input.focus {
-                Some(FocusTarget::Surface {
-                    generation,
-                    control,
-                    ..
-                }) if *generation == surface.generation => control.as_deref(),
-                _ => None,
-            };
+            let focus = self
+                .input
+                .focus
+                .as_ref()
+                .and_then(|focus| focus.within(surface));
             let state = self
                 .input
                 .controls
                 .entry((surface.owner.clone(), surface.stable_id.clone()))
                 .or_default();
-            surface.content = prepare(surface, state, focus);
+            surface.content = prepare(surface, state, focus.as_ref());
         }
         self.input.prepared = surfaces.to_vec();
         self.reconcile_input();
         if previous_focus != self.input.focus {
             self.reveal_focus();
             for surface in surfaces.iter_mut() {
-                if let Some(FocusTarget::Surface {
-                    generation,
-                    control,
-                    ..
-                }) = &self.input.focus
-                    && *generation == surface.generation
+                if let Some(focus) = self
+                    .input
+                    .focus
+                    .as_ref()
+                    .and_then(|focus| focus.within(surface))
                     && let Some(state) = self
                         .input
                         .controls
                         .get_mut(&(surface.owner.clone(), surface.stable_id.clone()))
                 {
-                    surface.content = prepare(surface, state, control.as_deref());
+                    surface.content = prepare(surface, state, Some(&focus));
                 }
             }
             self.input.prepared = surfaces.to_vec();
+        }
+        let focused = match &self.input.focus {
+            Some(FocusTarget::Surface { generation, .. }) => Some(*generation),
+            _ => None,
+        };
+        for surface in surfaces.iter_mut().chain(&mut self.input.prepared) {
+            surface.focused = focused == Some(surface.generation);
+        }
+    }
+}
+
+impl FocusTarget {
+    /// The handler row or control this target focuses inside `surface`.
+    fn within(&self, surface: &PreparedSurface) -> Option<SurfaceFocus> {
+        match self {
+            Self::Surface {
+                generation,
+                handler,
+                control,
+                ..
+            } if *generation == surface.generation => control
+                .clone()
+                .map(SurfaceFocus::Control)
+                .or(handler.map(SurfaceFocus::Handler)),
+            _ => None,
         }
     }
 }
@@ -669,8 +790,12 @@ impl BrokerState {
 fn prepare(
     surface: &PreparedSurface,
     state: &mut SurfaceState,
-    focus: Option<&str>,
+    focus: Option<&SurfaceFocus>,
 ) -> PreparedContent {
+    let focused_control = match focus {
+        Some(SurfaceFocus::Control(control)) => Some(control.as_str()),
+        _ => None,
+    };
     let area = surface.content_area();
     state.refreshed = state.generation != Some(surface.generation);
     state.generation = Some(surface.generation);
@@ -679,9 +804,9 @@ fn prepare(
             matches!(block, SceneBlock::TextField { control, .. } if &control.id == id)
         }));
     }
-    let header = prepare_rows(&surface.scene.header, area.width, state, focus);
-    let body = prepare_rows(&surface.scene.blocks, area.width, state, focus);
-    let footer = prepare_rows(&surface.scene.footer, area.width, state, focus);
+    let header = prepare_rows(&surface.scene.header, area.width, state, focused_control);
+    let body = prepare_rows(&surface.scene.blocks, area.width, state, focused_control);
+    let footer = prepare_rows(&surface.scene.footer, area.width, state, focused_control);
     let [header_area, body_area, footer_area] = split_viewport(
         area,
         u16::try_from(header.len()).unwrap_or(u16::MAX),
@@ -690,13 +815,18 @@ fn prepare(
     let header_height = usize::from(header_area.height);
     let footer_height = usize::from(footer_area.height);
     let body_height = usize::from(body_area.height);
-    state.update_viewport(area, &body, body_height, focus);
     let mut content = PreparedContent {
         body: body_area,
         body_height: body.len(),
         ..PreparedContent::default()
     };
-    content.index_body_controls(&body);
+    content.index_body_targets(&body);
+    state.update_viewport(
+        area,
+        body.len(),
+        body_height,
+        focus.and_then(|focus| content.body_row(focus)),
+    );
     for row in header
         .iter()
         .take(header_height)
@@ -753,35 +883,32 @@ fn prepare(
             });
         }
     }
-    content.targets.retain(|(handler, control)| {
-        control.is_some()
-            || content
-                .hits
-                .iter()
-                .any(|hit| hit.handler == *handler && hit.control.is_none())
-    });
     content
 }
 
 impl PreparedContent {
-    fn index_body_controls(&mut self, body: &[Row]) {
+    fn index_body_targets(&mut self, body: &[Row]) {
         for (index, row) in body.iter().enumerate() {
             for hit in &row.hits {
-                if let Some(id) = &hit.control {
-                    if let Some((_, anchor)) = self
-                        .body_targets
-                        .iter_mut()
-                        .find(|(control, _)| control == id)
-                    {
-                        if row.focus_anchor {
-                            *anchor = index;
-                        }
-                    } else {
-                        self.body_targets.push((id.clone(), index));
+                if let Some((_, anchor)) = self
+                    .body_targets
+                    .iter_mut()
+                    .find(|(focus, _)| hit.addresses(focus))
+                {
+                    if row.focus_anchor {
+                        *anchor = index;
                     }
+                } else {
+                    self.body_targets.push((hit.focus(), index));
                 }
             }
         }
+    }
+
+    fn body_row(&self, focus: &SurfaceFocus) -> Option<usize> {
+        self.body_targets
+            .iter()
+            .find_map(|(target, index)| (target == focus).then_some(*index))
     }
 }
 
@@ -795,21 +922,10 @@ impl SurfaceState {
     fn update_viewport(
         &mut self,
         area: SceneRect,
-        body: &[Row],
+        body_rows: usize,
         body_height: usize,
-        focus: Option<&str>,
+        focused_row: Option<usize>,
     ) {
-        let focused_row = focus.and_then(|id| {
-            body.iter()
-                .enumerate()
-                .filter(|(_, row)| {
-                    row.hits
-                        .iter()
-                        .any(|hit| hit.control.as_deref() == Some(id))
-                })
-                .max_by_key(|(_, row)| row.focus_anchor)
-                .map(|(index, _)| index)
-        });
         if self.viewport != (area.width, area.height) || self.focused_row != focused_row {
             if let Some(index) = focused_row {
                 if index < self.scroll {
@@ -822,7 +938,7 @@ impl SurfaceState {
             self.viewport = (area.width, area.height);
             self.focused_row = focused_row;
         }
-        self.scroll = self.scroll.min(body.len().saturating_sub(body_height));
+        self.scroll = self.scroll.min(body_rows.saturating_sub(body_height));
     }
 
     fn scroll_input(&mut self, input: &TuiInput, content: &PreparedContent) -> bool {
@@ -950,36 +1066,25 @@ impl BrokerState {
     }
 
     pub(super) fn reveal_focus(&mut self) {
-        let Some(FocusTarget::Surface {
-            owner,
-            generation,
-            control: Some(control),
-            ..
-        }) = &self.input.focus
-        else {
+        let Some(focus) = &self.input.focus else {
             return;
         };
-        let Some(surface) = self
+        let Some((surface, focus)) = self
             .input
             .prepared
             .iter()
-            .find(|surface| surface.generation == *generation)
+            .find_map(|surface| focus.within(surface).map(|focus| (surface, focus)))
         else {
             return;
         };
         let Some(state) = self
             .input
             .controls
-            .get_mut(&(owner.clone(), surface.stable_id.clone()))
+            .get_mut(&(surface.owner.clone(), surface.stable_id.clone()))
         else {
             return;
         };
-        let Some(index) = surface
-            .content
-            .body_targets
-            .iter()
-            .find_map(|(id, index)| (id == control).then_some(*index))
-        else {
+        let Some(index) = surface.content.body_row(&focus) else {
             return;
         };
         if index < state.scroll {
@@ -1278,7 +1383,63 @@ mod presentation_tests {
                     .all(|row| width(&row.spans) <= usize::from(columns))
             );
         }
-        assert_eq!(text(&clip(&[SceneSpan::plain("👩‍💻x")], 2)), "👩‍💻");
+    }
+
+    #[test]
+    fn clipped_text_ends_in_an_ellipsis_in_its_own_style() {
+        let plain = |text: &str| [SceneSpan::plain(text)];
+        assert_eq!(text(&clip(&plain("hello world"), 11)), "hello world");
+        assert_eq!(text(&clip(&plain("hello world"), 8)), "hello w…");
+        assert_eq!(text(&clip(&plain("hello world"), 7)), "hello…");
+        assert_eq!(text(&clip(&plain("hello   "), 5)), "hello");
+        assert_eq!(text(&clip(&plain("👩‍💻x"), 2)), "…");
+        assert!(clip(&plain("hello"), 0).is_empty());
+        let styled = [
+            SceneSpan {
+                text: "ab".into(),
+                tone: Tone::Accent,
+                emphasis: Emphasis::Bold,
+            },
+            SceneSpan::plain("cd"),
+        ];
+        let clipped = clip(&styled, 3);
+        assert_eq!(clipped.len(), 1);
+        assert_eq!(clipped[0].text, "ab…");
+        assert_eq!(clipped[0].tone, Tone::Accent);
+        for limit in 0..=12 {
+            assert!(width(&clip(&plain("Index 鳥 👩‍💻 files"), limit)) <= limit);
+        }
+    }
+
+    #[test]
+    fn paragraphs_wrap_at_whitespace_and_break_only_overlong_words() {
+        let wrapped = |sample: &str, columns| {
+            paragraph_rows(&[SceneSpan::plain(sample)], columns)
+                .iter()
+                .map(|row| text(&row.spans))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(wrapped("alpha beta gamma", 11), ["alpha beta", "gamma"]);
+        assert_eq!(wrapped("alpha  beta", 5), ["alpha", "beta"]);
+        assert_eq!(wrapped("list:\n  item one", 10), ["list:", "  item one"]);
+        assert_eq!(wrapped("list:\n  item one", 8), ["list:", "  item", "one"]);
+        assert_eq!(
+            wrapped("see https://example.com/x", 10),
+            ["see https:", "//example.", "com/x"]
+        );
+        assert_eq!(wrapped("a b\u{a0}c", 3), ["a", "b\u{a0}c"]);
+        assert_eq!(wrapped("end   \nnext", 4), ["end", "next"]);
+        for sample in ["alpha beta gamma", "  item 鳥 one\n\ttwo", "a b\u{a0}c   d"] {
+            let spans = [SceneSpan::plain(sample)];
+            for columns in 0..=20 {
+                let rows = paragraph_rows(&spans, columns);
+                assert_eq!(rows.len(), layout_paragraph(&spans, columns, |_, _, _| {}));
+                assert!(
+                    rows.iter()
+                        .all(|row| width(&row.spans) <= usize::from(columns))
+                );
+            }
+        }
     }
 
     #[test]

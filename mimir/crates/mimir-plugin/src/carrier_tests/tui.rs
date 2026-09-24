@@ -58,12 +58,24 @@ async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generatio
     );
     let current = broker.snapshot()[0].1;
     assert_ne!(old, current);
-    assert!(format!("{:?}", broker.snapshot()[0].2).contains("calls:1"));
+    assert!(format!("{:?}", broker.snapshot()[0].2).contains("calls:1 fired:first"));
+    // The host moves focus to the second handler; the guest tells which of
+    // its handlers fired by the borrowed handle's identity.
+    assert_eq!(
+        broker
+            .route_input(TuiInput::Key {
+                key: InputKey::Tab,
+                modifiers: InputModifiers::default(),
+            })
+            .await
+            .unwrap(),
+        InputOutcome::Consumed
+    );
     assert_eq!(
         broker.route_input(key('a')).await.unwrap(),
         InputOutcome::Consumed
     );
-    assert!(format!("{:?}", broker.snapshot()[0].2).contains("calls:2"));
+    assert!(format!("{:?}", broker.snapshot()[0].2).contains("calls:2 fired:second"));
     assert_eq!(runtime.live_instance_count(), 1);
     assert!(broker.route_input(key('f')).await.is_err());
     assert!(

@@ -81,6 +81,7 @@ pub(crate) async fn store() -> (GuestStore, mimir_runtime::Context) {
             String::new(),
             Some(activation),
             super::GuestMemoryLimit::default(),
+            Arc::default(),
         ),
         context,
     )

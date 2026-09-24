@@ -18,6 +18,18 @@ impl GuestInterceptor {
             .ok_or_else(|| "guest activation has retired".to_string())
     }
 
+    /// Model-facing explanation once a carrier failure ended this callback's
+    /// activation: which plugin is down, why, and whether it is restarting.
+    #[must_use]
+    pub fn outage(&self) -> Option<String> {
+        self.mount_failure.outage()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spend_restarts(&self) {
+        self.mount_failure.spend_restarts();
+    }
+
     #[cfg(test)]
     pub(crate) fn admitted_call_count(&self) -> usize {
         self.admitted_calls.load(super::Ordering::SeqCst)

@@ -455,10 +455,7 @@ fn sanitize_cwd(cwd: &Path) -> String {
 }
 
 fn write_fixture(acp: &AcpProcess, cwd: &Path, id: &str) -> PathBuf {
-    let directory = acp
-        .root()
-        .join(".mimir/agent/sessions")
-        .join(sanitize_cwd(cwd));
+    let directory = acp.root().join("agent/sessions").join(sanitize_cwd(cwd));
     fs::create_dir_all(&directory).expect("create fixture session directory");
     let path = directory.join(format!("{id}.jsonl"));
     let lines = [
@@ -721,7 +718,7 @@ fn eof_gracefully_cleans_up_active_sessions_without_stdout_noise() {
     let session_id = new_session(&mut acp, 2, &cwd);
     let transcript = acp
         .root()
-        .join(".mimir/agent/sessions")
+        .join("agent/sessions")
         .join(sanitize_cwd(&cwd))
         .join(format!("{session_id}.jsonl"));
     assert!(

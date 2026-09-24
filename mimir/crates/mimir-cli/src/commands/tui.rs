@@ -104,12 +104,15 @@ fn session_commands() -> Vec<NativeCommand> {
             ["compact"],
             |_| Ok(TuiCommand::Session(SessionCommand::Compress)),
         ),
-        native_command(
-            "plugins",
-            "Reload installed plugins",
-            CommandArgument::optional("reload"),
-            11,
-            [],
+        (
+            // While work runs, the reload waits for the session to become idle.
+            CommandDescriptor::new(
+                "plugins",
+                "Reload installed plugins",
+                CommandArgument::optional("reload"),
+                11,
+            )
+            .availability(CommandAvailability::Any),
             |tail| match tail.as_str() {
                 "reload" => Ok(TuiCommand::Session(SessionCommand::PluginsReload)),
                 _ => Err("Usage: /plugins reload".into()),
@@ -488,16 +491,16 @@ mod tests {
         let mut palette = CommandPalette::dialog(snapshot.clone());
         palette.selected = 10;
         assert!(palette.set_busy(true));
-        assert_eq!(palette.selected, 1);
+        assert_eq!(palette.selected, 2);
         assert_eq!(
             palette
                 .filtered_commands()
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions"]
+            ["stats", "extensions", "plugins"]
         );
-        for text in ["/stats", "/extensions", "/quit", "/exit"] {
+        for text in ["/stats", "/extensions", "/plugins reload", "/quit", "/exit"] {
             assert!(snapshot.accept(text).unwrap().unwrap().is_available(true));
         }
         for text in [

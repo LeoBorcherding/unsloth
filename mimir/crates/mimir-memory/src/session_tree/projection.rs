@@ -1,6 +1,6 @@
 //! Project active session paths into model-visible entries.
 
-use mimir_types::Message;
+use mimir_types::{Message, metrics};
 
 use super::schema::{SessionCompaction, SessionEntry};
 
@@ -65,6 +65,13 @@ pub(crate) fn latest_compaction(path: &[&SessionEntry]) -> Option<ProjectedCompa
 }
 
 pub(crate) fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEntry> {
+    let projected = project_path(path);
+    metrics::JSONL_PROJECTIONS.increment();
+    metrics::JSONL_PROJECTED_MESSAGES.add(projected.len());
+    projected
+}
+
+fn project_path(path: &[&SessionEntry]) -> Vec<ProjectedSessionEntry> {
     let mut projected = Vec::new();
     let Some((compaction_index, compaction_entry)) = path
         .iter()

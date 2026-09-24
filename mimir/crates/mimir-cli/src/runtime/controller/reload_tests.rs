@@ -96,7 +96,7 @@ fn successful_change_message_is_not_reported_as_up_to_date() {
 }
 
 #[tokio::test]
-async fn accepted_reload_command_runs_without_owning_a_prompt_and_busy_work_is_rejected() {
+async fn accepted_reload_command_runs_without_owning_a_prompt_and_waits_for_busy_work() {
     for frontend in [
         crate::runtime::SessionFrontend::Headless,
         crate::runtime::SessionFrontend::Tui,
@@ -118,22 +118,31 @@ async fn accepted_reload_command_runs_without_owning_a_prompt_and_busy_work_is_r
             matches!(output.recv().await, Some(SessionUpdate::Display(message)) if message == "Plugins are already up to date.")
         );
 
+        let mut updates = controller.subscribe();
         let active = controller.acquire_prompt().unwrap();
-        let (sender, _) = tokio::sync::mpsc::unbounded_channel();
-        let result = controller
+        let (sender, mut output) = tokio::sync::mpsc::unbounded_channel();
+        controller
             .prepare_frontend_input(RunInput::new("/plugins reload"))
             .unwrap()
             .run(sender)
-            .await;
-        let Err(error) = result else {
-            panic!("active work accepted plugin reload")
-        };
+            .await
+            .unwrap();
         assert!(
-            error
-                .to_string()
-                .contains("only be applied while the session is idle")
+            matches!(output.recv().await, Some(SessionUpdate::Display(message)) if message == "Plugins will reload when the current work finishes.")
         );
         drop(active);
+        // The deferred reload applies, and reports, once the work finishes.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok((_, SessionUpdate::Display(message))) = updates.recv().await
+                    && message == "Plugins are already up to date."
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the deferred reload reports its outcome");
         controller.shutdown().await.unwrap();
         runtime.shutdown().await.unwrap();
     }

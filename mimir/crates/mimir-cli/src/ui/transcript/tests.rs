@@ -1674,6 +1674,30 @@ fn turn_lines_keep_committed_thinking_between_text_parts() {
 }
 
 #[test]
+fn live_empty_subsecond_thinking_renders_nothing() {
+    let parts = vec![
+        TurnPart::Thinking(ThinkingPart::completed(
+            String::new(),
+            ThinkingKind::Hidden,
+            999,
+        )),
+        TurnPart::Text("answer".into()),
+    ];
+
+    let rendered = render_parts(
+        &parts,
+        80,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+    )
+    .iter()
+    .map(line_text)
+    .collect::<Vec<_>>();
+
+    assert_eq!(rendered, ["answer"]);
+}
+
+#[test]
 fn live_turn_lines_show_active_thinking_timer() {
     let parts = vec![
         TurnPart::Thinking(ThinkingPart::completed(
@@ -1686,6 +1710,7 @@ fn live_turn_lines_show_active_thinking_timer() {
             "still checking",
             ThinkingKind::Hidden,
             false,
+            std::time::Instant::now(),
         )),
     ];
 
@@ -1715,6 +1740,7 @@ fn live_turn_lines_expand_active_raw_thinking() {
         "**Considering Cargo workspace**\n\nI might need a Cargo workspace.",
         ThinkingKind::Hidden,
         true,
+        std::time::Instant::now(),
     ))];
 
     let rendered = render_parts(
@@ -1838,6 +1864,7 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
             "stable body".to_string(),
             ThinkingKind::Summary,
             false,
+            std::time::Instant::now(),
         ))],
         40,
         ToolOutputMode::Preview,
@@ -2244,7 +2271,7 @@ fn hidden_thinking_between_exploration_tools_breaks_groups() {
             TurnPart::Thinking(ThinkingPart::completed(
                 String::new(),
                 ThinkingKind::Hidden,
-                0,
+                1_000,
             )),
             TurnPart::Tool(search_tool("search-1", "needle", "src")),
         ],
@@ -2265,7 +2292,7 @@ fn hidden_thinking_between_exploration_tools_breaks_groups() {
             .iter()
             .any(|line| line == "  └ Search needle in src")
     );
-    assert!(rendered.iter().any(|line| line.contains("Thought for 0s")));
+    assert!(rendered.iter().any(|line| line.contains("Thought for 1s")));
 }
 
 #[test]
@@ -3811,117 +3838,6 @@ async fn long_session_profile() {
             selection.as_micros(),
         );
     }
-}
-
-#[test]
-fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcomes() {
-    let mut parts = Vec::new();
-    for (id, status) in [
-        ("queued", SubagentRunStatus::Queued),
-        ("running", SubagentRunStatus::Running),
-    ] {
-        let mut run = SubagentRunPresentation::new(id, "general-purpose", id, status);
-        run.background = true;
-        run.model = Some("provider/spawn-model".into());
-        let mut tool = ToolCall::running(
-            id,
-            "get_subagent_result",
-            &serde_json::json!({"agent_id":id,"wait":true}),
-            ToolPresentation::new(ToolDisplayKind::Agent, "Get agent result").with_subagent(run),
-        );
-        tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget);
-        parts.push(TurnPart::Tool(tool));
-    }
-    let (segments, _) = render_live_parts_segments_with_cache(
-        &parts,
-        100,
-        ToolOutputMode::Preview,
-        ThinkingState::Complete,
-        &mut PartsRenderCache::default(),
-    );
-    assert_eq!(
-        segments
-            .iter()
-            .flat_map(|segment| &segment.pending_headers)
-            .count(),
-        3
-    );
-    let segment = segments
-        .iter()
-        .find(|s| !s.pending_headers.is_empty())
-        .unwrap();
-    let mut dim = segment.lines.to_vec();
-    let mut bright = dim.clone();
-    pulse_pending_headers(&mut dim, &segment.pending_headers, Duration::ZERO);
-    pulse_pending_headers(
-        &mut bright,
-        &segment.pending_headers,
-        Duration::from_millis(800),
-    );
-    for &row in &segment.pending_headers {
-        assert_ne!(dim[row], bright[row]);
-        assert_eq!(line_text(&dim[row]), line_text(&bright[row]));
-        if row != 0 {
-            assert_eq!(
-                dim[row].spans[0], bright[row].spans[0],
-                "branch must not pulse"
-            );
-            assert_eq!(
-                dim[row].spans[2..],
-                bright[row].spans[2..],
-                "title must not pulse"
-            );
-        }
-    }
-    // Widget-owned waits hide details in Preview; Full still renders the outer rail.
-    let tools = parts
-        .iter()
-        .filter_map(|part| match part {
-            TurnPart::Tool(tool) => Some(tool),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let full = tool::grouped_subagent_lines(&tools, 100, ToolOutputMode::Full);
-    let rail = full
-        .lines
-        .iter()
-        .find(|line| line_text(line).starts_with("  │"))
-        .unwrap();
-    assert_eq!(rail.spans[0].style, theme::running_style());
-    assert_eq!(rail.spans[0].content, "  │");
-
-    let waiting = segments
-        .iter()
-        .flat_map(|segment| segment.lines.iter())
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(waiting.contains("Waiting · 2 assignments"));
-    assert!(!waiting.contains("General-purpose"));
-    assert!(!waiting.contains("working"));
-    let TurnPart::Tool(running) = &parts[1] else {
-        unreachable!()
-    };
-    assert_eq!(
-        rendered_text(
-            &tool::grouped_subagent_lines(&[running], 100, ToolOutputMode::Preview).lines
-        ),
-        "◆ Waiting for subagent: running"
-    );
-    let TurnPart::Tool(completed) = &mut parts[0] else {
-        unreachable!()
-    };
-    completed.status = crate::state::ToolStatus::Done;
-    completed.presentation.subagent.as_mut().unwrap().status = SubagentRunStatus::Completed;
-    let rendered = rendered_text(&render_parts(
-        &parts,
-        100,
-        ToolOutputMode::Preview,
-        ThinkingState::Complete,
-    ));
-    assert!(rendered.contains("✓ Subagent finished: queued"));
-    assert!(rendered.contains("Waiting for subagent: running"));
-    assert!(!rendered.contains("2 assignments"));
 }
 
 #[test]

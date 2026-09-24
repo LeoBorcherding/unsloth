@@ -1724,38 +1724,29 @@ impl SubagentRuns {
 
     /// Pulls a bounded batch at a parent model boundary. Claim and outcome capture
     /// share the state lock, so continuation cannot substitute another attempt.
-    pub(crate) fn take_pending_completion_input(&self) -> Option<RunInput> {
-        let completions = {
-            let mut state = self
-                .inner
-                .state
-                .lock()
-                .expect("subagent state lock poisoned");
-            let ids = state
-                .pending_completions
-                .iter()
-                .take(COMPLETION_FOLLOW_UP_MAX_ITEMS)
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut completions = Vec::new();
-            for id in ids {
-                if let Some(outcome) = state.outcome(&id)
-                    && let Some(completion) = completion_context(&outcome, COMPLETION_PREVIEW_CHARS)
-                {
-                    state.pending_completions.remove(&id);
-                    completions.push(completion);
-                }
+    pub(crate) fn take_pending_completions(&self) -> Vec<PromptCommandSubagentCompletion> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let ids = state
+            .pending_completions
+            .iter()
+            .take(COMPLETION_FOLLOW_UP_MAX_ITEMS)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut completions = Vec::new();
+        for id in ids {
+            if let Some(outcome) = state.outcome(&id)
+                && let Some(completion) = completion_context(&outcome, COMPLETION_PREVIEW_CHARS)
+            {
+                state.pending_completions.remove(&id);
+                state.log_completion_taken(&id, "model_boundary");
+                completions.push(completion);
             }
-            completions
-        };
-        if completions.is_empty() {
-            None
-        } else {
-            Some(
-                RunInput::subagent_completion_follow_up(completions)
-                    .with_session_workers(self.session_worker_presentations()),
-            )
         }
+        completions
     }
 
     /// Completion signals are wakeups, not authoritative snapshots. Capture the
@@ -1775,17 +1766,31 @@ impl SubagentRuns {
         }
         let completion = completion_context(&state.outcome(run_id)?, COMPLETION_PREVIEW_CHARS)?;
         state.pending_completions.remove(run_id);
+        state.log_completion_taken(run_id, "idle_follow_up");
         Some(completion)
     }
 
     /// Claims a pending background completion for exactly one parent delivery path.
     pub(crate) fn claim_completion(&self, run_id: &str) -> bool {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let claimed = state.pending_completions.remove(run_id);
+        if claimed {
+            state.log_completion_taken(run_id, "result_tool");
+        }
+        claimed
+    }
+
+    pub(crate) fn pending_completion_count(&self) -> usize {
         self.inner
             .state
             .lock()
             .expect("subagent state lock poisoned")
             .pending_completions
-            .remove(run_id)
+            .len()
     }
 
     pub(crate) fn completion_is_pending(&self, run_id: &str) -> bool {
@@ -2124,6 +2129,7 @@ impl SubagentRuns {
                 pending_steering,
             )
             .await;
+        let driver_finished = Instant::now();
         // No safe guidance boundary remains once the driver exits. Closing the
         // receiver atomically rejects sends throughout accounting and cleanup,
         // even while the run still has nonterminal status.
@@ -2178,9 +2184,10 @@ impl SubagentRuns {
                 }
             }
         }
-        let cleanup_succeeded = cleanup_failure.is_none();
-        let result = cleanup_failure.map_or(result, DriveResult::Failed);
-        if !cleanup_succeeded {
+        // The child's result is already final; a stuck cleanup only makes its
+        // runtime unsafe to reuse, so retire the cached agent and keep the result.
+        if let Some(error) = cleanup_failure {
+            tracing::warn!(target: "mimir_cli", %run_id, %error, "subagent runtime cleanup failed");
             self.update(&run_id, |record, _| {
                 record.cache_retired = true;
                 if let Some(retained) = &mut record.retained {
@@ -2189,6 +2196,15 @@ impl SubagentRuns {
             });
         }
         self.finish_run(&run_id, result, &launch, &session_id);
+        // A background child's completion is queued for its parent by now.
+        tracing::debug!(
+            target: "mimir::subagents",
+            %session_id,
+            %run_id,
+            background = launch.attempt.run_in_background,
+            settle_ms = driver_finished.elapsed().as_millis(),
+            "subagent finished"
+        );
     }
 
     fn finish_run(
@@ -2907,6 +2923,24 @@ impl RunsState {
 }
 
 impl RunsState {
+    /// Records how long a finished child's completion waited for its parent,
+    /// and what the parent was doing when it took the completion.
+    fn log_completion_taken(&self, run_id: &str, parent: &str) {
+        let waited = self
+            .records
+            .get(run_id)
+            .and_then(|record| record.snapshot.finished_at)
+            .map(|finished_at| finished_at.elapsed().as_millis());
+        tracing::debug!(
+            target: "mimir::subagents",
+            session_id = %self.session_id,
+            %run_id,
+            %parent,
+            queued_ms = waited,
+            "subagent completion taken"
+        );
+    }
+
     fn ensure_admission_open(&self) -> Result<(), String> {
         if self.configuration_guard {
             return Err(

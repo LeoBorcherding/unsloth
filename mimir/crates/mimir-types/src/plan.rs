@@ -261,6 +261,19 @@ impl SubagentRunPresentation {
     }
 }
 
+/// A plugin status notice delivered to the model as hidden boundary context.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginNotice {
+    /// Posting plugin identity.
+    pub plugin: String,
+    /// Plugin-chosen coalescing key.
+    pub key: String,
+    pub title: String,
+    pub body: String,
+}
+
 /// A background subagent completion persisted with a prompt command.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

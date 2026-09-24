@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 pub use mimir_types::{ExecutionBudgetSource, ExecutionTerminalCause};
 
@@ -171,6 +172,7 @@ pub struct ExecutionController {
     source: ExecutionBudgetSource,
     model_calls: AtomicU32,
     tool_calls: AtomicU32,
+    by_owner: CancellationToken,
 }
 
 impl ExecutionController {
@@ -186,6 +188,7 @@ impl ExecutionController {
                 source: window.source,
                 model_calls: AtomicU32::new(0),
                 tool_calls: AtomicU32::new(0),
+                by_owner: CancellationToken::new(),
             },
             None => Self {
                 provider_turn_id: uuid::Uuid::new_v4().to_string(),
@@ -195,7 +198,26 @@ impl ExecutionController {
                 source: ExecutionBudgetSource::InteractiveUnbounded,
                 model_calls: AtomicU32::new(0),
                 tool_calls: AtomicU32::new(0),
+                by_owner: CancellationToken::new(),
             },
+        }
+    }
+
+    /// Cancellation of this run by its session's owner, as opposed to a
+    /// cancel request, is recorded as `ParentCancelled`.
+    #[must_use]
+    pub(crate) fn cancelled_by_owner(mut self, by_owner: CancellationToken) -> Self {
+        self.by_owner = by_owner;
+        self
+    }
+
+    /// Terminal cause of this run once it stopped as cancelled.
+    #[must_use]
+    pub(crate) fn cancelled_cause(&self) -> ExecutionTerminalCause {
+        if self.by_owner.is_cancelled() {
+            ExecutionTerminalCause::ParentCancelled
+        } else {
+            ExecutionTerminalCause::UserCancelled
         }
     }
 
@@ -345,6 +367,7 @@ mod tests {
             }),
             model_calls: AtomicU32::new(0),
             tool_calls: AtomicU32::new(0),
+            by_owner: CancellationToken::new(),
         }
     }
 

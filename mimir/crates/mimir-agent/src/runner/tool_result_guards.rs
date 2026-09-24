@@ -54,6 +54,12 @@ pub(super) fn annotate_tool_error_counts(
                 "Tool '{tool_name}' is unavailable in the current mode or policy. Use a visible allowed tool instead."
             )
         }
+        ToolRetryPolicy::Unavailable => {
+            state.tool_error_counts.remove(&key);
+            format!(
+                "Tool '{tool_name}' cannot run while its provider is down. Continue other work; do not call it again until it is back."
+            )
+        }
     };
     result.model_guidance.get_or_insert(guidance);
 }

@@ -3,10 +3,14 @@ use super::{
     SessionHostShutdownOutcome, eyre,
 };
 
+mod resources;
+
 pub(super) struct RuntimePlugins {
     context: mimir_runtime::Context,
     foundation: Arc<mimir_plugin::FoundationHost>,
     loader: super::plugin_reconcile::PluginLoader,
+    /// Present while `mimir::resources` debug logging is enabled.
+    resources: Option<resources::ResourceLog>,
 }
 
 impl std::fmt::Debug for RuntimePlugins {
@@ -83,7 +87,10 @@ impl RuntimeHost {
         let plugins = state.insert(RuntimePlugins {
             context: mimir_runtime::Context::new(),
             foundation: Arc::clone(&foundation),
-            loader: super::plugin_reconcile::PluginLoader::default(),
+            loader: super::plugin_reconcile::PluginLoader::reporting_to(
+                crate::runtime::notices::plugin_status_sink(Arc::downgrade(&self.sessions), None),
+            ),
+            resources: resources::ResourceLog::start(self.plugin_runtime.as_ref().ok().cloned()),
         });
         plugins.context.mount(foundation.clone()).await?;
 
@@ -258,6 +265,9 @@ impl RuntimeHost {
         if let Some(plugins) = plugins.as_ref() {
             plugins.context.shutdown().await;
             errors.extend(plugins.loader.report_stuck_retirements("runtime").await);
+            if let Some(resources) = &plugins.resources {
+                resources.stop();
+            }
         }
         if let Err(error) = self.sessions.shutdown().await {
             errors.push(error);

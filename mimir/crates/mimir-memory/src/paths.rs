@@ -85,10 +85,26 @@ pub fn sanitize_session_cwd(cwd: &Path) -> String {
     }
 }
 
+/// Relocates the agent directory, including its sessions, when set.
+pub const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
+
+/// Returns the agent directory: `MIMIR_CODING_AGENT_DIR`, else `~/.mimir/agent`.
+#[must_use]
+pub fn agent_dir() -> PathBuf {
+    agent_dir_from(std::env::var_os(AGENT_DIR_ENV), home_dir)
+}
+
+fn agent_dir_from(
+    configured: Option<std::ffi::OsString>,
+    home: impl FnOnce() -> PathBuf,
+) -> PathBuf {
+    configured.map_or_else(|| home().join(".mimir").join("agent"), PathBuf::from)
+}
+
 /// Returns the root directory for Mimir agent session folders.
 #[must_use]
 pub fn sessions_root() -> PathBuf {
-    home_dir().join(".mimir").join("agent").join("sessions")
+    agent_dir().join("sessions")
 }
 
 /// Returns the session directory for a working directory.
@@ -106,6 +122,19 @@ fn home_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_dir_and_sessions_follow_the_configured_agent_dir() {
+        let home = || PathBuf::from("/home/user");
+        assert_eq!(
+            agent_dir_from(None, home),
+            PathBuf::from("/home/user/.mimir/agent")
+        );
+        assert_eq!(
+            agent_dir_from(Some("/srv/mimir-test/agent".into()), home),
+            PathBuf::from("/srv/mimir-test/agent")
+        );
+    }
 
     #[test]
     fn session_id_requires_one_safe_normal_component() {

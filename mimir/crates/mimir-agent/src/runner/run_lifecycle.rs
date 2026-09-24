@@ -220,9 +220,12 @@ pub(super) async fn reconcile_interrupted_run(agent: &Agent) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn terminal_cause_for_stop_reason(reason: &StopReason) -> ExecutionTerminalCause {
+pub(super) fn terminal_cause_for_stop_reason(
+    reason: &StopReason,
+    execution: &ExecutionController,
+) -> ExecutionTerminalCause {
     match reason {
-        StopReason::Cancelled => ExecutionTerminalCause::UserCancelled,
+        StopReason::Cancelled => execution.cancelled_cause(),
         StopReason::Deadline => ExecutionTerminalCause::Deadline,
         StopReason::Error | StopReason::ContentFilter => ExecutionTerminalCause::ProviderFailure,
         StopReason::EndTurn
@@ -252,6 +255,12 @@ fn utc_now() -> String {
 
 pub(super) fn run_lifecycle_status(result: &Result<AgentOutput>) -> RunLifecycleStatus {
     match result {
+        Ok(output)
+            if output.stop_reason == StopReason::Cancelled
+                && output.execution.terminal_cause == ExecutionTerminalCause::ParentCancelled =>
+        {
+            RunLifecycleStatus::Interrupted
+        }
         Ok(output) if output.stop_reason == StopReason::Cancelled => RunLifecycleStatus::Cancelled,
         Ok(output) if output.stop_reason == StopReason::Deadline => RunLifecycleStatus::Deadline,
         Ok(_) => RunLifecycleStatus::Completed,
@@ -430,7 +439,7 @@ pub(super) async fn complete_cancelled_before_turn(
         stop_reason: StopReason::Cancelled,
         turns: 1,
         tool_calls: Vec::new(),
-        execution: execution.finish(ExecutionTerminalCause::UserCancelled),
+        execution: execution.finish(execution.cancelled_cause()),
 
         goal_completion: None,
     })

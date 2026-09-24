@@ -222,7 +222,7 @@ async fn hidden_subagent_completion_reuses_enabled_brainstorm_without_side_effec
 
     let events = collect_stream_events_input(
         Arc::clone(&agent),
-        RunInput::subagent_completion_follow_up([completed_subagent()]),
+        RunInput::boundary_follow_up([completed_subagent()], []),
     )
     .await;
 
@@ -326,7 +326,7 @@ async fn hidden_subagent_completion_reroutes_when_brainstorm_is_disabled() {
 
     let events = collect_stream_events_input(
         Arc::clone(&agent),
-        RunInput::subagent_completion_follow_up([completed_subagent()]),
+        RunInput::boundary_follow_up([completed_subagent()], []),
     )
     .await;
 

@@ -385,6 +385,73 @@ fn plugin_command_tool_events_do_not_require_model_completion() {
 }
 
 #[test]
+fn plugin_notices_and_status_reach_the_current_session() {
+    let sandbox = ProcessSandbox::empty();
+    let agent_dir = sandbox.agent_dir();
+    let package = agent_dir.join("plugins/example.probe");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        agent_dir.join("settings.json"),
+        r#"{"defaultProvider":"offline","defaultModel":"offline"}"#,
+    )
+    .unwrap();
+    fs::write(agent_dir.join("models.json"), serde_json::json!({"providers":{"offline":{
+        "name":"Offline", "baseUrl":"http://127.0.0.1:1/v1", "api":"openai-chat-completions", "auth":"none",
+        "models":{"offline":{"name":"Offline", "input":["text"],"limit":{"context":8192}}}
+    }}}).to_string()).unwrap();
+    fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.probe\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        mimir_test_support::guest("session_control"),
+    )
+    .unwrap();
+    let probe = |action: serde_json::Value| {
+        let output = sandbox.run(
+            &[
+                "run",
+                "--output",
+                "jsonl",
+                &format!("/session-probe {action}"),
+            ],
+            None,
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stdout, stderr)
+    };
+    let notice = |title: String| {
+        serde_json::json!({"action": "notify", "name": null, "notice": {
+            "key": "task-7", "title": title, "body": "Review passed.", "wake": false
+        }})
+    };
+
+    let (success, stdout, stderr) = probe(notice("Task 7 review finished".into()));
+    assert!(success, "{stderr}");
+    assert!(
+        stdout.contains(r#"{\"notified\":true}"#),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+
+    let (_, stdout, stderr) = probe(notice("t".repeat(121)));
+    assert!(
+        format!("{stdout}{stderr}").contains("notice title must be 1–120 characters"),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+
+    let (success, stdout, stderr) = probe(serde_json::json!({"action": "status", "name": null}));
+    assert!(success, "{stderr}");
+    let display = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|record| record["outcome"] == "display")
+        .unwrap_or_else(|| panic!("stdout={stdout}\nstderr={stderr}"));
+    let status: serde_json::Value =
+        serde_json::from_str(display["message"].as_str().unwrap()).unwrap();
+    assert!(status.get("requests").is_some(), "{status:#}");
+    assert!(status.get("messages").is_none(), "{status:#}");
+}
+
+#[test]
 fn typed_sdk_tool_is_published_and_callable() {
     let sandbox = ProcessSandbox::empty();
     let agent_dir = sandbox.agent_dir();

@@ -102,8 +102,12 @@ impl Tool for ViewImageTool {
         };
 
         let display_path = display_path(&path, &ctx.working_dir);
+        let frames = image
+            .frames
+            .map(|frames| format!(", first of {frames} frames"))
+            .unwrap_or_default();
         let content = format!(
-            "Attached image `{display_path}` ({}x{}, {}, {} bytes) for model viewing.",
+            "Attached image `{display_path}` ({}x{}, {}, {} bytes{frames}) for model viewing.",
             image.width, image.height, image.media_type, image.bytes
         );
         ToolResult::success(content)
@@ -116,6 +120,7 @@ impl Tool for ViewImageTool {
                 "width": image.width,
                 "height": image.height,
                 "bytes": image.bytes,
+                "frames": image.frames,
             }))
             .with_model_content(vec![ContentBlock::Image {
                 source: ImageSource::local_path(path.to_string_lossy(), input.detail),
@@ -129,6 +134,8 @@ struct LocalImageInfo {
     width: u32,
     height: u32,
     bytes: u64,
+    /// Frame count of an animation; the model sees only its first frame.
+    frames: Option<usize>,
 }
 
 async fn read_local_image(path: &Path) -> Result<LocalImageInfo, String> {
@@ -149,15 +156,37 @@ async fn read_local_image(path: &Path) -> Result<LocalImageInfo, String> {
         .map_err(|_| format!("Unsupported or invalid image file: {}", path.display()))?;
     let media_type = image_media_type(format)
         .ok_or_else(|| format!("Unsupported image format: {}", path.display()))?;
-    let decoded = image::load_from_memory_with_format(&bytes, format)
-        .map_err(|error| format!("Invalid image file: {} ({error})", path.display()))?;
+    let invalid =
+        |error: image::ImageError| format!("Invalid image file: {} ({error})", path.display());
+    let decoded = image::load_from_memory_with_format(&bytes, format).map_err(invalid)?;
     let (width, height) = decoded.dimensions();
+    let frames = if format == image::ImageFormat::Gif {
+        Some(
+            gif_frame_count(&bytes)
+                .map_err(|error| format!("Invalid image file: {} ({error})", path.display()))?,
+        )
+    } else {
+        None
+    };
     Ok(LocalImageInfo {
         media_type,
         width,
         height,
         bytes: metadata.len(),
+        frames,
     })
+}
+
+/// Counts GIF frames without decoding their pixels.
+fn gif_frame_count(bytes: &[u8]) -> Result<usize, gif::DecodingError> {
+    let mut options = gif::DecodeOptions::new();
+    options.skip_frame_decoding(true);
+    let mut decoder = options.read_info(bytes)?;
+    let mut count = 0;
+    while decoder.read_next_frame()?.is_some() {
+        count += 1;
+    }
+    Ok(count)
 }
 
 fn image_media_type(format: image::ImageFormat) -> Option<&'static str> {
@@ -165,6 +194,7 @@ fn image_media_type(format: image::ImageFormat) -> Option<&'static str> {
         image::ImageFormat::Png => Some("image/png"),
         image::ImageFormat::Jpeg => Some("image/jpeg"),
         image::ImageFormat::WebP => Some("image/webp"),
+        image::ImageFormat::Gif => Some("image/gif"),
         _ => None,
     }
 }
@@ -220,6 +250,45 @@ mod tests {
                     && source.detail == Some(ImageDetail::High)
         ));
         assert!(result.content.contains("2x3"));
+    }
+
+    #[tokio::test]
+    async fn gif_is_viewable_as_first_frame() {
+        use image::{Delay, Frame, codecs::gif::GifEncoder};
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("recording.gif");
+        let mut encoder = GifEncoder::new(std::fs::File::create(&path).expect("create gif"));
+        encoder
+            .encode_frames(
+                [Rgba([255, 0, 0, 255]), Rgba([0, 0, 255, 255])].map(|pixel| {
+                    Frame::from_parts(
+                        ImageBuffer::from_pixel(4, 3, pixel),
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(100, 1),
+                    )
+                }),
+            )
+            .expect("write gif");
+        drop(encoder);
+
+        let result = ViewImageTool
+            .execute(
+                json!({ "path": "recording.gif" }),
+                &test_context(temp.path(), true),
+            )
+            .await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("(4x3, image/gif, "));
+        assert!(result.content.contains("first of 2 frames"));
+        assert_eq!(result.metadata.as_ref().unwrap()["frames"], 2);
+        assert!(matches!(
+            &result.model_content().expect("structured content")[0],
+            ContentBlock::Image { source }
+                if source.url.as_deref().is_some_and(|url| url.ends_with("recording.gif"))
+        ));
     }
 
     #[test]

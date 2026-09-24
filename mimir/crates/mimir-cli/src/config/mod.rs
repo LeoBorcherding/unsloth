@@ -36,8 +36,6 @@ mod provider_discovery;
 mod settings;
 mod skills;
 
-const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
-
 /// Controls which active subagents appear above the prompt.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum AgentWidgetMode {
@@ -125,7 +123,7 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn from_env() -> Self {
-        Self::from_agent_dir(default_agent_dir())
+        Self::from_agent_dir(mimir_memory::agent_dir())
     }
 
     pub fn from_agent_dir(agent_dir: impl Into<PathBuf>) -> Self {
@@ -477,18 +475,6 @@ impl ConfigStore {
 #[cfg(test)]
 fn project_settings_path(cwd: &Path) -> PathBuf {
     ProjectResource::Settings.path(cwd)
-}
-
-fn default_agent_dir() -> PathBuf {
-    std::env::var_os(AGENT_DIR_ENV)
-        .map_or_else(|| home_dir().join(".mimir").join("agent"), PathBuf::from)
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg(test)]

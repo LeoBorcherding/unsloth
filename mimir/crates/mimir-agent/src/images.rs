@@ -282,7 +282,7 @@ fn prepare_image_bytes(
 ) -> Result<PreparedImage> {
     let format = image::guess_format(bytes).map_err(|error| {
         MimirError::Config(format!(
-            "image bytes are not a supported PNG, JPEG, or WebP: {error}"
+            "image bytes are not a supported PNG, JPEG, WebP, or GIF: {error}"
         ))
     })?;
     let image = image::load_from_memory(bytes).map_err(|error| {
@@ -530,6 +530,46 @@ mod tests {
     }
 
     #[test]
+    fn gif_prepares_its_first_frame_as_png() {
+        use image::{Delay, Frame, codecs::gif::GifEncoder};
+
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let path = temp.path().join("recording.gif");
+        let mut encoder = GifEncoder::new(std::fs::File::create(&path).expect("create gif"));
+        encoder
+            .encode_frames(
+                [Rgba([255, 0, 0, 255]), Rgba([0, 0, 255, 255])].map(|pixel| {
+                    Frame::from_parts(
+                        ImageBuffer::from_pixel(4, 3, pixel),
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(100, 1),
+                    )
+                }),
+            )
+            .expect("write gif");
+        drop(encoder);
+
+        let prepared = prepare_image(
+            &agent(temp.path()),
+            &ImageSource::local_path(path.to_string_lossy().into_owned(), None),
+        )
+        .expect("gif should prepare");
+
+        assert_eq!(prepared.metadata.media_type, PNG_MEDIA_TYPE);
+        let pixels = base64::engine::general_purpose::STANDARD
+            .decode(prepared.source.data.expect("prepared image data"))
+            .expect("prepared data should be base64");
+        let first = image::load_from_memory(&pixels).expect("prepared png should decode");
+        assert_eq!(first.dimensions(), (4, 3));
+        let Rgba([red, _, blue, _]) = first.get_pixel(0, 0);
+        assert!(
+            red > 200 && blue < 50,
+            "the model sees the first (red) frame"
+        );
+    }
+
+    #[test]
     fn request_replay_deduplicates_and_honors_image_budget() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let path = temp.path().join("duplicate.png");
@@ -716,6 +756,10 @@ mod tests {
         )
         .expect_err("invalid image should fail");
 
-        assert!(error.to_string().contains("supported PNG, JPEG, or WebP"));
+        assert!(
+            error
+                .to_string()
+                .contains("supported PNG, JPEG, WebP, or GIF")
+        );
     }
 }

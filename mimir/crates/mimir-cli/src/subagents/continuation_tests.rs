@@ -23,6 +23,58 @@ async fn retrieve(runs: &SubagentRuns, run_id: &str) {
     assert!(runs.outcome(run_id).unwrap().is_some());
 }
 
+#[tokio::test(start_paused = true)]
+async fn completed_child_survives_cleanup_timeout() {
+    let tools = Arc::new(
+        mimir_agent::ToolExecutionRuntime::new(
+            std::env::current_dir().unwrap(),
+            "cleanup-timeout-child",
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let runs = SubagentRuns::new("session-a", 1, |_| {});
+    let child_tools = Arc::clone(&tools);
+    runs.set_builder(move |_| {
+        let tools = Arc::clone(&child_tools);
+        async move {
+            Agent::builder()
+                .provider(RepeatingTextProvider::new(
+                    "child output",
+                    StopReason::EndTurn,
+                ))
+                .model("test-model")
+                .tool_runtime(tools)
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+    let cleanup = CleanupBarrier::default();
+    let _release_on_failure = cleanup.release.clone().drop_guard();
+    let id = runs.launch_with_cleanup_barrier(cleanup.clone());
+    tokio::time::timeout(TEST_TIMEOUT, cleanup.entered.cancelled())
+        .await
+        .expect("child must reach actual driver cleanup");
+    // Holding tool admission stalls shutdown like a call that never returns.
+    let stuck_call = tools.try_configuration_guard().unwrap();
+    cleanup.release.cancel();
+
+    let outcome = tokio::time::timeout(Duration::from_mins(1), runs.wait(&id))
+        .await
+        .expect("both bounded cleanup attempts must expire")
+        .unwrap();
+    assert_eq!(outcome.snapshot.status, SubagentRunStatus::Completed);
+    assert_eq!(outcome.result.as_deref(), Some("child output"));
+    assert!(outcome.error.is_none());
+    assert!(
+        warm_handles(&runs).is_empty(),
+        "a child whose cleanup failed must not be reused"
+    );
+    drop(stuck_call);
+}
+
 async fn assert_pending(mut future: Pin<&mut impl Future>) {
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx)))

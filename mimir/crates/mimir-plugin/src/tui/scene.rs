@@ -220,6 +220,9 @@ pub enum SurfaceKind {
     },
 }
 
+/// Panels shorter than this spend no rows on vertical padding.
+const PANEL_PADDED_MIN_HEIGHT: u16 = 5;
+
 impl SurfaceKind {
     /// Host-owned chrome is outside guest content and its input hit regions.
     #[must_use]
@@ -227,11 +230,10 @@ impl SurfaceKind {
         let (horizontal, top, bottom) = match self {
             Self::Overlay { .. } if area.width >= 8 && area.height >= 7 => (2, 3, 1),
             Self::Overlay { .. } if area.width >= 8 && area.height >= 5 => (2, 1, 1),
-            Self::Panel { .. } => (
-                if area.width >= 6 { 2 } else { 0 },
-                u16::from(area.height >= 3),
-                u16::from(area.height >= 3),
-            ),
+            Self::Panel { .. } => {
+                let padded = u16::from(area.height >= PANEL_PADDED_MIN_HEIGHT);
+                (if area.width >= 6 { 2 } else { 0 }, padded, padded)
+            }
             _ => (0, 0, 0),
         };
         SceneRect {
@@ -242,11 +244,19 @@ impl SurfaceKind {
         }
     }
 
-    pub(super) fn chrome_size(&self) -> (u16, u16) {
+    pub(super) fn horizontal_chrome(&self) -> u16 {
         match self {
-            Self::Overlay { .. } => (4, 4),
-            Self::Panel { .. } => (4, 2),
-            _ => (0, 0),
+            Self::Overlay { .. } | Self::Panel { .. } => 4,
+            _ => 0,
+        }
+    }
+
+    /// Rows added around `content` rows; a short panel keeps every row for content.
+    pub(super) fn vertical_chrome(&self, content: u16) -> u16 {
+        match self {
+            Self::Overlay { .. } => 4,
+            Self::Panel { .. } if content.saturating_add(2) >= PANEL_PADDED_MIN_HEIGHT => 2,
+            _ => 0,
         }
     }
 
@@ -399,6 +409,8 @@ pub struct PreparedSurface {
     pub content: super::PreparedContent,
     /// Present only for inline surfaces; retained across scene refresh generations.
     pub inline_anchor: Option<InlineAnchor>,
+    /// Input focus is on this surface or one of its rows or controls.
+    pub focused: bool,
 }
 
 impl PreparedSurface {

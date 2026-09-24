@@ -25,7 +25,7 @@ use crate::{
     contained_fs::ContainedDir,
     is_valid_session_id,
 };
-use mimir_types::{ContentBlock, Message, MimirError, Result, Role, SessionInfo, Usage};
+use mimir_types::{ContentBlock, Message, MimirError, Result, Role, SessionInfo, Usage, metrics};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -304,6 +304,7 @@ impl JsonlSessionStore {
             .open_session_read(session_id)
             .await?
             .ok_or_else(|| MimirError::Config(format!("Session '{session_id}' does not exist")))?;
+        metrics::JSONL_SUMMARY_SCANS.increment();
         let summary = read_session_summary_file(file).await?;
         validate_header_identity(&summary.header, session_id, &self.cwd)?;
         Ok(summary)
@@ -326,6 +327,8 @@ impl JsonlSessionStore {
         };
         let mut content = String::new();
         tokio::io::AsyncReadExt::read_to_string(&mut file, &mut content).await?;
+        metrics::JSONL_FILE_LOADS.increment();
+        metrics::JSONL_FILE_LOAD_BYTES.add(content.len());
         let mut transcript = tokio::task::spawn_blocking(move || parse_tree(&content))
             .await
             .map_err(|error| {
@@ -371,6 +374,7 @@ impl JsonlSessionStore {
             return Ok(());
         };
 
+        metrics::JSONL_RELOADS.increment();
         let transcript = self.load_tree(session_id).await?;
         let generation = u64::try_from(transcript.entries.len()).unwrap_or(u64::MAX);
         let active_leaf = transcript.active_leaf_target();
@@ -930,6 +934,40 @@ struct CachedSession {
     active_leaf: SessionLeafTarget,
     generation: u64,
     durable_stamp: Option<DurableFileStamp>,
+    residency: CacheResidency,
+}
+
+/// Counts one cached session and its entries in the process-wide cache gauges
+/// for as long as the cache holds it.
+#[derive(Debug)]
+struct CacheResidency {
+    entries: usize,
+}
+
+impl CacheResidency {
+    fn new(entries: usize) -> Self {
+        metrics::JSONL_CACHED_SESSIONS.increment();
+        metrics::JSONL_CACHED_ENTRIES.add(entries);
+        Self { entries }
+    }
+
+    fn push_entry(&mut self) {
+        self.entries += 1;
+        metrics::JSONL_CACHED_ENTRIES.increment();
+    }
+}
+
+impl Clone for CacheResidency {
+    fn clone(&self) -> Self {
+        Self::new(self.entries)
+    }
+}
+
+impl Drop for CacheResidency {
+    fn drop(&mut self) {
+        metrics::JSONL_CACHED_SESSIONS.subtract(1);
+        metrics::JSONL_CACHED_ENTRIES.subtract(self.entries);
+    }
 }
 
 impl CachedSession {
@@ -943,6 +981,7 @@ impl CachedSession {
     ) -> Result<Self> {
         let path_index = SessionPathIndex::new_owned(&entries)?;
         Ok(Self {
+            residency: CacheResidency::new(entries.len()),
             header,
             entries,
             path,
@@ -970,6 +1009,8 @@ impl CachedSession {
     }
 
     fn to_transcript(&self) -> SessionTranscript {
+        metrics::JSONL_TRANSCRIPT_CLONES.increment();
+        metrics::JSONL_TRANSCRIPT_CLONED_ENTRIES.add(self.entries.len());
         SessionTranscript {
             header: self.header.clone(),
             entries: self.entries.clone(),
@@ -987,6 +1028,7 @@ impl CachedSession {
     fn push_entry(&mut self, entry: SessionEntry, active_leaf: SessionLeafTarget) {
         self.path_index.insert(&entry, self.entries.len());
         self.entries.push(entry);
+        self.residency.push_entry();
         self.active_leaf = active_leaf;
         self.generation = self.generation.saturating_add(1);
     }

@@ -779,6 +779,9 @@ pub struct SessionPromptCommand {
     pub skills: Vec<PromptCommandSkill>,
     pub subagents: Vec<PromptCommandSubagentMention>,
     pub subagent_completions: Vec<PromptCommandSubagentCompletion>,
+    /// Plugin status notices delivered as hidden boundary input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_notices: Vec<mimir_types::PluginNotice>,
     pub images: Vec<PromptCommandImage>,
     pub prompt_intent: PromptIntent,
     pub task_intent: TaskIntent,

@@ -1370,7 +1370,7 @@ mod tests {
             recovery_start(
                 "control",
                 "get_subagent_result",
-                serde_json::json!({"agent_id":"child","wait":true}),
+                serde_json::json!({"agent_id":"child"}),
                 presentation.clone(),
             ),
             saved_result(

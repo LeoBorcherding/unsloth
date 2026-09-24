@@ -122,7 +122,7 @@ async fn completed_history_stays_uncompressed_for_every_input_kind_below_pressur
         ),
         (
             "subagent",
-            RunInput::subagent_completion_follow_up([completion]),
+            RunInput::boundary_follow_up([completion], []),
         ),
     ];
 
@@ -479,7 +479,7 @@ fn hidden_subagent_completion_does_not_gain_visible_fallback_text() {
 
     let input = effective_input_for_run(
         &agent,
-        RunInput::subagent_completion_follow_up([completion]),
+        RunInput::boundary_follow_up([completion], []),
     );
 
     assert!(input.visible_text().is_empty());
@@ -560,7 +560,7 @@ async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
     });
 
     let events =
-        collect_stream_events_input(agent, RunInput::subagent_completion_follow_up([completion]))
+        collect_stream_events_input(agent, RunInput::boundary_follow_up([completion], []))
             .await;
     assert!(
         matches!(
@@ -620,7 +620,7 @@ async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
 
     let events = collect_stream_events_input(
         Arc::clone(&agent),
-        RunInput::subagent_completion_follow_up([completed_subagent()]),
+        RunInput::boundary_follow_up([completed_subagent()], []),
     )
     .await;
 

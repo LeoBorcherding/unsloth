@@ -534,6 +534,7 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
             | crate::state::TurnPart::Checkpoint(_)
             | crate::state::TurnPart::SubagentNotice(_)
             | crate::state::TurnPart::PluginSnapshot(_)
+            | crate::state::TurnPart::PluginNotices(_)
             | crate::state::TurnPart::BranchSummary(_) => None,
         })
         .expect("submitted plan preview should replay inline");

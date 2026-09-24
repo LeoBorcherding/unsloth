@@ -1,3 +1,4 @@
+mod supervision;
 mod tui;
 
 use std::{

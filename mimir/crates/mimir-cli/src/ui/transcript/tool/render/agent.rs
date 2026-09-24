@@ -6,7 +6,7 @@ use ratatui::{
 };
 
 use crate::{
-    state::{SubagentAnimationOwner, SubagentToolInput, ToolCall, ToolStatus},
+    state::{SubagentAnimationOwner, SubagentToolInput, ToolCall},
     ui::{
         subagents::single_line, text::width::truncate_to_width, theme, transcript::RenderedSegment,
     },
@@ -45,7 +45,6 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
     };
     let marker = if runs.iter().any(|entry| {
         inline_running(*entry)
-            && !pending_wait(*entry)
             && matches!(
                 entry.tool.input.subagent,
                 Some(SubagentToolInput::Launch { .. })
@@ -93,17 +92,9 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
     segment
 }
 
-fn pending_wait(entry: AgentRun<'_>) -> bool {
-    matches!(
-        entry.tool.input.subagent,
-        Some(SubagentToolInput::Result { wait: true, .. })
-    ) && entry.tool.status == ToolStatus::Running
-}
-
 fn inline_running(entry: AgentRun<'_>) -> bool {
-    pending_wait(entry)
-        || entry.run.status == SubagentRunStatus::Running
-            && entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Inline
+    entry.run.status == SubagentRunStatus::Running
+        && entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Inline
 }
 
 fn historical_delegation(entry: AgentRun<'_>) -> bool {
@@ -120,13 +111,6 @@ fn historical_delegation(entry: AgentRun<'_>) -> bool {
 
 fn single_header(entry: AgentRun<'_>) -> (char, String, Style) {
     let description = description(entry.run);
-    if pending_wait(entry) {
-        return (
-            '◆',
-            format!("Waiting for subagent: {description}"),
-            theme::running_style(),
-        );
-    }
     if historical_delegation(entry) {
         return (
             '↓',
@@ -160,16 +144,13 @@ fn group_header(runs: &[AgentRun<'_>]) -> (char, String, Style) {
             .count();
         let marker = if runs
             .iter()
-            .any(|entry| entry.run.status == SubagentRunStatus::Running || pending_wait(*entry))
+            .any(|entry| entry.run.status == SubagentRunStatus::Running)
         {
             '◆'
         } else {
             '○'
         };
-        let label = if runs
-            .iter()
-            .any(|entry| !entry.run.background || pending_wait(*entry))
-        {
+        let label = if runs.iter().any(|entry| !entry.run.background) {
             "Waiting"
         } else {
             "Running"

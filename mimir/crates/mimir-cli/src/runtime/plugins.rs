@@ -295,9 +295,11 @@ impl PluginSelectionPlan {
             }
         }
 
+        // Lifetime and frontend applicability are declarations, not problems:
+        // a package outside them is not part of this selection.
         let mut selected = packages
             .iter()
-            .filter(|package| package.lifetime == lifetime)
+            .filter(|package| package.lifetime == lifetime && package.frontends.contains(&frontend))
             .filter_map(|package| {
                 select_package(
                     package,
@@ -458,15 +460,6 @@ fn select_package(
     blocked_ids: &mut BTreeSet<String>,
 ) -> Option<SelectedPlugin> {
     if global.invalid_for(&package.id) || project.invalid_for(&package.id) {
-        if !package.frontends.contains(&frontend) {
-            diagnostics.push(attributed(
-                &package.id,
-                &package.package_path,
-                frontend,
-                "selection",
-                "package does not apply to this frontend",
-            ));
-        }
         return None;
     }
     let global = global.entries.get(&package.id);
@@ -475,20 +468,13 @@ fn select_package(
         && project
             .and_then(|settings| settings.enabled)
             .unwrap_or(true);
-    let reason = if !enabled {
-        Some("disabled by effective settings")
-    } else if !package.frontends.contains(&frontend) {
-        Some("package does not apply to this frontend")
-    } else {
-        None
-    };
-    if let Some(reason) = reason {
+    if !enabled {
         diagnostics.push(attributed(
             &package.id,
             &package.package_path,
             frontend,
             "selection",
-            reason,
+            "disabled by effective settings",
         ));
         return None;
     }
@@ -1136,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn frontend_applicability_and_strict_settings_are_diagnostic() {
+    fn inapplicable_frontend_is_silent_but_strict_settings_are_diagnostic() {
         let temp = tempfile::tempdir().unwrap();
         let agent = temp.path().join("agent");
         install(&agent, "com.example.tui", Some("\"tui\""));
@@ -1155,12 +1141,9 @@ mod tests {
         );
 
         assert!(plan.selected.is_empty());
-        assert_eq!(plan.diagnostics.len(), 2);
-        assert!(
-            plan.diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.contains("frontend=acp"))
-        );
+        assert_eq!(plan.diagnostics.len(), 1, "{:?}", plan.diagnostics);
+        assert!(plan.diagnostics[0].contains("frontend=acp"));
+        assert!(!plan.diagnostics[0].contains("does not apply"));
     }
 
     #[test]

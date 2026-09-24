@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -46,15 +46,21 @@ use crate::tui::{
 };
 
 mod driver;
+mod memory;
 mod store;
 mod stream;
+mod supervision;
 mod tui;
 
 mod bus;
 mod usage;
 pub(crate) use bus::{BusEndpoint, service_key as bus_service_key};
+pub use memory::GuestMemoryUsage;
+use memory::{GuestLimits, PluginMemories, PluginMemory};
 pub(crate) use store::GuestStore;
 use store::{GuestActivation, GuestContributionHandlers};
+use supervision::MountFailure;
+pub use supervision::{PluginRestart, PluginStatus, PluginStatusSink};
 mod activation;
 mod callbacks;
 mod commands;
@@ -253,6 +259,7 @@ struct RuntimeCounters {
 
     delivered_observations: AtomicUsize,
     services: tokio::sync::watch::Sender<usize>,
+    wasm_memory: PluginMemories,
 }
 
 impl Default for RuntimeCounters {
@@ -262,6 +269,7 @@ impl Default for RuntimeCounters {
             live_instances: AtomicUsize::new(0),
             delivered_observations: AtomicUsize::new(0),
             services: tokio::sync::watch::channel(0).0,
+            wasm_memory: PluginMemories::default(),
         }
     }
 }
@@ -302,6 +310,7 @@ pub struct InstanceFactory {
     imports: Arc<[HostImport]>,
 
     activation_timeout: Option<Duration>,
+    status_sink: Option<PluginStatusSink>,
 }
 
 type GuestPre = component::InstancePre<GuestStore>;
@@ -394,8 +403,8 @@ optional_exports! {
 }
 const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@2.0.0";
 const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@2.0.0";
-const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@4.0.0";
-const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@4.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@4.1.0";
+const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@4.1.0";
 const BUS_PROVIDER_EXPORT: &str = "mimir:bus/bus-provider@1.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
@@ -501,46 +510,6 @@ pub type GuestToolExecutionNext = Box<
             -> Pin<Box<dyn Future<Output = Result<agent_types::ToolResult, String>> + Send>>
         + Send,
 >;
-
-#[derive(Clone, Default)]
-struct MountFailure {
-    mount: Arc<Mutex<Weak<MountHandle>>>,
-    failure: Arc<Mutex<Option<String>>>,
-}
-
-impl MountFailure {
-    fn bind(&self, mount: &Arc<MountHandle>) {
-        *self.mount.lock().expect("mount failure link is available") = Arc::downgrade(mount);
-    }
-
-    fn report(&self, message: String) {
-        let mut failure = self.failure.lock().expect("mount failure is available");
-        if failure.is_some() {
-            return;
-        }
-        *failure = Some(message.clone());
-        drop(failure);
-        let mount = self.mount.lock().ok().and_then(|mount| mount.upgrade());
-        if let Some(mount) = mount {
-            tokio::spawn(async move {
-                tokio::task::yield_now().await;
-                mount.carrier_failed(message).await;
-            });
-        }
-    }
-
-    fn ensure_healthy(&self) -> Result<(), String> {
-        match self
-            .failure
-            .lock()
-            .expect("mount failure is available")
-            .as_ref()
-        {
-            Some(message) => Err(format!("guest Activation carrier has failed: {message}")),
-            None => Ok(()),
-        }
-    }
-}
 
 /// Cloneable callback handle for one mounted guest interceptor.
 #[derive(Clone)]
@@ -724,7 +693,7 @@ pub struct GuestObserver {
 impl GuestObserver {
     /// Fails and recovers the owning Activation after an observation reliability breach.
     pub fn fail(&self, message: impl Into<String>) {
-        self.mount_failure.report(message.into());
+        self.mount_failure.report("observation", message.into());
     }
 
     pub async fn observe(&self, observation: GuestObservation) -> Result<(), String> {

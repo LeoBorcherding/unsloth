@@ -443,11 +443,10 @@ impl bindings::mimir::agent::agent_interception::HostWithStore<GuestStore>
             .ok_or_else(|| "model continuation is unavailable or already called".to_string())?;
         let response = next().await?;
         accessor.with(|mut access| {
-            let events = wasmtime::component::StreamReader::new(
-                &mut access,
-                super::stream::Events(response.events),
-            )
-            .map_err(|error| error.to_string())?;
+            let events =
+                super::stream::Events(response.events, &mimir_types::metrics::PLUGIN_MODEL_EVENTS);
+            let events = wasmtime::component::StreamReader::new(&mut access, events)
+                .map_err(|error| error.to_string())?;
             let completion = wasmtime::component::FutureReader::new(&mut access, async move {
                 Ok::<_, wasmtime::Error>(
                     response

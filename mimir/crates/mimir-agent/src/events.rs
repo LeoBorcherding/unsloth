@@ -218,6 +218,10 @@ pub enum TurnEvent {
         command_id: Option<String>,
         visible_text: String,
     },
+    /// Plugin status notices entered history as hidden context.
+    PluginNoticesDelivered {
+        notices: Vec<mimir_types::PluginNotice>,
+    },
     Started {
         turn: u32,
     },
@@ -261,6 +265,7 @@ impl TurnEvent {
 
             Self::InputAccepted { .. } => "turn_input_accepted",
             Self::SteeringApplied { .. } => "steering_applied",
+            Self::PluginNoticesDelivered { .. } => "plugin_notices_delivered",
             Self::Started { .. } => "turn_started",
             Self::Completed { .. } => "turn_completed",
             Self::ModelRequestStarted { .. } => "model_request_started",
@@ -579,21 +584,35 @@ pub enum WarningState {
 // ─── Agent stream ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
-pub(crate) struct SteeringGate(Arc<parking_lot::Mutex<bool>>);
+pub(crate) struct SteeringGate {
+    open: Arc<parking_lot::Mutex<bool>>,
+    boundary: Option<mimir_tools::BoundarySignal>,
+}
 
 impl Default for SteeringGate {
     fn default() -> Self {
-        Self(Arc::new(parking_lot::Mutex::new(true)))
+        Self {
+            open: Arc::new(parking_lot::Mutex::new(true)),
+            boundary: None,
+        }
     }
 }
 
 impl SteeringGate {
+    /// Accepted guidance also wakes waits on the session's boundary signal.
+    pub(crate) fn with_boundary_signal(boundary: Option<mimir_tools::BoundarySignal>) -> Self {
+        Self {
+            boundary,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn close(&self) {
-        *self.0.lock() = false;
+        *self.open.lock() = false;
     }
 
     pub(crate) fn open(&self) {
-        *self.0.lock() = true;
+        *self.open.lock() = true;
     }
 
     fn send(
@@ -601,9 +620,24 @@ impl SteeringGate {
         sender: &mpsc::UnboundedSender<crate::RunInput>,
         message: crate::RunInput,
     ) -> bool {
-        let open = self.0.lock();
-        *open && sender.send(message).is_ok()
+        let open = self.open.lock();
+        let sent = *open && sender.send(message).is_ok();
+        drop(open);
+        if sent && let Some(boundary) = &self.boundary {
+            boundary.signal(mimir_tools::BoundaryUpdate::Steering);
+        }
+        sent
     }
+}
+
+/// Cancellation shared by one run and its control.
+#[derive(Clone, Default)]
+pub(crate) struct RunCancellation {
+    /// Stops the run at its next safe point.
+    pub(crate) graceful: CancellationToken,
+    /// Set first when the session's owner releases it, rather than a request
+    /// cancelling the run.
+    pub(crate) by_owner: CancellationToken,
 }
 
 /// Control for one agent run, independent of its event receiver.
@@ -613,14 +647,21 @@ pub struct AgentStreamControl {
     control_tx: mpsc::Sender<AgentControl>,
     steering_tx: Option<mpsc::UnboundedSender<crate::RunInput>>,
     steering_gate: SteeringGate,
-    graceful_cancel: CancellationToken,
+    cancellation: RunCancellation,
 }
 
 impl AgentStreamControl {
     /// Send a cancellation signal.
     pub fn cancel(&self) {
-        self.graceful_cancel.cancel();
+        self.cancellation.graceful.cancel();
         let _ = self.control_tx.try_send(AgentControl::Cancel);
+    }
+
+    /// Cancel because the session's owner is releasing it, not because anyone
+    /// asked to stop this run: the run records `ParentCancelled`.
+    pub fn cancel_as_owner(&self) {
+        self.cancellation.by_owner.cancel();
+        self.cancel();
     }
 
     /// Queue guidance for the next model boundary without cancelling active
@@ -655,7 +696,7 @@ impl AgentStream {
         observation: Option<crate::ObservationRegistration>,
 
         steering_gate: SteeringGate,
-        graceful_cancel: CancellationToken,
+        cancellation: RunCancellation,
     ) -> Self {
         Self {
             rx,
@@ -663,7 +704,7 @@ impl AgentStream {
                 control_tx,
                 steering_tx,
                 steering_gate,
-                graceful_cancel,
+                cancellation,
             },
             _observation: observation,
         }
@@ -723,7 +764,7 @@ mod tests {
             None,
             None,
             SteeringGate::default(),
-            CancellationToken::new(),
+            RunCancellation::default(),
         );
         event_tx
             .send(SessionEvent::Run(RunEvent::Status("first".to_string())))

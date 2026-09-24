@@ -123,8 +123,37 @@ pub enum TurnPart {
     Checkpoint(HistoryCheckpointNotice),
     BranchSummary(String),
     PluginSnapshot(Box<mimir_memory::PluginDisplaySnapshot>),
+    /// Plugin notices delivered together at one model boundary.
+    PluginNotices(Vec<PluginNoticeRow>),
 
     SubagentNotice(SubagentNotice),
+}
+
+/// Transcript identity of one delivered plugin notice; its body stays model-only.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct PluginNoticeRow {
+    pub plugin: String,
+    pub title: String,
+}
+
+impl PluginNoticeRow {
+    /// Rows recorded in a hidden boundary message's details.
+    pub(crate) fn from_details(details: &Value) -> Vec<Self> {
+        details
+            .get(mimir_types::USER_PLUGIN_NOTICES_KEY)
+            .cloned()
+            .and_then(|rows| serde_json::from_value(rows).ok())
+            .unwrap_or_default()
+    }
+}
+
+impl From<&mimir_types::PluginNotice> for PluginNoticeRow {
+    fn from(notice: &mimir_types::PluginNotice) -> Self {
+        Self {
+            plugin: notice.plugin.clone(),
+            title: notice.title.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,12 +177,19 @@ pub struct ThinkingPart {
 }
 
 impl ThinkingPart {
-    pub fn streaming(content: impl Into<String>, kind: ThinkingKind, expanded: bool) -> Self {
+    /// A live part timed from `started_at`: the model request or the end of the
+    /// previous block, not this block's first delta.
+    pub fn streaming(
+        content: impl Into<String>,
+        kind: ThinkingKind,
+        expanded: bool,
+        started_at: Instant,
+    ) -> Self {
         Self {
             content: content.into(),
             kind,
             duration_ms: 0,
-            started_at: Some(Instant::now()),
+            started_at: Some(started_at),
             stopped: false,
             expanded,
         }
@@ -190,6 +226,12 @@ impl ThinkingPart {
 
     pub const fn is_stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Finished thinking with no text that took under a second tells the reader
+    /// nothing, so the transcript omits it.
+    pub(crate) fn is_negligible(&self) -> bool {
+        self.stopped && self.content.trim().is_empty() && self.duration_ms() < 1_000
     }
 
     pub const fn is_expanded(&self) -> bool {
@@ -427,7 +469,6 @@ pub enum SubagentToolInput {
     },
     Result {
         agent_id: Option<String>,
-        wait: bool,
     },
     Message {
         agent_id: Option<String>,
@@ -494,6 +535,7 @@ impl Turn {
                 | TurnPart::Checkpoint(_)
                 | TurnPart::SubagentNotice(_)
                 | TurnPart::PluginSnapshot(_)
+                | TurnPart::PluginNotices(_)
                 | TurnPart::BranchSummary(_) => {}
             }
         }
@@ -1134,6 +1176,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::Checkpoint(_)
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
+            | TurnPart::PluginNotices(_)
             | TurnPart::BranchSummary(_),
         )
         | None => {
@@ -1305,6 +1348,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
+        | TurnPart::PluginNotices(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1323,6 +1367,7 @@ fn find_tool_index_rev(
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
+        | TurnPart::PluginNotices(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1339,6 +1384,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             | TurnPart::Checkpoint(_)
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
+            | TurnPart::PluginNotices(_)
             | TurnPart::BranchSummary(_),
         )
         | None => None,
@@ -1350,6 +1396,13 @@ fn push_user_message_turn(turns: &mut Vec<Turn>, message: &Message, artifact_roo
         return;
     };
     let Some(details) = DirectShellMessageDetails::from_details(&user.details) else {
+        let notices = PluginNoticeRow::from_details(&user.details);
+        if !notices.is_empty() {
+            turns.push(Turn {
+                role: TurnRole::System,
+                parts: vec![TurnPart::PluginNotices(notices)],
+            });
+        }
         let content = message.display_text();
         if content.is_empty() {
             return;
@@ -1424,11 +1477,10 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 ..
             } => {
                 if thinking.is_empty() && !signature.is_empty() {
-                    parts.push(TurnPart::Thinking(ThinkingPart::completed(
-                        String::new(),
-                        kind,
-                        duration_ms,
-                    )));
+                    let part = ThinkingPart::completed(String::new(), kind, duration_ms);
+                    if !part.is_negligible() {
+                        parts.push(TurnPart::Thinking(part));
+                    }
                 } else {
                     push_thinking_part(&mut parts, &thinking, kind, duration_ms);
                 }

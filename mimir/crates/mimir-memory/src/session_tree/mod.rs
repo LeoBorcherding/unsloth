@@ -36,9 +36,9 @@ pub use schema::{
 };
 pub(crate) use snapshot::session_usage;
 pub use snapshot::{
-    CompletedRun, SessionCompactionDisplay, SessionDisplayEntry, SessionDisplayItem,
-    SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection, SessionTranscriptCounts,
-    SessionTreeSnapshot,
+    SessionCompactionDisplay, SessionDisplayEntry, SessionDisplayItem, SessionMoveOutcome,
+    SessionProjectionSnapshot, SessionSelection, SessionTranscriptCounts, SessionTreeSnapshot,
+    TerminalRun,
 };
 pub use transcript::SessionTranscript;
 pub use tree_rows::{

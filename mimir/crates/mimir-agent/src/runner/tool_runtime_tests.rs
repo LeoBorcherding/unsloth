@@ -52,6 +52,9 @@ mod tests {
         executions: Arc<AtomicUsize>,
     }
 
+    /// A tool whose provider can go down, rather than be hidden by policy.
+    struct DownTool(Arc<AtomicBool>);
+
     struct NestedTool {
         name: &'static str,
         target: &'static str,
@@ -410,6 +413,31 @@ mod tests {
         async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
             self.executions.fetch_add(1, Ordering::SeqCst);
             ToolResult::success("executed")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for DownTool {
+        fn name(&self) -> &'static str {
+            "DownTool"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn is_available(&self) -> bool {
+            !self.0.load(Ordering::SeqCst)
+        }
+
+        fn outage(&self) -> Option<String> {
+            self.0
+                .load(Ordering::SeqCst)
+                .then(|| "provider plugin `p` is not running (trapped); restarting".into())
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            unreachable!("a down tool never executes")
         }
     }
 
@@ -1857,6 +1885,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn down_provider_tool_fails_as_unavailable_with_its_outage() {
+        let catalog = mimir_tools::ToolCatalog::new();
+        let down = Arc::new(AtomicBool::new(false));
+        let _registration = catalog
+            .add(
+                mimir_tools::ToolOwner::new("plugin"),
+                Arc::new(DownTool(Arc::clone(&down))),
+            )
+            .expect("tool should install");
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool_catalog(catalog.view())
+            .build()
+            .expect("agent should build");
+        let mut state = tool_state(&agent);
+        // The response pinned the tool before its provider went down.
+        let snapshot = catalog.view().snapshot();
+        down.store(true, Ordering::SeqCst);
+
+        let (mut results, _) = run_tools_parallel_pinned(
+            &agent,
+            &state.tool_ctx,
+            &snapshot,
+            &[("tool-1".to_string(), "DownTool".to_string(), json!({}))],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        let mut result = results.remove(0).result;
+        assert!(result.is_error);
+        assert_eq!(result.retry_policy, ToolRetryPolicy::Unavailable);
+        assert_eq!(
+            result.content,
+            "Tool 'DownTool' is unavailable: provider plugin `p` is not running (trapped); restarting"
+        );
+        annotate_tool_error_counts(&mut state, "DownTool", &json!({}), &mut result);
+        let guidance = result.model_guidance.unwrap();
+        assert!(guidance.contains("provider is down"), "{guidance}");
+        assert!(!guidance.contains("current mode or policy"), "{guidance}");
+    }
+
+    #[tokio::test]
     async fn pre_tool_failure_keeps_prior_waterfall_input_and_context_authoritative() {
         let interception = crate::AgentInterception::default();
         let rewrite = interception.intercept_tool_pre_execution(
@@ -2530,6 +2600,74 @@ mod tests {
                 crate::ModeSelectionOrigin::Requested,
             ),
         )
+    }
+
+    #[tokio::test]
+    async fn ambient_plugin_invocation_is_not_recent_evidence() {
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(TestReadTool)
+            .tool(NestedTool {
+                name: "Nested",
+                target: "TestRead",
+            })
+            .build()
+            .unwrap();
+        let finished = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&finished);
+        let _observation = agent.observation_broker().observe(
+            crate::ObservationOwner::native("ambient-plugin-invocation"),
+            move |observation| {
+                if let crate::SessionEvent::Tool(crate::events::ToolEvent::Finished(tool)) =
+                    observation.event
+                {
+                    sink.lock().push(tool.name);
+                }
+                async { Ok(()) }
+            },
+        );
+        let state = tool_state(&agent);
+        let broker = session_broker(&agent);
+        let ambient_context = state.tool_ctx.clone();
+        ambient_context.extensions.insert(agent.event_emitter());
+        let ambient = Box::pin(broker.invoke(
+            broker.snapshot().get("TestRead").unwrap().clone(),
+            json!({ "value": "panel refresh" }),
+            ambient_context,
+        ))
+        .await;
+        assert!(!ambient.is_error, "{}", ambient.content);
+        agent.observation_broker().drain().await;
+        assert_eq!(*finished.lock(), ["TestRead"], "the ambient row remains");
+        assert!(
+            agent
+                .runtime
+                .tools
+                .tool_runtime
+                .runtime_observations(8)
+                .is_empty()
+        );
+
+        run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "model-call".to_string(),
+                "Nested".to_string(),
+                json!({ "value": "nested" }),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+        let observations = agent.runtime.tools.tool_runtime.runtime_observations(8);
+        assert_eq!(
+            observations
+                .iter()
+                .map(|observation| observation.tool_name.as_str())
+                .collect::<Vec<_>>(),
+            ["TestRead"],
+            "a call nested under a model call remains evidence"
+        );
     }
 
     #[tokio::test]
