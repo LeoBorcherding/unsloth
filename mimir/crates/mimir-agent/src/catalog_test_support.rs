@@ -23,6 +23,7 @@ pub(crate) struct StartedCall {
 
 pub(crate) struct ControlledFactory {
     cache_hints: ProviderCacheHintPolicy,
+    thinking: bool,
     calls: mpsc::UnboundedSender<StartedCall>,
     pub(crate) starts: AtomicUsize,
 }
@@ -31,10 +32,18 @@ impl ControlledFactory {
     pub(crate) fn new(
         cache_hints: ProviderCacheHintPolicy,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<StartedCall>) {
+        Self::with_thinking(cache_hints, false)
+    }
+
+    pub(crate) fn with_thinking(
+        cache_hints: ProviderCacheHintPolicy,
+        thinking: bool,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<StartedCall>) {
         let (calls, receiver) = mpsc::unbounded_channel();
         (
             Arc::new(Self {
                 cache_hints,
+                thinking,
                 calls,
                 starts: AtomicUsize::new(0),
             }),
@@ -53,6 +62,7 @@ impl ProviderFactory for ControlledFactory {
             max_output_tokens: Some(4096),
             capabilities: ProviderCapabilities {
                 streaming: true,
+                thinking: self.thinking,
                 ..ProviderCapabilities::default()
             },
             thinking_level_map: None,

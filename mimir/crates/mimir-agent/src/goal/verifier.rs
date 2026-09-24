@@ -83,6 +83,15 @@ pub(crate) async fn verify(
         cache_policy,
     );
     let reasoning = *agent.model.reasoning.lock();
+    // A reasoning model spends its output allowance on thinking before the
+    // verdict, so the short verdict cap applies only when it does not think.
+    let thinks = model_selection.model.capabilities.thinking
+        && reasoning.effort != Some(mimir_provider::registry::ReasoningEffort::Off);
+    let max_tokens = if thinks {
+        agent.model.max_tokens
+    } else {
+        VERIFIER_MAX_TOKENS.min(agent.model.max_tokens)
+    };
     let request = CompletionRequest {
         model: model.clone(),
         messages: vec![Message::user(format!(
@@ -98,7 +107,7 @@ pub(crate) async fn verify(
             request_local: None,
         },
         tools: Vec::new(),
-        max_tokens: VERIFIER_MAX_TOKENS.min(agent.model.max_tokens),
+        max_tokens,
         temperature: Some(0.0),
         stop_sequences: Vec::new(),
         options: mimir_provider::ProviderOptions {
