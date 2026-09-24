@@ -107,13 +107,17 @@ impl exports::run::Guest for ProcessGuest {
                 assert!(stderr.is_empty());
                 assert!(status.unwrap().success);
             }
-            "cwd" | "env" => {
+            "cwd" | "env" | "session" => {
                 let process = start(
                     context,
-                    if runtime::configuration() == "cwd" {
-                        "pwd"
-                    } else {
-                        "printf '%s:%s' \"$MIMIR_PROCESS_TEST_INHERITED\" \"$MIMIR_PROCESS_TEST_OVERRIDE\""
+                    match runtime::configuration().as_str() {
+                        "cwd" => "pwd",
+                        "env" => {
+                            "printf '%s:%s' \"$MIMIR_PROCESS_TEST_INHERITED\" \"$MIMIR_PROCESS_TEST_OVERRIDE\""
+                        }
+                        _ => {
+                            "read pid comm state ppid group session rest < /proc/$$/stat; printf '%s' \"$((session == $$))\""
+                        }
                     },
                     None,
                 )?;

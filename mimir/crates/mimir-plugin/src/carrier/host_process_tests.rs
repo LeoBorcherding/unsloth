@@ -70,6 +70,18 @@ async fn process_inherits_launch_environment_and_applies_explicit_overrides() {
     finish(store, context).await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn process_leads_its_own_session_without_a_controlling_terminal() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (mut store, instance, context) = fixture(workspace.path(), "session").await;
+    assert_eq!(
+        contract_tests::run(&mut store, &instance).await.unwrap(),
+        "1"
+    );
+    finish(store, context).await;
+}
+
 #[tokio::test]
 async fn cancellation_and_deadline_release_stdin_backpressure_and_reap_the_process() {
     for scenario in ["cancel", "deadline"] {

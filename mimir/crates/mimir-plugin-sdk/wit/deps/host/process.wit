@@ -45,6 +45,8 @@ interface process {
         completion: future<result<exit-status, process-error>>,
     }
 
+    /// The child leads a new session without a controlling terminal, so it can
+    /// never prompt on the user's terminal; without `stdin` it reads end-of-file.
     start: func(context: borrow<call-context>, options: start-options, stdin: option<stream<u8>>) -> result<running, process-error>;
 
 }

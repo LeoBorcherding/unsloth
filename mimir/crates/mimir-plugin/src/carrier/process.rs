@@ -193,8 +193,18 @@ fn spawn_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // A new session has no controlling terminal, so a child that prompts on
+    // /dev/tty fails at once instead of stopping in the TUI's background group
+    // or drawing over its screen. Its group id is its pid, as before.
     #[cfg(unix)]
-    command.process_group(0);
+    // SAFETY: `setsid` is async-signal-safe and touches no parent state.
+    unsafe {
+        command.pre_exec(|| {
+            nix::unistd::setsid()
+                .map(drop)
+                .map_err(std::io::Error::from)
+        });
+    }
     let child = command.spawn().map_err(failed)?;
     Ok((child, rep, context))
 }
