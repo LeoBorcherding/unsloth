@@ -21,6 +21,8 @@ use super::layout::{
 pub(in crate::ui::transcript::tool) struct ActivitySummary {
     pub(in crate::ui::transcript::tool) text: String,
     pub(in crate::ui::transcript::tool) status: ToolStatus,
+    /// A failed call's outcome, such as ` (exit 2)`, after its last summary.
+    pub(in crate::ui::transcript::tool) outcome: Option<Span<'static>>,
 }
 
 pub(in crate::ui::transcript::tool) fn tool_activity_lines(
@@ -41,7 +43,8 @@ pub(in crate::ui::transcript::tool) fn tool_activity_lines(
         } else {
             normalized
         };
-        let line = activity_summary_line(&normalized, summary.status);
+        let mut line = activity_summary_line(&normalized, summary.status);
+        line.spans.extend(summary.outcome);
         let continuation_indent = tool_body_continuation_indent(&normalized);
         let wrapped = wrap::adaptive_wrap_line(
             &line,

@@ -453,6 +453,53 @@ async fn modal_scope_pointer_addressing_reserved_keys_and_exactly_once_dismissal
 }
 
 #[tokio::test]
+async fn clicking_a_non_focusable_panel_row_focuses_the_panel_and_reaches_the_row() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("sidebar", "1");
+    let (_context, _mount, handler) = source(&broker, &owner).await;
+    let mut panel = contribution(
+        "sidebar",
+        SurfaceKind::Panel {
+            role: PanelRole::Inspection,
+            fill_height: false,
+        },
+    );
+    for callback in &mut panel.scenes.as_mut().unwrap().wide.callbacks {
+        callback.focusable = callback.handler == InputHandlerId(1);
+    }
+    let generation = add(&broker, &owner, panel);
+    let scene = prepare(&broker);
+    assert_eq!(
+        broker.focus_target(),
+        Some(FocusTarget::Host(HostFocus::Composer))
+    );
+    let row = scene.surfaces[0]
+        .content
+        .rows
+        .iter()
+        .find(|row| row.spans.iter().any(|span| span.text == "item 2"))
+        .unwrap()
+        .area;
+    let pointer = TuiInput::Pointer {
+        x: row.x,
+        y: row.y,
+        action: PointerAction::Down,
+        button: 1,
+        modifiers: InputModifiers::default(),
+    };
+
+    assert_eq!(
+        broker.route_input(pointer.clone()).await.unwrap(),
+        InputOutcome::Consumed
+    );
+    assert_eq!(broker.focus_target(), Some(target(&owner, generation, 1)));
+    assert_eq!(
+        *handler.events.lock().unwrap(),
+        [(generation, InputHandlerId(2), pointer)]
+    );
+}
+
+#[tokio::test]
 async fn pass_is_the_only_callback_fallback_and_tab_never_captures_another_source() {
     let broker = TuiBrokerService::new();
     let owner = TuiOwner::guest("a", "1");

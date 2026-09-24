@@ -177,7 +177,9 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
             |record| crate::goal::band(&record, app.goal_timing()),
         )
     } else {
-        format!("Working {seconds:.1}s")
+        // Name a wait the transcript does not show, such as a quiet tool or background poll.
+        let label = super::transcript::hidden_running_title(app).unwrap_or("Working");
+        format!("{label} {seconds:.1}s")
     };
 
     let mut spans = snake_spans(elapsed);
@@ -676,6 +678,52 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_composer_status(&app, area, &mut buffer);
         assert!(row_text(&buffer, area).contains("Working"));
+    }
+
+    #[tokio::test]
+    async fn working_names_a_running_tool_the_transcript_hides() {
+        use crate::state::ToolStartedUpdate;
+        use mimir_tools::{Tool, ToolDisplayKind, ToolPresentation};
+
+        let mut app = App::new();
+        app.state.begin_stream();
+        let working = |app: &App| Line::from(lifecycle_spans(app)).to_string();
+        let quiet = ToolPresentation::new(ToolDisplayKind::Generic, "Wait for updates")
+            .with_running_title("Waiting for updates")
+            .quiet();
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "wait",
+            "wait_for_updates",
+            &serde_json::json!({}),
+            quiet,
+        ));
+        assert!(
+            working(&app).contains("Waiting for updates "),
+            "{}",
+            working(&app)
+        );
+
+        let poll = serde_json::json!({"action": "inspect", "session_id": 7});
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "poll",
+            mimir_tools::tool_names::SHELL,
+            &poll,
+            mimir_tools::shell::ShellTool.presentation(&poll),
+        ));
+        assert!(
+            working(&app).contains("Waiting for background terminal "),
+            "{}",
+            working(&app)
+        );
+
+        let run = serde_json::json!({"command": "cargo test"});
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "run",
+            mimir_tools::tool_names::SHELL,
+            &run,
+            mimir_tools::shell::ShellTool.presentation(&run),
+        ));
+        assert!(working(&app).contains("Working "), "{}", working(&app));
     }
 
     #[tokio::test]

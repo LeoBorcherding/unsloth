@@ -37,12 +37,7 @@ pub(super) fn command(tool: &ToolCall) -> Option<&str> {
 }
 
 pub(super) fn process_status(tool: &ToolCall) -> Option<RetainedTerminalStatus> {
-    let recorded = tool.shell_execution.as_ref()?.status;
-    if recorded == Some(RetainedTerminalStatus::Running) {
-        tool.live_shell_status.or(recorded)
-    } else {
-        recorded
-    }
+    tool.shell_execution.as_ref()?.status
 }
 
 pub(super) fn has_problem(tool: &ToolCall) -> bool {
@@ -54,20 +49,43 @@ pub(super) fn has_problem(tool: &ToolCall) -> bool {
         || tool.shell_execution.as_ref().is_some_and(|shell| {
             shell.timed_out
                 || shell.wait_outcome == Some(ShellWaitOutcome::Cancelled)
-                || (process_status(tool) == shell.status
-                    && shell.exit_code.is_some_and(|code| code != 0))
+                || shell.exit_code.is_some_and(|code| code != 0)
         })
 }
 
-pub(super) fn can_explore(tool: &ToolCall) -> bool {
-    is_native(tool)
-        && action(tool) == "run"
-        && !has_problem(tool)
-        && (tool.status == ToolStatus::Running
-            || process_status(tool) == Some(RetainedTerminalStatus::Completed))
+/// A failed call's short outcome for its activity line: the exit code when it has one.
+pub(super) fn failure(tool: &ToolCall) -> Option<String> {
+    if !has_problem(tool) {
+        return None;
+    }
+    let shell = tool.shell_execution.as_ref();
+    Some(
+        match shell
+            .and_then(|shell| shell.exit_code)
+            .filter(|code| *code != 0)
+        {
+            Some(code) => format!("exit {code}"),
+            None if shell.is_some_and(|shell| shell.timed_out) => "timed out".to_string(),
+            None if tool.status == ToolStatus::Interrupted => "interrupted".to_string(),
+            None => "failed".to_string(),
+        },
+    )
 }
 
+/// Exploration is decided from the command alone, never from its outcome.
+pub(super) fn can_explore(tool: &ToolCall) -> bool {
+    is_native(tool) && action(tool) == "run"
+}
+
+/// A native call is running until its finish carries process facts or it fails; an
+/// inline split's frozen head has neither, so it keeps reading as running. A call
+/// cancelled before any process facts reads as interrupted.
 pub(super) fn heading(tool: &ToolCall) -> (&str, ToolStatus) {
+    let status = if has_problem(tool) {
+        ToolStatus::Error
+    } else {
+        tool.status
+    };
     if !is_native(tool) {
         let title = if tool.status == ToolStatus::Running {
             tool.presentation
@@ -77,49 +95,13 @@ pub(super) fn heading(tool: &ToolCall) -> (&str, ToolStatus) {
         } else {
             &tool.presentation.title
         };
-        return (title, tool.status);
+        return (title, status);
     }
-    if tool.status == ToolStatus::Running {
-        let title = match action(tool) {
-            "inspect" => "Waiting for background terminal",
-            "terminate" => "Stopping background terminal",
-            _ => "Running",
-        };
-        return (title, ToolStatus::Running);
+    match (&tool.shell_execution, tool.status) {
+        (None, ToolStatus::Interrupted) => ("Interrupted", ToolStatus::Interrupted),
+        (None, ToolStatus::Running | ToolStatus::Done) => ("Running", ToolStatus::Running),
+        _ => ("Ran", status),
     }
-    let status = if has_problem(tool) {
-        ToolStatus::Error
-    } else {
-        ToolStatus::Done
-    };
-    let title = match process_status(tool) {
-        Some(RetainedTerminalStatus::Running) if tool.live_shell_status.is_some() => "Running",
-        Some(RetainedTerminalStatus::Running) => "Last observed running",
-        Some(RetainedTerminalStatus::Completed | RetainedTerminalStatus::Failed) => "Ran",
-        Some(RetainedTerminalStatus::Terminated) => {
-            if tool
-                .shell_execution
-                .as_ref()
-                .is_some_and(|shell| shell.timed_out)
-            {
-                "Timed out"
-            } else {
-                "Terminated"
-            }
-        }
-        None if tool.status == ToolStatus::Interrupted => "Interrupted",
-        None if tool.status == ToolStatus::Error => match action(tool) {
-            "inspect" => "Inspection failed",
-            "terminate" => "Could not stop background terminal",
-            _ => "Command failed",
-        },
-        None => match action(tool) {
-            "inspect" => "Inspection returned",
-            "terminate" => "Stop request returned",
-            _ => "Command returned",
-        },
-    };
-    (title, status)
 }
 
 /// Remove only an exactly identified native envelope, never similarly worded output.
@@ -173,35 +155,26 @@ pub(super) fn exception(tool: &ToolCall) -> Option<String> {
         });
     };
     if shell.wait_outcome == Some(ShellWaitOutcome::Cancelled) {
-        let state = match process_status(tool) {
-            Some(RetainedTerminalStatus::Running) if tool.live_shell_status.is_some() => {
-                "process still running"
-            }
-            Some(RetainedTerminalStatus::Running) => "last observed running",
-            Some(status) => status.as_str(),
-            None => "process state unavailable",
-        };
+        let state = shell
+            .status
+            .map_or("process state unavailable", RetainedTerminalStatus::as_str);
         return Some(format!("Inspection cancelled; {state}"));
     }
     if shell.timed_out {
         return Some(shell.requested_timeout_seconds.map_or_else(
             || "Timed out".to_string(),
-            |seconds| format!("Timed out (timeout {seconds}s)"),
+            |seconds| format!("Timed out ({seconds}s)"),
         ));
     }
-    let status = process_status(tool);
-    let matching_exit = (status == shell.status)
-        .then_some(shell.exit_code)
-        .flatten();
-    match status {
+    match shell.status {
         Some(RetainedTerminalStatus::Terminated) => Some("Terminated".to_string()),
-        Some(RetainedTerminalStatus::Failed) => Some(matching_exit.map_or_else(
+        Some(RetainedTerminalStatus::Failed) => Some(shell.exit_code.map_or_else(
             || "Failed (exit unavailable)".to_string(),
             |code| format!("Failed (exit {code})"),
         )),
-        _ if matching_exit.is_some_and(|code| code != 0) => Some(format!(
+        _ if shell.exit_code.is_some_and(|code| code != 0) => Some(format!(
             "Failed (exit {})",
-            matching_exit.unwrap_or_default()
+            shell.exit_code.unwrap_or_default()
         )),
         _ if tool.status == ToolStatus::Interrupted => Some("Interrupted".to_string()),
         _ if tool.status == ToolStatus::Error => Some("Tool failed".to_string()),

@@ -97,8 +97,11 @@ impl PluginLoader {
         }
     }
 
-    pub(super) fn names(&self) -> Vec<String> {
-        self.reconciler.ids()
+    pub(super) fn display_names(&self) -> Vec<String> {
+        self.reconciler
+            .applied()
+            .map(|selected| selected.package.display_name().to_owned())
+            .collect()
     }
 
     #[cfg(test)]

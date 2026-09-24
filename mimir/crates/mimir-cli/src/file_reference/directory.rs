@@ -8,7 +8,10 @@ use mimir_agent::RunReferenceKind;
 use super::{FileReferenceMatch, FileReferenceSnapshot, is_hidden_directory_path, path_kind};
 
 pub(super) fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferenceSnapshot> {
-    let (directory, prefix) = directory_query(query)?;
+    if !is_directory_query(query) {
+        return None;
+    }
+    let directory = query.trim_end_matches('/');
     let directory_path = root.join(directory);
     let Ok(canonical_directory) = fs::canonicalize(&directory_path) else {
         return Some(empty_directory_snapshot(query));
@@ -17,7 +20,6 @@ pub(super) fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferen
         return Some(empty_directory_snapshot(query));
     }
 
-    let prefix_lower = prefix.to_lowercase();
     let mut matches = fs::read_dir(&canonical_directory)
         .ok()?
         .filter_map(std::result::Result::ok)
@@ -27,9 +29,6 @@ pub(super) fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferen
                 return None;
             }
             let file_name = entry.file_name().to_string_lossy().into_owned();
-            if !prefix_lower.is_empty() && !file_name.to_lowercase().starts_with(&prefix_lower) {
-                return None;
-            }
             let path = if directory.is_empty() {
                 PathBuf::from(file_name)
             } else {
@@ -62,16 +61,10 @@ pub(super) fn directory_snapshot(root: &Path, query: &str) -> Option<FileReferen
     })
 }
 
-fn directory_query(query: &str) -> Option<(&str, &str)> {
-    if query.is_empty() {
-        return Some(("", ""));
-    }
-    let (directory, prefix) = query.rsplit_once('/')?;
-    Some((directory, prefix))
-}
-
+/// Only an empty query or a trailing `/` browses a directory; any other query,
+/// including one containing `/`, fuzzy-matches recursively.
 pub(super) fn is_directory_query(query: &str) -> bool {
-    directory_query(query).is_some()
+    query.is_empty() || query.ends_with('/')
 }
 
 fn empty_directory_snapshot(query: &str) -> FileReferenceSnapshot {

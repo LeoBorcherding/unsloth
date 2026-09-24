@@ -113,6 +113,15 @@ fn apply_provider_entries(
                 if source == CatalogSource::ModelsDev
                     && (error == "api URL is required"
                         || error.starts_with("unsupported models.dev")) => {}
+            // Local additions to a provider the catalog has not supplied yet.
+            Err(error)
+                if source == CatalogSource::LocalModelsJson && error == "baseUrl is required" =>
+            {
+                tracing::debug!(
+                    provider = %provider_id,
+                    "{label} provider skipped until the catalog supplies its baseUrl"
+                );
+            }
             Err(error) => warnings.push(format!("{label} provider '{provider_id}': {error}")),
         }
     }

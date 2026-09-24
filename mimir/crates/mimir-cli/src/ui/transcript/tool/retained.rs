@@ -42,7 +42,7 @@ pub(in crate::ui::transcript) fn group_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_tools::{RetainedTerminalStatus, ShellWaitOutcome, Tool};
+    use mimir_tools::{ShellWaitOutcome, Tool};
     use serde_json::json;
 
     use super::super::{RenderedSegment, ToolOutputMode, render, tool_lines};
@@ -143,8 +143,8 @@ mod tests {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-        assert_eq!(full.matches("Action: inspect").count(), 51);
-        assert_eq!(full.matches("Session: 4242").count(), 52);
+        assert_eq!(full.matches("Ran cargo test").count(), 1, "{full}");
+        assert_eq!(full.matches('✓').count(), 1, "{full}");
         assert!(!full.contains("Inspect command 4242"));
     }
 
@@ -235,18 +235,46 @@ mod tests {
     }
 
     #[test]
-    fn restored_running_is_not_live_and_live_exit_is_a_visible_transition() {
+    fn finished_rows_are_frozen_and_running_polls_have_no_row() {
         let launch = uuid::Uuid::new_v4();
-        let run = call("run", launch, "running", "");
-        assert!(
-            text(&tool_lines(&run, 80, ToolOutputMode::Preview)).contains("Last observed running")
-        );
+        let run = call("run", launch, "running", "first\n");
+        let alone = text(&tool_lines(&run, 80, ToolOutputMode::Preview));
+        assert!(alone.contains("Ran cargo test"), "{alone}");
+        assert!(!alone.contains("Running"), "{alone}");
+
         let mut poll = call("inspect", launch, "running", "");
-        poll.live_shell_status = Some(RetainedTerminalStatus::Completed);
-        let rendered = text(&tool_lines(&poll, 80, ToolOutputMode::Preview));
-        assert!(rendered.contains("Ran cargo test"));
-        assert!(rendered.contains("Output through the last inspection"));
-        assert!(!rendered.contains("exit 0"));
+        poll.status = ToolStatus::Running;
+        poll.shell_execution = None;
+        let render = |parts: &[TurnPart], mode| {
+            super::super::super::turn::render_parts(
+                parts,
+                80,
+                mode,
+                super::super::super::cell::ThinkingState::Complete,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+        };
+        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+            let parts = [TurnPart::Tool(run.clone()), TurnPart::Tool(poll.clone())];
+            let rendered = render(&parts, mode);
+            assert!(!rendered.contains("Waiting"), "{rendered}");
+            assert_eq!(rendered, render(&parts[..1], mode));
+        }
+
+        let parts = [
+            TurnPart::Tool(run),
+            TurnPart::Tool(call("inspect", launch, "failed", "boom\n")),
+        ];
+        let rendered = render(&parts, ToolOutputMode::Preview);
+        assert_eq!(rendered.matches("Ran cargo test").count(), 1, "{rendered}");
+        assert!(rendered.contains("boom"), "{rendered}");
+        assert_eq!(rendered.matches("Failed (exit 7)").count(), 1, "{rendered}");
+        let full = render(&parts, ToolOutputMode::Full);
+        assert!(full.contains("✗ (7)"), "{full}");
+        assert!(!full.contains("Failed (exit 7)"), "{full}");
     }
 
     #[test]
@@ -271,8 +299,7 @@ mod tests {
             assert!(!rendered.contains("hidden"), "{rendered}");
             assert!(!rendered.contains("tail"), "{rendered}");
             if mode == ToolOutputMode::Full {
-                assert!(rendered.contains("Action: run"));
-                assert!(rendered.contains("Action: inspect"));
+                assert_eq!(rendered.matches('✓').count(), 1, "{rendered}");
             }
         }
     }
@@ -287,7 +314,6 @@ mod tests {
             tool.shell_execution.as_mut().unwrap().command = "ls src".into();
             tool.transcript_group_id = Some("exploration".into());
         }
-        second.live_shell_status = Some(RetainedTerminalStatus::Completed);
         let mut last = call("inspect", launch, "completed", "final drain\n");
         last.shell_execution.as_mut().unwrap().command = "ls src".into();
         let parts = vec![

@@ -98,10 +98,29 @@ pub(crate) struct ExtensionEntry {
     pub name: String,
     pub description: String,
     pub status: String,
-    pub details: Vec<String>,
+    pub details: Vec<ExtensionDetail>,
     pub target: ExtensionTarget,
     pub enabled: bool,
     pub editable: bool,
+}
+
+/// One fact on an extension's details page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExtensionDetail {
+    Field(&'static str, String),
+    /// Shown with `~` for the home directory and shortened in the middle.
+    Path(&'static str, PathBuf),
+    /// A diagnostic or failure reported by the owner.
+    Issue(String),
+}
+
+impl ExtensionEntry {
+    pub(crate) fn issue_count(&self) -> usize {
+        self.details
+            .iter()
+            .filter(|detail| matches!(detail, ExtensionDetail::Issue(_)))
+            .count()
+    }
 }
 
 #[derive(Debug, Clone, Default)]

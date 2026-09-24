@@ -978,9 +978,23 @@ impl TuiBrokerService {
                         handler: hit.map(|hit| hit.handler),
                         control: hit.and_then(|hit| hit.control.clone()),
                     };
-                    if *action == PointerAction::Down && state.targets().contains(&target) {
-                        state.input.focus = Some(target.clone());
-                        state.reveal_focus();
+                    if *action == PointerAction::Down {
+                        let targets = state.targets();
+                        let focus = if targets.contains(&target) {
+                            Some(target.clone())
+                        } else {
+                            targets.into_iter().find(|candidate| {
+                                matches!(
+                                    candidate,
+                                    FocusTarget::Surface { owner, generation, .. }
+                                        if *owner == surface.owner && *generation == surface.generation
+                                )
+                            })
+                        };
+                        if let Some(focus) = focus {
+                            state.input.focus = Some(focus);
+                            state.reveal_focus();
+                        }
                     }
                     Some(target)
                 } else if state.input.modal.is_some() {

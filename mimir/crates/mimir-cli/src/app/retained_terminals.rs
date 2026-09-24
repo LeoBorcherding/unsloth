@@ -48,7 +48,6 @@ impl App {
             return;
         }
         let snapshots = self.controller().retained_terminal_snapshots();
-        self.state.transcript.refresh_retained_terminals(&snapshots);
         let changed = self.retained_terminals.session_id != session_id
             || self.retained_terminals.snapshots != snapshots;
         self.retained_terminals = RetainedTerminals {

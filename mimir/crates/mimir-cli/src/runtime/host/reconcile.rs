@@ -292,6 +292,11 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
         snapshots
     }
 
+    pub(crate) fn applied(&self) -> impl Iterator<Item = &I> {
+        self.entries.values().map(|entry| &entry.applied)
+    }
+
+    #[cfg(test)]
     pub(crate) fn ids(&self) -> Vec<String> {
         self.entries.keys().cloned().collect()
     }

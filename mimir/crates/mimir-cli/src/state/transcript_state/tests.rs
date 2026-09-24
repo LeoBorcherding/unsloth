@@ -1309,9 +1309,9 @@ fn provisional_completion_becomes_interrupted_when_progressing_turn_closes() {
         let mut transcript = TranscriptState::default();
         transcript.start_tool(started(
             id,
-            "shell",
-            &serde_json::json!({ "command": "sleep 1" }),
-            ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
+            "search_contents_by_grep",
+            &serde_json::json!({ "pattern": "needle" }),
+            ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search contents"),
         ));
 
         assert!(transcript.update_tool_completion_status(id, is_error));
@@ -1324,6 +1324,22 @@ fn provisional_completion_becomes_interrupted_when_progressing_turn_closes() {
             Some("Tool interrupted before completion.".into())
         );
     }
+}
+
+#[test]
+fn shell_call_stays_running_until_its_finish_carries_the_outcome() {
+    let mut transcript = TranscriptState::default();
+    transcript.start_tool(started(
+        "run",
+        "shell",
+        &serde_json::json!({ "command": "sleep 1" }),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
+    ));
+
+    assert!(!transcript.update_tool_completion_status("run", false));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Running);
+    assert!(!tool.is_provisionally_completed());
 }
 
 fn user_request_presentation() -> ToolPresentation {

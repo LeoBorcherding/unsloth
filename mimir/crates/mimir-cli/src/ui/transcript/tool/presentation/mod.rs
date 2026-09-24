@@ -130,10 +130,10 @@ pub(super) fn tool_activities(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<Too
 }
 
 pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
-    match status {
-        ToolStatus::Running => "Exploring",
-        ToolStatus::Done => "Explored",
-        ToolStatus::Error | ToolStatus::Interrupted => "Exploration failed",
+    if status == ToolStatus::Running {
+        "Exploring"
+    } else {
+        "Explored"
     }
 }
 

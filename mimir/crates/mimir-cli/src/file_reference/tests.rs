@@ -108,48 +108,84 @@ fn picker_keeps_root_snapshot_separate_from_fuzzy_results() {
     assert!(picker.snapshot().matches.is_empty());
 }
 
+fn file(path: &str, score: u32) -> FileReferenceMatch {
+    FileReferenceMatch {
+        score,
+        path: PathBuf::from(path),
+        kind: RunReferenceKind::File,
+        root: PathBuf::from("."),
+        indices: Vec::new(),
+    }
+}
+
+fn file_snapshot(
+    query: &str,
+    matches: Vec<FileReferenceMatch>,
+    directory: bool,
+) -> FileReferenceSnapshot {
+    FileReferenceSnapshot {
+        query: query.to_string(),
+        total_match_count: matches.len(),
+        scanned_file_count: matches.len(),
+        matches,
+        walk_complete: true,
+        directory,
+    }
+}
+
+fn row_names(picker: &MentionPicker) -> Vec<String> {
+    picker
+        .mention_rows()
+        .into_iter()
+        .map(|row| row.display_name)
+        .collect()
+}
+
 #[test]
-fn picker_groups_skills_before_files_in_all_mode() {
+fn empty_query_lists_files_before_capped_skills_and_subagents() {
     let mut picker = MentionPicker::default();
     picker.open_or_update_with_catalog(
         ReferenceToken::new(0, 1, String::new()),
-        vec![skill("deploy", "Deploy application")],
-        Vec::new(),
+        ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|name| skill(name, "Skill"))
+            .collect(),
+        ["w", "x", "y", "z"]
+            .into_iter()
+            .map(|name| SubagentMention::new(name, "Agent"))
+            .collect(),
     );
-    picker.update_snapshot(FileReferenceSnapshot {
-        query: String::new(),
-        matches: vec![FileReferenceMatch {
-            score: 10,
-            path: PathBuf::from("sample.txt"),
-            kind: RunReferenceKind::File,
-            root: PathBuf::from("."),
-            indices: vec![0, 1, 2],
-        }],
-        total_match_count: 1,
-        scanned_file_count: 1,
-        walk_complete: true,
-        directory: true,
-    });
+    picker.update_snapshot(file_snapshot("", vec![file("sample.txt", 0)], true));
 
-    let rows = picker.mention_rows();
-
-    assert!(matches!(rows[0].selection, MentionSelection::Skill(_)));
-    assert!(matches!(rows[1].selection, MentionSelection::File(_)));
+    assert_eq!(
+        row_names(&picker),
+        ["sample.txt", "a", "b", "c", "w", "x", "y"]
+    );
     picker.cycle_mode_next();
     assert_eq!(picker.mode(), MentionSearchMode::Filesystem);
-    assert!(
-        picker
-            .mention_rows()
-            .iter()
-            .all(|row| matches!(row.selection, MentionSelection::File(_)))
-    );
+    assert_eq!(row_names(&picker), ["sample.txt"]);
     picker.cycle_mode_next();
     assert_eq!(picker.mode(), MentionSearchMode::Skills);
-    assert!(
-        picker
-            .mention_rows()
-            .iter()
-            .all(|row| matches!(row.selection, MentionSelection::Skill(_)))
+    assert_eq!(row_names(&picker), ["a", "b", "c", "d"]);
+}
+
+#[test]
+fn all_mode_ranks_skills_subagents_and_files_together() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_catalog(
+        ReferenceToken::new(0, 5, "main".to_string()),
+        vec![skill("maintain", "Keep things tidy")],
+        Vec::new(),
+    );
+    picker.update_snapshot(file_snapshot(
+        "main",
+        vec![file("src/app/main.rs", 500), file("src/main.rs", 500)],
+        false,
+    ));
+
+    assert_eq!(
+        row_names(&picker),
+        ["src/main.rs", "src/app/main.rs", "maintain"]
     );
 }
 
@@ -172,21 +208,18 @@ fn picker_fuzzy_matches_skill_names() {
 }
 
 #[test]
-fn picker_ranks_stronger_skill_name_matches_first() {
+fn skill_name_match_beats_description_only_hit() {
     let mut picker = MentionPicker::default();
     picker.open_or_update_with_catalog(
-        ReferenceToken::new(0, 4, "dpy".to_string()),
+        ReferenceToken::new(0, 7, "deploy".to_string()),
         vec![
             skill("review", "Deploy production safely"),
-            skill("deploy", "Deploy application"),
+            skill("deploy", "Ship the application"),
         ],
-        Vec::new(),
+        vec![SubagentMention::new("shipper", "Deploy the release")],
     );
 
-    let rows = picker.mention_rows();
-
-    assert_eq!(rows[0].display_name, "deploy");
-    assert_eq!(rows[1].display_name, "review");
+    assert_eq!(row_names(&picker), ["deploy", "shipper"]);
 }
 
 #[test]
@@ -294,31 +327,56 @@ fn slash_query_lists_directory_entries() {
 }
 
 #[test]
-fn slash_query_filters_directory_entries_by_prefix() {
+fn slash_query_without_trailing_slash_matches_recursively() {
     let temp = tempdir().expect("temp dir");
-    fs::create_dir_all(temp.path().join("docs/content")).expect("create docs");
-    fs::write(temp.path().join("docs/guide.md"), "hello").expect("write guide");
+    fs::create_dir_all(temp.path().join("src/app")).expect("create src");
+    fs::write(temp.path().join("src/app/main.rs"), "fn main() {}").expect("write main");
     let session = FileReferenceSearchSession::new(
         checked_search_root(temp.path()).expect("root"),
         Arc::new(|| {}),
     );
 
-    session.update_query("docs/gui");
-    let snapshot = wait_for_snapshot(&session, |candidate| candidate.directory);
+    session.update_query("src/main");
+    let snapshot = wait_for_snapshot(&session, |candidate| {
+        candidate
+            .matches
+            .iter()
+            .any(|file_match| file_match.display_path() == "src/app/main.rs")
+    });
 
-    assert_eq!(snapshot.query, "docs/gui");
-    assert!(
-        snapshot
-            .matches
-            .iter()
-            .any(|file_match| file_match.display_path() == "docs/guide.md")
+    assert!(!snapshot.directory);
+}
+
+#[test]
+fn main_rs_query_ranks_exact_basename_first() {
+    let temp = tempdir().expect("temp dir");
+    fs::create_dir_all(temp.path().join("src")).expect("create src");
+    fs::create_dir_all(temp.path().join("tests/snapshots")).expect("create snapshots");
+    for path in [
+        "src/main.rs",
+        "src/domain.rs",
+        "tests/snapshots/main.rs.snap",
+    ] {
+        fs::write(temp.path().join(path), "").expect("write file");
+    }
+    let session = FileReferenceSearchSession::new(
+        checked_search_root(temp.path()).expect("root"),
+        Arc::new(|| {}),
     );
-    assert!(
-        !snapshot
-            .matches
-            .iter()
-            .any(|file_match| file_match.display_path() == "docs/content")
+
+    session.update_query("main.rs");
+    let snapshot = wait_for_snapshot(&session, |candidate| {
+        candidate.walk_complete && candidate.matches.len() >= 2
+    });
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_catalog(
+        ReferenceToken::new(0, 8, "main.rs".to_string()),
+        vec![skill("maintain", "Keep main.rs tidy")],
+        Vec::new(),
     );
+    picker.update_snapshot(snapshot);
+
+    assert_eq!(row_names(&picker)[0], "src/main.rs");
 }
 
 #[test]

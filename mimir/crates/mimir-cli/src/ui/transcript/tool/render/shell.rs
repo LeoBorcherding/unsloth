@@ -1,8 +1,11 @@
 //! One visual projection for live, completed, and correlated shell calls.
-use std::fmt::Write as _;
+use std::time::Duration;
 
 use mimir_tools::RetainedTerminalStatus;
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
 
 use crate::{
     state::{ToolCall, ToolStatus},
@@ -43,16 +46,15 @@ pub(in crate::ui::transcript) fn shell_lines(
     {
         return RenderedSegment::default();
     }
-    let (title, mut status) = shell::heading(last);
-    if tools.iter().any(|tool| shell::has_problem(tool)) {
-        status = ToolStatus::Error;
-    }
+    // A merged row keeps its command's title; the last call reports the outcome.
+    let (title, _) = shell::heading(first);
+    let (_, status) = shell::heading(last);
     if width <= 4 {
         return vec![compact_line(
             TOOL_HEADER_PREFIX.trim_end(),
             "",
             width,
-            tool_status_style(status),
+            marker_style(status),
         )]
         .into();
     }
@@ -95,32 +97,13 @@ pub(in crate::ui::transcript) fn shell_lines(
     }
     lines.extend(body);
 
-    let mut exceptions = Vec::new();
-    for exception in tools.iter().filter_map(|tool| shell::exception(tool)) {
-        if exception != title && !exceptions.contains(&exception) {
+    if mode == ToolOutputMode::Preview {
+        if let Some(exception) = shell::exception(last).filter(|exception| exception != title) {
             lines.push(
                 compact_line(&exception, TOOL_BODY_PREFIX, width, theme::error_style()).into(),
             );
-            exceptions.push(exception);
         }
-    }
-    if last.shell_execution.as_ref().is_some_and(|shell| {
-        shell.status == Some(RetainedTerminalStatus::Running)
-            && last
-                .live_shell_status
-                .is_some_and(|status| status != RetainedTerminalStatus::Running)
-    }) {
-        lines.push(
-            compact_line(
-                "Output through the last inspection",
-                TOOL_BODY_PREFIX,
-                width,
-                theme::muted_style(),
-            )
-            .into(),
-        );
-    }
-    if mode == ToolOutputMode::Full {
+    } else {
         if clipped {
             lines.extend(
                 tool_clipped_lines(last.restored_artifact_path.as_deref(), width)
@@ -128,8 +111,8 @@ pub(in crate::ui::transcript) fn shell_lines(
                     .map(LinkedLine::from),
             );
         }
+        lines.extend(outcome_line(last, title, width));
         for tool in tools {
-            lines.extend(diagnostic_lines(tool, width));
             for note in model_visibility_notes(tool, mimir_tools::ToolDisplayKind::Shell) {
                 lines.extend(plain_output_lines(&note, width, theme::muted_style()));
             }
@@ -147,7 +130,7 @@ fn command_lines(
     mode: ToolOutputMode,
 ) -> (Vec<LinkedLine>, Option<(usize, bool)>) {
     let mut heading = vec![
-        Span::styled(TOOL_HEADER_PREFIX, tool_status_style(status)),
+        Span::styled(TOOL_HEADER_PREFIX, marker_style(status)),
         Span::styled(terminal_text(title), tool_title_style(status)),
     ];
     let Some(command) = command else {
@@ -280,53 +263,63 @@ fn output_lines(tools: &[&ToolCall], width: u16) -> (Vec<LinkedLine>, bool) {
     (body, clipped)
 }
 
-fn diagnostic_lines(tool: &ToolCall, width: u16) -> Vec<LinkedLine> {
-    let mut facts = vec![format!(
-        "Action: {} · call {}",
-        shell::action(tool),
-        tool.id
-    )];
-    if let Some(shell) = &tool.shell_execution {
-        let observed = shell::process_status(tool);
-        if let Some(status) = observed {
-            let mut outcome = format!("Process: {}", status.as_str());
-            if observed == shell.status {
-                if let Some(exit) = shell.exit_code {
-                    let _ = write!(outcome, " · exit {exit}");
-                }
-                if let Some(duration) = shell.duration_ms {
-                    let _ = write!(outcome, " · {duration}ms");
-                }
-            }
-            facts.push(outcome);
-        }
-        if let Some(id) = shell.session_id {
-            facts.push(format!("Session: {id}"));
-        }
-        if let Some(id) = shell.launch_id {
-            facts.push(format!("Launch: {id}"));
-        }
-        if let Some(wait) = shell.wait_outcome {
-            let mut value = format!("Wait: {}", wait.as_str());
-            if let Some(requested) = shell.requested_yield_time_ms {
-                let _ = write!(value, " · requested {requested}ms");
-            }
-            if let Some(effective) = shell.effective_yield_time_ms {
-                let _ = write!(value, " · effective {effective}ms");
-            }
-            facts.push(value);
-        }
-        if let Some(cwd) = &shell.cwd {
-            facts.push(format!("Directory: {cwd}"));
-        }
-        if let Some(cwd) = &shell.new_cwd {
-            facts.push(format!("New directory: {cwd}"));
-        }
-    } else if let Some(duration) = tool.duration_ms {
-        facts.push(format!("Duration: {duration}ms"));
+/// Green once a command succeeded, like the other outcomes' own marker tones.
+fn marker_style(status: ToolStatus) -> Style {
+    if status == ToolStatus::Done {
+        tool_status_style(status).fg(theme::success_color())
+    } else {
+        tool_status_style(status)
     }
-    facts
-        .into_iter()
-        .flat_map(|fact| plain_output_lines(&terminal_text(&fact), width, theme::muted_style()))
-        .collect()
+}
+
+/// `✓ • 1.2s`, or `✗ (2) • 1.2s` for a failed call, once the call has an outcome.
+fn outcome_line(tool: &ToolCall, title: &str, width: u16) -> Option<LinkedLine> {
+    let shell = tool.shell_execution.as_ref();
+    let mut spans = vec![Span::styled(TOOL_BODY_PREFIX, theme::block_border_style())];
+    if shell::has_problem(tool) {
+        spans.push(Span::styled(
+            "✗",
+            theme::error_style().add_modifier(Modifier::BOLD),
+        ));
+        let detail = match shell
+            .and_then(|shell| shell.exit_code)
+            .filter(|code| *code != 0)
+        {
+            Some(code) => format!(" ({code})"),
+            None => shell::exception(tool)
+                .filter(|exception| exception != title)
+                .map_or_else(String::new, |text| format!(" {text}")),
+        };
+        spans.push(Span::styled(detail, theme::body_style()));
+    } else if matches!(
+        shell::process_status(tool),
+        Some(RetainedTerminalStatus::Completed)
+    ) {
+        spans.push(Span::styled(
+            "✓",
+            Style::default()
+                .fg(theme::success_color())
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        return None;
+    }
+    if let Some(ms) = shell
+        .and_then(|shell| shell.duration_ms)
+        .or(tool.duration_ms)
+    {
+        spans.push(Span::styled(
+            format!(" • {}", duration_text(ms)),
+            theme::muted_style(),
+        ));
+    }
+    Some(LinkedLine::from(Line::from(spans)).truncate(usize::from(width)))
+}
+
+fn duration_text(ms: u64) -> String {
+    match ms {
+        0..1_000 => format!("{ms}ms"),
+        1_000..60_000 => format!("{:.1}s", Duration::from_millis(ms).as_secs_f64()),
+        _ => crate::ui::status_band::format_duration(Duration::from_millis(ms)),
+    }
 }

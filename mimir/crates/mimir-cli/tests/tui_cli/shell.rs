@@ -193,7 +193,8 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
         .unwrap();
     launched.text("The background fixture is running.");
     tui.wait_for_screen("The background fixture is running.");
-    assert!(!tui.screen().contains("Ran sh retained.sh"));
+    // A finished launch is frozen; the process runs on in the background.
+    assert!(tui.screen().contains("Ran sh retained.sh"));
     prompt(&mut tui, &provider, "Inspect that background fixture.");
     provider.request_showing(|| tui.screen()).tool(
         "inspect",
@@ -207,7 +208,8 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     );
     let pending = tui.screen_snapshot();
     assert_no_numeric_heading(&pending.contents());
-    assert!(!pending.contents().contains("Ran sh retained.sh"));
+    // The status line names the pending poll; it adds no transcript row.
+    assert_eq!(pending.contents().matches("Ran sh retained.sh").count(), 1);
 
     fs::write(sandbox.project().join("inspect"), "release").unwrap();
     fs::write(sandbox.project().join("finish"), "release").unwrap();
@@ -250,7 +252,7 @@ impl Drop for ReleaseGatesOnDrop<'_> {
 
 fn assert_expansion_roundtrip_after_resize(tui: &mut PtyProcess) {
     tui.send(CTRL_T);
-    tui.wait_for_screen("exit");
+    tui.wait_for_screen("✓");
     assert_output_style(&tui.screen_snapshot(), "FIRST_FRAME");
     assert_no_numeric_heading(&tui.screen());
     tui.wait_for_screen("Ctrl+N to show more");
@@ -273,7 +275,7 @@ fn assert_expansion_roundtrip_after_resize(tui: &mut PtyProcess) {
         |screen| {
             screen.contains("Ran sh frames.sh")
                 && screen.contains("Ask anything")
-                && !screen.contains("exit")
+                && !screen.contains('✓')
         },
         "compact shell preview after resize",
     );

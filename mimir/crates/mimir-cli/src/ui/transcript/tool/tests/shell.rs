@@ -119,7 +119,10 @@ fn native_envelope_projection_preserves_program_text_and_owner_overrides() {
     tool.presentation = mimir_tools::shell::ShellTool.presentation(&json!({}));
     tool.shell_execution = None;
     let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview);
-    assert!(line_text(&rendered.lines[0]).contains("Command returned"));
+    assert_eq!(
+        line_text(&rendered.lines[0]),
+        "◆︎ Running printf diagnostics"
+    );
     assert_eq!(
         line_text(&rendered.lines[1]),
         "  └ Process completed, exit code 0"
@@ -192,7 +195,8 @@ fn retained_user_commands_use_command_headings_not_numeric_titles() {
             );
         }
         let full = rendered(&tool, 120, ToolOutputMode::Full);
-        assert!(full.contains(&format!("Session: {session}")));
+        assert!(full.contains("✗ (101)"), "{full}");
+        assert!(!full.contains("Failed (exit 101)"), "{full}");
     }
 }
 
@@ -289,17 +293,39 @@ fn native_live_labels_keep_known_context() {
 }
 
 #[test]
-fn live_inspect_session_only_has_honest_context() {
-    let input = json!({"action": "inspect", "session_id": 4242});
-    let tool = ToolCall::running(
-        "inspect",
+fn inline_split_keeps_the_running_head_titled_running() {
+    let input = json!({"command": "cargo test"});
+    let mut head = ToolCall::running(
+        "live",
         "shell",
         &input,
         mimir_tools::shell::ShellTool.presentation(&input),
     );
-    let text = rendered(&tool, 80, ToolOutputMode::Preview);
-    assert!(text.contains("Waiting for background terminal"), "{text}");
-    assert!(!text.contains("4242"), "{text}");
+    head.set_live_output("first\n");
+    let continuation = head.take_inline_continuation().expect("live output splits");
+    for part in [&head, &continuation] {
+        let text = rendered(part, 80, ToolOutputMode::Preview);
+        assert!(text.starts_with("◆︎ Running cargo test"), "{text}");
+    }
+}
+
+#[test]
+fn running_background_polls_have_no_row() {
+    for action in ["inspect", "terminate"] {
+        let input = json!({"action": action, "session_id": 4242, "command": "cargo test"});
+        let tool = ToolCall::running(
+            action,
+            "shell",
+            &input,
+            mimir_tools::shell::ShellTool.presentation(&input),
+        );
+        let parts = [crate::state::TurnPart::Tool(tool)];
+        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+            for details in [false, true] {
+                assert!(part_rows(&parts, 80, mode, details).is_empty(), "{action}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -379,12 +405,11 @@ fn shell_exploration_summaries_cover_commands_and_states() {
         ),
         (
             "rg missing src",
-            Some("command failed"),
+            Some(""),
             ToolStatus::Error,
             vec![
-                "◆︎ Ran rg missing src",
-                "  └ command failed",
-                "    Failed (exit 1)",
+                "◆︎ Explored · 1 failed",
+                "  └ Search missing in src (exit 1)",
             ],
         ),
     ] {
@@ -404,11 +429,10 @@ fn shell_exploration_summaries_cover_commands_and_states() {
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
         assert_eq!(rendered, expected, "command: {command}");
         if status == ToolStatus::Error {
-            assert_eq!(
-                span_fg(&lines[2], "Failed (exit 1)"),
-                theme::error_style().fg
-            );
-            assert!(rendered.iter().any(|line| line.contains("command failed")));
+            // A search exiting 1 found nothing: muted, not alarming.
+            assert_eq!(span_fg(&lines[0], "1 failed"), theme::muted_style().fg);
+            assert_eq!(span_fg(&lines[1], " (exit 1)"), theme::muted_style().fg);
+            assert_eq!(span_fg(&lines[1], "Search"), theme::tool_name_style().fg);
         }
     }
 }
@@ -425,11 +449,7 @@ fn shell_exploration_full_mode_adds_detail() {
     let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert_eq!(rendered[0], "◆︎ Ran cat Cargo.toml");
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("Process: completed · exit 0"))
-    );
+    assert!(rendered.iter().any(|line| line == "    ✓"), "{rendered:?}");
     assert!(rendered.iter().any(|line| line == "  └ [workspace]"));
     assert!(rendered.iter().any(|line| line == "    members = []"));
 }
@@ -559,11 +579,18 @@ fn terminal_action_collapses_multiline_command_summary() {
     assert_eq!(
         rendered,
         [
-            "◆︎ Terminated set -uo pipefail",
+            "◆︎ Ran set -uo pipefail",
             "  │ mkdir -p /tmp/unsloth-shell-suite",
             "  │ failed=0",
             "  └ [11] tests/sh/test_linux_deps_gate.sh ... ",
+            "    Terminated",
         ]
+    );
+    assert_eq!(
+        rendered_rows(&tool, 126, ToolOutputMode::Full)
+            .last()
+            .unwrap(),
+        "    ✗ Terminated • 1.0s"
     );
 }
 
@@ -688,43 +715,6 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 }
 
 #[test]
-fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
-    for (action, expected) in [
-        ("inspect", "◆︎ Inspection returned"),
-        ("terminate", "◆︎ Stop request returned"),
-    ] {
-        let tool = tool_with_input_kind(
-            mimir_tools::tool_names::SHELL,
-            ToolDisplayKind::Shell,
-            serde_json::json!({ "action": action, "session_id": 4242 }),
-            None,
-        );
-        let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
-
-        assert_eq!(rendered, [expected]);
-        assert!(!rendered[0].contains("Ran command"));
-    }
-}
-#[test]
-fn active_terminal_wait_does_not_trust_an_inspect_command_argument() {
-    let mut tool = tool_with_input_kind(
-        mimir_tools::tool_names::SHELL,
-        ToolDisplayKind::Shell,
-        serde_json::json!({
-            "action": "inspect",
-            "session_id": 4242,
-            "command": "cargo test --workspace"
-        }),
-        None,
-    );
-    tool.status = ToolStatus::Running;
-
-    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
-    assert_eq!(rendered, ["◆︎ Waiting for background terminal"]);
-    assert!(!rendered[0].contains("4242"));
-}
-
-#[test]
 fn retained_terminal_command_uses_the_three_row_heading_cap() {
     let command = "distrobox enter mimir-unsloth-appimage-fedora44 -- bash -lc 'set -euo pipefail; cd /home/alice/code/work/unsloth.complete-appimage; cat /etc/os-release | grep PRETTY; if rpm -q webkit2gtk4.1 gtk3 libappindicator-gtk3 2>/dev/null; then echo host-web-runtime-present >&2; exit 1; fi; rm -rf /tmp/unsloth-fedora44-home /tmp/unsloth-fedora44.log; mkdir -p /tmp/unsloth-fedora44-home; timeout 20s xvfb-run -a ./Unsloth-complete-test.AppImage'";
     let mut tool = tool_with_input_kind(
@@ -737,14 +727,13 @@ fn retained_terminal_command_uses_the_three_row_heading_cap() {
         }),
         Some("(Background terminal still running; no new output)"),
     );
-    tool.status = ToolStatus::Running;
     tool.shell_execution = mimir_tools::ShellExecutionMetadata::from_metadata(&json!({
         "command": command, "status": "running", "sessionId": 4242,
     }));
 
     let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
 
-    assert!(rendered[0].starts_with("◆︎ Waiting for background terminal distrobox"));
+    assert!(rendered[0].starts_with("◆︎ Ran distrobox"), "{rendered:?}");
     assert!(rendered[3].starts_with("  │ … +"), "{rendered:?}");
     assert!(
         rendered[3].ends_with("command lines (Ctrl+T to expand)"),
@@ -761,14 +750,14 @@ fn retained_terminal_command_uses_the_three_row_heading_cap() {
 }
 
 #[test]
-fn terminal_metadata_does_not_rewrite_owner_title() {
-    let mut running = tool_with_input_kind(
+fn finished_rows_keep_their_title_and_report_the_outcome_below() {
+    let mut tool = tool_with_input_kind(
         mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         serde_json::json!({ "action": "inspect", "session_id": 4242 }),
         Some("(Background terminal still running; no new output)"),
     );
-    running.shell_execution = Some(mimir_tools::ShellExecutionMetadata {
+    tool.shell_execution = Some(mimir_tools::ShellExecutionMetadata {
         command: "rg TODO".to_string(),
         exit_code: None,
         timed_out: false,
@@ -784,70 +773,87 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
         requested_yield_time_ms: Some(600_000),
         effective_yield_time_ms: Some(300_000),
     });
-    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
-    assert_eq!(rendered[0], "◆︎ Last observed running rg TODO");
+    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
+    assert_eq!(rendered[0], "◆︎ Ran rg TODO");
     assert!(rendered.iter().any(|line| line.contains("still running")));
+    let lines = tool_lines(&tool, 100, ToolOutputMode::Preview).lines;
+    assert_eq!(lines[0].spans[0].style.fg, Some(theme::success_color()));
 
-    let shell = running
-        .shell_execution
-        .as_mut()
-        .expect("shell execution metadata");
+    let shell = tool.shell_execution.as_mut().unwrap();
     shell.status = Some(mimir_tools::RetainedTerminalStatus::Terminated);
     shell.timed_out = true;
     shell.duration_ms = Some(600_000);
     shell.wait_outcome = Some(mimir_tools::ShellWaitOutcome::ProcessExited);
-    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
-    assert_eq!(rendered[0], "◆︎ Timed out rg TODO");
-
-    running.status = ToolStatus::Error;
-    let shell = running
-        .shell_execution
-        .as_mut()
-        .expect("shell execution metadata");
-    shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
-    shell.timed_out = false;
-    shell.duration_ms = Some(1_500);
-    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
+    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Ran rg TODO");
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("Failed (exit unavailable)"))
+    assert_eq!(rendered.last().unwrap(), "    Timed out (600s)");
+    let lines = tool_lines(&tool, 100, ToolOutputMode::Preview).lines;
+    assert_eq!(lines[0].spans[0].style.fg, theme::error_style().fg);
+    assert_eq!(
+        rendered_rows(&tool, 100, ToolOutputMode::Full)
+            .last()
+            .unwrap(),
+        "    ✗ Timed out (600s) • 10m 00s"
     );
 
-    running.status = ToolStatus::Done;
-    let shell = running
-        .shell_execution
-        .as_mut()
-        .expect("shell execution metadata");
+    tool.status = ToolStatus::Error;
+    let shell = tool.shell_execution.as_mut().unwrap();
+    shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
+    shell.timed_out = false;
+    shell.exit_code = Some(2);
+    shell.duration_ms = Some(1_234);
+    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
+    assert_eq!(rendered[0], "◆︎ Ran rg TODO");
+    assert_eq!(rendered.last().unwrap(), "    Failed (exit 2)");
+    assert_eq!(
+        rendered_rows(&tool, 100, ToolOutputMode::Full)
+            .last()
+            .unwrap(),
+        "    ✗ (2) • 1.2s"
+    );
+
+    tool.status = ToolStatus::Done;
+    let shell = tool.shell_execution.as_mut().unwrap();
     shell.status = Some(mimir_tools::RetainedTerminalStatus::Running);
+    shell.exit_code = None;
     shell.wait_outcome = Some(mimir_tools::ShellWaitOutcome::Cancelled);
-    let rendered = rendered_rows(&running, 100, ToolOutputMode::Preview);
-    assert_eq!(rendered[0], "◆︎ Last observed running rg TODO");
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("Inspection cancelled; last observed running"))
+    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
+    assert_eq!(rendered[0], "◆︎ Ran rg TODO");
+    assert_eq!(
+        rendered.last().unwrap(),
+        "    Inspection cancelled; running"
     );
 }
 
 #[test]
-fn failed_exploration_shell_keeps_command_and_exit_diagnostic() {
-    let mut tool = tool_with_kind(
-        "shell",
-        ToolDisplayKind::Shell,
-        "rg TODO",
-        Some("no matches"),
+fn failed_exploration_shell_stays_explored_with_its_exit() {
+    let failed = |command: &str, code| {
+        let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, command, Some("oops"));
+        tool.status = ToolStatus::Error;
+        let shell = tool.shell_execution.as_mut().expect("native shell facts");
+        shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
+        shell.exit_code = Some(code);
+        tool
+    };
+    let listed = tool_with_kind("shell", ToolDisplayKind::Shell, "ls src", Some("main.rs"));
+    let search = failed("rg TODO src", 2);
+    let lines = grouped_exploration_lines(&[&listed, &search], 80, ToolOutputMode::Preview).lines;
+    assert_eq!(
+        lines.iter().map(line_text).collect::<Vec<_>>(),
+        [
+            "◆︎ Explored · 1 failed",
+            "  └ List src",
+            "    Search TODO in src (exit 2)",
+        ]
     );
-    tool.status = ToolStatus::Error;
-    let shell = tool.shell_execution.as_mut().expect("native shell facts");
-    shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
-    shell.exit_code = Some(7);
-    let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
-    assert_eq!(rendered[0], "◆︎ Ran rg TODO");
-    assert!(rendered.iter().any(|line| line.contains("Failed (exit 7)")));
-    assert!(rendered.iter().any(|line| line.contains("no matches")));
-    assert!(!rendered[0].contains("Exploration failed"));
+    assert_eq!(span_fg(&lines[0], "1 failed"), theme::error_style().fg);
+    assert_eq!(span_fg(&lines[2], " (exit 2)"), theme::error_style().fg);
+
+    let rendered = rendered_rows(&failed("ls missing", 2), 80, ToolOutputMode::Preview);
+    assert_eq!(
+        rendered,
+        ["◆︎ Explored · 1 failed", "  └ List missing (exit 2)"]
+    );
 }
 
 #[test]

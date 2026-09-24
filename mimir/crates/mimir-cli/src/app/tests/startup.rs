@@ -11,15 +11,16 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
         crate::config::ConfigStore::from_agent_dir(temp.path()),
         SessionFrontend::Tui,
     );
-    for (id, lifetime) in [
-        ("example.session", "session"),
-        ("example.runtime", "runtime"),
+    // The splash lists manifest names, and the id when a package has none.
+    for (id, lifetime, name) in [
+        ("example.session", "session", "name = \"Session example\"\n"),
+        ("example.runtime", "runtime", ""),
     ] {
         let package = temp.path().join("plugins").join(id);
         std::fs::create_dir_all(&package).unwrap();
         std::fs::write(
             package.join("mimir-plugin.toml"),
-            format!("manifest_version = 1\nid = \"{id}\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"{lifetime}\"\n"),
+            format!("manifest_version = 1\nid = \"{id}\"\n{name}version = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"{lifetime}\"\n"),
         )
         .unwrap();
         std::fs::write(
@@ -52,11 +53,11 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
         runtime.clone(),
         warnings,
     );
-    assert_eq!(app.session.plugin_names, ["example.session"]);
+    assert_eq!(app.session.plugin_names, ["Session example"]);
     assert_eq!(runtime.process_plugin_names(), ["example.runtime"]);
     assert_eq!(
         app.startup_splash.plugin_names(),
-        ["example.runtime", "example.session"]
+        ["Session example", "example.runtime"]
     );
     assert!(app.startup_splash.mcp_server_names().is_empty());
 
@@ -72,7 +73,7 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
     assert_eq!(app.startup_splash.mcp_server_names(), ["example-session"]);
     assert_eq!(
         app.startup_splash.plugin_names(),
-        ["example.runtime", "example.session"]
+        ["Session example", "example.runtime"]
     );
 
     std::fs::write(temp.path().join("mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
@@ -87,7 +88,7 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
     assert!(app.startup_splash.mcp_server_names().is_empty());
     assert_eq!(
         app.startup_splash.plugin_names(),
-        ["example.runtime", "example.session"]
+        ["Session example", "example.runtime"]
     );
     app.controller().detach_tui().await;
     app.attachment.clone().release().await.unwrap();

@@ -1,6 +1,7 @@
 // Mimir adapted file search under Apache-2.0. See crates/mimir-cli/NOTICE.
 
 use std::{
+    cmp::Reverse,
     fmt,
     path::{Path, PathBuf},
     sync::{
@@ -88,6 +89,18 @@ pub(crate) struct MentionMatch {
     pub(crate) selection: MentionSelection,
 }
 
+/// A skill or subagent that matched the query, by name or only by description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NamedMatch<T> {
+    item: T,
+    score: u32,
+    by_name: bool,
+}
+
+/// With an empty query or a directory listing, the `All` mode shows at most
+/// this many skills and subagents each after the files.
+const BROWSE_NAMED_LIMIT: usize = 3;
+
 impl FileReferenceMatch {
     pub(crate) fn display_path(&self) -> String {
         self.path.to_string_lossy().into_owned()
@@ -108,8 +121,8 @@ pub(crate) struct FileReferenceSnapshot {
 pub(crate) struct MentionPicker {
     active_token: Option<ReferenceToken>,
     snapshot: FileReferenceSnapshot,
-    skill_matches: Vec<SkillMeta>,
-    subagent_matches: Vec<SubagentMention>,
+    skill_matches: Vec<NamedMatch<SkillMeta>>,
+    subagent_matches: Vec<NamedMatch<SubagentMention>>,
     completion_matches: Vec<mimir_plugin::CompletionCandidate>,
     mode: MentionSearchMode,
     selected: usize,
@@ -275,7 +288,6 @@ impl MentionPicker {
     }
 
     pub(crate) fn mention_rows(&self) -> Vec<MentionMatch> {
-        let mut rows = Vec::new();
         if !self.completion_matches.is_empty() {
             return self
                 .completion_matches
@@ -289,27 +301,58 @@ impl MentionPicker {
                 })
                 .collect();
         }
-        if self.mode.accepts_skills() {
-            rows.extend(self.skill_matches.iter().cloned().map(skill_mention_match));
+        let query = self
+            .active_token
+            .as_ref()
+            .map_or("", |token| token.search_query.as_str());
+        let browsing = is_directory_query(query);
+        let named_limit = if browsing && self.mode == MentionSearchMode::All {
+            BROWSE_NAMED_LIMIT
+        } else {
+            usize::MAX
+        };
+        let skills = self
+            .skill_matches
+            .iter()
+            .filter(|_| self.mode.accepts_skills())
+            .take(named_limit)
+            .map(|named| {
+                (
+                    named.score,
+                    named.by_name,
+                    skill_mention_match(named.item.clone()),
+                )
+            });
+        let subagents = self
+            .subagent_matches
+            .iter()
+            .filter(|_| self.mode.accepts_subagents())
+            .take(named_limit)
+            .map(|named| {
+                (
+                    named.score,
+                    named.by_name,
+                    subagent_mention_match(named.item.clone()),
+                )
+            });
+        let files = self
+            .snapshot
+            .matches
+            .iter()
+            .filter(|_| self.mode.accepts_filesystem())
+            .map(|file| (file.score, true, file_mention_match(file.clone())));
+        if browsing {
+            return files
+                .chain(skills)
+                .chain(subagents)
+                .map(|(_, _, row)| row)
+                .collect();
         }
-        if self.mode.accepts_subagents() {
-            rows.extend(
-                self.subagent_matches
-                    .iter()
-                    .cloned()
-                    .map(subagent_mention_match),
-            );
-        }
-        if self.mode.accepts_filesystem() {
-            rows.extend(
-                self.snapshot
-                    .matches
-                    .iter()
-                    .cloned()
-                    .map(file_mention_match),
-            );
-        }
-        rows
+        let mut rows = skills.chain(subagents).chain(files).collect::<Vec<_>>();
+        rows.sort_by_cached_key(|(score, by_name, row)| {
+            mention_rank(query, *score, *by_name, &row.display_name)
+        });
+        rows.into_iter().map(|(_, _, row)| row).collect()
     }
 
     fn clamp_selected(&mut self) {
@@ -458,7 +501,37 @@ fn path_kind(path: &Path) -> RunReferenceKind {
     }
 }
 
-fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<SkillMeta> {
+/// Sort key for one ranking across skills, subagents and files: name hits
+/// before description-only hits, then score, then an exact name or basename,
+/// then a basename prefix, then the shorter path.
+fn mention_rank(
+    query: &str,
+    score: u32,
+    by_name: bool,
+    name: &str,
+) -> (
+    Reverse<bool>,
+    Reverse<u32>,
+    Reverse<bool>,
+    Reverse<bool>,
+    usize,
+) {
+    let query = query.trim().to_lowercase();
+    let name = name.to_lowercase();
+    let basename = name.rsplit('/').next().unwrap_or(&name);
+    let query_basename = query.rsplit('/').next().unwrap_or(&query);
+    let exact = name == query || basename == query;
+    let prefix = basename.starts_with(query_basename);
+    (
+        Reverse(by_name),
+        Reverse(score),
+        Reverse(exact),
+        Reverse(prefix),
+        name.len(),
+    )
+}
+
+fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<NamedMatch<SkillMeta>> {
     filtered_named_matches(
         skills,
         query,
@@ -467,7 +540,10 @@ fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<SkillMeta>
     )
 }
 
-fn filtered_subagent_matches(subagents: Vec<SubagentMention>, query: &str) -> Vec<SubagentMention> {
+fn filtered_subagent_matches(
+    subagents: Vec<SubagentMention>,
+    query: &str,
+) -> Vec<NamedMatch<SubagentMention>> {
     filtered_named_matches(
         subagents,
         query,
@@ -476,66 +552,65 @@ fn filtered_subagent_matches(subagents: Vec<SubagentMention>, query: &str) -> Ve
     )
 }
 
+/// Fuzzy-matches names first; descriptions are searched only when no name
+/// matches, as in the `/` command palette.
 fn filtered_named_matches<T>(
     candidates: Vec<T>,
     query: &str,
     name: impl Fn(&T) -> &str,
     description: impl Fn(&T) -> &str,
-) -> Vec<T> {
+) -> Vec<NamedMatch<T>> {
     let query = query.trim();
     if query.is_empty() {
         let mut candidates = candidates;
         candidates.sort_unstable_by(|left, right| name(left).cmp(name(right)));
-        return candidates;
+        return candidates
+            .into_iter()
+            .map(|item| NamedMatch {
+                item,
+                score: 0,
+                by_name: true,
+            })
+            .collect();
     }
 
     let pattern = Pattern::new(
         query,
-        CaseMatching::Ignore,
+        CaseMatching::Smart,
         Normalization::Smart,
         AtomKind::Fuzzy,
     );
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut utf32_buf = Vec::new();
-    let mut scored_candidates = candidates
+    let mut score = |text: &str| pattern.score(Utf32Str::new(text, &mut utf32_buf), &mut matcher);
+    let name_scores = candidates
+        .iter()
+        .map(|candidate| score(name(candidate)))
+        .collect::<Vec<_>>();
+    let by_name = name_scores.iter().any(Option::is_some);
+    let mut named = candidates
         .into_iter()
-        .filter_map(|candidate| {
-            named_match_score(
-                name(&candidate),
-                description(&candidate),
-                &pattern,
-                &mut matcher,
-                &mut utf32_buf,
-            )
-            .map(|score| (candidate, score))
+        .zip(name_scores)
+        .filter_map(|(item, name_score)| {
+            let score = if by_name {
+                name_score?
+            } else {
+                score(description(&item))?
+            };
+            Some(NamedMatch {
+                item,
+                score,
+                by_name,
+            })
         })
         .collect::<Vec<_>>();
-    scored_candidates.sort_unstable_by(|(left, left_score), (right, right_score)| {
-        right_score
-            .cmp(left_score)
-            .then_with(|| name(left).cmp(name(right)))
+    named.sort_unstable_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| name(&left.item).cmp(name(&right.item)))
     });
-    scored_candidates
-        .into_iter()
-        .map(|(candidate, _)| candidate)
-        .collect()
-}
-
-fn named_match_score(
-    name: &str,
-    description: &str,
-    pattern: &Pattern,
-    matcher: &mut Matcher,
-    utf32_buf: &mut Vec<char>,
-) -> Option<u32> {
-    let name_score = pattern.score(Utf32Str::new(name, utf32_buf), matcher);
-    let description_score = pattern.score(Utf32Str::new(description, utf32_buf), matcher);
-    match (name_score, description_score) {
-        (Some(name), Some(description)) => Some(name.max(description)),
-        (Some(name), None) => Some(name),
-        (None, Some(description)) => Some(description),
-        (None, None) => None,
-    }
+    named
 }
 
 fn skill_mention_match(skill: SkillMeta) -> MentionMatch {

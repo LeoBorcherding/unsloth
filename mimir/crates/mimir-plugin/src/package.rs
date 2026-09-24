@@ -122,6 +122,13 @@ pub struct Package {
     pub services: PackageServices,
 }
 
+impl Package {
+    /// The manifest name, or the id when the package has none.
+    pub fn display_name(&self) -> &str {
+        self.metadata.name.as_deref().unwrap_or(&self.id)
+    }
+}
+
 /// Plugin-to-plugin services (`mimir:bus`), by name.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

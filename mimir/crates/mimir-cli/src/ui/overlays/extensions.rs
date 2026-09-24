@@ -1,13 +1,24 @@
-use super::shell::render_modal_frame;
-use crate::ui::{layout::centered_rect, text::width::truncate_to_width_with_ellipsis, theme};
+use super::shell::{
+    DIALOG_SELECTION_SYMBOL, justify_between, render_modal_frame, render_selectable_list,
+    selectable_row_width, selected_row_style,
+};
+use crate::ui::{
+    layout::centered_rect,
+    path::format_path,
+    text::{
+        width::truncate_to_width_with_ellipsis,
+        wrap::{WrapOptions, adaptive_wrap_line},
+    },
+    theme,
+};
 use crate::{
-    extensions::ExtensionTab,
+    extensions::{ExtensionDetail, ExtensionEntry, ExtensionTab},
     state::{ExtensionPage, ExtensionsOverlay},
 };
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
@@ -221,81 +232,180 @@ fn render_list(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
     }
     let selected = entries
         .iter()
-        .position(|entry| Some(&entry.id) == manager.selected.as_ref())
-        .unwrap_or(0);
-    let start = selected.saturating_sub(usize::from(area.height).saturating_sub(1));
-    for (row, entry) in entries
-        .iter()
-        .skip(start)
-        .take(usize::from(area.height))
-        .enumerate()
-    {
-        let y = area.y + u16::try_from(row).unwrap_or(0);
-        let selected = Some(&entry.id) == manager.selected.as_ref();
-        let line = Rect::new(area.x, y, area.width, 1);
-        let style = Style::default().fg(theme::text_color()).bg(if selected {
-            theme::highlight_bg()
-        } else {
-            theme::modal_bg()
-        });
-        buf.set_style(line, style);
-        let status = format!("[{}]", entry.status);
-        let status_width = status.cell_width().min(area.width / 2);
-        let [name, status_area] =
-            Layout::horizontal([Constraint::Min(0), Constraint::Length(status_width)]).areas(line);
-        let label = format!(
-            "{} {} ({})",
-            if selected { "›" } else { " " },
-            entry.name,
-            entry.scope.label()
-        );
-        Paragraph::new(truncate_to_width_with_ellipsis(
-            &label,
-            usize::from(name.width.saturating_sub(1)),
-        ))
-        .style(style)
-        .render(name, buf);
-        Paragraph::new(truncate_to_width_with_ellipsis(
-            &status,
-            usize::from(status_width),
-        ))
-        .alignment(ratatui::layout::Alignment::Right)
-        .style(style.fg(if entry.enabled {
-            theme::accent_color()
-        } else {
-            theme::subtle_color()
-        }))
-        .render(status_area, buf);
+        .position(|entry| Some(&entry.id) == manager.selected.as_ref());
+    let row_width = selectable_row_width(area.width, DIALOG_SELECTION_SYMBOL);
+    render_selectable_list(
+        entries
+            .iter()
+            .map(|entry| entry_line(entry, row_width))
+            .collect(),
+        selected,
+        DIALOG_SELECTION_SYMBOL,
+        area,
+        Style::default()
+            .fg(theme::text_color())
+            .bg(theme::modal_bg()),
+        selected_row_style(),
+        buf,
+    );
+}
+
+/// Icon and name, a dim description, and the status badge at the right edge.
+fn entry_line(entry: &ExtensionEntry, row_width: u16) -> Line<'static> {
+    entry_line_with(entry, &one_line(&entry.description), row_width)
+}
+
+fn entry_line_with(entry: &ExtensionEntry, description: &str, row_width: u16) -> Line<'static> {
+    let (badge, badge_color) = status_badge(entry);
+    let width = usize::from(row_width);
+    let left_width = width.saturating_sub(usize::from(badge.cell_width()) + 2);
+    let icon = format!("{} ", kind_icon(entry.tab));
+    let icon_width = usize::from(icon.cell_width());
+    let name = truncate_to_width_with_ellipsis(
+        &one_line(&entry.name),
+        left_width.saturating_sub(icon_width),
+    );
+    let mut used = icon_width + usize::from(name.cell_width());
+    let description = if description.is_empty() || used + 5 > left_width {
+        String::new()
+    } else {
+        format!(
+            "  {}",
+            truncate_to_width_with_ellipsis(description, left_width - used - 2)
+        )
+    };
+    used += usize::from(description.cell_width());
+    let right = justify_between(
+        "",
+        &badge,
+        u16::try_from(width.saturating_sub(used)).unwrap_or(u16::MAX),
+    );
+    Line::from(vec![
+        Span::styled(icon, Style::default().fg(theme::accent_color())),
+        Span::styled(name, Style::default().fg(theme::text_color())),
+        Span::styled(description, Style::default().fg(theme::subtle_color())),
+        Span::styled(right, Style::default().fg(badge_color)),
+    ])
+}
+
+const fn kind_icon(tab: ExtensionTab) -> &'static str {
+    match tab {
+        ExtensionTab::Plugins => "◆",
+        ExtensionTab::Skills => "✦",
+        ExtensionTab::Hooks => "↯",
+        ExtensionTab::Mcp => "⇄",
     }
+}
+
+fn status_badge(entry: &ExtensionEntry) -> (String, Color) {
+    let status = entry.status.as_str();
+    let issues = entry.issue_count();
+    if issues > 0 && status != "warning" {
+        return (format!("⚠ {issues} · {status}"), theme::warning_color());
+    }
+    match status {
+        "warning" | "invalid" | "failed" | "load failed" | "untrusted" | "inapplicable"
+        | "limit exceeded" => (format!("⚠ {status}"), theme::warning_color()),
+        "pending apply" | "pending removal" | "retiring" | "connecting" => {
+            (format!("◌ {status}"), theme::info_color())
+        }
+        _ if entry.enabled => (format!("● {status}"), theme::success_color()),
+        _ => (format!("○ {status}"), theme::muted_color()),
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn render_details(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
     let Some(entry) = manager.selected_entry() else {
         return;
     };
-    let mut lines = vec![
-        Line::styled(
-            entry.name.clone(),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Line::from(format!(
-            "{} · {}{}",
-            entry.scope.label(),
-            entry.status,
-            if entry.editable {
-                ""
-            } else {
-                " · read-only body"
-            }
-        )),
-        Line::from(entry.description.clone()),
-        Line::default(),
-    ];
-    lines.extend(entry.details.iter().cloned().map(Line::from));
-    Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
+    Paragraph::new(detail_lines(entry, area.width))
         .scroll((manager.scroll, 0))
         .render(area, buf);
+}
+
+/// Heading, description, a dim label column with values, then issues in the
+/// error colour.
+fn detail_lines(entry: &ExtensionEntry, width: u16) -> Vec<Line<'static>> {
+    let mut heading = entry_line_with(entry, "", width);
+    heading.spans[1].style = heading.spans[1].style.add_modifier(Modifier::BOLD);
+    let mut lines = vec![heading];
+    let wrap = |line: Line<'static>, indent: usize| {
+        adaptive_wrap_line(
+            &line,
+            &WrapOptions::new(usize::from(width)).subsequent_indent(" ".repeat(indent)),
+        )
+    };
+    let repeated = entry.details.iter().any(
+        |detail| matches!(detail, ExtensionDetail::Field(_, value) if *value == entry.description),
+    );
+    if !entry.description.is_empty() && !repeated {
+        lines.extend(wrap(
+            Line::styled(
+                entry.description.clone(),
+                Style::default().fg(theme::subtle_color()),
+            ),
+            0,
+        ));
+    }
+    lines.push(Line::default());
+
+    let scope = if entry.editable {
+        entry.scope.label().to_owned()
+    } else {
+        format!("{} · read-only", entry.scope.label())
+    };
+    let scope = ExtensionDetail::Field("Scope", scope);
+    let details = std::iter::once(&scope).chain(&entry.details);
+    let label_width = details
+        .clone()
+        .filter_map(|detail| match detail {
+            ExtensionDetail::Field(label, _) | ExtensionDetail::Path(label, _) => {
+                Some(usize::from(label.cell_width()))
+            }
+            ExtensionDetail::Issue(_) => None,
+        })
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let value_width = usize::from(width).saturating_sub(label_width);
+    let mut issues = Vec::new();
+    for detail in details {
+        let (label, value) = match detail {
+            ExtensionDetail::Field(label, value) => (label, value.clone()),
+            ExtensionDetail::Path(label, path) => (label, format_path(path, value_width)),
+            ExtensionDetail::Issue(message) => {
+                issues.push(message);
+                continue;
+            }
+        };
+        let line = Line::from(vec![
+            Span::styled(
+                format!("{label:<label_width$}"),
+                Style::default().fg(theme::subtle_color()),
+            ),
+            Span::styled(value, Style::default().fg(theme::text_color())),
+        ]);
+        lines.extend(wrap(line, label_width));
+    }
+
+    let issue_style = Style::default().fg(theme::error_color());
+    if !issues.is_empty() {
+        lines.push(Line::default());
+    }
+    for message in issues {
+        lines.extend(wrap(
+            Line::from(vec![
+                Span::styled("⚠ ", issue_style),
+                Span::styled(one_line(message), issue_style),
+            ]),
+            2,
+        ));
+    }
+    lines
 }
 
 #[cfg(test)]

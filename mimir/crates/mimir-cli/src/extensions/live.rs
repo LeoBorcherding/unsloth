@@ -1,7 +1,10 @@
 //! Join package/server sources with owner observations before constructing rows.
 use std::{collections::BTreeSet, path::Path};
 
-use super::{ExtensionEntry, ExtensionInventory, ExtensionScope, ExtensionTab, ExtensionTarget};
+use super::{
+    ExtensionDetail, ExtensionEntry, ExtensionInventory, ExtensionScope, ExtensionTab,
+    ExtensionTarget,
+};
 use crate::{
     config::ConfigStore,
     mcp::{McpManagementSnapshot, McpManagementSource, McpServerStatus, inventory::McpConfigState},
@@ -54,25 +57,30 @@ impl ExtensionInventory {
                     "disabled"
                 }
             });
-            let mut details = package.map_or_else(Vec::new, plugin_details);
-            let status = plugin_observation(id, snapshots, &mut details).unwrap_or(status);
+            let mut details =
+                package.map_or_else(Vec::new, |package| plugin_details(package, is_runtime));
+            let status = plugin_observation(
+                id,
+                package.map(|package| &package.version),
+                snapshots,
+                &mut details,
+            )
+            .unwrap_or(status);
             self.entries.push(ExtensionEntry {
                 id: format!("plugin:{id}"),
                 tab: ExtensionTab::Plugins,
                 scope: ExtensionScope::Global,
                 name: package
-                    .and_then(|package| package.metadata.name.clone())
-                    .unwrap_or_else(|| id.clone()),
-                description: package.map_or_else(
-                    || "Removed package; retained mount".into(),
-                    |package| {
-                        format!(
-                            "{id} v{} · {}",
-                            package.version,
-                            if is_runtime { "runtime" } else { "session" }
-                        )
-                    },
-                ),
+                    .map_or_else(|| id.clone(), |package| package.display_name().to_owned()),
+                description: package
+                    .and_then(|package| {
+                        let metadata = &package.metadata;
+                        metadata
+                            .description
+                            .clone()
+                            .or_else(|| metadata.name.is_some().then(|| id.clone()))
+                    })
+                    .unwrap_or_default(),
                 status: status.into(),
                 details,
                 target: ExtensionTarget::Plugin {
@@ -134,28 +142,22 @@ impl ExtensionInventory {
                     McpConfigState::LimitExceeded => "limit exceeded",
                 }
             };
-            let mut details = vec![
-                document.path.display().to_string(),
-                entry.redacted_definition().to_string(),
-            ];
-            details.extend(entry.diagnostics.clone());
-            if let Some(effective) = effective {
-                details.extend(effective.field_origins.iter().map(|(field, source)| {
-                    format!(
-                        "{field}: {}",
-                        catalog.documents[catalog.entries[*source].document]
-                            .path
-                            .display()
-                    )
-                }));
-            }
+            let mut details = vec![ExtensionDetail::Path("Path", document.path.clone())];
+            details.extend(config_keys(&entry.redacted_definition()));
+            details.extend(
+                entry
+                    .diagnostics
+                    .iter()
+                    .cloned()
+                    .map(ExtensionDetail::Issue),
+            );
             if let Some(position) = snapshot.servers.iter().position(|server| {
                 server.source == McpManagementSource::Configured
                     && server.name == entry.name
                     && server.desired_path.as_deref() == Some(document.path.as_path())
             }) {
                 let server = snapshot.servers.remove(position);
-                details.extend(server.diagnostics);
+                details.extend(server.diagnostics.into_iter().map(ExtensionDetail::Issue));
                 if let Some(live) = &server.live {
                     mcp_details(&mut details, live);
                 }
@@ -184,7 +186,7 @@ impl ExtensionInventory {
                 name: entry.name.clone(),
                 description: effective
                     .and_then(|entry| entry.transport)
-                    .unwrap_or("configuration")
+                    .unwrap_or_default()
                     .into(),
                 status: status.into(),
                 details,
@@ -213,12 +215,13 @@ impl ExtensionInventory {
                 ),
                 source => format!("mcp:{source:?}:{}", server.name),
             };
-            let mut details = vec![if server.source.read_only() {
-                "Session/attachment-owned definition; read-only.".into()
-            } else {
-                "Removed source; connection retained until Apply.".into()
-            }];
-            details.extend(server.diagnostics);
+            let source = match server.source {
+                McpManagementSource::Configured => "configuration",
+                McpManagementSource::Session => "session",
+                McpManagementSource::Attachment => "attachment",
+            };
+            let mut details = vec![ExtensionDetail::Field("Source", source.into())];
+            details.extend(server.diagnostics.into_iter().map(ExtensionDetail::Issue));
             if let Some(live) = &server.live {
                 mcp_details(&mut details, live);
             }
@@ -239,7 +242,7 @@ impl ExtensionInventory {
                 tab: ExtensionTab::Mcp,
                 scope: ExtensionScope::Effective,
                 name: server.name.clone(),
-                description: format!("{:?}", server.source),
+                description: source.into(),
                 status: status.into(),
                 details,
                 target: ExtensionTarget::Mcp {
@@ -256,53 +259,65 @@ impl ExtensionInventory {
     }
 }
 
-fn plugin_details(package: &mimir_plugin::Package) -> Vec<String> {
-    let provenance = match mimir_plugin::InstallReceipt::read(&package.package_path) {
-        Ok(Some(receipt)) => format!("Source: {}", receipt.resolved),
-        Ok(None) => "Source: local placement (no install receipt)".into(),
-        Err(_) => "Source: invalid install receipt".into(),
+fn plugin_details(package: &mimir_plugin::Package, runtime: bool) -> Vec<ExtensionDetail> {
+    let source = match mimir_plugin::InstallReceipt::read(&package.package_path) {
+        Ok(Some(receipt)) => ExtensionDetail::Field("Source", receipt.resolved),
+        Ok(None) => ExtensionDetail::Field("Source", "local".into()),
+        Err(_) => ExtensionDetail::Issue("Invalid install receipt".into()),
     };
     let metadata = &package.metadata;
-    let mut details = Vec::new();
-    details.extend(metadata.description.clone());
-    if !metadata.authors.is_empty() {
-        details.push(format!("Authors: {}", metadata.authors.join(", ")));
+    let mut details = vec![
+        ExtensionDetail::Field("Id", package.id.clone()),
+        ExtensionDetail::Field(
+            "Version",
+            format!(
+                "{} · {}",
+                package.version,
+                if runtime { "runtime" } else { "session" }
+            ),
+        ),
+        source,
+        ExtensionDetail::Path("Path", package.package_path.clone()),
+    ];
+    details.extend(package.configuration.as_ref().and_then(config_keys));
+    for (label, values) in [
+        ("Authors", &metadata.authors),
+        ("Keywords", &metadata.keywords),
+    ] {
+        if !values.is_empty() {
+            details.push(ExtensionDetail::Field(label, values.join(", ")));
+        }
     }
-    details.extend(
-        metadata
-            .homepage
-            .iter()
-            .map(|url| format!("Homepage: {url}")),
-    );
     details.extend(
         metadata
             .license
-            .iter()
-            .map(|license| format!("License: {license}")),
+            .clone()
+            .map(|license| ExtensionDetail::Field("License", license)),
     );
-    if !metadata.keywords.is_empty() {
-        details.push(format!("Keywords: {}", metadata.keywords.join(", ")));
-    }
-    details.extend([
-        package.package_path.display().to_string(),
-        provenance,
-        format!(
-            "Manifest configuration: {}",
-            package
-                .configuration
-                .as_ref()
-                .map_or_else(|| "none".into(), ToString::to_string)
-        ),
-        "Compatibility is checked on install and Apply; load failures are retained below.".into(),
-        "Package is global; configuration and private state survive removal.".into(),
-    ]);
+    details.extend(
+        metadata
+            .homepage
+            .clone()
+            .map(|url| ExtensionDetail::Field("Homepage", url)),
+    );
     details
+}
+
+/// The top-level keys of a configuration object, never its values.
+fn config_keys(configuration: &serde_json::Value) -> Option<ExtensionDetail> {
+    let keys = configuration
+        .as_object()?
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    (!keys.is_empty()).then(|| ExtensionDetail::Field("Config", keys.join(", ")))
 }
 
 fn plugin_observation(
     id: &str,
+    installed: Option<&semver::Version>,
     snapshots: &[PluginLoaderSnapshot],
-    details: &mut Vec<String>,
+    details: &mut Vec<ExtensionDetail>,
 ) -> Option<&'static str> {
     let mut status = None;
     for plugin in snapshots
@@ -311,10 +326,12 @@ fn plugin_observation(
         .filter(|entry| entry.id == id)
     {
         if let Some(live) = &plugin.live {
-            details.push(format!(
-                "Mounted version: {} · mount {:?}",
-                live.applied.package.version, live.mount_id
-            ));
+            if installed != Some(&live.applied.package.version) {
+                details.push(ExtensionDetail::Field(
+                    "Mounted",
+                    live.applied.package.version.to_string(),
+                ));
+            }
             status = Some(
                 if live.stuck_retiring.is_some() || live.retiring == Some(true) {
                     "retiring"
@@ -330,38 +347,46 @@ fn plugin_observation(
                     "mounted"
                 },
             );
-            details.extend(live.stuck_retiring.iter().cloned());
-            if let Some(failures) = &live.failures {
-                details.push(format!("Activation failures: {failures:?}"));
-            }
             if !live.missing_requirements.is_empty() {
-                details.push(format!(
-                    "Missing services: {}",
-                    live.missing_requirements.join(", ")
+                details.push(ExtensionDetail::Field(
+                    "Waiting for",
+                    live.missing_requirements.join(", "),
                 ));
             }
-            details.push("Mounted is not proof of activation; observations may change during refresh. Usage authorization is re-read independently of remounting.".into());
+            details.extend(
+                live.stuck_retiring
+                    .iter()
+                    .cloned()
+                    .map(ExtensionDetail::Issue),
+            );
+            details.extend(
+                live.failures
+                    .iter()
+                    .flatten()
+                    .map(|failure| ExtensionDetail::Issue(failure.message().to_owned())),
+            );
         } else if plugin.desired.is_some() {
             status = Some("pending apply");
         }
         if let Some(failure) = &plugin.load_failure {
-            details.push(failure.diagnostic.clone());
+            details.push(ExtensionDetail::Issue(failure.diagnostic.clone()));
             status = Some("load failed");
         }
         if plugin.retained {
-            details.push("Invalid selection retained the old generation; repair configuration before applying.".into());
+            details.push(ExtensionDetail::Issue(
+                "Invalid selection; the previous version stays mounted".into(),
+            ));
         }
     }
     status
 }
 
-fn mcp_details(details: &mut Vec<String>, live: &McpServerStatus) {
-    details.push(format!(
-        "Live: {} · transport: {} · tools: {}",
-        live.state.as_str(),
-        live.transport,
+fn mcp_details(details: &mut Vec<ExtensionDetail>, live: &McpServerStatus) {
+    details.push(ExtensionDetail::Field("Transport", live.transport.into()));
+    details.push(ExtensionDetail::Field(
+        "Tools",
         live.tool_count
-            .map_or_else(|| "unknown".into(), |count| count.to_string())
+            .map_or_else(|| "unknown".into(), |count| count.to_string()),
     ));
-    details.extend(live.error.iter().cloned());
+    details.extend(live.error.iter().cloned().map(ExtensionDetail::Issue));
 }

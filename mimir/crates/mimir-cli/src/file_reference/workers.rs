@@ -134,7 +134,7 @@ pub(super) fn matcher_worker(
                         nucleo.pattern.reparse(
                             0,
                             &query,
-                            CaseMatching::Ignore,
+                            CaseMatching::Smart,
                             Normalization::Smart,
                             append,
                         );

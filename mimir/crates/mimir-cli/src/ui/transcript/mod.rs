@@ -82,6 +82,36 @@ impl RenderedSegment {
 const VISIBLE_OVERSCAN_ROWS: usize = 2;
 const STARTUP_SPLASH_MESSAGE_GAP_ROWS: usize = 2;
 
+/// The running title of the latest running call when the transcript shows no row for it.
+pub(super) fn hidden_running_title(app: &App) -> Option<&str> {
+    let tool = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .rev()
+        .find_map(|part| match part {
+            crate::state::TurnPart::Tool(tool)
+                if tool.status == crate::state::ToolStatus::Running =>
+            {
+                Some(tool)
+            }
+            _ => None,
+        })?;
+    let output_mode = if app.state.transcript_expansion() == crate::state::TranscriptExpansion::None
+    {
+        tool::ToolOutputMode::Preview
+    } else {
+        tool::ToolOutputMode::Full
+    };
+    tool::tool_is_hidden(tool, output_mode, app.state.transcript.details()).then(|| {
+        tool.presentation
+            .running_title
+            .as_deref()
+            .unwrap_or(&tool.presentation.title)
+    })
+}
+
 pub(crate) fn transcript_total_height(
     app: &App,
     width: u16,

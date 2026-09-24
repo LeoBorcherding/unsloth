@@ -1,7 +1,10 @@
 //! Project source definitions and optional owner observations into final rows.
 use std::path::{Path, PathBuf};
 
-use super::{ExtensionEntry, ExtensionInventory, ExtensionScope, ExtensionTab, ExtensionTarget};
+use super::{
+    ExtensionDetail, ExtensionEntry, ExtensionInventory, ExtensionScope, ExtensionTab,
+    ExtensionTarget,
+};
 use crate::{config::ConfigStore, runtime::ConfiguredHooksSnapshot};
 use mimir_tools::prompt_context::PromptContextSnapshot;
 
@@ -57,10 +60,10 @@ impl ExtensionInventory {
                 "disabled"
             };
             let mut details = vec![
-                hook.path.display().to_string(),
-                format!("Event: {}", hook.event),
+                ExtensionDetail::Path("Path", hook.path.clone()),
+                ExtensionDetail::Field("Event", hook.event.clone()),
             ];
-            details.extend(hook.error.iter().cloned());
+            details.extend(hook.error.iter().cloned().map(ExtensionDetail::Issue));
             self.entries.push(ExtensionEntry {
                 id: format!("hook:{}:{}:{}", hook.path.display(), hook.event, hook.index),
                 tab: ExtensionTab::Hooks,
@@ -91,8 +94,8 @@ impl ExtensionInventory {
                     description: hook.event.clone(),
                     status: "pending removal".into(),
                     details: vec![
-                        hook.path.display().to_string(),
-                        "Still registered until Apply.".into(),
+                        ExtensionDetail::Path("Path", hook.path.clone()),
+                        ExtensionDetail::Field("Event", hook.event.clone()),
                     ],
                     target: ExtensionTarget::Diagnostic,
                     enabled: true,
@@ -165,20 +168,10 @@ impl ExtensionInventory {
             } else {
                 "available"
             };
-            let mut details = vec![
-                skill
-                    .meta
-                    .path
-                    .clone()
-                    .unwrap_or_else(|| "Bundled with Mimir".into()),
-                skill.meta.description.clone(),
-            ];
-            if let Some(current) = current {
-                details.push(format!(
-                    "Applied generation: {:?}; selected: {applied}",
-                    current.generation()
-                ));
-            }
+            let details = vec![path.clone().map_or_else(
+                || ExtensionDetail::Field("Source", "bundled with Mimir".into()),
+                |path| ExtensionDetail::Path("Path", path),
+            )];
             self.entries.push(ExtensionEntry {
                 id: format!(
                     "skill:{}:{}",
@@ -235,10 +228,7 @@ impl ExtensionInventory {
                         "disabled"
                     }
                     .into(),
-                    details: vec![
-                        skill.source_label(),
-                        format!("Plugin-owned body; generation {:?}", skill.generation()),
-                    ],
+                    details: vec![skill_source(&skill)],
                     target: ExtensionTarget::Skill {
                         name: skill.name().into(),
                         path: None,
@@ -257,10 +247,7 @@ impl ExtensionInventory {
                     name: skill.name().into(),
                     description: skill.description().into(),
                     status: "pending removal".into(),
-                    details: vec![
-                        skill.source_label(),
-                        "Still in the session catalog until Apply.".into(),
-                    ],
+                    details: vec![skill_source(&skill)],
                     target: ExtensionTarget::Diagnostic,
                     enabled,
                     editable: false,
@@ -274,19 +261,43 @@ impl ExtensionInventory {
         if self.entries.iter().any(|entry| entry.id == id) {
             return;
         }
+        let (title, rest) = first_clause(&message);
         self.entries.push(ExtensionEntry {
             id,
             tab,
             scope: ExtensionScope::Effective,
-            name: "Configuration warning".into(),
-            description: message.clone(),
+            name: title.into(),
+            description: rest.into(),
             status: "warning".into(),
-            details: vec![message],
+            details: vec![ExtensionDetail::Issue(message)],
             target: ExtensionTarget::Diagnostic,
             enabled: false,
             editable: false,
         });
     }
+}
+
+/// Splits a diagnostic into its first clause, used as the row title, and the rest.
+fn first_clause(message: &str) -> (&str, &str) {
+    [": ", "; ", ". "]
+        .into_iter()
+        .filter_map(|separator| {
+            message
+                .find(separator)
+                .filter(|index| *index > 0)
+                .map(|index| (index, separator.len()))
+        })
+        .min()
+        .map_or((message.trim(), ""), |(index, length)| {
+            (message[..index].trim(), message[index + length..].trim())
+        })
+}
+
+fn skill_source(skill: &mimir_tools::prompt_context::PinnedSkill) -> ExtensionDetail {
+    skill.source_path().map_or_else(
+        || ExtensionDetail::Field("Source", skill.source_label()),
+        |path| ExtensionDetail::Path("Path", PathBuf::from(path)),
+    )
 }
 
 pub(super) fn scope(path: &Path, cwd: &Path) -> ExtensionScope {

@@ -143,6 +143,14 @@ fn finished_tool(id: &str, name: &str, input: &serde_json::Value, output: &str) 
         presentation,
         None,
     ));
+    if name == "shell" {
+        // A native shell finish carries its process facts.
+        tool.shell_execution =
+            mimir_tools::ShellExecutionMetadata::from_metadata(&serde_json::json!({
+                "command": tool.input.command.as_deref().unwrap_or_default(),
+                "status": "completed", "exitCode": 0, "outputEmpty": output.is_empty(),
+            }));
+    }
     tool
 }
 
@@ -842,7 +850,7 @@ fn assert_committed_inline_reuse(mut app: App) {
 }
 
 #[tokio::test]
-async fn native_inspect_keeps_honest_waiting_label_across_background_completions() {
+async fn native_inspect_has_no_row_until_finished_across_background_completions() {
     use mimir_tools::shell::ShellTool;
     use serde_json::json;
 
@@ -894,9 +902,10 @@ async fn native_inspect_keeps_honest_waiting_label_across_background_completions
         SubagentRunStatus::Completed,
         "done",
     );
-    assert!(
-        rendered_text(&all_viewport_lines(&app, 80, &mut cache))
-            .contains("Waiting for background terminal")
+    // The status line names a running poll; the transcript shows no row for it.
+    assert_eq!(
+        rendered_text(&all_viewport_lines(&app, 80, &mut cache)),
+        before
     );
     assert_eq!(
         rendered_text(&all_viewport_lines(&app, 80, &mut cache))
@@ -911,7 +920,7 @@ async fn native_inspect_keeps_honest_waiting_label_across_background_completions
         .record_subagent_completion(completion.clone(), false);
     assert_eq!(app.state.transcript.progressing_parts()[0], running);
     assert!(
-        rendered_text(&all_viewport_lines(&app, 80, &mut cache))
+        !rendered_text(&all_viewport_lines(&app, 80, &mut cache))
             .contains("Waiting for background terminal")
     );
 
@@ -1943,7 +1952,7 @@ fn turn_lines_preserves_text_tool_text_order() {
     assert!(before < tool);
     assert!(tool < after);
     assert_eq!(rendered[before], "before");
-    assert_eq!(rendered[tool], "◆︎ Command returned echo ok");
+    assert_eq!(rendered[tool], "◆︎ Ran echo ok");
     assert_eq!(rendered[after], "after");
     assert_eq!(rendered[tool - 1], "");
     assert_eq!(rendered[tool + 2], "");

@@ -789,40 +789,6 @@ impl TranscriptState {
         changed
     }
 
-    pub(crate) fn refresh_retained_terminals(
-        &mut self,
-        snapshots: &[mimir_tools::RetainedTerminalSnapshot],
-    ) {
-        let refresh = |parts: &mut [TurnPart]| {
-            let mut changed = false;
-            for part in parts {
-                let TurnPart::Tool(tool) = part else {
-                    continue;
-                };
-                let status = tool
-                    .shell_execution
-                    .as_ref()
-                    .and_then(|shell| shell.launch_id)
-                    .and_then(|id| snapshots.iter().find(|snapshot| snapshot.launch_id == id))
-                    .map(|snapshot| snapshot.status);
-                if tool.live_shell_status != status {
-                    tool.live_shell_status = status;
-                    changed = true;
-                }
-            }
-            changed
-        };
-        for index in 0..self.turns.len() {
-            if refresh(&mut self.turns[index].parts) {
-                self.mark_turn_render_changed(index);
-                self.mark_transcript_changed();
-            }
-        }
-        if refresh(&mut self.progressing.parts) {
-            self.mark_progressing_changed();
-        }
-    }
-
     pub(crate) fn finish_tool_with_artifact_root(
         &mut self,
         tool: &FinishedTool,
@@ -925,9 +891,10 @@ impl TranscriptState {
         if id.is_empty() {
             return false;
         }
-        let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, id)
-            .filter(|tool| tool.status == ToolStatus::Running)
-        else {
+        // A shell call stays running until its finish carries the process outcome.
+        let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, id).filter(|tool| {
+            tool.status == ToolStatus::Running && tool.name != mimir_tools::tool_names::SHELL
+        }) else {
             return false;
         };
         tool.set_provisional_completion(is_error);

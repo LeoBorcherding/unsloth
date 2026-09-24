@@ -17,7 +17,7 @@ impl std::fmt::Debug for RuntimePlugins {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RuntimePlugins")
-            .field("plugins", &self.loader.names().len())
+            .field("plugins", &self.loader.display_names().len())
             .finish_non_exhaustive()
     }
 }
@@ -147,7 +147,7 @@ impl RuntimeHost {
         *self
             .process_plugin_names
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = plugins.loader.names();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = plugins.loader.display_names();
         Ok(warnings)
     }
 
@@ -184,7 +184,8 @@ impl RuntimeHost {
             *self
                 .process_plugin_names
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = process.loader.names();
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                process.loader.display_names();
         } else {
             outcome
                 .diagnostics

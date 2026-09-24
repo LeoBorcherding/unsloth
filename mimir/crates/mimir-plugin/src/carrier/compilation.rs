@@ -169,11 +169,7 @@ impl InstanceFactory {
             &self.engine,
             GuestStore::new(
                 self.package.id.clone(),
-                self.package
-                    .metadata
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| self.package.id.clone()),
+                self.package.display_name().to_owned(),
                 configuration,
                 activation,
                 self.memory_limit,

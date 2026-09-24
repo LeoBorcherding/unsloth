@@ -362,7 +362,7 @@ impl SessionHost {
     }
 
     pub(crate) fn plugin_names(&self) -> Vec<String> {
-        self.plugin_loader.names()
+        self.plugin_loader.display_names()
     }
 
     pub(crate) const fn frontend(&self) -> SessionFrontend {

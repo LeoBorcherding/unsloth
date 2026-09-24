@@ -1,5 +1,5 @@
 use crate::ui::hyperlink::LineLinks;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use super::RenderedSegment;
 
@@ -19,8 +19,8 @@ use activity::ToolActivity;
 use metadata::{file_change_profile, tool_display_kind};
 use output::display_text;
 use presentation::{
-    StandaloneLead, ToolDetailPolicy, ToolHeading, exploration_title, row_group_heading,
-    standalone_lead, tool_activities, tool_transcript_view,
+    StandaloneLead, ToolDetailPolicy, ToolHeading, ToolHeadingSummary, exploration_title,
+    row_group_heading, standalone_lead, tool_activities, tool_transcript_view,
 };
 use render::{
     ActivitySummary, file_change_lead_lines, preview_output_rows, search_result_output_lines,
@@ -118,11 +118,14 @@ pub(super) fn tool_lines(
 }
 
 /// Quiet calls show only with details expanded or in full output, unless they failed.
+/// A running background poll has no row: the status line names it, and once finished it
+/// joins its command's row.
 pub(super) fn tool_is_hidden(tool: &ToolCall, output_mode: ToolOutputMode, details: bool) -> bool {
-    tool.presentation.quiet
-        && tool.status != ToolStatus::Error
-        && output_mode == ToolOutputMode::Preview
-        && !details
+    (tool.status == ToolStatus::Running && shell::is_native(tool) && shell::action(tool) != "run")
+        || (tool.presentation.quiet
+            && tool.status != ToolStatus::Error
+            && output_mode == ToolOutputMode::Preview
+            && !details)
 }
 
 /// Preview rows for adjacent calls sharing a row group: one `label · items`
@@ -185,10 +188,11 @@ fn subagent_result_lines(
 
 pub(super) fn tool_is_groupable_exploration(tool: &ToolCall) -> bool {
     let kind = tool_display_kind(tool);
-    if tool.status.is_error()
-        || kind == mimir_tools::ToolDisplayKind::ImageView
-        || (kind == mimir_tools::ToolDisplayKind::Shell && !shell::can_explore(tool))
-    {
+    if kind == mimir_tools::ToolDisplayKind::Shell {
+        if !shell::can_explore(tool) {
+            return false;
+        }
+    } else if tool.status.is_error() || kind == mimir_tools::ToolDisplayKind::ImageView {
         return false;
     }
     let activities = tool_activities(tool, kind);
@@ -201,19 +205,50 @@ pub(super) fn grouped_exploration_lines(
     output_mode: ToolOutputMode,
 ) -> RenderedSegment {
     let status = exploration_group_status(tools);
-    let heading = ToolHeading::plain(exploration_title(status));
-    let mut lines = tool_header_lines_for_status(status, &heading, width);
-
-    append_activity_summaries(
-        &mut lines,
-        tools.iter().flat_map(|tool| {
+    let mut failed = 0;
+    let mut alarming = false;
+    let summaries = tools
+        .iter()
+        .flat_map(|tool| {
             let kind = tool_display_kind(tool);
             let activities = tool_activities(tool, kind);
-            activity_summaries(&activities, tool.status)
-        }),
-        width,
-        output_mode,
-    );
+            let Some(failure) = shell::failure(tool) else {
+                return activity_summaries(&activities, tool.status);
+            };
+            // A search exiting 1 found no matches; report the code without alarm.
+            let no_matches = tool
+                .shell_execution
+                .as_ref()
+                .is_some_and(|shell| shell.exit_code == Some(1))
+                && activities
+                    .iter()
+                    .any(|activity| matches!(activity, ToolActivity::Search { .. }));
+            failed += 1;
+            alarming |= !no_matches;
+            let mut summaries = activity_summaries(&activities, ToolStatus::Done);
+            if let Some(last) = summaries.last_mut() {
+                last.summary.outcome = Some(Span::styled(
+                    format!(" ({failure})"),
+                    if no_matches {
+                        crate::ui::theme::muted_style()
+                    } else {
+                        crate::ui::theme::error_style()
+                    },
+                ));
+            }
+            summaries
+        })
+        .collect::<Vec<_>>();
+    let mut heading = ToolHeading::plain(exploration_title(status));
+    if failed > 0 {
+        heading.summary = Some(ToolHeadingSummary::Dot(format!("{failed} failed")));
+    }
+    let mut lines = tool_header_lines_for_status(status, &heading, width);
+    if alarming && let Some(note) = lines.first_mut().and_then(|line| line.spans.last_mut()) {
+        note.style = crate::ui::theme::error_style();
+    }
+
+    append_activity_summaries(&mut lines, summaries, width, output_mode);
 
     let mut annotations = Vec::new();
     if output_mode == ToolOutputMode::Full {
@@ -490,7 +525,11 @@ fn activity_summaries(
                 .summaries()
                 .into_iter()
                 .map(move |text| CategorizedActivitySummary {
-                    summary: ActivitySummary { text, status },
+                    summary: ActivitySummary {
+                        text,
+                        status,
+                        outcome: None,
+                    },
                     fetch,
                 })
         })
@@ -529,6 +568,7 @@ fn preview_activity_summaries(summaries: Vec<CategorizedActivitySummary>) -> Vec
                     }
                 ),
                 status: ToolStatus::Done,
+                outcome: None,
             },
         );
     }
@@ -625,6 +665,7 @@ mod activity_preview_tests {
             summary: ActivitySummary {
                 text: text.to_string(),
                 status,
+                outcome: None,
             },
             fetch: kind == ActivityCountKind::Fetch,
         }

@@ -1408,6 +1408,26 @@ async fn models_dev_fetch_disabled_never_calls_fetcher() {
 }
 
 #[test]
+fn models_json_provider_without_base_url_or_base_spec_is_skipped_quietly() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"ollama-cloud":{"models":{"glm-5.3-flash":{}}},"ollama":{"name":"Ollama","baseUrl":"http://localhost:11434/v1","api":"openai-chat-completions","auth":"none","models":{"qwen":{}}}}}"#,
+    )
+    .expect("models should be written");
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!settings.custom_providers.contains_key("ollama-cloud"));
+    assert!(settings.custom_providers.contains_key("ollama"));
+}
+
+#[test]
 fn malformed_env_keys_and_headers_reject_provider() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
