@@ -107,7 +107,7 @@ async fn recovered_terminal(retained: bool) {
         let controller = Arc::new(SessionController::new(runtime, host, Arc::new(Mutex::new(CancellationToken::new()))));
         let mut first = None;
         for index in 0..100 {
-            let mut receipt = controller.submit(RunInput::new(format!("request-{index}")), crate::runtime::controller::InputDelivery::FollowUp).await.unwrap();
+            let mut receipt = controller.submit(RunInput::new(format!("request-{index} {}", "context ".repeat(100))), crate::runtime::controller::InputDelivery::FollowUp).await.unwrap();
             receipt.completion.outcome().await.unwrap().unwrap_or_else(|error| panic!("request-{index} failed: {error:?}"));
             if first.is_none() {
                 let state = receipt.completion.snapshot();

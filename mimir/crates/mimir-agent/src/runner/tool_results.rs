@@ -12,13 +12,11 @@ use super::{
     context_events::{
         emit_agent_event, emit_projected_context_snapshot, record_auxiliary_usage_event,
     },
-    execution_state,
-    guidance::GuidanceQueue,
-    history,
+    execution_state, history,
     tool_invocation::ToolExecutionResult,
     tool_output,
     tool_plan_events::plan_event_after_tool_end,
-    tool_result_guards::{annotate_tool_error_counts, tool_outcome_guidance},
+    tool_result_guards::annotate_tool_error_counts,
     tool_state::ToolExecutionState,
 };
 
@@ -29,7 +27,6 @@ pub(super) async fn record_tool_results(
     event_tx: &crate::SessionEventEmitter,
     tool_calls: &mut Vec<FinishedTool>,
     results: Vec<ToolExecutionResult>,
-    guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     if let Some(error) = results
         .iter()
@@ -52,11 +49,6 @@ pub(super) async fn record_tool_results(
             &execution.tool_input,
             &mut execution.result,
         );
-        if let Some(outcome_guidance) =
-            tool_outcome_guidance(&execution.tool_name, &execution.result)
-        {
-            guidance.push_tool_outcome(outcome_guidance);
-        }
         let (mut finished, reductions) = finalize_tool_output(
             &agent.runtime.tools,
             &execution,
@@ -430,7 +422,6 @@ mod tests {
                 duration: Duration::ZERO,
                 interrupted: false,
             }],
-            &mut GuidanceQueue::new(),
         )
         .await
         .expect("record image result");
@@ -504,7 +495,6 @@ mod tests {
         let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
         let event_tx = agent.event_emitter();
         let mut tool_calls = Vec::new();
-        let mut guidance = GuidanceQueue::new();
 
         record_tool_results(
             &agent,
@@ -526,7 +516,6 @@ mod tests {
                 duration: Duration::from_millis(5),
                 interrupted: false,
             }],
-            &mut guidance,
         )
         .await
         .expect("tool result recording should succeed");
@@ -573,7 +562,6 @@ mod tests {
         let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
         let event_tx = agent.event_emitter();
         let mut tool_calls = Vec::new();
-        let mut guidance = GuidanceQueue::new();
         let result = ToolResult::success("completed side effect").with_model_content(vec![
             ContentBlock::Image {
                 source: mimir_types::ImageSource::local_path(
@@ -603,7 +591,6 @@ mod tests {
                 duration: Duration::from_millis(5),
                 interrupted: false,
             }],
-            &mut guidance,
         )
         .await
         .expect_err("missing model image should fail result persistence");

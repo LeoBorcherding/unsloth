@@ -9,15 +9,15 @@ use mimir_types::{Message, text::truncate_middle_with_marker};
 
 use crate::{Agent, ExecutionController};
 
-const RECENT_OBSERVATION_LIMIT: usize = 8;
 const RETAINED_TERMINAL_LIMIT: usize = 4;
 const WORKSPACE_FACT_LIMIT: usize = 6;
-const WORKSPACE_PATH_LIMIT: usize = 4;
 const RUNTIME_TEXT_CHAR_LIMIT: usize = 320;
-const RUNTIME_PATH_CHAR_LIMIT: usize = 240;
+const TERMINAL_COMMAND_CHAR_LIMIT: usize = 120;
 const RUNTIME_TRUNCATION_MARKER: &str = " ... [truncated] ... ";
 
-/// Assembles current execution facts for one provider request.
+/// Assembles current execution facts for one provider request. Only facts the
+/// model cannot read from its own tool results belong here, each coarse enough
+/// to change rarely: an unchanged section is not resent.
 pub(super) fn assemble(
     agent: &Agent,
     execution: &ExecutionController,
@@ -33,18 +33,7 @@ pub(super) fn assemble(
             coarse_duration(snapshot.elapsed_ms),
             coarse_duration(remaining_ms),
         );
-    } else {
-        let _ = writeln!(
-            text,
-            "- Time: {} elapsed; unbounded run",
-            coarse_duration(snapshot.elapsed_ms)
-        );
     }
-    let _ = writeln!(
-        text,
-        "- Progress: {} model call(s); {} tool call(s)",
-        snapshot.model_calls, snapshot.tool_calls
-    );
 
     if agent
         .runtime
@@ -71,8 +60,7 @@ pub(super) fn assemble(
 
     append_context_fact(&mut text, agent, request_messages);
     append_shell_facts(&mut text, agent);
-    append_workspace_facts(&mut text, agent);
-    append_observations(&mut text, agent, request_messages);
+    append_validation_facts(&mut text, agent);
     text.trim_end().to_string()
 }
 
@@ -312,10 +300,10 @@ fn append_context_fact(text: &mut String, agent: &Agent, messages: &[Message]) {
     let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
     let context_window = agent.model_context_window(model);
     if used > 0 && context_window > 0 {
-        let percent = used.saturating_mul(100) / context_window;
+        let band = used.saturating_mul(10) / context_window * 10;
         let _ = writeln!(
             text,
-            "- Context: reconciled prompt {used}/{context_window} tokens ({percent}%)"
+            "- Context: about {band}% of the {context_window}-token window used"
         );
     } else {
         let _ = writeln!(text, "- Context: {} message(s) assembled", messages.len());
@@ -344,141 +332,71 @@ fn append_shell_facts(text: &mut String, agent: &Agent) {
         .tool_runtime
         .retained_terminal_snapshots(RETAINED_TERMINAL_LIMIT);
     if !terminals.is_empty() {
-        text.push_str("- Retained terminals:");
+        text.push_str("- Background terminals:");
         for terminal in terminals {
             let _ = write!(
                 text,
-                "\n  - session {} {} unread={} duration_ms={} cwd {} command: {}",
+                "\n  - session {} {}",
                 terminal.session_id,
-                terminal.status.as_str(),
-                terminal.has_unread_output,
-                terminal.duration_ms,
-                bounded_runtime_path(Path::new(&terminal.cwd), &agent.runtime.tools.working_dir),
-                bounded_runtime_text(&terminal.command),
+                terminal.status.as_str()
             );
             if let Some(exit_code) = terminal.exit_code {
                 let _ = write!(text, " exit={exit_code}");
             }
-            if let Some(reason) = terminal.termination_reason {
-                let _ = write!(text, " reason={}", bounded_runtime_text(&reason));
+            if terminal.has_unread_output {
+                text.push_str(" with unread output");
             }
+            let command = terminal.command.lines().next().unwrap_or_default();
+            let _ = write!(
+                text,
+                ": {}",
+                truncate_middle_with_marker(
+                    command.trim(),
+                    TERMINAL_COMMAND_CHAR_LIMIT,
+                    RUNTIME_TRUNCATION_MARKER
+                )
+            );
         }
         text.push('\n');
     }
 }
-#[expect(
-    clippy::similar_names,
-    reason = "these names distinguish established domain concepts whose spelling is naturally similar"
-)]
-fn append_workspace_facts(text: &mut String, agent: &Agent) {
+
+/// Which validation runs still describe the current workspace: a later edit
+/// makes an earlier pass stale, which no single tool result shows.
+fn append_validation_facts(text: &mut String, agent: &Agent) {
     let state = agent.runtime.tools.tool_runtime.workspace_runtime_state();
-    if state.revision == 0 && state.mutations.is_empty() && state.validations.is_empty() {
+    if state.validations.is_empty() {
         return;
     }
-
-    let _ = writeln!(text, "- Workspace revision: {}", state.revision);
-    if !state.mutations.is_empty() {
-        text.push_str("- Recent mutations:");
-        for mutation in state
-            .mutations
-            .iter()
-            .rev()
-            .take(WORKSPACE_FACT_LIMIT)
-            .rev()
-        {
-            let shown = mutation
-                .paths
-                .iter()
-                .take(WORKSPACE_PATH_LIMIT)
-                .map(|path| bounded_runtime_path(Path::new(path), &agent.runtime.tools.working_dir))
-                .collect::<Vec<_>>();
-            let hidden = mutation.paths.len().saturating_sub(shown.len());
-            let _ = write!(
-                text,
-                "\n  - r{} {}: {}",
-                mutation.revision,
-                bounded_runtime_text(&mutation.tool_name),
-                shown.join(", ")
-            );
-            if hidden > 0 {
-                let _ = write!(text, " (+{hidden} more)");
-            }
-        }
-        text.push('\n');
-    }
-
-    if !state.validations.is_empty() {
-        let current = state
-            .validations
-            .iter()
-            .filter(|validation| validation.revision == state.revision)
-            .count();
-        let stale = state.validations.len().saturating_sub(current);
-        let _ = write!(text, "- Validation: {current} current, {stale} stale");
-        for validation in state
-            .validations
-            .iter()
-            .rev()
-            .take(WORKSPACE_FACT_LIMIT)
-            .rev()
-        {
-            let freshness = if validation.revision == state.revision {
-                "current"
-            } else {
-                "stale"
-            };
-            let outcome = if validation.succeeded {
-                "passed"
-            } else {
-                "failed"
-            };
-            let _ = write!(
-                text,
-                "\n  - {freshness} r{} {outcome}: {}",
-                validation.revision,
-                bounded_runtime_text(&validation.command)
-            );
-        }
-        text.push('\n');
-    }
-}
-
-fn append_observations(text: &mut String, agent: &Agent, _messages: &[Message]) {
-    let observations = agent
-        .runtime
-        .tools
-        .tool_runtime
-        .runtime_observations(RECENT_OBSERVATION_LIMIT);
-    if observations.is_empty() {
-        return;
-    }
-
-    text.push_str("- Recent evidence:");
-    for observation in observations {
-        let error = if observation.is_error { " error" } else { "" };
-        let duration = observation
-            .duration_millis
-            .map(|duration| format!(" {duration}ms"))
-            .unwrap_or_default();
+    let current = state
+        .validations
+        .iter()
+        .filter(|validation| validation.revision == state.revision)
+        .count();
+    let stale = state.validations.len().saturating_sub(current);
+    let _ = write!(text, "- Validation: {current} current, {stale} stale");
+    for validation in state
+        .validations
+        .iter()
+        .rev()
+        .take(WORKSPACE_FACT_LIMIT)
+        .rev()
+    {
+        let freshness = if validation.revision == state.revision {
+            "current"
+        } else {
+            "stale"
+        };
+        let outcome = if validation.succeeded {
+            "passed"
+        } else {
+            "failed"
+        };
         let _ = write!(
             text,
-            "\n  - #{} r{} {}:{}{}{} — {}",
-            observation.sequence,
-            observation.workspace_revision,
-            observation.kind.label(),
-            observation.tool_name,
-            duration,
-            error,
-            observation.summary
+            "\n  - {freshness} {outcome}: {}",
+            bounded_runtime_text(&validation.command)
         );
-        let paths = observation
-            .paths
-            .into_iter()
-            .map(|path| display_path(Path::new(&path), &agent.runtime.tools.working_dir))
-            .collect::<Vec<_>>();
-        if !paths.is_empty() {
-            let _ = write!(text, " paths: {}", paths.join(", "));
-        }
     }
     text.push('\n');
 }
@@ -525,14 +443,6 @@ fn bounded_runtime_text(text: &str) -> String {
     truncate_middle_with_marker(text, RUNTIME_TEXT_CHAR_LIMIT, RUNTIME_TRUNCATION_MARKER)
 }
 
-fn bounded_runtime_path(path: &Path, working_dir: &Path) -> String {
-    truncate_middle_with_marker(
-        &display_path(path, working_dir),
-        RUNTIME_PATH_CHAR_LIMIT,
-        RUNTIME_TRUNCATION_MARKER,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,23 +478,36 @@ mod tests {
         let rendered = assemble(&agent(), &execution, &[]);
 
         assert!(rendered.contains("1m 5s elapsed; 35s remaining"));
-        assert!(rendered.contains("0 model call(s); 0 tool call(s)"));
+        assert!(!rendered.contains("model call(s)"));
         assert!(!rendered.contains("phase "));
         assert!(!rendered.contains("Policy now"));
         assert!(!rendered.contains("stop broad exploration"));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn unbounded_state_has_elapsed_progress_without_phase_or_deadline() {
+    async fn unbounded_state_does_not_change_with_the_clock() {
         let execution = ExecutionController::new(None);
+        let before = assemble(&agent(), &execution, &[]);
         tokio::time::advance(Duration::from_secs(7)).await;
+        execution.record_tool_calls(3);
 
-        let rendered = assemble(&agent(), &execution, &[]);
+        let after = assemble(&agent(), &execution, &[]);
 
-        assert!(rendered.contains("7s elapsed; unbounded run"));
-        assert!(!rendered.contains("phase "));
-        assert!(!rendered.contains("remaining"));
-        assert!(!rendered.contains("Policy now"));
+        assert_eq!(before, after);
+        assert!(!after.contains("elapsed"));
+        assert!(!after.contains("remaining"));
+    }
+
+    #[test]
+    fn context_usage_is_reported_in_bands() {
+        let messages = [Message::user("x".repeat(90_000))];
+
+        let rendered = assemble(&agent(), &ExecutionController::new(None), &messages);
+
+        assert!(
+            rendered.contains("- Context: about 20% of the 100000-token window used"),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -686,8 +609,7 @@ mod tests {
             &ExecutionController::new(None),
             std::slice::from_ref(&checkpoint),
         );
-        assert!(running.contains(&format!("session {session_id} running")));
-        assert!(running.contains("command: sleep 1"));
+        assert!(running.contains(&format!("session {session_id} running: sleep 1")));
 
         tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
         let completed = assemble(
@@ -695,10 +617,7 @@ mod tests {
             &ExecutionController::new(None),
             std::slice::from_ref(&checkpoint),
         );
-        assert!(completed.contains(&format!("session {session_id} completed")));
-        assert!(completed.contains("duration_ms="));
-        assert!(completed.contains("exit=0"));
-        assert!(!completed.contains(&format!("session {session_id} running")));
+        assert!(completed.contains(&format!("session {session_id} completed exit=0: sleep 1")));
     }
 
     #[test]
@@ -727,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_state_bounds_mutations_and_marks_validation_freshness() {
+    fn execution_state_marks_validation_freshness_without_repeating_edits() {
         let agent = agent();
         for index in 0..8 {
             agent.runtime.tools.tool_runtime.record_workspace_mutation(
@@ -753,13 +672,10 @@ mod tests {
 
         let rendered = assemble(&agent, &ExecutionController::new(None), &[]);
 
-        assert!(rendered.contains("Workspace revision: 9"));
         assert!(rendered.contains("Validation: 1 current, 1 stale"));
-        assert!(rendered.contains("stale r8 passed: cargo test before-edit"));
-        assert!(rendered.contains("current r9 failed: cargo test after-edit"));
-        assert!(rendered.contains("src/latest.rs"));
-        assert!(rendered.contains("(+2 more)"));
-        assert!(!rendered.contains("src/0-0.rs"));
-        assert_eq!(rendered.matches("\n  - r").count(), WORKSPACE_FACT_LIMIT);
+        assert!(rendered.contains("stale passed: cargo test before-edit"));
+        assert!(rendered.contains("current failed: cargo test after-edit"));
+        assert!(!rendered.contains("src/latest.rs"));
+        assert!(!rendered.contains("revision"));
     }
 }

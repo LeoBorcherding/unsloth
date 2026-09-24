@@ -239,22 +239,11 @@ where
     F: FnOnce(String, bool) -> Fut,
     Fut: Future<Output = T>,
 {
-    let mut options = native_vcr::options(true);
-    if name == "compression" {
-        // Execution-state evidence includes measured tool duration, not the tool outcome.
-        options
-            .normalization_rules
-            .push(mimir_test_support::NormalizationRule::replace(
-                "archive-probe-duration",
-                r"(#1 r0 tool:archive_probe )\d+ms( — tool completed)",
-                "${1}<duration>ms${2}",
-            ));
-    }
     native_vcr::run(
         model,
         name,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings"),
-        options,
+        mimir_test_support::TransportOptions::default(),
         exercise,
     )
     .await

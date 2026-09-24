@@ -2,8 +2,6 @@ use mimir_types::Message;
 
 use crate::{RunInput, contract::RequestGuidance, turn_mode::acceptance::AcceptanceGuidance};
 
-const MAX_TOOL_OUTCOME_GUIDANCE_ITEMS: usize = 3;
-const MAX_TOOL_OUTCOME_CHARS: usize = 600;
 #[derive(Debug, Default)]
 pub(super) struct GuidanceQueue {
     pending: Vec<RequestGuidance>,
@@ -33,23 +31,11 @@ impl GuidanceQueue {
         ));
     }
 
-    pub(super) fn push_tool_outcome(&mut self, guidance: impl Into<String>) {
-        let guidance = trim_tool_outcome_guidance(guidance.into());
-        let already_pending = self.pending.iter().any(
-            |item| matches!(item, RequestGuidance::ToolOutcome(existing) if existing == &guidance),
-        );
-        if guidance.is_empty() || already_pending {
-            return;
+    /// Steering an interceptor returned when the turn tried to stop.
+    pub(super) fn push_steering(&mut self, steering: String) {
+        if !steering.trim().is_empty() {
+            self.push(RequestGuidance::Custom(steering));
         }
-        let existing_outcomes = self
-            .pending
-            .iter()
-            .filter(|item| matches!(item, RequestGuidance::ToolOutcome(_)))
-            .count();
-        if existing_outcomes >= MAX_TOOL_OUTCOME_GUIDANCE_ITEMS {
-            return;
-        }
-        self.push(RequestGuidance::ToolOutcome(guidance));
     }
 
     pub(super) fn push_acceptance_packs(&mut self, input: &RunInput, messages: &[Message]) {
@@ -78,18 +64,6 @@ impl GuidanceQueue {
     }
 }
 
-fn trim_tool_outcome_guidance(mut guidance: String) -> String {
-    guidance = guidance.split_whitespace().collect::<Vec<_>>().join(" ");
-    if guidance.chars().count() <= MAX_TOOL_OUTCOME_CHARS {
-        return guidance;
-    }
-    let mut trimmed = guidance
-        .chars()
-        .take(MAX_TOOL_OUTCOME_CHARS.saturating_sub(3))
-        .collect::<String>();
-    trimmed.push_str("...");
-    trimmed
-}
 pub(super) fn guidance_trace_names(request_guidance: &[RequestGuidance]) -> Vec<String> {
     let mut names = request_guidance
         .iter()
@@ -123,26 +97,6 @@ mod tests {
         assert_eq!(queue.drain(), Vec::new());
     }
 
-    #[test]
-    fn tool_outcome_guidance_is_deduplicated_and_bounded() {
-        let mut queue = GuidanceQueue::new();
-        queue.push_tool_outcome("same guidance");
-        queue.push_tool_outcome("same guidance");
-        queue.push_tool_outcome("second guidance");
-        queue.push_tool_outcome("third guidance");
-        queue.push_tool_outcome("fourth guidance");
-
-        let guidance = queue.drain();
-
-        assert_eq!(guidance.len(), 3);
-        assert_eq!(
-            guidance
-                .iter()
-                .filter(|item| matches!(item, RequestGuidance::ToolOutcome(_)))
-                .count(),
-            3
-        );
-    }
     #[test]
     fn acceptance_guidance_persists_across_tool_turns() {
         let mut queue = GuidanceQueue::new();

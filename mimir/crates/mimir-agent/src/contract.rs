@@ -43,7 +43,6 @@ pub enum RequestGuidance {
     RepeatedToolErrors,
     MaxTokenContinuation,
     StatusReminder,
-    ToolOutcome(String),
 
     AcceptancePacks {
         identifiers: Vec<String>,
@@ -62,7 +61,6 @@ impl RequestGuidance {
             Self::RepeatedToolErrors => "repeated_tool_errors",
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::StatusReminder => "status_reminder",
-            Self::ToolOutcome(_) => "tool_outcome",
 
             Self::AcceptancePacks { .. } => "acceptance_packs",
 
@@ -82,7 +80,6 @@ impl RequestGuidance {
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
             Self::StatusReminder => "If additional work already remains and this non-trivial task has no stable work-status snapshot, or its active milestone has actually changed, refresh the complete snapshot with `update_status` before continuing. If the work is otherwise complete or the current snapshot remains accurate, finish or continue normally without calling it. Never replace an otherwise-ready final response with a status-only tool call.".to_string(),
-            Self::ToolOutcome(text) => tool_outcome_guidance(text),
 
             Self::AcceptancePacks { text, .. } | Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
 
@@ -99,10 +96,6 @@ fn file_context_changed_guidance(paths: &[String]) -> String {
         let _ = write!(text, "\n- {path}");
     }
     text
-}
-
-fn tool_outcome_guidance(text: &str) -> String {
-    format!("Recent tool outcome guidance:\n{}", text.trim())
 }
 
 /// Options for rendering the complete agent contract.
@@ -1019,26 +1012,6 @@ mod tests {
                 .combined_instructions()
                 .contains("[CODE] - Code Mode")
         );
-    }
-
-    #[test]
-    fn tool_outcomes_render_as_request_local_guidance() {
-        let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
-            request_guidance: vec![RequestGuidance::ToolOutcome(
-                "search_contents_by_grep: broaden the pattern".to_string(),
-            )],
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(&opts, Vec::new());
-
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("Recent tool outcome guidance:\nsearch_contents_by_grep")
-        );
-        assert_eq!(opts.request_guidance[0].trace_name(), "tool_outcome");
     }
 
     #[test]

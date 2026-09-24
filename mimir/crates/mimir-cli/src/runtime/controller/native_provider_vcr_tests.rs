@@ -30,8 +30,8 @@ fn fixture_root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings/workflows")
 }
 
-fn workflow_options(elapsed_clock: bool) -> mimir_test_support::TransportOptions {
-    let mut options = native_vcr::options(elapsed_clock);
+fn workflow_options() -> mimir_test_support::TransportOptions {
+    let mut options = mimir_test_support::TransportOptions::default();
     // TempDir randomizes the real session cwd between capture and replay.
     options.normalization_rules.push(NormalizationRule::replace(
         "workflow-temp-dir",
@@ -48,17 +48,6 @@ fn workflow_options(elapsed_clock: bool) -> mimir_test_support::TransportOptions
         "plan-artifact-filename",
         r"\.mimir/plans/\d{4}-\d{2}-\d{2}t\d{2}-\d{2}-\d{2}-[a-z0-9-]+\.md",
         ".mimir/plans/<plan-file>.md",
-    ));
-
-    options.normalization_rules.push(NormalizationRule::replace(
-        "plan-context-token-count",
-        r"Context: reconciled prompt \d+/1048576 tokens",
-        "Context: reconciled prompt <tokens>/1048576 tokens",
-    ));
-    options.normalization_rules.push(NormalizationRule::replace(
-        "submit-tool-duration",
-        r"#1 r0 tool:submit \d+ms",
-        "#1 r0 tool:submit <duration>ms",
     ));
 
     options
@@ -202,7 +191,7 @@ async fn luna_foreground_subagent_delegation() {
         LUNA,
         "foreground-subagent-delegation",
         &fixture_root(),
-        workflow_options(false),
+        workflow_options(),
         exercise_delegation,
     )
     .await
@@ -371,7 +360,7 @@ async fn deepseek_plan_submit_accept_implement() {
         DEEPSEEK,
         "plan-submit-accept-implement",
         &fixture_root(),
-        workflow_options(true),
+        workflow_options(),
         exercise_plan,
     )
     .await

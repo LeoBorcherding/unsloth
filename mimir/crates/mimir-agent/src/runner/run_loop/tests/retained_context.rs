@@ -56,7 +56,8 @@ async fn retained_context_keeps_provider_prefix_after_two_actual_tool_iterations
         crate::runner::retained_context::retained_messages(&agent.messages())
     );
     let updates = crate::runner::retained_context::retained_messages(&persisted);
-    assert_eq!(updates.len(), 3);
+    // Tool iterations that change no runtime fact add no update.
+    assert_eq!(updates.len(), 1);
     assert!(updates[0].model_text().contains("active_build_mode"));
     for delta in &updates[1..] {
         assert!(

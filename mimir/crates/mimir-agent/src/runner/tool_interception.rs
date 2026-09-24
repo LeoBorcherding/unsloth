@@ -11,7 +11,7 @@ use crate::{
     interception::InterceptionFailure,
 };
 
-use super::tool_invocation::{ToolExecutionResult, ToolRunRequest};
+use super::tool_invocation::ToolRunRequest;
 
 pub(super) struct EffectiveToolPreExecution {
     pub(super) input: serde_json::Value,
@@ -301,13 +301,6 @@ pub(super) async fn run_tool_post_execution(
             (input, result)
         }
     }
-}
-
-pub(super) fn tool_batch_context(results: &[ToolExecutionResult]) -> Vec<String> {
-    results
-        .iter()
-        .filter_map(|result| result.result.model_guidance.clone())
-        .collect()
 }
 
 #[expect(

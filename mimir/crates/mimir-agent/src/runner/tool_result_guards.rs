@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use mimir_tools::{ToolResult, ToolResultState, ToolRetryPolicy};
+use mimir_tools::{ToolResult, ToolRetryPolicy};
 
 use super::tool_state::ToolExecutionState;
 
@@ -64,24 +64,6 @@ pub(super) fn annotate_tool_error_counts(
     result.model_guidance.get_or_insert(guidance);
 }
 
-pub(super) fn tool_outcome_guidance(tool_name: &str, result: &ToolResult) -> Option<String> {
-    if tool_name == mimir_tools::tool_names::EDIT_FILE {
-        return None;
-    }
-    let no_matches = result
-        .presentation
-        .as_ref()
-        .is_some_and(|presentation| presentation.result_state == Some(ToolResultState::NoMatches));
-    if !result.is_error && !no_matches {
-        return None;
-    }
-    let guidance = result.model_guidance.as_deref()?.trim();
-    if guidance.is_empty() {
-        return None;
-    }
-    Some(format!("{tool_name}: {guidance}"))
-}
-
 fn tool_error_count_key(
     tool_name: &str,
     tool_input: &serde_json::Value,
@@ -121,12 +103,5 @@ mod tests {
         );
         assert!(first.len() < 100);
         assert_ne!(first, second);
-    }
-
-    #[test]
-    fn edit_recovery_is_not_duplicated_into_system_guidance() {
-        let result = ToolResult::error("Current anchors: Beacon§new")
-            .with_model_guidance("Use the supplied current anchors.");
-        assert!(tool_outcome_guidance(mimir_tools::tool_names::EDIT_FILE, &result).is_none());
     }
 }

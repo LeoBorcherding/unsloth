@@ -154,20 +154,11 @@ fn verify(output: &AgentOutput, stored: &[Message], project: &Path, recover: boo
 }
 
 async fn scenario(model: ScenarioModel, name: &str, recover: bool) {
-    let mut options = native_vcr::options(true);
-    // Error evidence includes measured tool duration, not part of the tool outcome.
-    options
-        .normalization_rules
-        .push(mimir_test_support::NormalizationRule::replace(
-            "read-error-duration",
-            r"((?:tool_error:read_file|file_read:read_file|retrieval:search_paths_by_glob) )\d+ms( )",
-            "${1}<elapsed>ms${2}",
-        ));
     let (output, stored, project) = native_vcr::run(
         model,
         name,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings"),
-        options,
+        mimir_test_support::TransportOptions::default(),
         |endpoint, record| async move { exercise(&endpoint, record, model, recover).await },
     )
     .await

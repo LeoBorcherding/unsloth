@@ -9,7 +9,6 @@ use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use mimir_types::{Message, Result};
 
 use super::{
-    guidance::GuidanceQueue,
     tool_events::tool_use_blocks,
     tool_invocation::{ToolBatchMetadata, run_tools_parallel_pinned},
     tool_policy::ToolInvocationOrigin,
@@ -30,7 +29,6 @@ pub(super) async fn execute_tool_calls(
     event_tx: &crate::SessionEventEmitter,
     tool_calls: &mut Vec<FinishedTool>,
     run_context: ToolExecutionRunContext<'_>,
-    guidance: &mut GuidanceQueue,
 ) -> Result<()> {
     event_tx.attach(&state.tool_ctx);
     state.tool_ctx.session_mode = run_context.mode_selection.session_mode();
@@ -59,9 +57,6 @@ pub(super) async fn execute_tool_calls(
     run_context
         .execution
         .record_tool_calls(results.len().saturating_add(nested_tool_calls));
-    for context in super::tool_interception::tool_batch_context(&results) {
-        guidance.push_tool_outcome(context);
-    }
     agent.flush_goal_changes().await?;
 
     record_tool_results(
@@ -71,7 +66,6 @@ pub(super) async fn execute_tool_calls(
         event_tx,
         tool_calls,
         results,
-        guidance,
     )
     .await
 }

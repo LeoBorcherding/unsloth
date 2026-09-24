@@ -245,8 +245,9 @@ async fn typed_file_change_preserves_one_deadline_and_updates_next_request_conte
     assert!(
         Some(crate::runner::retained_context::text(&requests[1]))
             .is_some_and(|context| {
+                // The file change is in the tool result, not repeated here.
                 context.contains("remaining")
-                    && context.contains("changed 1 file(s)")
+                    && !context.contains("changed 1 file(s)")
                     && !context.contains("phase ")
             })
     );

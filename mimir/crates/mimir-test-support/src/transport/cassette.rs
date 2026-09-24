@@ -1060,42 +1060,6 @@ mod tests {
     }
 
     #[test]
-    fn reconciled_prompt_token_estimate_normalizes_between_runs() {
-        // The reconciled-prompt token estimate is computed on pre-normalized
-        // request text, so fresh anchor-word lengths shift the estimate and
-        // its derived percent slightly per run; the context budget stays.
-        let context = |tokens: usize, budget: usize| {
-            let percent = tokens * 100 / budget;
-            format!("- Context: reconciled prompt {tokens}/{budget} tokens ({percent}%)")
-        };
-        let recorded_context = context(17_580, 272_000);
-        let replayed_context = context(17_595, 272_000);
-        assert_ne!(recorded_context, replayed_context);
-
-        let mut options = TransportOptions::default();
-        options.normalization_rules.push(NormalizationRule::replace(
-            "reconciled-prompt-estimate",
-            r"(?P<pre>- Context: reconciled prompt )\d+(?P<slash>/)(?P<budget>\d+ tokens \()\d+(?P<pct>%\))",
-            "${pre}<prompt-tokens>${slash}${budget}<prompt-percent>${pct}",
-        ));
-        let mut recording = Normalizer::new(&options.normalization_rules).unwrap();
-        let recorded = recording
-            .scrub_request("lane", &wire_string(&recorded_context))
-            .unwrap();
-        let recorded_text = wire_value(&recorded);
-        assert_eq!(
-            recorded_text,
-            "- Context: reconciled prompt <prompt-tokens>/272000 tokens (<prompt-percent>%)"
-        );
-
-        let mut replay = Normalizer::new(&options.normalization_rules).unwrap();
-        let actual = replay
-            .scrub_request("lane", &wire_string(&replayed_context))
-            .unwrap();
-        assert_eq!(actual, recorded);
-    }
-
-    #[test]
     fn learned_paths_child_handles_and_provider_ids_restore_in_responses() {
         let mut options = TransportOptions::default();
         options

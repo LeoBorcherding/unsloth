@@ -1731,7 +1731,7 @@ async fn handle_stop_reason(
         } => return Err(MimirError::Cancelled),
     };
     for steering in decision.steering {
-        state.guidance.push_tool_outcome(steering);
+        state.guidance.push_steering(steering);
     }
     Ok(if decision.stop {
         TurnAction::Break
@@ -1811,7 +1811,6 @@ async fn handle_tool_use_stop(
             mode_selection: state.selection,
             execution,
         },
-        &mut state.guidance,
     )
     .await?;
     record_tool_batch_status(state, first_new_tool_call);

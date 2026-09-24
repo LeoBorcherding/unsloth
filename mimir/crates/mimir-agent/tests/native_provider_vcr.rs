@@ -108,7 +108,7 @@ async fn scenario(model: ScenarioModel, name: &str, tool_followup: bool) {
         model,
         name,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings"),
-        native_vcr::options(tool_followup),
+        mimir_test_support::TransportOptions::default(),
         |endpoint, record| async move { exercise(&endpoint, record, model, tool_followup).await },
     )
     .await
