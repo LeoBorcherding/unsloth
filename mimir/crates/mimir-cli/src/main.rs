@@ -32,12 +32,24 @@ mod subagents;
 mod trust;
 mod ui;
 
-#[tokio::main]
-async fn main() {
+/// Mimir's async work is I/O-bound, so a few workers keep it responsive. One
+/// worker per core only multiplies per-thread allocator arenas on large hosts:
+/// at 192 cores, idle arenas held most of the process's memory.
+const MAX_WORKER_THREADS: usize = 8;
+
+fn main() {
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("rustls crypto provider should be installed exactly once");
-    if let Err(error) = run().await {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(MAX_WORKER_THREADS);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()
+        .expect("the async runtime should start");
+    if let Err(error) = runtime.block_on(run()) {
         eprintln!("Error: {error}");
         std::process::exit(1);
     }
