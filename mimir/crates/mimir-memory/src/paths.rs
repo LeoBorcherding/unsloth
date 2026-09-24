@@ -91,7 +91,32 @@ pub const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 /// Returns the agent directory: `MIMIR_CODING_AGENT_DIR`, else `~/.mimir/agent`.
 #[must_use]
 pub fn agent_dir() -> PathBuf {
-    agent_dir_from(std::env::var_os(AGENT_DIR_ENV), home_dir)
+    resolve_existing_ancestors(agent_dir_from(std::env::var_os(AGENT_DIR_ENV), home_dir))
+}
+
+/// Resolves links among the configured directory's existing ancestors (macOS
+/// `/var`, a linked home) once, so contained access below it never follows one.
+fn resolve_existing_ancestors(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        return path;
+    }
+    let mut existing = path.as_path();
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(existing) {
+            return missing
+                .iter()
+                .rev()
+                .fold(resolved, |dir, name| dir.join(name));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return path,
+        }
+    }
 }
 
 fn agent_dir_from(
@@ -133,6 +158,26 @@ mod tests {
         assert_eq!(
             agent_dir_from(Some("/srv/mimir-test/agent".into()), home),
             PathBuf::from("/srv/mimir-test/agent")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_ancestor_of_the_agent_dir_is_resolved_for_contained_access() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, temp.path().join("link")).unwrap();
+
+        let resolved = resolve_existing_ancestors(temp.path().join("link/agent/sessions"));
+        assert_eq!(
+            resolved,
+            std::fs::canonicalize(&real).unwrap().join("agent/sessions")
+        );
+        assert!(
+            crate::contained_fs::ContainedDir::open(&resolved, true)
+                .unwrap()
+                .is_some()
         );
     }
 
