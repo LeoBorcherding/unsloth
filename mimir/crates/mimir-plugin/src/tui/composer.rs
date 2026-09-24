@@ -374,7 +374,8 @@ fn reserved_shortcut(shortcut: &Shortcut) -> bool {
                         'c' | 'i' | 'j' | 'k' | 'm' | 'o' | 'p' | 't' | 'u' | 'v'
                     )
         }
-        InputKey::Function(_) => false,
+        // The host opens its warnings viewer on F2.
+        InputKey::Function(number) => number == 2,
         _ => true,
     }
 }
@@ -590,9 +591,26 @@ mod tests {
                 modifiers: InputModifiers::default(),
                 command: "issues:create".into(),
             },
+            Shortcut {
+                key: InputKey::Function(2),
+                modifiers: InputModifiers::default(),
+                command: "issues:create".into(),
+            },
         ] {
             assert!(broker.register_shortcut(owner.clone(), shortcut).is_err());
         }
+        assert!(
+            broker
+                .register_shortcut(
+                    owner.clone(),
+                    Shortcut {
+                        key: InputKey::Function(3),
+                        modifiers: InputModifiers::default(),
+                        command: "issues:create".into(),
+                    },
+                )
+                .is_ok()
+        );
 
         broker.retire_composer_owner(&owner);
         drop(registration);

@@ -14,8 +14,7 @@ use crate::state::TextEditor;
 use super::super::{
     layout::{centered_rect, pad_to_width},
     theme::{
-        self, accent_color, cursor_style, highlight_bg, modal_bg, muted_color, subtle_color,
-        text_color,
+        self, accent_color, app_bg, cursor_style, modal_bg, muted_color, subtle_color, text_color,
     },
 };
 
@@ -160,15 +159,24 @@ pub(super) fn render_selectable_list(
     highlight_symbol: &'static str,
     area: Rect,
     base_style: Style,
-    selected_style: Style,
     buf: &mut Buffer,
 ) {
     buf.set_style(area, base_style);
     let selected = selected.filter(|index| *index < lines.len());
-    let items = lines.into_iter().map(ListItem::new).collect::<Vec<_>>();
+    let items = lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            ListItem::new(if Some(index) == selected {
+                selected_line(line)
+            } else {
+                line
+            })
+        })
+        .collect::<Vec<_>>();
     let list = List::new(items)
         .style(base_style)
-        .highlight_style(selected_style)
+        .highlight_style(selection_fill())
         .highlight_symbol(highlight_symbol)
         .highlight_spacing(HighlightSpacing::Always);
     let mut state = ListState::default().with_selected(selected);
@@ -190,11 +198,30 @@ pub(super) fn empty_list_line(message: &str, row_width: u16) -> Line<'static> {
     ))
 }
 
-pub(super) fn selected_row_style() -> Style {
-    Style::default()
-        .fg(text_color())
-        .bg(highlight_bg())
-        .add_modifier(Modifier::BOLD)
+/// A selected row is filled with the accent colour across its full width.
+fn selection_fill() -> Style {
+    Style::default().fg(app_bg()).bg(accent_color())
+}
+
+/// Puts a row on the selection fill. Every span turns readable on the accent; body text turns bold,
+/// while secondary text (dim, or coloured other than body text) keeps plain weight.
+pub(in crate::ui) fn selected_line(mut line: Line<'static>) -> Line<'static> {
+    line.style = selection_fill();
+    for span in &mut line.spans {
+        let secondary = span.style.add_modifier.contains(Modifier::DIM)
+            || span.style.fg.is_some_and(|fg| fg != text_color());
+        let weight = if secondary {
+            Modifier::empty()
+        } else {
+            Modifier::BOLD
+        };
+        span.style = span
+            .style
+            .patch(selection_fill())
+            .add_modifier(weight)
+            .remove_modifier(Modifier::DIM);
+    }
+    line
 }
 
 pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String {

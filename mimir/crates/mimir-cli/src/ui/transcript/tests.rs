@@ -1597,7 +1597,7 @@ async fn active_user_request_is_not_rendered_inline() {
         false,
         presentation,
     ));
-    app.state.view.finish_stream("Ready");
+    app.state.view.finish_stream();
 
     let rendered = all_viewport_lines(&app, 80, &mut cache)
         .iter()

@@ -107,8 +107,22 @@ impl Overlay {
             Self::Extensions(extensions) => extensions.handle_input(action),
             Self::Tree(tree) => handle_tree_key(tree, action),
             Self::Agents(agents) => handle_agents_key(agents, action),
+            Self::Warnings(warnings) => handle_warnings_key(warnings, action),
         }
     }
+}
+
+fn handle_warnings_key(
+    warnings: &mut crate::state::WarningsOverlay,
+    action: OverlayInputAction,
+) -> OverlayEffect {
+    match action {
+        OverlayInputAction::Back => return OverlayEffect::Back,
+        OverlayInputAction::Previous => warnings.select_previous(),
+        OverlayInputAction::Next => warnings.select_next(),
+        _ => {}
+    }
+    OverlayEffect::None
 }
 
 fn handle_stats_key(stats: &mut StatsOverlay, action: OverlayInputAction) -> OverlayEffect {
@@ -188,10 +202,11 @@ fn handle_command_menu_key(
             commands.select_previous();
             OverlayEffect::None
         }
-        OverlayInputAction::Next | OverlayInputAction::Tab => {
+        OverlayInputAction::Next => {
             commands.select_next();
             OverlayEffect::None
         }
+        OverlayInputAction::Tab => complete_selected_command(commands),
         OverlayInputAction::Activate => inline_command_handoff(commands)
             .or_else(|| prompt_effect_from_filter(commands))
             .unwrap_or_else(|| dispatch_selected_command(commands)),
@@ -201,6 +216,22 @@ fn handle_command_menu_key(
             inline_command_handoff(commands).unwrap_or(OverlayEffect::None)
         }
         _ => OverlayEffect::None,
+    }
+}
+
+/// Tab completes the selected command into the composer, ready for arguments, unless the filter
+/// already holds it.
+fn complete_selected_command(commands: &CommandPalette) -> OverlayEffect {
+    let Some(command) = commands.selected_command() else {
+        return OverlayEffect::None;
+    };
+    let text = format!("{} ", command.display_name());
+    if commands.filter.text().starts_with(&text) {
+        return OverlayEffect::None;
+    }
+    OverlayEffect::ContinueInlineCommand {
+        cursor: text.len(),
+        text,
     }
 }
 
@@ -1072,6 +1103,43 @@ mod tests {
             panic!("expected login overlay");
         };
         assert_eq!(login.provider_filter.text(), "z");
+    }
+
+    #[test]
+    fn command_menu_tab_completes_and_down_moves_selection() {
+        let mut commands = inline_commands();
+        commands.filter.insert_str("mo");
+        let mut overlay = Overlay::CommandMenu(Box::new(commands));
+
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Tab),
+            OverlayEffect::ContinueInlineCommand {
+                text: "/model ".to_string(),
+                cursor: "/model ".len(),
+            }
+        );
+
+        let mut commands = inline_commands();
+        commands.filter.insert_str("model ");
+        let mut overlay = Overlay::CommandMenu(Box::new(commands));
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Tab),
+            OverlayEffect::None
+        );
+        let Overlay::CommandMenu(commands) = &overlay else {
+            panic!("expected inline command menu");
+        };
+        assert_eq!(commands.filter.text(), "/model ");
+
+        let mut overlay = Overlay::CommandMenu(Box::new(inline_commands()));
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Next),
+            OverlayEffect::None
+        );
+        let Overlay::CommandMenu(commands) = &overlay else {
+            panic!("expected inline command menu");
+        };
+        assert_eq!(commands.selected, 1);
     }
 
     #[test]

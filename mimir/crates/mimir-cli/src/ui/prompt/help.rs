@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::ui::theme::{app_bg, subtle_color, text_color};
+use crate::ui::theme::{app_bg, muted_color, subtle_color, text_color, warning_color};
 
 const SEPARATOR: &str = " | ";
 
@@ -40,12 +40,79 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
     }
 
     buf.set_style(area, Style::default().bg(app_bg()));
-    Paragraph::new(help_line(
-        app.state.view.is_streaming,
-        app.is_compressing_context(),
-        area.width,
-    ))
-    .render(area, buf);
+    let notice = warnings_notice(app.state.view.warnings.len(), area);
+    let help_width = notice
+        .as_ref()
+        .map_or(area.width, |(notice, _)| notice.x - area.x - 1);
+    let line = if app.state.view.quit_armed {
+        quit_hint_line()
+    } else {
+        help_line(
+            app.state.view.is_streaming,
+            app.is_compressing_context(),
+            help_width,
+        )
+    };
+    Paragraph::new(line).render(
+        Rect {
+            width: help_width,
+            ..area
+        },
+        buf,
+    );
+    if let Some((notice, line)) = notice {
+        Paragraph::new(line).render(notice, buf);
+    }
+}
+
+/// Where the footer's warnings notice sits, for pointer hits.
+pub(in crate::ui) fn warnings_notice_area(count: usize, area: Rect) -> Option<Rect> {
+    warnings_notice(count, area).map(|(notice, _)| notice)
+}
+
+/// Right-aligned `⚠ 3 warnings · F2`, narrowing to `⚠ 3 · F2` and then `⚠ 3`;
+/// one cell always separates it from the help.
+fn warnings_notice(count: usize, area: Rect) -> Option<(Rect, Line<'static>)> {
+    if count == 0 || area.is_empty() {
+        return None;
+    }
+    let count_style = Style::default().fg(warning_color()).bg(app_bg());
+    let key_style = Style::default().fg(muted_color()).bg(app_bg());
+    let noun = if count == 1 { "warning" } else { "warnings" };
+    let line = [
+        vec![
+            Span::styled(format!("⚠ {count} {noun}"), count_style),
+            Span::styled(" · F2", key_style),
+        ],
+        vec![
+            Span::styled(format!("⚠ {count}"), count_style),
+            Span::styled(" · F2", key_style),
+        ],
+        vec![Span::styled(format!("⚠ {count}"), count_style)],
+    ]
+    .into_iter()
+    .map(Line::from)
+    .find(|line| line.width() < usize::from(area.width))?;
+    let width = u16::try_from(line.width()).ok()?;
+    let notice = Rect::new(area.right() - width, area.y, width, 1);
+    Some((notice, line))
+}
+
+/// Replaces the help after a first Ctrl+C, until any other input disarms quit.
+fn quit_hint_line() -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            "Ctrl+C",
+            Style::default()
+                .fg(text_color())
+                .bg(app_bg())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " again to quit",
+            Style::default().fg(subtle_color()).bg(app_bg()),
+        ),
+    ])
 }
 
 fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
@@ -112,6 +179,61 @@ mod tests {
         assert_eq!(buffer[(7, 0)].fg, subtle_color());
         assert!(!buffer[(7, 0)].modifier.contains(Modifier::BOLD));
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
+    }
+
+    #[tokio::test]
+    async fn warnings_notice_is_right_aligned_and_narrows() {
+        let mut app = App::new();
+        let area = Rect::new(0, 0, 80, 1);
+        let mut buffer = Buffer::empty(area);
+        render_composer_help(&app, area, &mut buffer);
+        assert!(!row_text(&buffer, area).contains('⚠'));
+
+        app.state.add_warning("first");
+        let mut buffer = Buffer::empty(area);
+        render_composer_help(&app, area, &mut buffer);
+        let text = row_text(&buffer, area);
+        assert!(text.ends_with(" ⚠ 1 warning · F2"), "{text}");
+        assert!(text.starts_with("Enter: send"), "{text}");
+        assert_eq!(buffer[(64, 0)].fg, warning_color());
+        assert_eq!(buffer[(79, 0)].fg, muted_color());
+
+        app.state.add_warning("second");
+        let notice = |width| {
+            warnings_notice(app.state.view.warnings.len(), Rect::new(0, 0, width, 1))
+                .map(|(_, line)| line.to_string())
+        };
+        assert_eq!(notice(80).as_deref(), Some("⚠ 2 warnings · F2"));
+        assert_eq!(notice(12).as_deref(), Some("⚠ 2 · F2"));
+        assert_eq!(notice(6).as_deref(), Some("⚠ 2"));
+        assert_eq!(notice(3), None);
+        assert_eq!(
+            warnings_notice_area(2, Rect::new(4, 9, 80, 1)),
+            Some(Rect::new(67, 9, 17, 1))
+        );
+    }
+
+    #[tokio::test]
+    async fn armed_quit_replaces_help_until_disarmed() {
+        let mut app = App::new();
+        app.state.add_warning("first");
+        let area = Rect::new(0, 0, 80, 1);
+        let render = |app: &App| {
+            let mut buffer = Buffer::empty(area);
+            render_composer_help(app, area, &mut buffer);
+            row_text(&buffer, area)
+        };
+
+        app.state.view.quit_armed = true;
+        let text = render(&app);
+        assert!(text.starts_with("Ctrl+C again to quit "), "{text}");
+        assert!(!text.contains("Enter: send"), "{text}");
+        assert!(text.ends_with(" ⚠ 1 warning · F2"), "{text}");
+
+        app.state.view.quit_armed = false;
+        let text = render(&app);
+        assert!(text.starts_with("Enter: send"), "{text}");
+        assert!(!text.contains("again to quit"), "{text}");
     }
 
     #[test]

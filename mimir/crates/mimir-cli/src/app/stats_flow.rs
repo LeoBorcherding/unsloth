@@ -8,7 +8,6 @@ use super::App;
 impl App {
     pub(super) fn open_stats(&mut self) {
         self.state.view.overlay = Overlay::Stats(Box::new(StatsOverlay::loading()));
-        self.state.set_status("Usage statistics");
         self.refresh_open_stats();
     }
 
@@ -58,12 +57,10 @@ impl App {
             Ok(snapshot) => {
                 stats.snapshot = Some(snapshot);
                 stats.error = None;
-                self.state.set_status("Usage statistics");
             }
             Err(error) => {
                 stats.snapshot = None;
                 stats.error = Some(error);
-                self.state.set_status("Usage statistics unavailable");
             }
         }
         self.state.request_redraw();

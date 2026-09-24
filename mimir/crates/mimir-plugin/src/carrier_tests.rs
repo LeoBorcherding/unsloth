@@ -397,8 +397,8 @@ fn compilation_and_linking_failures_are_distinct() {
     assert_eq!(error.stage, CarrierStage::Compilation);
     assert!(
         error
-            .attributed(Frontend::Headless)
-            .contains("stage=compilation")
+            .attributed()
+            .starts_with("com.example.compile · compilation: ")
     );
 
     let importing = package(

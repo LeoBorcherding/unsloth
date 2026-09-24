@@ -161,6 +161,7 @@ async fn extensions_superseded_mutation_refreshes_after_newer_draft_is_discarded
                 entries: Vec::new(),
             },
             message: "old save finished".into(),
+            warnings: Vec::new(),
         }),
     )
     .await;
@@ -231,6 +232,7 @@ async fn extensions_superseded_mutation_survives_a_newer_pending_inventory() {
                     entries: Vec::new(),
                 },
                 message: "old mutation finished".into(),
+                warnings: Vec::new(),
             }),
         )
         .await;

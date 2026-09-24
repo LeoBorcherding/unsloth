@@ -42,7 +42,7 @@ use self::overlays::{command_menu_height, render_inline_command_menu};
 use self::plan_view::{PreparedPlanView, prepare_plan_view, render_plan_view};
 use self::prompt::{
     PromptRenderCache, prompt_area_height_cached, prompt_area_uses_full_width, prompt_area_width,
-    render_composer_help, render_prompt_area_cached,
+    render_composer_help, render_prompt_area_cached, warnings_notice_area,
 };
 use self::status::{render_composer_status, render_header};
 use self::theme::{app_bg, text_color, text_selection_style};
@@ -144,6 +144,9 @@ pub(crate) fn prepare_app_view(
     }
     app.state.view.messages_area = Some(areas.messages);
     app.state.view.root_area = Some(areas.root);
+    app.state.view.warnings_notice_area = areas
+        .composer_help
+        .and_then(|help| warnings_notice_area(app.state.view.warnings.len(), help));
 
     let navigation_width = prompt::prompt_navigation_width(app, areas.input.width);
     app.state.prompt.set_visual_width(navigation_width);

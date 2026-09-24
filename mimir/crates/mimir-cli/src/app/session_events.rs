@@ -240,7 +240,6 @@ impl App {
         if result.is_ok()
             && self.active_agent_turn_interruption == super::AgentTurnInterruption::LiveSteering
         {
-            self.state.set_status("Updating request");
             return;
         }
         match result {
@@ -253,7 +252,7 @@ impl App {
                 self.mark_agent_turn_cancelled();
             }
             Ok(_) if self.session.stream_kind.is_none() && self.state.view.is_streaming => {
-                self.state.view.finish_stream("Ready");
+                self.state.view.finish_stream();
             }
             Ok(_) => {}
         }

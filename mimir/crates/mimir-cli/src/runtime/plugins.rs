@@ -4,8 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(test)]
-use mimir_plugin::DiagnosticStage;
 use mimir_plugin::{CatalogScan, DiagnosticSeverity, FoundationDiagnostic, Frontend, Package};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -167,17 +165,12 @@ pub(crate) fn current_plugin_usage_grant(
     store: &ConfigStore,
     cwd: &Path,
     project_trusted: bool,
-    frontend: Frontend,
     plugin_id: &str,
 ) -> PluginUsageGrant {
     let mut diagnostics = Vec::new();
-    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
+    let global = read_plugin_settings(&store.settings_path(), &mut diagnostics);
     let project = if project_trusted {
-        read_plugin_settings(
-            &ProjectResource::Settings.path(cwd),
-            frontend,
-            &mut diagnostics,
-        )
+        read_plugin_settings(&ProjectResource::Settings.path(cwd), &mut diagnostics)
     } else {
         PluginSettings::default()
     };
@@ -247,16 +240,12 @@ impl PluginSelectionPlan {
         });
         let mut diagnostics = catalog_diagnostics
             .iter()
-            .map(|diagnostic| diagnostic.attributed(frontend))
+            .map(mimir_plugin::Diagnostic::attributed)
             .collect::<Vec<_>>();
 
-        let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
+        let global = read_plugin_settings(&store.settings_path(), &mut diagnostics);
         let project = if project_trusted && lifetime == mimir_plugin::PluginLifetime::Session {
-            read_plugin_settings(
-                &ProjectResource::Settings.path(cwd),
-                frontend,
-                &mut diagnostics,
-            )
+            read_plugin_settings(&ProjectResource::Settings.path(cwd), &mut diagnostics)
         } else {
             PluginSettings::default()
         };
@@ -287,8 +276,6 @@ impl PluginSelectionPlan {
             {
                 diagnostics.push(attributed(
                     id,
-                    &catalog_root.join(id),
-                    frontend,
                     "settings",
                     &format!("{source} settings reference an absent installed plugin ID"),
                 ));
@@ -303,7 +290,6 @@ impl PluginSelectionPlan {
             .filter_map(|package| {
                 select_package(
                     package,
-                    frontend,
                     &global,
                     &project,
                     &mut diagnostics,
@@ -312,7 +298,7 @@ impl PluginSelectionPlan {
             })
             .collect::<Vec<_>>();
         selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
-        reject_service_cycles(&mut selected, frontend, &mut diagnostics);
+        reject_service_cycles(&mut selected, &mut diagnostics);
         diagnostics.sort();
         PluginSelectionPlan {
             selected,
@@ -327,11 +313,7 @@ impl PluginSelectionPlan {
 /// with `requires` none activates, with `optional` they reactivate forever.
 /// Every plugin on such a loop is left out with a diagnostic naming it, as is
 /// a second provider of a service.
-fn reject_service_cycles(
-    selected: &mut Vec<SelectedPlugin>,
-    frontend: Frontend,
-    diagnostics: &mut Vec<String>,
-) {
+fn reject_service_cycles(selected: &mut Vec<SelectedPlugin>, diagnostics: &mut Vec<String>) {
     // The first plugin (by id) to provide a service keeps it.
     let mut providers = BTreeMap::new();
     let mut duplicates = BTreeSet::new();
@@ -340,8 +322,6 @@ fn reject_service_cycles(
             if let Some(owner) = providers.get(service.as_str()) {
                 diagnostics.push(attributed(
                     &plugin.package.id,
-                    &plugin.package.package_path,
-                    frontend,
                     "services",
                     &format!("service {service} is already provided by {owner}"),
                 ));
@@ -403,8 +383,6 @@ fn reject_service_cycles(
             .collect::<Vec<_>>();
         diagnostics.push(attributed(
             &plugin.package.id,
-            &plugin.package.package_path,
-            frontend,
             "services",
             &format!(
                 "[services] form a dependency cycle with {}",
@@ -453,7 +431,6 @@ fn validate_configuration(schema: &Value, config: &Value) -> Result<(), String> 
 
 fn select_package(
     package: &Package,
-    frontend: Frontend,
     global: &PluginSettings,
     project: &PluginSettings,
     diagnostics: &mut Vec<String>,
@@ -471,8 +448,6 @@ fn select_package(
     if !enabled {
         diagnostics.push(attributed(
             &package.id,
-            &package.package_path,
-            frontend,
             "selection",
             "disabled by effective settings",
         ));
@@ -492,13 +467,7 @@ fn select_package(
     if let Some(schema) = &package.configuration_schema
         && let Err(error) = validate_configuration(schema, &config)
     {
-        diagnostics.push(attributed(
-            &package.id,
-            &package.package_path,
-            frontend,
-            "configuration",
-            &error,
-        ));
+        diagnostics.push(attributed(&package.id, "configuration", &error));
         // Like invalid settings, a bad configuration keeps the working mount.
         blocked_ids.insert(package.id.clone());
         return None;
@@ -562,11 +531,7 @@ pub(crate) fn save_plugin_settings(
         .map_err(|error| error.to_string())
 }
 
-fn read_plugin_settings(
-    path: &Path,
-    frontend: Frontend,
-    diagnostics: &mut Vec<String>,
-) -> PluginSettings {
+fn read_plugin_settings(path: &Path, diagnostics: &mut Vec<String>) -> PluginSettings {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -574,9 +539,7 @@ fn read_plugin_settings(
         }
         Err(error) => {
             diagnostics.push(attributed(
-                "<unknown>",
-                path,
-                frontend,
+                &path.display().to_string(),
                 "settings",
                 &format!("cannot read settings: {error}"),
             ));
@@ -590,9 +553,7 @@ fn read_plugin_settings(
         Ok(root) => root,
         Err(error) => {
             diagnostics.push(attributed(
-                "<unknown>",
-                path,
-                frontend,
+                &path.display().to_string(),
                 "settings",
                 &format!("invalid settings JSON: {error}"),
             ));
@@ -607,9 +568,7 @@ fn read_plugin_settings(
     };
     let Some(entries) = entries.as_object() else {
         diagnostics.push(attributed(
-            "<unknown>",
-            path,
-            frontend,
+            &path.display().to_string(),
             "settings",
             "plugins must be an object keyed by plugin ID",
         ));
@@ -624,10 +583,11 @@ fn read_plugin_settings(
         if !mimir_plugin::valid_plugin_id(id) {
             diagnostics.push(attributed(
                 id,
-                path,
-                frontend,
                 "settings",
-                "settings key is not a valid plugin ID",
+                &format!(
+                    "settings key in {} is not a valid plugin ID",
+                    path.display()
+                ),
             ));
             parsed.invalid_ids.insert(id.clone());
             continue;
@@ -639,10 +599,8 @@ fn read_plugin_settings(
             Err(error) => {
                 diagnostics.push(attributed(
                     id,
-                    path,
-                    frontend,
                     "settings",
-                    &format!("invalid plugin settings: {error}"),
+                    &format!("invalid plugin settings in {}: {error}", path.display()),
                 ));
                 parsed.invalid_ids.insert(id.clone());
             }
@@ -667,12 +625,9 @@ fn merge_json(base: &mut Value, overlay: &Value) {
     }
 }
 
-fn attributed(id: &str, path: &Path, frontend: Frontend, stage: &str, message: &str) -> String {
-    format!(
-        "plugin={id} path={} frontend={} stage={stage}: {message}",
-        path.display(),
-        frontend.as_str()
-    )
+/// Reads as `com.example.plugin · settings: message`.
+fn attributed(subject: &str, stage: &str, message: &str) -> String {
+    format!("{subject} · {stage}: {message}")
 }
 
 #[cfg(test)]
@@ -737,7 +692,6 @@ mod tests {
     }
 
     use super::*;
-    use std::path::PathBuf;
 
     #[tokio::test]
     async fn startup_diagnostics_hide_info_but_preserve_readable_warnings_and_errors() {
@@ -884,7 +838,7 @@ mod tests {
         assert!(
             plan.diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.contains("stage=configuration")
+                .any(|diagnostic| diagnostic.contains(" · configuration: ")
                     && diagnostic.contains("/loud")),
             "{:?}",
             plan.diagnostics
@@ -1033,7 +987,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            current_plugin_usage_grant(&store, &cwd, true, Frontend::Tui, "com.example.plugin"),
+            current_plugin_usage_grant(&store, &cwd, true, "com.example.plugin"),
             PluginUsageGrant::Global
         );
 
@@ -1043,7 +997,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            current_plugin_usage_grant(&store, &cwd, true, Frontend::Tui, "com.example.plugin"),
+            current_plugin_usage_grant(&store, &cwd, true, "com.example.plugin"),
             PluginUsageGrant::Denied
         );
 
@@ -1053,7 +1007,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            current_plugin_usage_grant(&store, &cwd, true, Frontend::Tui, "com.example.plugin"),
+            current_plugin_usage_grant(&store, &cwd, true, "com.example.plugin"),
             PluginUsageGrant::CurrentSession
         );
     }
@@ -1117,8 +1071,10 @@ mod tests {
 
         assert_eq!(plan.selected.len(), 1);
         assert_eq!(plan.diagnostics.len(), 1);
-        assert!(plan.diagnostics[0].contains("com.absent.plugin"));
-        assert!(plan.diagnostics[0].contains("frontend=headless"));
+        assert_eq!(
+            plan.diagnostics[0],
+            "com.absent.plugin · settings: global settings reference an absent installed plugin ID"
+        );
     }
 
     #[test]
@@ -1142,7 +1098,7 @@ mod tests {
 
         assert!(plan.selected.is_empty());
         assert_eq!(plan.diagnostics.len(), 1, "{:?}", plan.diagnostics);
-        assert!(plan.diagnostics[0].contains("frontend=acp"));
+        assert!(plan.diagnostics[0].starts_with("com.example.tui · settings: "));
         assert!(!plan.diagnostics[0].contains("does not apply"));
     }
 
@@ -1167,8 +1123,10 @@ mod tests {
 
         assert!(plan.selected.is_empty());
         assert_eq!(plan.diagnostics.len(), 1);
-        assert!(plan.diagnostics[0].contains("plugin=com.example.plugin"));
-        assert!(plan.diagnostics[0].contains("stage=settings"));
+        assert!(
+            plan.diagnostics[0]
+                .starts_with("com.example.plugin · settings: invalid plugin settings in ")
+        );
     }
 
     #[test]
@@ -1189,8 +1147,11 @@ mod tests {
 
             assert!(plan.selected.is_empty(), "{source}");
             assert_eq!(plan.diagnostics.len(), 1, "{source}");
-            assert!(plan.diagnostics[0].contains("frontend=headless"));
-            assert!(plan.diagnostics[0].contains("stage=settings"));
+            let settings = agent.join("settings.json");
+            assert!(
+                plan.diagnostics[0].starts_with(&format!("{} · settings: ", settings.display())),
+                "{source}"
+            );
         }
     }
 
@@ -1264,20 +1225,5 @@ mod tests {
             mimir_plugin::PluginLifetime::Session,
         );
         assert!(session.selected.is_empty());
-    }
-
-    #[test]
-    fn attributed_diagnostic_keeps_path_identity_frontend_and_stage() {
-        let text = attributed(
-            "com.example.plugin",
-            &PathBuf::from("/catalog/plugin"),
-            Frontend::Tui,
-            DiagnosticStage::Manifest.as_str(),
-            "bad",
-        );
-        assert_eq!(
-            text,
-            "plugin=com.example.plugin path=/catalog/plugin frontend=tui stage=manifest: bad"
-        );
     }
 }

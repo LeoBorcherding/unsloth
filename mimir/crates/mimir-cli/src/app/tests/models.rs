@@ -125,7 +125,6 @@ async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
         app.session.config.thinking_effort,
         crate::session::ThinkingEffort::XHigh
     );
-    assert_eq!(app.state.view.status, "Thinking effort switched to xhigh");
     assert!(app.state.transcript.turns.iter().any(|turn| {
         turn.text_content()
             .contains("Thinking effort switched to xhigh")
@@ -146,7 +145,10 @@ async fn slash_effort_sets_explicit_thinking_effort() {
         app.session.config.thinking_effort,
         crate::session::ThinkingEffort::Max
     );
-    assert_eq!(app.state.view.status, "Thinking effort switched to max");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("Thinking effort switched to max")
+    }));
 }
 
 #[tokio::test]
@@ -166,10 +168,10 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
         app.session.config.thinking_effort,
         crate::session::ThinkingEffort::High
     );
-    assert_eq!(
-        app.state.view.status,
-        "Thinking effort switched to high (mapped from low)"
-    );
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("Thinking effort switched to high (mapped from low)")
+    }));
 }
 
 #[tokio::test]
@@ -182,7 +184,6 @@ async fn model_selector_opens_without_credentials_ui() {
         panic!("expected model overlay");
     };
     assert_eq!(model.filter.text(), "");
-    assert_eq!(app.state.view.status, "Select model");
 }
 
 #[tokio::test]
@@ -307,7 +308,7 @@ async fn manage_models_toggles_visibility() {
 }
 
 #[tokio::test]
-async fn manage_models_reports_project_visibility_override() {
+async fn manage_models_keeps_project_visibility_override() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     std::fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
@@ -336,36 +337,11 @@ async fn manage_models_reports_project_visibility_override() {
 
     app.toggle_model_visibility(&choice);
 
-    assert_eq!(
-        app.state.view.status,
-        "Project settings override model visibility"
-    );
     assert!(app.session.config.hidden_models.is_empty());
     let Overlay::Model(model) = &app.state.view.overlay else {
         panic!("expected model overlay");
     };
     assert!(!model.is_hidden(&choice));
-}
-
-#[tokio::test]
-async fn trusted_project_default_override_is_detected() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cwd = tempdir.path().join("repo");
-    std::fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
-    std::fs::write(
-        cwd.join(".mimir").join("settings.json"),
-        r#"{"defaultProvider":"ollama","defaultModel":"project-model"}"#,
-    )
-    .expect("project settings should be written");
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.session.config.cwd = cwd;
-    app.session.config.project_trusted = true;
-    app.config_store()
-        .save_global_default_model("ollama", "global-model")
-        .expect("global default should save");
-
-    assert!(app.trusted_project_overrides_default_model("ollama", "global-model"));
-    assert!(!app.trusted_project_overrides_default_model("ollama", "project-model"));
 }
 
 #[tokio::test]
@@ -751,7 +727,6 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
     assert_eq!(app.state.prompt.text(), "draft prompt");
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert!(app.pending_transition.is_none());
-    assert_eq!(app.state.view.status, "New session · connect a model");
 }
 
 #[tokio::test]
@@ -771,7 +746,6 @@ async fn new_session_with_saved_provider_replaces_host_with_attached_model() {
     assert!(app.state.transcript.turns.is_empty());
     assert_eq!(app.state.prompt.text(), "draft prompt");
     assert!(app.controller().host_for_test().session.has_agent());
-    assert_eq!(app.state.view.status, "New session");
 }
 
 #[tokio::test]
@@ -799,7 +773,10 @@ async fn inline_effort_command_preserves_argument() {
         app.session.config.thinking_effort,
         crate::session::ThinkingEffort::Low
     );
-    assert_eq!(app.state.view.status, "Thinking effort switched to low");
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("Thinking effort switched to low")
+    }));
 }
 
 #[tokio::test]
@@ -824,7 +801,6 @@ async fn inline_model_command_opens_model_overlay() {
         panic!("expected model overlay");
     };
     assert_eq!(model.filter.text(), "");
-    assert_eq!(app.state.view.status, "Select model");
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
@@ -909,7 +885,6 @@ async fn image_submit_blocks_non_vision_model_and_preserves_draft() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert!(app.state.prompt.history().is_empty());
-    assert_eq!(app.state.view.status, "Image input not supported");
     assert!(app.state.transcript.turns.iter().any(|turn| {
         turn.text_content()
             .contains("Model text-only/text-only-model does not support image inputs")
@@ -1039,7 +1014,7 @@ async fn loading_keeps_input_live_and_preserves_draft_on_failure() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let old_id = app.session.config.id.clone();
     let (finish, wait) = tokio::sync::oneshot::channel();
-    app.start_transition("Updating settings…", async move {
+    app.start_transition(async move {
         wait.await.unwrap();
         Err("deliberately delayed failure".into())
     });
@@ -1057,5 +1032,4 @@ async fn loading_keeps_input_live_and_preserves_draft_on_failure() {
     finish_loading(&mut app).await;
     assert_eq!(app.state.prompt.text(), "x");
     assert_eq!(app.session.config.id, old_id);
-    assert!(app.state.view.status.contains("draft retained"));
 }

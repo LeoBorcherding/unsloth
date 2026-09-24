@@ -622,28 +622,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn routine_status_acknowledgements_never_fill_idle_composer() {
-        let mut app = App::new();
-        for status in [
-            "Ready",
-            "Session resumed",
-            "Goal completed",
-            "Copied",
-            "Select a model with /model",
-            "Any future acknowledgement",
-        ] {
-            app.state.view.status = status.into();
-            assert!(lifecycle_spans(&app).is_empty(), "{status}");
-        }
-        app.state.begin_stream();
-        assert!(
-            Line::from(lifecycle_spans(&app))
-                .to_string()
-                .contains("Working")
-        );
-    }
-
-    #[tokio::test]
     async fn independent_tool_activity_does_not_leave_working_in_composer() {
         use crate::state::{ToolStartedUpdate, finished_tool_for_test};
         use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};

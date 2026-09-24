@@ -41,19 +41,15 @@ impl App {
     async fn submit_current_input(&mut self) {
         self.disarm_quit();
         if self.state.view.is_streaming && self.state.plan.review_finalization_pending() {
-            self.state
-                .set_status("Plan finalization is finishing; draft retained");
             return;
         }
         if self.transition_pending() {
             return;
         }
         if self.pending_shell_command.is_some() {
-            self.state.set_status("Shell is running");
             return;
         }
         if self.pending_compression.is_some() {
-            self.state.set_status("Compressing… · message not sent");
             return;
         }
 
@@ -83,19 +79,12 @@ impl App {
             return true;
         }
         if prompt.images().len() > MAX_PROMPT_IMAGES {
-            self.state.set_status(format!(
-                "Attach at most {MAX_PROMPT_IMAGES} images per message"
-            ));
             return false;
         }
         if self.state.is_shell_mode() {
-            self.state
-                .set_status("Image input is not supported in shell mode");
             return false;
         }
         if self.state.transcript.active_user_request().is_some() {
-            self.state
-                .set_status("Image input is not supported for tool responses");
             return false;
         }
         if self
@@ -105,14 +94,11 @@ impl App {
             .accept(prompt.text())
             .is_some()
         {
-            self.state
-                .set_status("Image input is not supported with slash commands");
             return false;
         }
         if self.session.runtime_state.is_none() {
             self.state
                 .push_system("Connect a model before submitting images.");
-            self.state.set_status("No agent attached");
             return false;
         }
         self.prompt_images_supported(prompt)
@@ -129,7 +115,6 @@ impl App {
             Effect::EnterShellMode => {
                 self.disarm_quit();
                 self.state.enter_shell_mode();
-                self.refresh_plan_status();
             }
             Effect::ExitInputMode => {
                 self.disarm_quit();
@@ -200,13 +185,11 @@ impl App {
     fn paste_from_clipboard(&mut self) {
         self.disarm_quit();
         if self.pending_clipboard_paste.is_some() {
-            self.state.set_status("Reading image clipboard...");
             return;
         }
 
         let request_id = self.next_background_request_id();
         self.pending_clipboard_paste = Some(request_id);
-        self.state.set_status("Reading image clipboard...");
         let sender = self.events.sender();
         tokio::task::spawn_blocking(move || {
             let result = clipboard::read_clipboard_image().map_err(|error| error.to_string());
@@ -237,20 +220,15 @@ impl App {
         self.state.push_system(format!(
             "Paste failed: {error}. If Ctrl+V is reserved by your terminal, try Ctrl+Alt+V."
         ));
-        self.state.set_status(format!("Paste failed: {error}"));
     }
 
     pub(super) fn insert_clipboard_image(&mut self, image: clipboard::ClipboardImage) {
         if self.state.prompt.image_count() >= MAX_PROMPT_IMAGES {
-            self.state.set_status(format!(
-                "Attach at most {MAX_PROMPT_IMAGES} images per message"
-            ));
             return;
         }
         let source = image.into_source();
         self.state.insert_image(source);
         self.state.mentions.close();
-        self.state.set_status("Copied");
     }
 
     fn handle_mention_action(&mut self, action: PromptInputAction) -> bool {
@@ -318,22 +296,20 @@ impl App {
         };
         if let MentionSelection::Completion(candidate) = selected.selection {
             let revision = self.state.prompt.revision();
-            match self.state.prompt.edit_draft(
-                revision,
-                candidate.range,
-                &candidate.replacement,
-                candidate.cursor,
-            ) {
-                Ok(_) => {
-                    self.state.mentions.close();
-                    self.state.view.dirty = true;
-                }
-                Err(error) => {
-                    self.state.mentions.close();
-                    self.state
-                        .set_status(format!("Completion edit rejected: {error:?}"));
-                }
+            if self
+                .state
+                .prompt
+                .edit_draft(
+                    revision,
+                    candidate.range,
+                    &candidate.replacement,
+                    candidate.cursor,
+                )
+                .is_ok()
+            {
+                self.state.view.dirty = true;
             }
+            self.state.mentions.close();
             return;
         }
         let Some(token) = self.state.mentions.active_token().cloned() else {
@@ -382,9 +358,6 @@ impl App {
             return false;
         }
         if self.state.prompt.image_count() >= MAX_PROMPT_IMAGES {
-            self.state.set_status(format!(
-                "Attach at most {MAX_PROMPT_IMAGES} images per message"
-            ));
             return true;
         }
         let source = ImageSource::local_path(path.to_string_lossy(), Some(ImageDetail::High));
@@ -395,7 +368,6 @@ impl App {
             .is_some()
         {
             self.state.view.dirty = true;
-            self.state.set_status("Copied");
         }
         true
     }
@@ -505,11 +477,7 @@ impl App {
         self.cancel_composer_completion();
         match result {
             Some(Ok(candidates)) => self.state.mentions.open_completions(candidates),
-            Some(Err(error)) => {
-                self.state.mentions.close();
-                self.state.set_status(format!("Completion failed: {error}"));
-            }
-            None => self.state.mentions.close(),
+            Some(Err(_)) | None => self.state.mentions.close(),
         }
         self.state.request_redraw();
     }

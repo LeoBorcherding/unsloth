@@ -11,7 +11,6 @@ impl App {
         let command = command.trim();
         self.state.exit_shell_mode();
         if command.is_empty() {
-            self.state.set_status("Ready");
             return;
         }
 
@@ -22,7 +21,6 @@ impl App {
                 true,
                 None,
             );
-            self.state.set_status("No agent attached");
             return;
         }
 
@@ -33,7 +31,6 @@ impl App {
             Err(error) => {
                 self.state
                     .push_shell_transcript(&command, error, true, None);
-                self.state.set_status("Shell failed");
                 return;
             }
         };
@@ -44,7 +41,6 @@ impl App {
 
         self.state.transcript.begin_live_shell(&command);
         self.state.begin_stream();
-        self.state.set_status("Running Shell");
         lease.spawn_shell(command);
     }
 
@@ -64,12 +60,10 @@ impl App {
             return;
         }
         let command = pending.command;
-        let was_cancelling = self.state.view.is_cancelling_stream();
 
         match result {
             Ok(record) => {
                 let duration_ms = u64::try_from(record.duration.as_millis()).unwrap_or(u64::MAX);
-                let cancelled = was_cancelling || shell_record_was_cancelled(&record);
                 let terminal_status = record
                     .details
                     .get(TOOL_RESULT_MODEL_GUIDANCE_KEY)
@@ -83,35 +77,14 @@ impl App {
                     record.is_error,
                     Some(duration_ms),
                 );
-                let final_status = if record.is_error {
-                    if cancelled {
-                        "Shell cancelled"
-                    } else {
-                        "Shell failed"
-                    }
-                } else {
-                    "Shell completed"
-                };
-                self.state.view.finish_stream(final_status);
+                self.state.view.finish_stream();
             }
             Err(error) => {
-                let final_status =
-                    if was_cancelling || error.to_ascii_lowercase().contains("cancel") {
-                        "Shell cancelled"
-                    } else {
-                        "Shell failed"
-                    };
                 self.state
                     .transcript
                     .finish_live_shell(&command, error, true, None);
-                self.state.view.finish_stream(final_status);
+                self.state.view.finish_stream();
             }
         }
     }
-}
-fn shell_record_was_cancelled(record: &FinishedTool) -> bool {
-    record
-        .result
-        .to_ascii_lowercase()
-        .contains("command cancelled")
 }

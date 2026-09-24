@@ -10,6 +10,7 @@ use crate::file_reference::{MentionKind, MentionMatch, MentionPicker, MentionSea
 
 use super::{
     layout::pad_to_width,
+    overlays::selected_line,
     theme::{accent_color, app_bg, link_color, subtle_color, text_color},
 };
 
@@ -64,7 +65,7 @@ pub(super) fn render_mention_picker(
         if y >= content_bottom {
             break;
         }
-        Paragraph::new(line).render(Rect::new(list_area.x, y, content_width, 1), buf);
+        line.render(Rect::new(list_area.x, y, content_width, 1), buf);
     }
     if menu_layout.has_footer {
         let footer_y = list_area.bottom().saturating_sub(1);
@@ -159,38 +160,20 @@ fn mention_line(
     row_width: u16,
     mode: MentionSearchMode,
 ) -> Line<'static> {
-    let mut spans = Vec::new();
     let marker = if selected {
         MENTION_HIGHLIGHT_SYMBOL
     } else {
         "  "
     };
-    let marker_style = if selected {
-        Style::default()
-            .fg(accent_color())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(subtle_color())
-    };
-    spans.push(Span::styled(marker, marker_style));
+    let mut spans = vec![Span::raw(marker)];
 
     let mut display = renderable_mention_text(&mention_match.display_name);
     if mention_match.kind == MentionKind::Directory {
         display.push('/');
     }
 
-    let primary_style = if selected {
-        Style::default()
-            .fg(accent_color())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(text_color())
-    };
-    let detail_style = if selected {
-        primary_style
-    } else {
-        Style::default().fg(subtle_color())
-    };
+    let primary_style = Style::default().fg(text_color());
+    let detail_style = Style::default().fg(subtle_color());
     let tag =
         (mode != MentionSearchMode::Filesystem).then_some(mention_kind_label(mention_match.kind));
     let tag_width = tag.map_or(0usize, |tag| usize::from(tag.cell_width()));
@@ -216,9 +199,10 @@ fn mention_line(
     let padding = usize::from(row_width).saturating_sub(used_width.saturating_add(tag_width));
     spans.push(Span::raw(" ".repeat(padding)));
     if let Some(tag) = tag {
-        spans.push(Span::styled(tag, kind_style(mention_match.kind, selected)));
+        spans.push(Span::styled(tag, kind_style(mention_match.kind)));
     }
-    Line::from(spans)
+    let line = Line::from(spans);
+    if selected { selected_line(line) } else { line }
 }
 
 fn renderable_mention_text(value: &str) -> String {
@@ -318,19 +302,12 @@ fn mention_kind_label(kind: MentionKind) -> &'static str {
     }
 }
 
-fn kind_style(kind: MentionKind, selected: bool) -> Style {
-    if selected {
-        Style::default()
-            .fg(accent_color())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        match kind {
-            MentionKind::Skill => Style::default().fg(subtle_color()),
-            MentionKind::Subagent => Style::default().fg(accent_color()),
-            MentionKind::File => Style::default().fg(link_color()),
-            MentionKind::Directory => Style::default().fg(text_color()),
-            MentionKind::Completion => Style::default().fg(accent_color()),
-        }
+fn kind_style(kind: MentionKind) -> Style {
+    match kind {
+        MentionKind::Skill => Style::default().fg(subtle_color()),
+        MentionKind::Subagent | MentionKind::Completion => Style::default().fg(accent_color()),
+        MentionKind::File => Style::default().fg(link_color()),
+        MentionKind::Directory => Style::default().fg(text_color()),
     }
 }
 
@@ -522,7 +499,7 @@ mod tests {
         assert!(!text.contains("sample-6.txt"));
         assert!(!text.contains("files more"));
         assert!(lines[0].spans.iter().any(|span| {
-            span.content.contains("sample-0.txt") && span.style.fg == Some(accent_color())
+            span.content.contains("sample-0.txt") && span.style.bg == Some(accent_color())
         }));
         assert!(lines[1].spans.iter().any(|span| {
             span.content.contains("sample-1.txt") && span.style.fg == Some(text_color())
@@ -583,12 +560,23 @@ mod tests {
         );
 
         let selected_skill_line = mention_line(&skill, true, 48, MentionSearchMode::All);
-        assert!(selected_skill_line.spans.iter().any(|span| {
-            span.content.contains("Deploy application") && span.style.fg == Some(accent_color())
-        }));
-        assert!(selected_skill_line.spans.iter().any(|span| {
-            span.content.as_ref() == "Skill" && span.style.fg == Some(accent_color())
-        }));
+        // Description and kind read plainly on the accent bar: readable, not dim, not bold.
+        for secondary in [" - Deploy application", "Skill"] {
+            let span = selected_skill_line
+                .spans
+                .iter()
+                .find(|span| span.content.as_ref() == secondary)
+                .unwrap();
+            assert_eq!(span.style.fg, Some(app_bg()), "{secondary}");
+            assert_eq!(span.style.bg, Some(accent_color()), "{secondary}");
+            assert!(
+                !span
+                    .style
+                    .add_modifier
+                    .intersects(Modifier::BOLD | Modifier::DIM),
+                "{secondary}"
+            );
+        }
 
         let subagent = MentionMatch {
             display_name: "explore".to_string(),
@@ -699,8 +687,41 @@ mod tests {
         assert!(!text.contains("sample-0.txt"));
         assert!(text.contains("sample-8.txt"));
         assert!(lines[6].spans.iter().any(|span| {
-            span.content.contains("sample-8.txt") && span.style.fg == Some(accent_color())
+            span.content.contains("sample-8.txt") && span.style.bg == Some(accent_color())
         }));
+    }
+
+    #[test]
+    fn selected_mention_row_fills_the_row_with_accent() {
+        let mut picker = MentionPicker::default();
+        picker.open_or_update(crate::state::ReferenceToken::new(0, 1, String::new()));
+        picker.update_snapshot(FileReferenceSnapshot {
+            query: String::new(),
+            matches: (0..3)
+                .map(|index| FileReferenceMatch {
+                    score: 10,
+                    path: PathBuf::from(format!("sample-{index}.txt")),
+                    kind: RunReferenceKind::File,
+                    root: PathBuf::from("."),
+                    indices: vec![0, 1, 2],
+                })
+                .collect(),
+            total_match_count: 3,
+            scanned_file_count: 3,
+            walk_complete: true,
+            directory: true,
+        });
+        let menu = Rect::new(0, 0, 30, mention_picker_height(&picker, 8));
+        let mut buffer = Buffer::empty(menu);
+
+        render_mention_picker(&picker, Some(menu), &mut buffer);
+
+        let row_width = menu.width - MENTION_SCROLL_GUTTER_WIDTH;
+        for x in 0..row_width {
+            let (selected, next) = (&buffer[(x, 0)], &buffer[(x, 1)]);
+            assert_eq!((selected.fg, selected.bg), (app_bg(), accent_color()));
+            assert_eq!(next.bg, app_bg());
+        }
     }
 
     #[test]

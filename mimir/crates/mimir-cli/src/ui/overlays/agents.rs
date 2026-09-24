@@ -17,7 +17,7 @@ use super::super::{
 };
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, empty_list_line, render_dialog_header, render_editor,
-    render_modal_frame, render_selectable_list, selected_row_style,
+    render_modal_frame, render_selectable_list,
 };
 
 const DIALOG_WIDTH: u16 = 92;
@@ -341,7 +341,6 @@ fn render_rows(
         DIALOG_SELECTION_SYMBOL,
         area,
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style(),
         buffer,
     );
 }

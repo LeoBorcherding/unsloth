@@ -50,6 +50,7 @@ pub enum TuiCommand {
     Extensions,
     Mcp(McpCommand),
     Ps,
+    Warnings,
     Effort(Option<String>),
     Quit,
 }
@@ -218,6 +219,16 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             14,
             [],
             |_| Ok(TuiCommand::Ps),
+        ),
+        (
+            CommandDescriptor::new(
+                "warnings",
+                "View startup and runtime warnings",
+                CommandArgument::None,
+                15,
+            )
+            .availability(CommandAvailability::Any),
+            |_| Ok(TuiCommand::Warnings),
         ),
         (
             CommandDescriptor::new("quit", "Quit Mimir", CommandArgument::None, 13)
@@ -491,14 +502,14 @@ mod tests {
         let mut palette = CommandPalette::dialog(snapshot.clone());
         palette.selected = 10;
         assert!(palette.set_busy(true));
-        assert_eq!(palette.selected, 2);
+        assert_eq!(palette.selected, 3);
         assert_eq!(
             palette
                 .filtered_commands()
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions", "plugins"]
+            ["stats", "extensions", "plugins", "warnings"]
         );
         for text in ["/stats", "/extensions", "/plugins reload", "/quit", "/exit"] {
             assert!(snapshot.accept(text).unwrap().unwrap().is_available(true));

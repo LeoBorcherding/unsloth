@@ -51,17 +51,22 @@ pub struct ViewState {
     pub overlay: Overlay,
     pub(crate) command_palette_return: Option<Box<CommandPalette>>,
     pub is_streaming: bool,
-    pub status: String,
+    /// A first Ctrl+C armed quit; the footer asks for a second press.
+    pub(crate) quit_armed: bool,
     pub should_quit: bool,
     pub dirty: bool,
     pub messages_area: Option<Rect>,
     pub(crate) root_area: Option<Rect>,
+    /// The footer's clickable warnings notice, when drawn.
+    pub(crate) warnings_notice_area: Option<Rect>,
     pub(crate) pending_tool_animation_visible: bool,
     pub(crate) visible_subagent_ids: Vec<String>,
     pub(crate) text_selection: TextSelection,
     pub(crate) cancelling_stream: bool,
     pub(crate) stream_started_at: Option<Instant>,
     pub(crate) model_retry: Option<ModelRetryView>,
+    /// Startup and runtime warnings, oldest first; `AppState::add_warning` is the only writer.
+    pub(crate) warnings: Vec<String>,
 }
 
 impl Default for ViewState {
@@ -70,32 +75,28 @@ impl Default for ViewState {
             overlay: Overlay::None,
             command_palette_return: None,
             is_streaming: false,
-            status: "Ready".to_string(),
+            quit_armed: false,
             should_quit: false,
             dirty: true,
             messages_area: None,
             root_area: None,
+            warnings_notice_area: None,
             pending_tool_animation_visible: false,
             visible_subagent_ids: Vec::new(),
             text_selection: TextSelection::default(),
             cancelling_stream: false,
             stream_started_at: None,
             model_retry: None,
+            warnings: Vec::new(),
         }
     }
 }
 
 impl ViewState {
-    pub(crate) fn set_status(&mut self, status: impl Into<String>) {
-        self.status = status.into();
-        self.dirty = true;
-    }
-
     pub(crate) fn begin_stream(&mut self) {
         self.is_streaming = true;
         self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
-        self.status = "Streaming".to_string();
         self.model_retry = None;
         self.dirty = true;
     }
@@ -104,14 +105,12 @@ impl ViewState {
         self.is_streaming = true;
         self.cancelling_stream = false;
         self.stream_started_at = Some(Instant::now());
-        self.status = "Navigating tree".to_string();
         self.model_retry = None;
         self.dirty = true;
     }
 
     pub(crate) fn mark_cancelling_stream(&mut self) {
         self.cancelling_stream = true;
-        self.status = "Cancelling".to_string();
         self.model_retry = None;
         self.dirty = true;
     }
@@ -120,12 +119,11 @@ impl ViewState {
         self.is_streaming && self.cancelling_stream
     }
 
-    pub(crate) fn finish_stream(&mut self, status: impl Into<String>) {
+    pub(crate) fn finish_stream(&mut self) {
         self.is_streaming = false;
         self.cancelling_stream = false;
         self.stream_started_at = None;
         self.model_retry = None;
-        self.status = status.into();
         self.dirty = true;
     }
 
@@ -136,7 +134,6 @@ impl ViewState {
             delay,
             scheduled_at: Instant::now(),
         });
-        self.status = "Retrying model request".to_string();
         self.dirty = true;
     }
 
@@ -319,7 +316,7 @@ mod tests {
             }
         );
 
-        view.finish_stream("Ready");
+        view.finish_stream();
         assert_eq!(
             view.input_surface(&plan, &transcript, true),
             InputSurface::PlanReview {
@@ -431,19 +428,16 @@ mod tests {
 
         assert!(view.is_streaming);
         assert!(!view.is_cancelling_stream());
-        assert_eq!(view.status, "Streaming");
         assert!(started_at.is_some());
 
         view.mark_cancelling_stream();
 
         assert!(view.is_cancelling_stream());
-        assert_eq!(view.status, "Cancelling");
 
-        view.finish_stream("Ready");
+        view.finish_stream();
 
         assert!(!view.is_streaming);
         assert!(!view.is_cancelling_stream());
         assert_eq!(view.stream_started_at, None);
-        assert_eq!(view.status, "Ready");
     }
 }

@@ -90,10 +90,6 @@ impl ExtensionKind for HookKind<'_> {
         HOOKS_ID.into()
     }
 
-    fn label(&self, id: &str) -> String {
-        format!("hooks={id}")
-    }
-
     fn prepare(
         &self,
         set: &HookSet,

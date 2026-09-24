@@ -54,8 +54,6 @@ const STREAMING_STATUS_INTERVAL: Duration = Duration::from_millis(100);
 
 const HIDDEN_SUBAGENT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const GIT_BRANCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-const QUIT_CONFIRM_STATUS: &str = "Press Ctrl-C again to quit";
-const PLAN_FORMAT_STATUS: &str = "Plan needs submit";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StartupSplashInfo {
@@ -243,7 +241,6 @@ pub(crate) struct App {
     stream_control: StreamControl,
     rewind_escape_at: Option<Instant>,
     pub events: EventHandler,
-    quit_armed: bool,
     next_background_request_id: u64,
     pending_sessions_request: Option<u64>,
 
@@ -485,7 +482,6 @@ impl App {
             stream_control: StreamControl::Idle,
             rewind_escape_at: None,
             events,
-            quit_armed: false,
             next_background_request_id: 0,
             pending_sessions_request: None,
             pending_stats_request: None,
@@ -503,7 +499,9 @@ impl App {
             catalog_refresh: None,
         };
         app.sync_tui_composer();
-        app.show_startup_warnings(warnings);
+        for warning in warnings {
+            app.state.add_warning(warning);
+        }
         app
     }
 
@@ -569,46 +567,6 @@ impl App {
                 session_config.theme_name = theme::active_theme_name();
                 format!("Ignoring configured UI theme: {error}")
             })
-    }
-
-    pub(super) fn trusted_project_overrides_default_model(
-        &self,
-        provider_id: &str,
-        model: &str,
-    ) -> bool {
-        if !self.session.config.project_trusted {
-            return false;
-        }
-        let (settings, _) = self.config_store.config_store().load_settings_with_project(
-            &self.session.config.cwd,
-            self.session.config.project_trusted,
-        );
-        settings.default_provider.as_deref() != Some(provider_id)
-            || settings.default_model.as_deref() != Some(model)
-    }
-
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "startup consumes the collected warning batch after presenting it"
-    )]
-    fn show_startup_warnings(&mut self, warnings: Vec<String>) {
-        if warnings.is_empty() {
-            return;
-        }
-        self.state
-            .push_system(format!("Startup diagnostics:\n• {}", warnings.join("\n• ")));
-        self.state
-            .set_status(format!("{} startup diagnostic(s)", warnings.len()));
-    }
-
-    pub(super) fn refresh_plan_status(&mut self) {
-        if self.state.plan.review_is_pending() {
-            self.state.set_status("Plan review");
-        } else if self.state.plan.is_view_open() {
-            self.state.set_status("Plan view");
-        } else {
-            self.state.set_status("Ready");
-        }
     }
 
     fn refresh_startup_splash_integrations(&mut self) {
@@ -778,7 +736,6 @@ impl App {
 
             self.controller().cancel();
             self.state.cancel_stream();
-            self.state.set_status("Rewinding stream");
         } else {
             self.continue_stream_rewind_after_cancel();
         }
@@ -820,7 +777,6 @@ impl App {
                 self.stream_control = StreamControl::Idle;
                 self.state.finish_prompt_only_stream_rewind(&prompt);
                 self.state.restore_prompt_text(&prompt);
-                self.state.set_status("Stream rewound");
             }
         }
         true
@@ -1130,13 +1086,11 @@ impl App {
     async fn handle_cancel_app_event(&mut self) -> color_eyre::Result<()> {
         if !self.pending_human_commands.is_empty() {
             self.pending_human_commands.clear();
-            self.state.set_status("Commands cancelled");
             return Ok(());
         }
         self.disarm_quit();
         if self.pending_compression.is_some() {
             self.cancel_pending_compression();
-            self.state.set_status("Compression cancelled");
         } else if self.parent_request_is_active() {
             self.handle_agent_turn_cancel_app_event().await;
         } else {
@@ -1150,14 +1104,10 @@ impl App {
         self.clear_stream_control();
         self.cancel_pending_follow_ups().await;
 
-        let pause_error = self.controller().cancel_from_user().await.err();
+        let _ = self.controller().cancel_from_user().await;
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.state.end_parent_agent_execution();
         self.state.cancel_stream();
-        if let Some(error) = pause_error {
-            self.state
-                .set_status(format!("Goal pause could not be persisted: {error}"));
-        }
     }
 
     pub(super) fn cancel_pending_compression(&mut self) {
@@ -1217,7 +1167,6 @@ impl App {
 
     pub(crate) fn open_goal_view(&mut self, record: mimir_types::GoalRecord) {
         self.goal_view = Some(crate::goal::GoalViewState::new(record));
-        self.state.set_status("Goal view");
     }
 
     pub(crate) fn close_goal_view(&mut self) {
@@ -1257,7 +1206,12 @@ impl App {
                     .expect("attached TUI session is active"),
             )));
         self.refresh_command_availability();
-        self.state.set_status("Commands");
+    }
+
+    fn open_warnings(&mut self) {
+        self.state.view.overlay = Overlay::Warnings(Box::new(crate::state::WarningsOverlay::new(
+            self.state.view.warnings.clone(),
+        )));
     }
 
     fn open_command_menu(&mut self) {
@@ -1269,7 +1223,6 @@ impl App {
                     .expect("attached TUI session is active"),
             )));
         self.refresh_command_availability();
-        self.state.set_status("Commands");
     }
 
     fn refresh_scheduled_state(&mut self) {

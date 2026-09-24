@@ -140,7 +140,6 @@ async fn stats_completion_ignores_stale_requests_and_reports_active_errors() {
         panic!("stats overlay should remain open");
     };
     assert_eq!(stats.error.as_deref(), Some("journal unavailable"));
-    assert_eq!(app.state.view.status, "Usage statistics unavailable");
 }
 
 #[tokio::test]

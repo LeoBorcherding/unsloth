@@ -15,7 +15,7 @@ use super::super::{
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, dialog_content_row as content_row, dialog_footer_row as footer_row,
     empty_list_line, render_dialog_header, render_editor, render_field_label, render_modal_frame,
-    render_selectable_list, selectable_row_width, selected_row_style,
+    render_selectable_list, selectable_row_width,
 };
 
 const MODEL_DIALOG_WIDTH: u16 = 84;
@@ -51,7 +51,6 @@ pub(super) fn render_model_overlay(
                 2,
             ),
             Style::default().fg(text_color()).bg(modal_bg()),
-            selected_row_style(),
             buf,
         );
         render_status(model, inner, 4, buf);
@@ -96,7 +95,6 @@ pub(super) fn render_model_overlay(
         MODEL_HIGHLIGHT_SYMBOL,
         model_area,
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style(),
         buf,
     );
 
@@ -299,6 +297,7 @@ fn content_width(inner: Rect) -> u16 {
 mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
 
+    use super::super::super::theme::app_bg;
     use super::super::shell::test_support::buffer_text;
     use super::*;
 
@@ -361,22 +360,14 @@ mod tests {
             MODEL_HIGHLIGHT_SYMBOL.trim_end(),
             "focus marker coordinate"
         );
-        let marker = &buffer[(content_x(inner), selected_row)];
-        let selected_style = selected_row_style();
-        assert_eq!(
-            marker.fg,
-            selected_style.fg.unwrap(),
-            "focus marker foreground role"
-        );
-        assert_eq!(
-            marker.bg,
-            selected_style.bg.unwrap(),
-            "focus marker background role"
-        );
-        assert!(
-            marker.modifier.contains(Modifier::BOLD),
-            "focus marker emphasis"
-        );
+        for x in content_x(inner)..content_x(inner) + content_width(inner) {
+            let cell = &buffer[(x, selected_row)];
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (app_bg(), accent_color()),
+                "selected row fill at column {x}"
+            );
+        }
         assert_eq!(
             buffer[(dialog.x - 1, dialog.y)].symbol(),
             " ",

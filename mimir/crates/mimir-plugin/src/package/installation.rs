@@ -1,6 +1,5 @@
 use super::{
-    CatalogScan, DiagnosticStage, Frontend, Package, PluginRuntime, valid_plugin_id,
-    validated_package,
+    CatalogScan, DiagnosticStage, Package, PluginRuntime, valid_plugin_id, validated_package,
 };
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -114,9 +113,7 @@ impl PluginRuntime {
     /// Returns the same admission diagnostics as installation.
     pub fn check_package(&self, directory: &Path) -> Result<PackageCheck, String> {
         let package = validated_package(directory)?;
-        let factory = self
-            .compile(&package)
-            .map_err(|e| e.attributed(Frontend::Headless))?;
+        let factory = self.compile(&package).map_err(|e| e.attributed())?;
         Ok(PackageCheck {
             imported_interfaces: factory.imported_interfaces(),
             exported_interfaces: factory.exported_interfaces(),

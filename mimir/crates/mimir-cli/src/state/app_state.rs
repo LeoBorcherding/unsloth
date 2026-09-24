@@ -22,6 +22,8 @@ use super::{
     status::StatusState,
 };
 
+const MAX_WARNINGS: usize = 50;
+
 #[derive(Debug, Default)]
 pub struct AppState {
     pub transcript: TranscriptState,
@@ -233,8 +235,19 @@ impl AppState {
         }
     }
 
-    pub fn set_status(&mut self, status: impl Into<String>) {
-        self.view.set_status(status);
+    /// Records a warning for the footer notice and viewer, never the transcript.
+    /// Paths that repeat a diagnostic add it once; the oldest entries drop first.
+    pub(crate) fn add_warning(&mut self, warning: impl Into<String>) {
+        let warning = warning.into();
+        let warnings = &mut self.view.warnings;
+        if warnings.contains(&warning) {
+            return;
+        }
+        if warnings.len() == MAX_WARNINGS {
+            warnings.remove(0);
+        }
+        warnings.push(warning);
+        self.view.dirty = true;
     }
 
     pub(crate) fn clear_active_user_requests(&mut self) -> bool {
@@ -253,11 +266,6 @@ impl AppState {
         let notice = HistoryCheckpointNotice::from_event(event);
         self.transcript.upsert_history_checkpoint(notice.clone());
         self.scroll_to_bottom();
-        self.view.set_status(format!(
-            "{} context compression {}",
-            notice.trigger_label(),
-            notice.phase_label()
-        ));
         self.view.dirty = true;
     }
 
@@ -276,41 +284,39 @@ impl AppState {
 
     pub fn commit_assistant(&mut self) -> bool {
         if !self.transcript.commit_assistant() {
-            self.view.finish_stream("Ready");
+            self.view.finish_stream();
             return false;
         }
 
         self.stats.record_assistant_turn();
-        self.view.finish_stream("Ready");
+        self.view.finish_stream();
         true
     }
 
     pub fn fail_stream(&mut self, message: impl Into<String>) {
         self.commit_assistant();
         self.push_system(format!("Error: {}", message.into()));
-        self.view.finish_stream("Error");
+        self.view.finish_stream();
     }
 
     pub fn cancel_stream(&mut self) {
-        let cleared_user_request = self.clear_active_user_requests();
+        self.clear_active_user_requests();
         if self.view.is_streaming {
             self.view.mark_cancelling_stream();
-        } else if cleared_user_request {
-            self.view.finish_stream("Operation aborted");
         } else {
-            self.view.finish_stream("Ready");
+            self.view.finish_stream();
         }
     }
 
     pub fn abort_stream(&mut self) {
         self.clear_active_user_requests();
         self.commit_assistant();
-        self.view.finish_stream("Operation aborted");
+        self.view.finish_stream();
     }
 
     pub fn finish_prompt_only_stream_rewind(&mut self, prompt: &str) {
         self.transcript.rewind_unpersisted_user_turn(prompt);
-        self.view.finish_stream("Stream rewound");
+        self.view.finish_stream();
         self.scroll_to_bottom();
     }
 
@@ -324,7 +330,7 @@ impl AppState {
             self.transcript.assistant_turn_count(),
             self.transcript.tool_count(),
         );
-        self.view.finish_stream("Ready");
+        self.view.finish_stream();
         self.scroll_to_bottom();
     }
 
@@ -352,7 +358,7 @@ impl AppState {
             self.transcript.assistant_turn_count(),
             self.transcript.tool_count(),
         );
-        self.view.finish_stream("Ready");
+        self.view.finish_stream();
         self.scroll_to_bottom();
         Ok(messages)
     }
@@ -382,7 +388,7 @@ impl AppState {
 
     fn finish_projection_restore(&mut self, projection: &SessionProjectionSnapshot) {
         self.apply_projection_model_state(projection, true);
-        self.view.finish_stream("Ready");
+        self.view.finish_stream();
         self.scroll_to_bottom();
     }
 

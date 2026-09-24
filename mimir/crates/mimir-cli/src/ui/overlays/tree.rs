@@ -20,7 +20,7 @@ use super::super::{
 };
 use super::shell::{
     DialogLayout, dialog_layout, empty_list_line, render_dialog_header, render_modal_frame,
-    render_selectable_list, selected_row_style,
+    render_selectable_list,
 };
 const TREE_HEADER_LABEL: &str = "Session Tree";
 pub(super) fn render_tree_overlay(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
@@ -78,7 +78,6 @@ fn render_tree_list(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
         "",
         area,
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style().fg(accent_color()),
         buf,
     );
 }
@@ -99,11 +98,7 @@ fn render_tree_actions(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
                     truncate_to_width_with_ellipsis(&line, usize::from(area.width)),
                     area.width,
                 ),
-                if index == tree.action_selected {
-                    selected_row_style().fg(accent_color())
-                } else {
-                    Style::default().fg(text_color()).bg(modal_bg())
-                },
+                Style::default().fg(text_color()).bg(modal_bg()),
             ))
         })
         .collect::<Vec<_>>();
@@ -113,7 +108,6 @@ fn render_tree_actions(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
         "",
         area,
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style().fg(accent_color()),
         buf,
     );
 }
@@ -173,7 +167,7 @@ fn tree_row_line(
     push_span(
         &mut spans,
         selected_marker(tree, visible_index),
-        selected_marker_style(tree, visible_index),
+        Style::default().fg(subtle_color()).bg(modal_bg()),
         &mut used_width,
     );
     push_span(
@@ -214,7 +208,7 @@ fn tree_row_line(
         let body_width = usize::from(row_width).saturating_sub(reserved);
         let body = right_biased_text(&row_display_text(row), body_width);
         return Line::from(vec![
-            Span::styled(prefix, selected_marker_style(tree, visible_index)),
+            Span::styled(prefix, Style::default().fg(subtle_color()).bg(modal_bg())),
             Span::styled(
                 label,
                 Style::default()
@@ -323,14 +317,6 @@ fn selected_marker(tree: &TreeOverlay, visible_index: usize) -> &'static str {
     }
 }
 
-fn selected_marker_style(tree: &TreeOverlay, visible_index: usize) -> Style {
-    let color = if tree.selected == visible_index {
-        accent_color()
-    } else {
-        subtle_color()
-    };
-    Style::default().fg(color).bg(modal_bg())
-}
 fn row_label(_tree: &TreeOverlay, row: &mimir_memory::SessionTreeRow) -> String {
     match &row.content {
         mimir_memory::SessionTreeRowContent::User { .. } => "user:".to_string(),

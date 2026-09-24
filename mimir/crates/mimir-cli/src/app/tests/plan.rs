@@ -117,7 +117,6 @@ async fn ctrl_p_without_submitted_plan_keeps_plan_draft_closed() {
     assert!(!app.state.plan.is_view_open());
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(app.state.prompt.text(), "draft prompt");
-    assert_eq!(app.state.view.status, "No submitted plan yet");
 }
 
 #[tokio::test]
@@ -137,7 +136,6 @@ async fn ctrl_p_toggles_plan_review_view_without_clearing_actions() {
     assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, "Plan review");
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -146,7 +144,6 @@ async fn ctrl_p_toggles_plan_review_view_without_clearing_actions() {
     assert!(app.state.is_plan_mode());
     assert!(app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, "Plan review");
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -155,20 +152,6 @@ async fn ctrl_p_toggles_plan_review_view_without_clearing_actions() {
     assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.is_view_open());
     assert!(app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, "Plan review");
-}
-
-#[tokio::test]
-async fn ctrl_p_without_plan_reports_no_plan() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
-        .await
-        .unwrap();
-
-    assert!(!app.state.plan.is_view_open());
-    assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert_eq!(app.state.view.status, "No submitted plan yet");
 }
 
 #[tokio::test]
@@ -206,7 +189,6 @@ async fn slash_plan_toggles_plan_mode() {
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
-    assert_eq!(app.state.view.status, "Ready");
 }
 
 #[tokio::test]
@@ -227,7 +209,6 @@ async fn plan_progress_update_does_not_open_actions_or_save_plan() {
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, PLAN_FORMAT_STATUS);
     assert!(!tmp.path().join(".mimir/plans/progress.md").exists());
 }
 
@@ -339,10 +320,6 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
         .await
         .unwrap();
     assert_eq!(app.state.prompt.text(), "keep this draft");
-    assert_eq!(
-        app.state.view.status,
-        "Plan finalization is finishing; draft retained"
-    );
 
     complete_agent_turn(&mut app);
     assert!(app.state.plan.review_is_pending());
@@ -671,7 +648,6 @@ async fn plan_submitted_event_is_ignored_outside_plan_mode() {
 
     assert!(app.state.plan.document().is_none());
     assert!(!app.state.plan.is_view_open());
-    assert_eq!(app.state.view.status, "Plan ignored · not in Plan Mode");
     assert!(timestamped_plan_path(tmp.path(), "structured-plan").is_none());
 }
 
@@ -689,7 +665,6 @@ async fn plan_submitted_event_for_other_session_is_ignored() {
     })));
 
     assert!(app.state.plan.document().is_none());
-    assert_eq!(app.state.view.status, "Plan ignored · session mismatch");
     assert!(timestamped_plan_path(tmp.path(), "structured-plan").is_none());
 }
 
@@ -757,7 +732,6 @@ async fn session_reload_surfaces_missing_plan_artifact() {
     app.restore_plan_for_session(projection.plan_lifecycle);
 
     assert!(app.state.plan.document().is_none());
-    assert_eq!(app.state.view.status, "Plan unavailable · file missing");
     assert!(app.state.transcript.turns.iter().any(|turn| {
         turn.role == crate::state::TurnRole::System
             && turn.text_content().contains("Plan unavailable")
@@ -817,7 +791,6 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
         .unwrap();
 
     assert!(app.state.plan.is_view_open());
-    assert_eq!(app.state.view.status, "Plan view");
 }
 
 #[tokio::test]
@@ -922,7 +895,6 @@ async fn plan_artifact_change_clears_missing_current_plan_artifact() {
             .plan_artifact()
             .is_none()
     );
-    assert_eq!(app.state.view.status, "Plan unavailable · file missing");
 }
 
 #[tokio::test]
@@ -987,7 +959,6 @@ async fn invalid_plan_edit_preserves_retry_refinement_and_recovers_without_stale
         .await
         .unwrap();
     assert!(!app.state.plan.is_view_open());
-    assert_eq!(app.state.view.status, "Plan unavailable · invalid plan");
 
     std::fs::write(&document.path, &document.markdown).unwrap();
     app.handle_plan_artifact_changed(generation, &document.path);
@@ -1331,14 +1302,9 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
         event => panic!("expected submit app event, got {event:?}"),
     };
     app.submit_prompt(prompt).await;
-    assert!(
-        app.controller().is_busy(),
-        "refinement stream should start; status was {}",
-        app.state.view.status
-    );
+    assert!(app.controller().is_busy(), "refinement stream should start");
     drain_until_idle(&mut app).await;
     assert!(app.state.plan.review_is_pending());
-    assert_eq!(app.state.view.status, "Error");
 
     let recorded = recorded
         .lock()
@@ -1346,8 +1312,8 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
         .take()
         .unwrap_or_else(|| {
             panic!(
-                "provider should capture request; status was {}; transcript={:?}",
-                app.state.view.status, app.state.transcript.turns
+                "provider should capture request; transcript={:?}",
+                app.state.transcript.turns
             )
         });
     assert!(recorded.instructions.contains("## SAVED-PLAN REFINEMENT"));
@@ -1409,7 +1375,6 @@ async fn no_new_plan_completion_restores_existing_review_chooser() {
             focus: crate::state::PlanControlFocus::Actions,
         }
     );
-    assert_eq!(app.state.view.status, "Plan review");
 }
 
 #[tokio::test]
@@ -1443,7 +1408,6 @@ async fn slash_plan_feedback_preserves_review_refinement_state() {
         app.state.plan.selected_review_action(),
         Some(crate::state::PlanAction::SaveAndStop)
     );
-    assert_eq!(app.state.view.status, "Error");
 }
 
 #[tokio::test]
@@ -1506,7 +1470,6 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
         crate::state::InputSurface::Prompt
     );
     assert!(timestamped_plan_path(tmp.path(), "ship-feature").is_some());
-    assert!(app.state.view.status.starts_with("Plan saved · "));
 }
 
 #[tokio::test]
@@ -1561,7 +1524,6 @@ async fn bare_enter_without_agent_keeps_plan_review_pending() {
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(app.state.plan.review_is_pending());
     assert!(app.state.plan.document().is_some());
-    assert_eq!(app.state.view.status, "No agent attached");
 }
 
 #[tokio::test]
@@ -1878,7 +1840,6 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
     assert_eq!(cold_document.markdown, saved.markdown);
 
     assert!(timestamped_plan_path(tmp.path(), "ship-feature").is_some());
-    assert!(app.state.view.status.starts_with("Plan saved · "));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
@@ -2085,7 +2046,6 @@ async fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
             .as_deref(),
         Some("add shell context")
     );
-    assert_eq!(app.state.view.status, "No agent attached");
 }
 
 #[tokio::test]
@@ -2106,7 +2066,6 @@ async fn slash_init_exits_plan_mode_without_clearing_plan_document() {
     assert!(app.state.plan.is_idle());
     assert!(app.state.plan.has_document());
     assert!(!app.state.plan.is_view_open());
-    assert_eq!(app.state.view.status, "No agent attached");
     assert!(
         app.state
             .transcript
@@ -2129,7 +2088,6 @@ async fn plan_prompt_without_agent_does_not_mark_submit_pending() {
     assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.review_is_pending());
     assert!(!app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "No agent attached");
 }
 
 #[tokio::test]

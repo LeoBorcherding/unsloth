@@ -33,7 +33,6 @@ impl App {
                 self.cancel_chatgpt_oauth_login();
                 if let Some(commands) = self.state.view.command_palette_return.take() {
                     self.state.view.overlay = Overlay::Commands(commands);
-                    self.state.set_status("Commands");
                 } else {
                     self.close_overlay();
                 }
@@ -83,6 +82,7 @@ impl App {
                         | Overlay::Stats(_)
                         | Overlay::Extensions(_)
                         | Overlay::Agents(_)
+                        | Overlay::Warnings(_)
                 ) {
                     command_palette_return
                 } else {
@@ -92,7 +92,6 @@ impl App {
             OverlayEffect::RejectCommand(message) => {
                 self.state.view.overlay = Overlay::None;
                 self.state.push_system(message);
-                self.state.set_status("Command rejected");
             }
 
             OverlayEffect::NavigateTree(selection) => {
@@ -102,7 +101,6 @@ impl App {
                 );
                 if already_at_point {
                     self.state.view.overlay = Overlay::None;
-                    self.state.set_status("Already at this point");
                 } else {
                     if let Overlay::Tree(tree) = &mut self.state.view.overlay {
                         tree.mode = crate::state::TreeMode::Busy;

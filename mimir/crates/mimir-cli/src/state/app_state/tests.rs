@@ -286,8 +286,7 @@ fn cancel_stream_clears_active_user_request_and_draft() {
     assert!(state.transcript.active_user_request().is_none());
     assert_eq!(state.input_surface(), InputSurface::Prompt);
     assert!(state.prompt.is_empty());
-    assert!(state.view.is_streaming);
-    assert_eq!(state.view.status, "Cancelling");
+    assert!(state.view.is_cancelling_stream());
     assert!(state.transcript.turns.is_empty());
 }
 
@@ -835,4 +834,23 @@ fn transcript_scroll_state_is_separate_per_expansion_mode() {
 
     state.close_transcript_expansion();
     assert_eq!(state.transcript.transcript_scroll_offset(), 85);
+}
+
+#[test]
+fn warnings_are_unique_and_bounded_oldest_first() {
+    let mut state = AppState::new();
+    state.add_warning("first");
+    state.add_warning("second");
+    state.add_warning("first");
+    assert_eq!(state.view.warnings, ["first", "second"]);
+
+    for index in 0..super::MAX_WARNINGS {
+        state.add_warning(format!("warning {index}"));
+    }
+    assert_eq!(state.view.warnings.len(), super::MAX_WARNINGS);
+    assert_eq!(state.view.warnings[0], "warning 0");
+    assert_eq!(
+        state.view.warnings.last().map(String::as_str),
+        Some("warning 49")
+    );
 }

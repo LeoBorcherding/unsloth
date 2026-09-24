@@ -103,11 +103,10 @@ async fn stale_extensions_completion_does_not_update_a_new_session() {
     };
     app.start_new_session();
     finish_loading(&mut app).await;
-    let status = app.state.view.status.clone();
 
     app.handle_app_event(completion).await.unwrap();
 
-    assert_eq!(app.state.view.status, status);
+    assert!(!matches!(app.state.view.overlay, Overlay::Extensions(_)));
     assert!(app.state.transcript.turns.is_empty());
 }
 
@@ -171,16 +170,15 @@ async fn new_session_invalidates_pending_clipboard_completion() {
 
     app.start_new_session();
     finish_loading(&mut app).await;
-    let status = app.state.view.status.clone();
     app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
 
+    assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.prompt.is_empty());
     assert_eq!(app.state.prompt.image_count(), 0);
-    assert_eq!(app.state.view.status, status);
 }
 
 #[tokio::test]
-async fn new_session_surfaces_plugin_diagnostics_in_the_transcript() {
+async fn new_session_records_plugin_diagnostics_as_warnings_not_transcript() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let package = app
         .config_store()
@@ -197,23 +195,21 @@ async fn new_session_surfaces_plugin_diagnostics_in_the_transcript() {
     app.start_new_session();
     finish_loading(&mut app).await;
 
-    assert!(app.state.transcript.turns.iter().any(|turn| {
-        let text = turn.text_content();
-        turn.role == crate::state::TurnRole::System
-            && text.contains("Startup diagnostics:")
-            && text.contains("frontend=tui")
-            && text.contains("stage=manifest")
-    }));
-    assert_eq!(
-        app.state.view.status,
-        "1 startup diagnostic(s)",
+    assert!(
+        app.state
+            .view
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("com.example.broken · manifest: ")),
         "{:?}",
+        app.state.view.warnings
+    );
+    assert!(
         app.state
             .transcript
             .turns
             .iter()
-            .map(crate::state::Turn::text_content)
-            .collect::<Vec<_>>()
+            .all(|turn| !turn.text_content().contains("com.example.broken"))
     );
 }
 
@@ -291,13 +287,14 @@ async fn enter_on_session_resumes_active_branch_projection() {
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
-    assert_eq!(app.state.view.status, "Loading session…");
+    assert!(app.pending_transition.is_some());
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
         .expect("resume event should arrive")
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
+    assert!(app.pending_transition.is_none());
     assert_eq!(app.session.config.id, "session-a");
     assert!(matches!(app.state.view.overlay, Overlay::None));
     let contents = app
@@ -309,7 +306,6 @@ async fn enter_on_session_resumes_active_branch_projection() {
         .collect::<Vec<_>>();
     assert_eq!(contents, ["root prompt", "new answer"]);
     assert_eq!(app.state.plan.session_id(), Some("session-a"));
-    assert_eq!(app.state.view.status, "Session resumed · connect a model");
 }
 
 #[tokio::test]
@@ -555,7 +551,6 @@ async fn fork_tree_session_retains_selected_assistant() {
         ]
     );
     assert!(app.state.prompt.is_empty());
-    assert_eq!(app.state.view.status, "Forked session · connect a model");
 }
 
 #[tokio::test]

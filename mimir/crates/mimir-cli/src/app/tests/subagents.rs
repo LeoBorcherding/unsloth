@@ -26,7 +26,6 @@ async fn new_session_ignores_old_controller_updates() {
     assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
     assert!(app.state.prompt.is_empty());
-    assert_eq!(app.state.view.status, "New session · connect a model");
 }
 
 #[tokio::test]
@@ -465,7 +464,6 @@ async fn failed_session_resume_preserves_the_current_worker_result() {
     let request_id = 41;
     app.pending_transition = Some(transition::PendingTransition {
         id: request_id,
-        label: "Loading session…",
         task: tokio::spawn(async {}),
     });
     app.subagents
@@ -761,7 +759,6 @@ async fn session_picker_does_not_own_accepted_follow_up_execution() {
     enqueue_realtime_follow_up(&mut app, prompt_submission("continue")).await;
     app.pending_transition = Some(transition::PendingTransition {
         id: 1,
-        label: "Loading session…",
         task: tokio::spawn(async {}),
     });
     drop(occupied);
@@ -1099,7 +1096,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         .await
         .unwrap();
     assert_eq!(app.state.prompt.text(), "keep this draft");
-    assert_eq!(app.state.view.status, "Loading session…");
+    assert!(app.pending_transition.is_some());
 
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
@@ -1111,7 +1108,14 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     assert_eq!(app.state.plan.session_id(), Some("current-session"));
     assert!(app.state.plan.document().is_some());
     assert_eq!(app.state.prompt.text(), "keep this draft");
-    assert_eq!(app.state.view.status, "Loading failed · draft retained");
+    assert!(app.pending_transition.is_none());
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .any(|turn| turn.text_content().contains("Could not finish loading"))
+    );
 }
 
 #[tokio::test]

@@ -9,9 +9,6 @@ impl App {
         if reloaded && self.state.plan.has_document() {
             self.state.plan.toggle_view();
             self.state.request_redraw();
-            self.refresh_plan_status();
-        } else if self.state.plan.tracked_artifact().is_none() {
-            self.state.set_status("No submitted plan yet");
         }
     }
 

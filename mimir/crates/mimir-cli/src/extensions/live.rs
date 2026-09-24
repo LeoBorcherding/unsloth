@@ -94,7 +94,7 @@ impl ExtensionInventory {
         for diagnostic in catalog
             .diagnostics
             .iter()
-            .map(|diagnostic| diagnostic.attributed(Frontend::Tui))
+            .map(mimir_plugin::Diagnostic::attributed)
             .chain(
                 session
                     .diagnostics()

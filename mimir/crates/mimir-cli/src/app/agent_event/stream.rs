@@ -29,7 +29,7 @@ impl App {
                 } else {
                     "Tree navigation stopped"
                 };
-                self.state.view.finish_stream(status);
+                self.state.view.finish_stream();
                 self.restore_tree_overlay_after_operation(status);
             }
         }
@@ -151,7 +151,6 @@ impl App {
             if self.state.transcript.commit_assistant() {
                 self.state.stats.record_assistant_turn();
             }
-            self.state.set_status("Updating request");
             return;
         }
         self.state.end_parent_agent_execution();

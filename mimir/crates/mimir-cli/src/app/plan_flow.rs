@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 
-use super::{App, PLAN_FORMAT_STATUS};
+use super::App;
 
 impl App {
     pub(super) fn handle_plan_action(&mut self, action: PlanAction) {
@@ -17,7 +17,6 @@ impl App {
         if self.session.runtime_state.is_none() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
-            self.state.set_status("No agent attached");
             return;
         }
 
@@ -26,7 +25,6 @@ impl App {
         }
 
         let Some(current_document) = self.state.plan.document().cloned() else {
-            self.state.set_status("No plan available");
             return;
         };
 
@@ -45,18 +43,13 @@ impl App {
             return;
         }
         let Some(lifecycle) = self.state.plan.lifecycle() else {
-            self.state.set_status("No current plan decision available");
             return;
         };
         let controller = self.controller().clone();
         let plan_id = lifecycle.artifact.plan_id.clone();
-        self.start_transition("Saving plan decision…", async move {
+        self.start_transition(async move {
             let result = controller.decide_plan(&plan_id, decision).await.map(|_| ());
-            Ok(super::transition::TransitionResult::PlanDecision {
-                document,
-                result,
-                decision,
-            })
+            Ok(super::transition::TransitionResult::PlanDecision { document, result })
         });
     }
 
@@ -107,7 +100,6 @@ impl App {
                     self.sync_plan_artifact_watch();
                     true
                 } else {
-                    self.state.set_status("Plan session mismatch");
                     false
                 }
             }
@@ -117,7 +109,6 @@ impl App {
                         "Plan unavailable · {} · file is missing",
                         artifact.path().display()
                     ),
-                    "Plan unavailable · file missing",
                     false,
                 );
                 false
@@ -125,11 +116,6 @@ impl App {
             Err(error) => {
                 self.plan_unavailable(
                     format!("Plan unavailable · {error}"),
-                    if error.is_invalid_body() {
-                        "Plan unavailable · invalid plan"
-                    } else {
-                        "Plan unavailable · file unreadable"
-                    },
                     error.is_invalid_body(),
                 );
                 false
@@ -137,7 +123,7 @@ impl App {
         }
     }
 
-    fn plan_unavailable(&mut self, diagnostic: String, status: &str, invalid_body: bool) {
+    fn plan_unavailable(&mut self, diagnostic: String, invalid_body: bool) {
         if self
             .state
             .plan
@@ -145,7 +131,6 @@ impl App {
         {
             self.state.push_system(diagnostic);
         }
-        self.state.set_status(status);
         self.sync_runtime_plan_artifact();
         self.sync_plan_artifact_watch();
     }
@@ -171,7 +156,6 @@ impl App {
 
         self.state
             .push_system(format!("Error watching plan: {message}"));
-        self.state.set_status("Plan watch failed");
         self.state.request_redraw();
     }
 
@@ -190,17 +174,14 @@ impl App {
 
         if self.state.plan.finish_review_finalization() {
             self.sync_runtime_plan_artifact();
-            self.refresh_plan_status();
             return;
         }
 
         if self.state.plan.review_is_pending() {
-            self.refresh_plan_status();
             return;
         }
 
         self.state.plan.begin_planning();
-        self.state.set_status(PLAN_FORMAT_STATUS);
     }
 
     pub(super) fn handle_plan_proposal(
@@ -211,12 +192,10 @@ impl App {
         document: Option<crate::plan::PlanDocument>,
     ) {
         if !self.state.is_plan_mode() {
-            self.state.set_status("Plan ignored · not in Plan Mode");
             self.state.request_redraw();
             return;
         }
         if session_id != self.session.config.id {
-            self.state.set_status("Plan ignored · session mismatch");
             self.state.request_redraw();
             return;
         }
@@ -224,7 +203,6 @@ impl App {
         let Some(document) = document else {
             self.state
                 .push_system("Observed plan artifact is unavailable".to_string());
-            self.state.set_status("Plan observation unavailable");
             return;
         };
 
@@ -240,7 +218,6 @@ impl App {
         self.state.transcript.show_plan_ready(preview);
         self.sync_plan_artifact_watch();
         self.refresh_status_from_session();
-        self.state.set_status("Plan finalization is finishing");
     }
 
     pub(super) fn restore_plan_for_session(
@@ -275,7 +252,6 @@ impl App {
             return;
         }
         let Some(document) = self.state.plan.document().cloned() else {
-            self.state.set_status("No submitted plan yet");
             return;
         };
         self.start_plan_decision(
@@ -294,7 +270,6 @@ impl App {
         if let Err(error) = self.plan_watcher.watch(&artifact, &sender) {
             self.state
                 .push_system(format!("Error watching plan: {error}"));
-            self.state.set_status("Plan watch failed");
         }
     }
 

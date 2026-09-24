@@ -20,6 +20,7 @@ pub(crate) enum ExtensionCompletion {
     Changed {
         inventory: ExtensionInventory,
         message: String,
+        warnings: Vec<String>,
     },
 }
 
@@ -38,26 +39,22 @@ enum Request {
 impl App {
     pub(super) fn run_mcp_command(&mut self, command: crate::commands::McpCommand) {
         let controller = self.controller().clone();
-        self.start_transition("Updating MCP…", async move {
+        self.start_transition(async move {
             let outcome = match command {
                 crate::commands::McpCommand::Reload => controller.reload_mcp().await?,
                 crate::commands::McpCommand::Reconnect(server) => {
                     controller.reconnect_mcp(server.as_deref()).await?
                 }
             };
-            let message = match outcome {
+            let (message, warnings) = match outcome {
                 crate::extensions::ExtensionOutcome::Applied { diagnostics } => {
-                    let mut message = "MCP reloaded.".to_string();
-                    if !diagnostics.is_empty() {
-                        message.push_str("\nWarnings:\n• ");
-                        message.push_str(&diagnostics.join("\n• "));
-                    }
-                    message
+                    ("MCP reloaded.".to_string(), diagnostics)
                 }
                 outcome => outcome_message(outcome),
             };
             Ok(super::transition::TransitionResult::Configured {
                 message,
+                warnings,
                 model: false,
                 feedback: true,
             })
@@ -66,7 +63,6 @@ impl App {
 
     pub(super) fn open_extensions(&mut self) {
         self.state.view.overlay = Overlay::Extensions(Box::new(ExtensionsOverlay::loading()));
-        self.state.set_status("Extensions");
         self.run_extension_action(ExtensionAction::Refresh);
     }
 
@@ -153,13 +149,18 @@ impl App {
         &mut self,
         request_id: u64,
         session_id: &str,
-        result: Result<ExtensionCompletion, String>,
+        mut result: Result<ExtensionCompletion, String>,
     ) {
         if let Some(task) = self.extension_tasks.remove(&request_id) {
             let _ = task.await;
         }
         if session_id != self.session_id() {
             return;
+        }
+        if let Ok(ExtensionCompletion::Changed { warnings, .. }) = &mut result {
+            for warning in std::mem::take(warnings) {
+                self.state.add_warning(warning);
+            }
         }
         let Overlay::Extensions(manager) = &mut self.state.view.overlay else {
             return;
@@ -185,7 +186,9 @@ impl App {
             Ok(ExtensionCompletion::Removal { edit, name }) => {
                 manager.page = ExtensionPage::Remove { edit, name }
             }
-            Ok(ExtensionCompletion::Changed { inventory, message }) => {
+            Ok(ExtensionCompletion::Changed {
+                inventory, message, ..
+            }) => {
                 manager.page = ExtensionPage::Report;
                 manager.scroll = 0;
                 manager.message = Some(message);
@@ -246,16 +249,18 @@ async fn execute(
             controller.reconnect_mcp(Some(&name)).await?
         }
     };
-    let message = outcome_message(outcome);
+    let (message, warnings) = outcome_message(outcome);
     Ok(ExtensionCompletion::Changed {
         inventory: controller.extension_inventory().await,
         message,
+        warnings,
     })
 }
 
-fn outcome_message(outcome: crate::extensions::ExtensionOutcome) -> String {
+/// The report text plus any diagnostics, which belong in the warnings store.
+fn outcome_message(outcome: crate::extensions::ExtensionOutcome) -> (String, Vec<String>) {
     use crate::extensions::ExtensionOutcome;
-    match outcome {
+    let message = match outcome {
         ExtensionOutcome::Saved { removed } => format!(
             "{}. Pending Apply; existing work keeps its current generation. Other sessions require their own reload.{}",
             if removed {
@@ -270,12 +275,10 @@ fn outcome_message(outcome: crate::extensions::ExtensionOutcome) -> String {
             }
         ),
         ExtensionOutcome::Applied { diagnostics } => {
-            let mut message = "Applied to this session and shared runtime plugins. Other sessions/processes require their own reload.".to_string();
-            if !diagnostics.is_empty() {
-                message.push_str("\n\nApplication diagnostics:\n");
-                message.push_str(&diagnostics.join("\n"));
-            }
-            message
+            return (
+                "Applied to this session and shared runtime plugins. Other sessions/processes require their own reload.".to_string(),
+                diagnostics,
+            );
         }
         ExtensionOutcome::Reconnected { servers } => {
             let states = servers
@@ -297,5 +300,6 @@ fn outcome_message(outcome: crate::extensions::ExtensionOutcome) -> String {
                 states.join("\n")
             )
         }
-    }
+    };
+    (message, Vec::new())
 }

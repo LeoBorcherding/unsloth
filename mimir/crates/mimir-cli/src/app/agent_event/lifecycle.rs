@@ -59,36 +59,21 @@ impl App {
         if self.continue_stream_rewind_after_cancel() {
             return;
         }
-        let cancelled = output.stop_reason == mimir_types::StopReason::Cancelled;
-
         self.finish_agent_turn();
-        if cancelled && self.active_agent_turn_interruption == AgentTurnInterruption::LiveSteering {
-            self.state.set_status("Updating request");
-        } else if cancelled {
-            self.state.set_status("Operation aborted");
-            self.mark_agent_turn_cancelled();
-        } else {
+        if output.stop_reason != mimir_types::StopReason::Cancelled {
             self.clear_stream_control();
-            if output.goal_completion.is_some() {
-                self.state.set_status("Goal completed");
-            } else if output.stop_reason == mimir_types::StopReason::Deadline {
-                self.state.set_status("Deadline reached");
-            }
+        } else if self.active_agent_turn_interruption != AgentTurnInterruption::LiveSteering {
+            self.mark_agent_turn_cancelled();
         }
     }
 
     fn complete_tree_navigation_run(&mut self, output: &mimir_agent::AgentOutput) {
-        let (status, overlay_error) = match output.stop_reason {
-            mimir_types::StopReason::Cancelled => {
-                ("Operation aborted", Some("Tree navigation cancelled"))
-            }
-            mimir_types::StopReason::Deadline => (
-                "Deadline reached",
-                Some("Tree navigation reached its deadline"),
-            ),
-            _ => ("Ready", None),
+        let overlay_error = match output.stop_reason {
+            mimir_types::StopReason::Cancelled => Some("Tree navigation cancelled"),
+            mimir_types::StopReason::Deadline => Some("Tree navigation reached its deadline"),
+            _ => None,
         };
-        self.state.view.finish_stream(status);
+        self.state.view.finish_stream();
         if let Some(error) = overlay_error {
             self.restore_tree_overlay_after_operation(error);
         }

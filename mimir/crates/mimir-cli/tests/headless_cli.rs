@@ -208,8 +208,7 @@ fn headless_surfaces_every_attributed_plugin_diagnostic() {
     let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
     assert!(stderr.contains("com.example.first"), "{stderr}");
     assert!(stderr.contains("com.example.second"), "{stderr}");
-    assert!(stderr.contains("frontend=headless"), "{stderr}");
-    assert!(stderr.contains("stage=manifest"), "{stderr}");
+    assert!(stderr.contains(" · manifest: "), "{stderr}");
 }
 
 #[cfg(unix)]

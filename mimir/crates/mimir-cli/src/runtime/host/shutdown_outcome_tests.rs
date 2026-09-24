@@ -631,8 +631,7 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
         assert_eq!(host.plugin_names(), ["com.example.valid"]);
         assert!(host.mcp.configured_names().is_empty());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("plugin=com.example.broken"));
-        assert!(warnings[0].contains("stage=compilation"));
+        assert!(warnings[0].starts_with("com.example.broken · compilation: "));
         assert_eq!(
             runtime
                 .plugin_runtime
@@ -2107,7 +2106,7 @@ async fn a_second_provider_of_a_service_is_left_out() {
     .await
     .unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("plugin=example.counter-b "));
+    assert!(warnings[0].starts_with("example.counter-b · services: "));
     assert!(warnings[0].contains("service counter is already provided by example.counter-a"));
     assert_eq!(host.plugin_names(), ["example.counter-a"]);
     host.shutdown().await;
@@ -2156,7 +2155,7 @@ async fn plugins_whose_services_depend_on_each_other_are_left_out() {
         assert!(
             warnings
                 .iter()
-                .any(|warning| warning.contains(&format!("plugin={id} "))
+                .any(|warning| warning.starts_with(&format!("{id} · services: "))
                     && warning.contains(&format!("dependency cycle with {other}"))),
             "{warnings:?}"
         );
@@ -2188,6 +2187,26 @@ async fn runtime_plugin_activates_without_session_only_services() {
     let warnings = runtime.start_plugins(temp.path()).await.unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(runtime.process_plugin_names(), ["example.tools"]);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn runtime_start_reports_each_selection_diagnostic_once() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("settings.json"),
+        r#"{"plugins":{"com.absent.plugin":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let warnings = runtime.start_plugins(temp.path()).await.unwrap();
+    assert_eq!(
+        warnings,
+        ["com.absent.plugin · settings: global settings reference an absent installed plugin ID"]
+    );
     runtime.shutdown().await.unwrap();
 }
 

@@ -18,7 +18,7 @@ use super::super::{
 };
 use super::shell::{
     DialogLayout, dialog_layout, empty_list_line, justify_between, render_dialog_header,
-    render_inline_editor, render_modal_frame, render_selectable_list, selected_row_style,
+    render_inline_editor, render_modal_frame, render_selectable_list,
 };
 
 const SESSIONS_DIALOG_WIDTH: u16 = 64;
@@ -55,7 +55,6 @@ pub(super) fn render_sessions_overlay(
         "",
         layout.list,
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style(),
         buf,
     );
 

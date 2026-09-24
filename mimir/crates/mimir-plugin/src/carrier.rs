@@ -226,12 +226,10 @@ impl CarrierDiagnostic {
     }
 
     #[must_use]
-    pub fn attributed(&self, frontend: crate::Frontend) -> String {
+    pub fn attributed(&self) -> String {
         format!(
-            "plugin={} path={} frontend={} stage={}: {}",
+            "{} · {}: {}",
             self.plugin_id,
-            self.package_path.display(),
-            frontend.as_str(),
             self.stage.as_str(),
             self.message
         )

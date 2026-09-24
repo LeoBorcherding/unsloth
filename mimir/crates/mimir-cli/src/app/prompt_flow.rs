@@ -12,7 +12,6 @@ impl App {
     pub(super) async fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
         if self.pending_compression.is_some() {
             self.state.restore_prompt_submission(&prompt);
-            self.state.set_status("Waiting for context compression...");
             return;
         }
 
@@ -35,7 +34,6 @@ impl App {
                 Ok(command) => self.execute_accepted_command(command, Some(prompt)).await,
                 Err(error) => {
                     self.state.push_system(error.to_string());
-                    self.state.set_status("Command rejected");
                 }
             }
             return;
@@ -63,7 +61,6 @@ impl App {
             connection.display_label()
         );
         self.state.push_system(message);
-        self.state.set_status("Image input not supported");
         false
     }
 
@@ -99,7 +96,6 @@ impl App {
         if self.session.runtime_state.is_none() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
-            self.state.set_status("No agent attached");
             return false;
         }
         let lease = match self.controller().acquire_prompt() {
@@ -150,7 +146,6 @@ impl App {
             let id = input.prompt_command_id().expect("accepted input has an id");
             if !self.applied_steering_before_receipt.remove(id) {
                 self.state.push_optimistic_user(id, text);
-                self.state.set_status("Goal steering queued");
             }
         } else {
             if self.session.stream_kind == Some(crate::session::ActiveStreamKind::AgentTurn) {
@@ -165,7 +160,6 @@ impl App {
                     .to_string(),
                 text,
             );
-            self.state.set_status("Updating request");
         }
     }
 
@@ -181,7 +175,6 @@ impl App {
             self.state.push_user(visible_text);
             self.applied_steering_before_receipt.insert(id.to_string());
         }
-        self.state.set_status("Guidance applied");
     }
 
     pub(super) async fn cancel_pending_follow_ups(&mut self) {
@@ -190,7 +183,6 @@ impl App {
         }
         if let Err(error) = self.controller().flush_cancelled_requests().await {
             self.state.push_system(error);
-            self.state.set_status("Follow-up cancel not saved");
         }
     }
 
@@ -266,27 +258,11 @@ impl App {
             return;
         }
         match result {
-            Ok(mimir_agent::HistoryCompressionOutcome::Applied { .. }) => {
-                // Projection and checkpoint events own the visible completion notice.
-                self.state.set_status("Ready");
-            }
-            Ok(mimir_agent::HistoryCompressionOutcome::NoCompletedHistory) => {
-                self.state
-                    .set_status("There is no completed history to compress");
-            }
-            Ok(mimir_agent::HistoryCompressionOutcome::TimeUnavailable) => {
-                self.state
-                    .set_status("Not enough execution time remains to compress context");
-            }
-
-            Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged) => {
-                self.state
-                    .set_status("Session changed while compressing context");
-            }
+            // Projection and checkpoint events own the visible completion notice.
+            Ok(_) => {}
             Err(error) => {
                 self.state
                     .push_system(format!("Error compressing context: {error}"));
-                self.state.set_status("Compression failed");
             }
         }
     }
@@ -300,7 +276,6 @@ impl App {
             self.state.push_system(
                 "This command requires an idle session. Finish or cancel the active task first.",
             );
-            self.state.set_status("Command rejected");
             return;
         }
 
@@ -330,18 +305,13 @@ impl App {
             Ok(CommandOutcome::Native(command)) => {
                 self.execute_tui_command(command, prompt).await;
             }
-            Ok(CommandOutcome::Display(message)) => {
+            Ok(CommandOutcome::Display(message)) | Err(message) => {
                 self.state.push_system(message);
-                self.state.set_status("Command completed");
             }
             Ok(CommandOutcome::Handled) => {}
             Ok(CommandOutcome::Submit { .. }) => {
                 self.state
                     .push_system("Native command returned a guest submission");
-            }
-            Err(message) => {
-                self.state.push_system(message);
-                self.state.set_status("Command rejected");
             }
         }
     }
@@ -364,17 +334,9 @@ impl App {
             return;
         }
         match result {
-            Ok(CommandCompletion::Handled) => {}
-            Ok(CommandCompletion::Display(message)) => {
+            Ok(CommandCompletion::Handled | CommandCompletion::Submitted { .. }) => {}
+            Ok(CommandCompletion::Display(message)) | Err(message) => {
                 self.state.push_system(message);
-                self.state.set_status("Command completed");
-            }
-            Ok(CommandCompletion::Submitted { id, .. }) => {
-                self.state.set_status(format!("Command submitted: {id}"));
-            }
-            Err(message) => {
-                self.state.push_system(message);
-                self.state.set_status("Command rejected");
             }
         }
     }
@@ -397,6 +359,7 @@ impl App {
             TuiCommand::Extensions => self.open_extensions(),
             TuiCommand::Mcp(command) => self.run_mcp_command(command),
             TuiCommand::Ps => self.show_retained_terminals(),
+            TuiCommand::Warnings => self.open_warnings(),
             TuiCommand::Effort(effort) => {
                 self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default());
             }
@@ -437,9 +400,6 @@ impl App {
         let result = self.controller().execute_session_action(action).await;
         match result {
             Ok(crate::runtime::controller::SessionCommandCompletion::Reloaded(message)) => {
-                // The status line stays visible above a running turn's output.
-                self.state
-                    .set_status(message.lines().next().unwrap_or_default().to_string());
                 self.state.push_system(message);
             }
             Ok(crate::runtime::controller::SessionCommandCompletion::CompressionStarted {
@@ -452,7 +412,6 @@ impl App {
                     cancellation,
                     started_at: std::time::Instant::now(),
                 });
-                self.state.set_status("Compressing…");
             }
             Ok(crate::runtime::controller::SessionCommandCompletion::Goal {
                 record,
@@ -463,22 +422,18 @@ impl App {
                     self.close_goal_view();
                     self.state.set_input_mode(InputMode::Chat);
                     self.state.set_status_items(Vec::new());
-                    self.state.set_status("Starting goal");
                 } else if let Some(record) = record {
                     if show {
                         self.open_goal_view(record);
                     } else {
                         self.state.push_system(crate::goal::render(&record));
-                        self.state.set_status("Goal updated");
                     }
                 } else {
                     self.state.push_system("No goal exists in this session.");
-                    self.state.set_status("No goal");
                 }
             }
             Ok(crate::runtime::controller::SessionCommandCompletion::ModeChanged(mode)) => {
                 self.present_session_mode(mode);
-                self.state.set_status("Ready");
             }
             Ok(crate::runtime::controller::SessionCommandCompletion::Submitted { mode, input }) => {
                 self.present_session_mode(mode);
@@ -493,11 +448,9 @@ impl App {
                 }
                 self.state
                     .push_system("No agent is connected yet. Type / and choose /model.");
-                self.state.set_status("No agent attached");
             }
             Err(error) => {
                 self.state.push_system(error);
-                self.state.set_status("Command rejected");
             }
         }
     }
@@ -549,7 +502,6 @@ impl App {
             let message =
                 "Unknown thinking effort. Use off, minimal, low, medium, high, xhigh, or max.";
             self.state.push_system(message);
-            self.state.set_status(message);
             return;
         };
 
@@ -600,7 +552,6 @@ impl App {
             InputMode::Plan => self.state.plan.begin_planning(),
             InputMode::Chat | InputMode::Shell => self.state.plan.finish_planning(),
         }
-        self.refresh_plan_status();
     }
 
     fn configure_mode_in_background(&mut self) {
@@ -617,7 +568,6 @@ impl App {
     pub(super) async fn set_input_mode(&mut self, mode: InputMode) {
         self.state.set_input_mode(mode);
         self.sync_agent_mode().await;
-        self.refresh_plan_status();
     }
 
     pub(super) async fn sync_agent_mode(&mut self) {
@@ -630,7 +580,6 @@ impl App {
             .await
         {
             self.state.push_system(error);
-            self.state.set_status("Mode change failed");
         }
     }
 

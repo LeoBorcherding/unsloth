@@ -15,10 +15,8 @@ pub(crate) trait ExtensionKind: Sync {
     type Item: Clone + PartialEq + Send + Sync;
     type Prepared: Send + Sync;
 
+    /// Also the subject of the entry's diagnostics, e.g. `com.example.plugin · mount: …`.
     fn id(item: &Self::Item) -> String;
-
-    /// Diagnostic prefix for one entry, e.g. `plugin=com.example frontend=tui`.
-    fn label(&self, id: &str) -> String;
 
     fn prepare(
         &self,
@@ -182,13 +180,10 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             match self.retire(&id).await {
                 Ok(()) => {
                     changed.insert(id.clone());
-                    diagnostics.push(format!(
-                        "{} stage=inactive: removed from desired state",
-                        kind.label(&id)
-                    ));
+                    diagnostics.push(format!("{id} · inactive: removed from desired state"));
                 }
                 Err(error) => {
-                    diagnostics.push(format!("{} stage=retirement: {error}", kind.label(&id)));
+                    diagnostics.push(format!("{id} · retirement: {error}"));
                 }
             }
         }
@@ -213,10 +208,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             self.load_failures.remove(&id);
             if self.entries.contains_key(&id) {
                 if let Err(error) = self.retire(&id).await {
-                    diagnostics.push(format!(
-                        "{} stage=retirement: replacement blocked: {error}",
-                        kind.label(&id)
-                    ));
+                    diagnostics.push(format!("{id} · retirement: replacement blocked: {error}"));
                     continue;
                 }
                 changed.insert(id.clone());
@@ -224,7 +216,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             let mount = match context.mount(K::component(&prepared)).await {
                 Ok(mount) => Arc::new(mount),
                 Err(error) => {
-                    let diagnostic = format!("{} stage=mount: {error}", kind.label(&id));
+                    let diagnostic = format!("{id} · mount: {error}");
                     diagnostics.push(self.record_failure(id, item, diagnostic));
                     continue;
                 }
@@ -244,7 +236,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
         // pass is not reported missing it.
         for (id, mount) in mounted {
             kind.settled(&id, &mut diagnostics);
-            report_mount_state(&kind.label(&id), &mount, &mut diagnostics).await;
+            report_mount_state(&id, &mount, &mut diagnostics).await;
         }
         ReconcileOutcome {
             changed: changed.len(),
@@ -343,7 +335,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
     }
 }
 
-async fn report_mount_state(label: &str, mount: &MountHandle, diagnostics: &mut Vec<String>) {
+async fn report_mount_state(id: &str, mount: &MountHandle, diagnostics: &mut Vec<String>) {
     if let Some(failures) = mount.failure().await {
         diagnostics.extend(failures.into_iter().map(|failure| {
             let stage = match failure.stage() {
@@ -351,13 +343,13 @@ async fn report_mount_state(label: &str, mount: &MountHandle, diagnostics: &mut 
                 DiagnosticStage::Carrier => "carrier",
                 DiagnosticStage::Recovery => "recovery",
             };
-            format!("{label} stage={stage}: {}", failure.message())
+            format!("{id} · {stage}: {}", failure.message())
         }));
     }
     let missing = mount.missing_requirements().await;
     if !missing.is_empty() {
         diagnostics.push(format!(
-            "{label} stage=inactive: missing Services: {}",
+            "{id} · inactive: missing Services: {}",
             missing.join(", ")
         ));
     }

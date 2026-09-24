@@ -27,7 +27,7 @@ fn now_unix_millis() -> u64 {
         .saturating_add(u64::from(duration.subsec_millis()))
 }
 
-fn open_browser(target: &str) -> bool {
+fn open_browser(target: &str) {
     let mut command = if cfg!(target_os = "macos") {
         let mut command = Command::new("open");
         command.arg(target);
@@ -42,12 +42,11 @@ fn open_browser(target: &str) -> bool {
         command
     };
 
-    command
+    let _ = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+        .spawn();
 }
 
 impl App {
@@ -87,16 +86,8 @@ impl App {
         &mut self,
         result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
     ) {
-        let snapshot = match result {
-            Ok(Some(snapshot)) => snapshot,
-            Ok(None) => return,
-            Err(error) => {
-                if !error.contains("cancelled") {
-                    self.state
-                        .set_status(format!("Model catalog refresh failed: {error}"));
-                }
-                return;
-            }
+        let Ok(Some(snapshot)) = result else {
+            return;
         };
 
         let selected = self
@@ -132,9 +123,8 @@ impl App {
         if let Overlay::Model(overlay) = &mut self.state.view.overlay {
             overlay.replace_choices(choices, hidden_models);
         }
-        if let Some(warning) = warnings.first() {
-            self.state
-                .set_status(format!("Model catalog warning: {warning}"));
+        for warning in warnings {
+            self.state.add_warning(warning);
         }
         self.state.request_redraw();
     }
@@ -154,7 +144,6 @@ impl App {
             overlay.add_error(warning);
         }
         self.state.view.overlay = Overlay::Model(Box::new(overlay));
-        self.state.set_status("Select model");
         self.refresh_provider_models(false);
     }
 
@@ -276,18 +265,10 @@ impl App {
         let choices = self.selectable_model_choices();
         let hidden_models = self.session.config.hidden_models.clone();
         let message = format!("Provider models updated ({refreshed} refreshed)");
-        let error_count = errors.len();
         if let Overlay::Model(overlay) = &mut self.state.view.overlay
             && overlay.accepts_provider_refresh(request_id)
         {
-            overlay.finish_provider_refresh(choices, hidden_models, message.clone(), errors);
-        }
-        if error_count == 0 {
-            self.state.set_status(message);
-        } else {
-            self.state.set_status(format!(
-                "Provider model refresh completed with {error_count} errors"
-            ));
+            overlay.finish_provider_refresh(choices, hidden_models, message, errors);
         }
         self.state.request_redraw();
     }
@@ -350,7 +331,6 @@ impl App {
         if let Overlay::Model(model) = &mut self.state.view.overlay {
             model.add_error(error.into());
         }
-        self.state.set_status("Model unavailable");
     }
 
     pub(super) fn open_provider_connector(&mut self) {
@@ -372,7 +352,6 @@ impl App {
         );
         login.open_provider_list();
         self.state.view.overlay = Overlay::Login(Box::new(login));
-        self.state.set_status("Connect provider");
         self.spawn_provider_reachability_checks();
     }
 
@@ -403,7 +382,6 @@ impl App {
                     Ok(draft) => draft,
                     Err(error) => {
                         login.show_error(error);
-                        self.state.set_status("Provider error");
                         return;
                     }
                 }
@@ -467,7 +445,6 @@ impl App {
                         if let Overlay::Login(login) = &mut self.state.view.overlay {
                             login.show_error(error.to_string());
                         }
-                        self.state.set_status("Provider cache error");
                         return;
                     }
                     self.reload_model_config();
@@ -488,13 +465,11 @@ impl App {
                 if let Overlay::Login(login) = &mut self.state.view.overlay {
                     login.show_models(fetched.models);
                 }
-                self.state.set_status("Select model");
             }
             Err(error) => {
                 if let Overlay::Login(login) = &mut self.state.view.overlay {
                     login.show_error(error);
                 }
-                self.state.set_status("Provider error");
             }
         }
     }
@@ -538,40 +513,26 @@ impl App {
             .config_store()
             .toggle_hidden_model(&choice.provider_id, &choice.model)
         {
-            Ok(hidden) => {
+            Ok(_) => {
                 let (settings, warnings) =
                     self.config_store.config_store().load_settings_with_project(
                         &self.session.config.cwd,
                         self.session.config.project_trusted,
                     );
                 self.session.config.hidden_models = settings.hidden_models;
-                let effective_hidden = self
-                    .session
-                    .config
-                    .hidden_models
-                    .get(&choice.provider_id)
-                    .is_some_and(|models| models.iter().any(|model| model == &choice.model));
                 let hidden_models = self.session.config.hidden_models.clone();
                 if let Overlay::Model(model) = &mut self.state.view.overlay {
                     model.hidden_models = hidden_models;
                     model.clamp_selection();
                 }
-                if let Some(warning) = warnings.into_iter().next() {
-                    self.state.set_status(format!("Config warning: {warning}"));
-                } else if effective_hidden != hidden {
-                    self.state
-                        .set_status("Project settings override model visibility");
-                } else if hidden {
-                    self.state.set_status("Model hidden");
-                } else {
-                    self.state.set_status("Model shown");
+                for warning in warnings {
+                    self.state.add_warning(warning);
                 }
             }
             Err(error) => {
                 if let Overlay::Model(model) = &mut self.state.view.overlay {
                     model.add_error(error.to_string());
                 }
-                self.state.set_status("Model visibility error");
             }
         }
     }
@@ -582,7 +543,6 @@ impl App {
                 Ok(key) => key,
                 Err(error) => {
                     login.error = Some(error);
-                    self.state.set_status("Provider error");
                     return Err(());
                 }
             },
@@ -608,7 +568,6 @@ impl App {
                 if let Overlay::Login(login) = &mut self.state.view.overlay {
                     login.error = Some(error.to_string());
                 }
-                self.state.set_status("Provider save error");
                 Err(())
             }
         }
@@ -647,7 +606,6 @@ impl App {
             return;
         }
         let cancellation = self.start_chatgpt_oauth_request(request_id);
-        self.state.set_status("ChatGPT login");
         self.state.request_redraw();
         let sender = self.events.sender();
         tokio::spawn(async move {
@@ -693,7 +651,6 @@ impl App {
                 if let Overlay::Login(login) = &mut self.state.view.overlay {
                     login.show_error(error);
                 }
-                self.state.set_status("ChatGPT login error");
                 self.state.request_redraw();
                 return;
             }
@@ -704,12 +661,7 @@ impl App {
             return;
         }
         let cancellation = self.start_chatgpt_oauth_request(request_id);
-        let status = if open_browser(&authorization_url) {
-            "ChatGPT browser login · browser opened"
-        } else {
-            "ChatGPT browser login · open URL"
-        };
-        self.state.set_status(status);
+        open_browser(&authorization_url);
         self.state.request_redraw();
         let sender = self.events.sender();
         tokio::spawn(async move {
@@ -748,7 +700,6 @@ impl App {
         };
         self.cancel_chatgpt_oauth_login();
         let cancellation = self.start_chatgpt_oauth_request(request_id);
-        self.state.set_status("ChatGPT token exchange");
         self.state.request_redraw();
         let sender = self.events.sender();
         tokio::spawn(async move {
@@ -776,7 +727,6 @@ impl App {
             return;
         };
         login.show_oauth_device_code(request_id, info);
-        self.state.set_status("ChatGPT login · waiting");
         self.state.request_redraw();
     }
 
@@ -806,7 +756,6 @@ impl App {
                 if let Overlay::Login(login) = &mut self.state.view.overlay {
                     login.show_error(error);
                 }
-                self.state.set_status("ChatGPT login error");
             }
         }
     }
@@ -820,7 +769,6 @@ impl App {
             .save_provider_credential("chatgpt", &credential)
         {
             login.show_error(error.to_string());
-            self.state.set_status("Provider save error");
             return;
         }
         self.provider_credentials
@@ -834,7 +782,6 @@ impl App {
         {
             login.selected_provider = index;
         }
-        self.state.set_status("ChatGPT connected");
         self.fetch_login_models();
     }
 

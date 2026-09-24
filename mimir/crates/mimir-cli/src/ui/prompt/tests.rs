@@ -531,12 +531,15 @@ async fn plan_review_actions_render_above_prompt_editor() {
     assert!(row_text(&buffer, area, 8).contains("> "));
     assert!(!row_text(&buffer, area, 8).contains("Plan >"));
     assert!(row_text(&buffer, area, 8).contains("What are we planning?"));
-    assert!(
-        buffer
-            .content
-            .iter()
-            .all(|cell| cell.bg != super::super::theme::accent_color())
-    );
+    // Only the selected action is on the accent bar; the prompt shows no cursor.
+    for row in 0..area.height {
+        let selected = row == 3;
+        assert!(
+            (area.x..area.right())
+                .all(|x| (buffer[(x, row)].bg == super::super::theme::accent_color()) == selected),
+            "row {row}"
+        );
+    }
     assert!(prompt_or_cursor_background_fills(&buffer));
 }
 

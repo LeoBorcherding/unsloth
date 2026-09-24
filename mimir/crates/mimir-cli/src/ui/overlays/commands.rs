@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{Clear, Paragraph, Widget},
 };
@@ -10,7 +10,7 @@ use crate::commands::{CommandItem, CommandPalette};
 
 use super::super::{
     layout::pad_to_width,
-    theme::{accent_color, app_bg, modal_bg, subtle_color, text_color},
+    theme::{app_bg, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, DialogLayout, dialog_layout, render_dialog_header,
@@ -48,7 +48,7 @@ pub(super) fn render_command_palette(
         &filtered_commands,
         selectable_row_width(layout.list.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Dialog,
-        Some(modal_bg()),
+        modal_bg(),
     );
     render_selectable_list(
         command_lines,
@@ -56,7 +56,6 @@ pub(super) fn render_command_palette(
         COMMAND_HIGHLIGHT_SYMBOL,
         layout.list,
         Style::default().fg(text_color()).bg(modal_bg()),
-        command_row_style(Some(modal_bg())),
         buf,
     );
 
@@ -88,7 +87,7 @@ pub(super) fn render_command_menu(
         &filtered_commands,
         selectable_row_width(list_area.width, COMMAND_HIGHLIGHT_SYMBOL),
         CommandRows::Inline,
-        Some(app_bg()),
+        app_bg(),
     );
     render_selectable_list(
         command_lines,
@@ -96,7 +95,6 @@ pub(super) fn render_command_menu(
         COMMAND_HIGHLIGHT_SYMBOL,
         list_area,
         Style::default().fg(text_color()).bg(app_bg()),
-        command_row_style(Some(app_bg())),
         buf,
     );
 }
@@ -123,7 +121,7 @@ fn command_lines(
     commands: &[CommandItem],
     row_width: u16,
     rows: CommandRows,
-    bg: Option<Color>,
+    bg: Color,
 ) -> Vec<Line<'static>> {
     if commands.is_empty() {
         return vec![empty_command_line("No commands found", row_width, bg)];
@@ -136,7 +134,7 @@ fn command_lines(
         .map(|command| {
             Line::from(Span::styled(
                 command_row_text(command, row_width, rows, name_width),
-                command_text_style(text_color(), bg),
+                Style::default().fg(text_color()).bg(bg),
             ))
         })
         .collect()
@@ -184,30 +182,18 @@ fn inline_name_width(commands: &[CommandItem]) -> usize {
         .saturating_add(COMMAND_DESCRIPTION_GAP)
 }
 
-fn empty_command_line(message: &str, row_width: u16, bg: Option<Color>) -> Line<'static> {
+fn empty_command_line(message: &str, row_width: u16, bg: Color) -> Line<'static> {
     Line::from(Span::styled(
         pad_to_width(message.to_string(), row_width),
-        command_text_style(subtle_color(), bg),
+        Style::default().fg(subtle_color()).bg(bg),
     ))
-}
-
-fn command_row_style(bg: Option<Color>) -> Style {
-    command_text_style(accent_color(), bg).add_modifier(Modifier::BOLD)
-}
-
-fn command_text_style(fg: Color, bg: Option<Color>) -> Style {
-    let style = Style::default().fg(fg);
-    if let Some(bg) = bg {
-        style.bg(bg)
-    } else {
-        style
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
+    use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect, style::Modifier};
 
+    use super::super::super::theme::accent_color;
     use super::super::shell::test_support::buffer_row;
     use super::*;
 
@@ -258,15 +244,8 @@ mod tests {
             assert_eq!(text.contains('╱'), has_diagonal, "{case}: diagonal");
         }
 
-        let rows = command_lines(&[command("model")], 40, CommandRows::Inline, None);
+        let rows = command_lines(&[command("model")], 40, CommandRows::Inline, app_bg());
         assert_eq!(rows[0].width(), 40, "command row fills available width");
-        let style = command_row_style(None);
-        assert_eq!(style.fg, Some(accent_color()), "selected row accent");
-        assert_eq!(style.bg, None, "selected inline row has no background");
-        assert!(
-            style.add_modifier.contains(Modifier::BOLD),
-            "selected row emphasis"
-        );
     }
 
     #[test]
@@ -297,9 +276,15 @@ mod tests {
         let menu = menu_area(&commands, area, prompt_area);
         render_command_menu(&commands, Some(menu), &mut buffer);
         for row in menu.top()..menu.bottom() {
+            // The selected first row is filled with the accent across the full menu width.
+            let (bg, fg) = if row == menu.y {
+                (accent_color(), app_bg())
+            } else {
+                (app_bg(), text_color())
+            };
             for column in menu.left()..menu.right() {
                 let cell = &buffer[(column, row)];
-                assert_eq!(cell.bg, app_bg());
+                assert_eq!((cell.bg, cell.fg), (bg, fg), "cell ({column}, {row})");
                 assert!(
                     !cell
                         .modifier

@@ -17,7 +17,6 @@ async fn empty_bang_enters_shell_and_empty_enter_returns_to_chat() {
         .unwrap();
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
-    assert_eq!(app.state.view.status, "Ready");
 }
 
 #[tokio::test]
@@ -55,7 +54,6 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
 
     assert!(app.pending_shell_command.is_some());
     assert!(app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "Running Shell");
 
     tokio::time::timeout(Duration::from_secs(2), async {
         while !started.exists() {
@@ -80,7 +78,6 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
 
     assert!(app.pending_shell_command.is_none());
     assert!(!app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "Shell cancelled");
 
     let agent = app
         .controller()
@@ -225,7 +222,6 @@ async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
     assert!(app.pending_shell_command.is_some());
     app.controller().cancel();
     app.state.abort_stream();
-    app.state.set_status("Cancelled state retained");
     let transcript_parts = app.state.transcript.progressing_parts().len();
     let history_messages = app
         .controller()
@@ -242,7 +238,6 @@ async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
 
     assert!(app.pending_shell_command.is_none());
     assert!(!app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "Cancelled state retained");
 
     assert_eq!(
         app.state.transcript.progressing_parts().len(),
@@ -365,10 +360,6 @@ async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
         .await
         .unwrap();
     assert_eq!(shell_app.state.prompt.text(), "[Image #1]");
-    assert_eq!(
-        shell_app.state.view.status,
-        "Image input is not supported in shell mode"
-    );
 
     let mut slash_app = App::new_with_events(EventHandler::new_for_test());
     slash_app.state.insert_str("/plan ");
@@ -378,10 +369,6 @@ async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
         .await
         .unwrap();
     assert_eq!(slash_app.state.prompt.text(), "/plan [Image #1]");
-    assert_eq!(
-        slash_app.state.view.status,
-        "Image input is not supported with slash commands"
-    );
 
     let mut count_app = App::new_with_events(EventHandler::new_for_test());
     for _ in 0..5 {
@@ -393,8 +380,4 @@ async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
         .await
         .unwrap();
     assert_eq!(count_app.state.prompt.image_count(), 5);
-    assert_eq!(
-        count_app.state.view.status,
-        "Attach at most 4 images per message"
-    );
 }

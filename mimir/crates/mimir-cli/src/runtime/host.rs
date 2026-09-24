@@ -259,7 +259,6 @@ fn usage_query_service(
     config_store: ConfigStore,
     cwd: std::path::PathBuf,
     project_trusted: bool,
-    frontend: SessionFrontend,
     journal_path: std::path::PathBuf,
     root_session_id: String,
 ) -> mimir_plugin::UsageQueryService {
@@ -271,13 +270,8 @@ fn usage_query_service(
         let root_session_id = root_session_id.clone();
         async move {
             use super::plugins::{PluginUsageGrant, current_plugin_usage_grant};
-            let grant = current_plugin_usage_grant(
-                &config_store,
-                &cwd,
-                project_trusted,
-                frontend,
-                &plugin_id,
-            );
+            let grant =
+                current_plugin_usage_grant(&config_store, &cwd, project_trusted, &plugin_id);
             let authorized = match (grant, request.scope) {
                 (PluginUsageGrant::Global, _) => true,
                 (PluginUsageGrant::CurrentSession, mimir_plugin::UsageScope::CurrentRoot) => true,
@@ -690,7 +684,6 @@ impl SessionHost {
             config_store.clone(),
             request.session_config.cwd.clone(),
             request.session_config.project_trusted,
-            request.frontend,
             config_store.usage_journal_path(),
             request.session_config.id.clone(),
         );

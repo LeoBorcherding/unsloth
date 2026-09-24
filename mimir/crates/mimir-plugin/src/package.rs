@@ -91,16 +91,14 @@ impl Diagnostic {
         }
     }
 
+    /// Names the plugin, or the package path when its ID is unknown.
     #[must_use]
-    pub fn attributed(&self, frontend: Frontend) -> String {
-        format!(
-            "plugin={} path={} frontend={} stage={}: {}",
-            self.plugin_id.as_deref().unwrap_or("<unknown>"),
-            self.package_path.display(),
-            frontend.as_str(),
-            self.stage.as_str(),
-            self.message
-        )
+    pub fn attributed(&self) -> String {
+        let subject = self
+            .plugin_id
+            .clone()
+            .unwrap_or_else(|| self.package_path.display().to_string());
+        format!("{subject} · {}: {}", self.stage.as_str(), self.message)
     }
 }
 
@@ -371,7 +369,7 @@ impl PluginRuntime {
         let _lock = catalog_lock(catalog_root)?;
         let source_package = validated_package(source)?;
         self.compile(&source_package)
-            .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
+            .map_err(|diagnostic| diagnostic.attributed())?;
 
         ensure_catalog_root(catalog_root)?;
         let installed = installed_package_path(catalog_root, &source_package.id)?;
@@ -410,7 +408,7 @@ impl PluginRuntime {
             return Err("package identity/version changed while staging installation".into());
         }
         self.compile(&staged_package)
-            .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
+            .map_err(|diagnostic| diagnostic.attributed())?;
 
         // Once prior installed bytes move, persist the transaction directory so
         // failed rollback can never make TempDir cleanup delete the only copy.

@@ -2,7 +2,7 @@
 
 use crate::runtime::RuntimeHost;
 use color_eyre::eyre::{Result, eyre};
-use mimir_plugin::{CatalogScan, Frontend, InstallReceipt};
+use mimir_plugin::{CatalogScan, InstallReceipt};
 use std::{io::Write, path::Path};
 
 pub(crate) async fn install(
@@ -84,7 +84,7 @@ pub(crate) fn list(runtime: &RuntimeHost) -> Result<()> {
         }
     }
     for diagnostic in catalog.diagnostics {
-        println!("Invalid: {}", diagnostic.attributed(Frontend::Headless));
+        println!("Invalid: {}", diagnostic.attributed());
     }
     Ok(())
 }

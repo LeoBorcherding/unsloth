@@ -10,7 +10,6 @@ async fn mcp_commands_do_not_open_extensions_and_actions_are_awaited() {
     for prompt in ["/mcp", "/mcp status"] {
         app.submit_prompt(prompt_submission(prompt)).await;
         assert!(matches!(app.state.view.overlay, Overlay::None));
-        assert_eq!(app.state.view.status, "Command rejected");
         assert!(app.pending_transition.is_none());
     }
     for prompt in ["/mcp reload", "/mcp reconnect", "/mcp reconnect all"] {
@@ -54,7 +53,7 @@ async fn busy_command_menus_offer_native_observability_and_extensions() {
             .into_iter()
             .map(|item| item.name)
             .collect();
-        assert_eq!(names, ["stats", "extensions", "plugins"]);
+        assert_eq!(names, ["stats", "extensions", "plugins", "warnings"]);
     }
     app.controller().cancel();
     drain_until_idle(&mut app).await;
@@ -140,7 +139,6 @@ async fn command_bound_shortcut_cannot_bypass_busy_policy() {
     app.handle_key_events(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL))
         .await
         .unwrap();
-    assert_eq!(app.state.view.status, "Command rejected");
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert!(app.controller().is_busy());
     app.controller().cancel();
@@ -181,7 +179,7 @@ async fn open_command_menus_follow_busy_and_idle_transitions() {
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["stats", "extensions", "plugins"]
+            ["stats", "extensions", "plugins", "warnings"]
         );
         app.state.view.is_streaming = false;
         app.refresh_command_availability();
@@ -208,22 +206,19 @@ async fn busy_native_commands_cannot_be_typed_or_selected_from_idle_snapshot() {
     wait_for_active_session_entry(&mut app).await;
 
     for (generation, descriptor) in snapshot.tui_menu_commands(false) {
-        if matches!(descriptor.name.as_str(), "stats" | "extensions" | "quit") {
+        if matches!(
+            descriptor.name.as_str(),
+            "stats" | "extensions" | "warnings" | "quit"
+        ) {
             continue;
         }
         for name in std::iter::once(&descriptor.name).chain(&descriptor.aliases) {
             app.submit_prompt(prompt_submission(&format!("/{name}")))
                 .await;
-            assert_eq!(app.state.view.status, "Command rejected", "typed /{name}");
             assert!(matches!(app.state.view.overlay, Overlay::None));
         }
         app.execute_accepted_command(snapshot.accept_generation(generation, "").unwrap(), None)
             .await;
-        assert_eq!(
-            app.state.view.status, "Command rejected",
-            "selected /{}",
-            descriptor.name
-        );
         assert!(!app.controller().has_queued_inputs());
         assert!(app.controller().is_busy());
     }
@@ -263,7 +258,6 @@ async fn busy_guest_command_is_rejected_before_callback_even_when_named_stats() 
     ] {
         app.execute_accepted_command(snapshot.accept(text).unwrap().unwrap(), None)
             .await;
-        assert_eq!(app.state.view.status, "Command rejected");
         assert!(app.pending_human_commands.is_empty());
         assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
     }

@@ -54,18 +54,11 @@ impl App {
                 {
                     self.state.view.overlay = crate::state::Overlay::None;
                 }
-                let status = if was_stream_rewind {
-                    "Stream rewound"
-                } else {
-                    "Tree branch selected"
-                };
-                self.state.view.finish_stream(status);
-                self.state.set_status(status);
+                self.state.view.finish_stream();
             }
             TreeNavigationOutcome::Cancelled => {
-                self.state.view.finish_stream("Operation aborted");
+                self.state.view.finish_stream();
                 self.restore_tree_overlay_after_operation("Tree navigation cancelled");
-                self.state.set_status("Operation aborted");
             }
             TreeNavigationOutcome::Failed(message) => {
                 self.fail_tree_navigation(message);

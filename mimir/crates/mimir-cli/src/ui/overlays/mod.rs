@@ -7,9 +7,10 @@ mod sessions;
 
 mod settings;
 mod shell;
-pub(super) use shell::render_modal_frame;
+pub(super) use shell::{render_modal_frame, selected_line};
 mod stats;
 mod tree;
+mod warnings;
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
@@ -75,6 +76,7 @@ pub(super) fn render_dialog(
         Overlay::Agents(agent_overlay) => {
             agents::render(agent_overlay, area, cursor_visible, buf);
         }
+        Overlay::Warnings(warnings_overlay) => warnings::render(warnings_overlay, area, buf),
     }
 }
 

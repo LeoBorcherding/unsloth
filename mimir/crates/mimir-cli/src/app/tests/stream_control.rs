@@ -170,7 +170,7 @@ async fn ctrl_c_with_prompt_text_clears_before_cancel_or_quit() {
         .unwrap();
 
     assert!(app.state.input_is_empty());
-    assert!(!app.quit_armed);
+    assert!(!app.state.view.quit_armed);
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
@@ -206,12 +206,15 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
-    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(app.state.view.is_cancelling_stream());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
-    assert_eq!(app.state.view.status, "Rewinding stream");
+    assert!(matches!(
+        app.stream_control,
+        StreamControl::RewindPending(_)
+    ));
     assert!(app.controller().is_busy());
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
@@ -222,7 +225,6 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
     drain_until_idle(&mut app).await;
 
     assert_eq!(app.state.prompt.text(), "cancel me");
-    assert_eq!(app.state.view.status, "Stream rewound");
     assert!(!app.state.view.is_streaming);
     let target = memory.active_leaf_target(&session_id).await.unwrap();
     assert!(
@@ -259,7 +261,6 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
     drain_until_idle(&mut app).await;
 
     assert_eq!(app.state.prompt.text(), "rewrite this");
-    assert_eq!(app.state.view.status, "Stream rewound");
     assert!(!app.state.view.is_streaming);
     assert!(app.state.transcript.turns.is_empty());
     let target = memory.active_leaf_target(&session_id).await.unwrap();
@@ -519,8 +520,7 @@ async fn cancel_app_event_marks_stream_as_cancelling() {
 
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
 
-    assert!(app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "Cancelling");
+    assert!(app.state.view.is_cancelling_stream());
     assert!(app.state.transcript.turns.is_empty());
 }
 
@@ -543,7 +543,6 @@ async fn cancel_drains_owned_stream_and_preserves_partial_output() {
     drain_until_idle(&mut app).await;
     assert!(!app.controller().is_busy());
     assert!(!app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "Operation aborted");
     assert_eq!(
         app.state
             .transcript
@@ -594,14 +593,7 @@ async fn cancel_app_event_clears_active_user_request() {
         );
         assert!(app.state.prompt.is_empty());
         assert_eq!(app.state.view.is_streaming, parent_stream);
-        assert_eq!(
-            app.state.view.status,
-            if parent_stream {
-                "Cancelling"
-            } else {
-                "Operation aborted"
-            }
-        );
+        assert_eq!(app.state.view.is_cancelling_stream(), parent_stream);
     }
 }
 
@@ -633,8 +625,7 @@ async fn ctrl_c_after_cancelled_user_request_arms_quit() {
         .await
         .unwrap();
 
-    assert!(app.quit_armed);
-    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+    assert!(app.state.view.quit_armed);
 }
 
 #[tokio::test]

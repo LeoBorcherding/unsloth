@@ -586,7 +586,6 @@ pub(super) fn open_plan_review(app: &mut App) {
             ("ship-feature", "ship-feature", "ship-feature"),
             submitted_plan("ship-feature"),
         ));
-    app.refresh_plan_status();
 }
 
 pub(super) async fn handle_next_session_event(app: &mut App, reason: &str) {

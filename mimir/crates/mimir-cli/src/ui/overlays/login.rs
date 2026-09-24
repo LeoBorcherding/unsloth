@@ -18,7 +18,7 @@ use super::super::{
 use super::shell::{
     dialog_content_row as content_row, dialog_footer_row as footer_row, empty_list_line,
     justify_between, render_dialog_header, render_editor, render_field_label, render_inline_editor,
-    render_modal_frame, render_selectable_list, selected_row_style,
+    render_modal_frame, render_selectable_list,
 };
 
 const LOGIN_DIALOG_WIDTH: u16 = 64;
@@ -105,7 +105,6 @@ fn render_provider_picker(
         "",
         provider_area,
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style(),
         buf,
     );
     render_error(
@@ -386,7 +385,6 @@ fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, b
         "",
         model_area,
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style(),
         buf,
     );
 

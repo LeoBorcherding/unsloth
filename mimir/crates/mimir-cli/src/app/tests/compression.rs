@@ -13,7 +13,6 @@ async fn compression_blocks_submit_without_clearing_the_draft() {
         .unwrap();
 
     assert_eq!(app.state.prompt.text(), "send after compression");
-    assert_eq!(app.state.view.status, "Compressing… · message not sent");
 }
 
 #[tokio::test]
@@ -52,7 +51,6 @@ async fn manual_compression_runs_immediately_while_idle() {
 
     app.submit_prompt(prompt_submission("/compress")).await;
     assert!(app.pending_compression.is_some());
-    assert_eq!(app.state.view.status, "Compressing…");
     while app.pending_compression.is_some() {
         handle_next_session_event(&mut app, "compression should settle").await;
     }
@@ -60,7 +58,6 @@ async fn manual_compression_runs_immediately_while_idle() {
     assert!(app.state.stats.context_usage.used_prompt_tokens > 0);
 
     assert!(app.pending_compression.is_none());
-    assert_eq!(app.state.view.status, "Ready");
     assert!(app.state.transcript.turns.iter().any(|turn| matches!(
         turn.parts.as_slice(),
         [TurnPart::Checkpoint(notice)]
@@ -86,7 +83,6 @@ async fn manual_compression_failure_is_visible() {
     }
 
     assert!(app.pending_compression.is_none());
-    assert_eq!(app.state.view.status, "Compression failed");
     assert!(
         app.state
             .transcript
@@ -126,8 +122,7 @@ async fn completed_manual_compression_admits_a_queued_plugin_prompt() {
 }
 
 #[tokio::test]
-async fn stale_manual_compression_completion_preserves_pending_request_and_reports_revision_change()
-{
+async fn stale_manual_compression_completion_preserves_pending_request() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let session_id = app.session.config.id.clone();
     app.pending_compression = Some(PendingCompression {
@@ -136,7 +131,6 @@ async fn stale_manual_compression_completion_preserves_pending_request_and_repor
         cancellation: CancellationToken::new(),
         started_at: Instant::now(),
     });
-    app.state.set_status("Compressing…");
 
     app.handle_compression_finished(
         "41",
@@ -144,7 +138,6 @@ async fn stale_manual_compression_completion_preserves_pending_request_and_repor
         Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert!(app.pending_compression.is_some());
-    assert_eq!(app.state.view.status, "Compressing…");
 
     app.handle_compression_finished(
         "42",
@@ -152,10 +145,6 @@ async fn stale_manual_compression_completion_preserves_pending_request_and_repor
         Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert!(app.pending_compression.is_none());
-    assert_eq!(
-        app.state.view.status,
-        "Session changed while compressing context"
-    );
 }
 
 #[tokio::test]
@@ -243,5 +232,4 @@ async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
         Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert_eq!(app.session.config.id, new_session_id);
-    assert_eq!(app.state.view.status, "New session · connect a model");
 }

@@ -101,6 +101,8 @@ impl App {
             EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::CacheDecision(_)
             | EventOutcome::TokenWarning
+            | EventOutcome::MessageCommitted { .. }
+            | EventOutcome::RunStatus(_)
             | EventOutcome::Lifecycle(
                 LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
             ) => {}
@@ -172,8 +174,6 @@ impl App {
                 self.handle_tree_navigation_finished(outcome);
             }
             EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
-            EventOutcome::MessageCommitted { .. } => {}
-            EventOutcome::RunStatus(status) => self.state.set_status(status),
             EventOutcome::ModelAttemptReset(_) => {
                 self.state.transcript.reset_model_attempt();
                 self.state.request_redraw();
@@ -303,7 +303,6 @@ mod tests {
         .await;
         assert!(app.state.view.is_streaming);
         assert!(!app.state.view.is_cancelling_stream());
-        assert_eq!(app.state.view.status, "Updating request");
         assert_eq!(app.state.view.stream_started_at, started_at);
         assert_eq!(app.state.stats.last_cache_read_tokens, 80);
         let input = mimir_agent::RunInput::new("corrected scope");
@@ -396,7 +395,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deadline_agent_completion_keeps_visible_terminal_status() {
+    async fn deadline_agent_completion_finishes_stream_and_keeps_partial_turn() {
         let mut app = app();
         app.state.begin_stream();
         app.state.apply_stream_event(&StreamEvent::TextDelta {
@@ -406,7 +405,6 @@ mod tests {
 
         app.handle_run_complete(None, &output(StopReason::Deadline));
 
-        assert_eq!(app.state.view.status, "Deadline reached");
         assert!(!app.state.view.is_streaming);
         assert_eq!(app.state.transcript.turns.len(), 1);
     }
@@ -427,7 +425,6 @@ mod tests {
 
         app.handle_run_complete(None, &output);
 
-        assert_eq!(app.state.view.status, "Goal completed");
         assert_eq!(app.state.transcript.turns.len(), 2);
         assert_eq!(app.state.transcript.turns[0].text_content(), "ABC");
         assert_eq!(
@@ -694,7 +691,6 @@ mod tests {
                 },
             )))
             .await;
-            assert_eq!(app.state.view.status, "Goal completed");
             assert_eq!(app.state.transcript.turns.len(), 2);
             assert_eq!(app.state.transcript.turns[1].text_content(), "ABC");
             assert_goal_answer_rendered_once(&mut app);
@@ -721,7 +717,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deadline_tree_navigation_completion_keeps_visible_terminal_status() {
+    async fn deadline_tree_navigation_completion_finishes_stream() {
         let mut app = app();
         app.state.begin_stream();
 
@@ -730,7 +726,6 @@ mod tests {
             &output(StopReason::Deadline),
         );
 
-        assert_eq!(app.state.view.status, "Deadline reached");
         assert!(!app.state.view.is_streaming);
     }
 
@@ -748,7 +743,6 @@ mod tests {
             app.state.transcript.progressing_parts(),
             [TurnPart::Text("hello".into())]
         );
-        assert_eq!(app.state.view.status, "Streaming");
     }
 
     #[tokio::test]
@@ -783,7 +777,6 @@ mod tests {
         app.handle_agent_event(None);
 
         assert!(!app.state.view.is_streaming);
-        assert_eq!(app.state.view.status, "Ready");
         assert_eq!(app.state.transcript.turns.len(), 1);
         assert_eq!(app.state.transcript.turns[0].text_content(), "partial");
     }
@@ -797,7 +790,6 @@ mod tests {
         ))));
 
         assert!(!cancelled.state.view.is_streaming);
-        assert_eq!(cancelled.state.view.status, "Operation aborted");
 
         let mut failed = app();
         failed.state.begin_stream();
@@ -806,7 +798,6 @@ mod tests {
         ))));
 
         assert!(!failed.state.view.is_streaming);
-        assert_eq!(failed.state.view.status, "Error");
         assert_eq!(
             failed.state.transcript.turns[0].text_content(),
             "Error: navigation failed"

@@ -16,7 +16,7 @@ use crate::state::{
 };
 
 use super::{
-    App, QUIT_CONFIRM_STATUS,
+    App,
     events::{AppEvent, TreeForkResult},
 };
 
@@ -25,7 +25,6 @@ impl App {
         let request_id = self.next_background_request_id();
         self.pending_sessions_request = Some(request_id);
         self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(request_id)));
-        self.state.set_status("Sessions");
         let dir = self.session.config.dir.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
@@ -60,25 +59,16 @@ impl App {
             Err(error) => (sessions.fail_loading(request_id, error), Vec::new()),
         };
         if updated {
-            if !diagnostics.is_empty() {
-                let count = diagnostics.len();
-                let details = diagnostics
-                    .iter()
-                    .map(|diagnostic| {
-                        let name = diagnostic
-                            .path
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .unwrap_or("<session>");
-                        format!("{name}: {}", diagnostic.message)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                self.state.push_system(format!(
-                    "Skipped {count} malformed session file(s): {details}"
+            for diagnostic in diagnostics {
+                let name = diagnostic
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("<session>");
+                self.state.add_warning(format!(
+                    "Skipped malformed session file {name}: {}",
+                    diagnostic.message
                 ));
-                self.state
-                    .set_status(format!("Sessions · {count} malformed skipped"));
             }
             self.state.request_redraw();
         }
@@ -87,7 +77,6 @@ impl App {
     pub(super) fn close_overlay(&mut self) {
         self.state.view.overlay = Overlay::None;
         self.state.view.command_palette_return = None;
-        self.state.set_status("Ready");
     }
 
     pub(super) fn open_settings(&mut self) {
@@ -96,7 +85,6 @@ impl App {
             self.session.config.theme_name.clone(),
             theme::available_theme_names(),
         )));
-        self.state.set_status("Settings");
     }
 
     pub(super) fn open_agents(&mut self) {
@@ -106,7 +94,6 @@ impl App {
             self.subagents.catalog_warnings(),
             self.session.config.subagents.clone(),
         )));
-        self.state.set_status("Agents");
     }
 
     pub(super) fn set_subagent_settings(
@@ -117,13 +104,12 @@ impl App {
         if self.transition_pending() {
             return;
         }
-        if let Err(error) = self
+        if self
             .config_store
             .config_store()
             .save_global_subagent_settings(&settings)
+            .is_err()
         {
-            self.state
-                .set_status(format!("Agents · save error: {error}"));
             return;
         }
         let mut config = self.controller().configuration().settings;
@@ -139,31 +125,17 @@ impl App {
     }
 
     pub(super) fn stop_subagent(&mut self, run_id: &str) {
-        match self.subagents.stop(run_id) {
-            Ok(()) => self.state.set_status(format!("Agents · stopped {run_id}")),
-            Err(error) => self.state.set_status(format!("Agents · {error}")),
-        }
+        let _ = self.subagents.stop(run_id);
         self.refresh_agents_overlay();
     }
 
     pub(super) fn steer_subagent(&mut self, run_id: &str, attempt: u32, message: String) {
-        match self.subagents.steer(run_id, attempt, message) {
-            Ok(delivery) => self.state.set_status(match delivery.not_delivered {
-                None => format!("Agents · guidance queued for {run_id} attempt {attempt}"),
-                Some(reason) => format!(
-                    "Agents · guidance not delivered ({reason:?}); attempt {} is {}. Reassess before sending again.",
-                    delivery.snapshot.attempt,
-                    delivery.snapshot.status.as_str(),
-                ),
-            }),
-            Err(error) => self.state.set_status(format!("Agents · {error}")),
-        }
+        let _ = self.subagents.steer(run_id, attempt, message);
         self.refresh_agents_overlay();
     }
 
     pub(super) fn refresh_subagents(&mut self) {
         if self.session.connection.is_none() {
-            self.state.set_status("Agents · connect a model to refresh");
             return;
         }
         self.configure_in_background(
@@ -191,8 +163,7 @@ impl App {
         if self.transition_pending() {
             return;
         }
-        if let Err(error) = theme::set_active_theme(theme_name) {
-            self.state.set_status(format!("Settings · {error}"));
+        if theme::set_active_theme(theme_name).is_err() {
             return;
         }
         let mut config = self.controller().configuration().settings;
@@ -271,17 +242,17 @@ impl App {
         self.cancel_pending_compression();
         let mut config = self.session.config.clone();
         config.id = mimir_memory::new_session_id();
-        self.open_session_in_background(config, false, "New session", None);
+        self.open_session_in_background(config, false, None);
     }
 
     pub(super) fn arm_quit(&mut self) {
-        if self.quit_armed {
+        if self.state.view.quit_armed {
             self.events.send(AppEvent::Quit);
             return;
         }
 
-        self.quit_armed = true;
-        self.state.set_status(QUIT_CONFIRM_STATUS);
+        self.state.view.quit_armed = true;
+        self.state.request_redraw();
     }
 
     pub(super) fn interrupt_or_quit(&mut self) {
@@ -293,11 +264,9 @@ impl App {
     }
 
     pub(super) fn disarm_quit(&mut self) {
-        if self.quit_armed {
-            self.quit_armed = false;
-            if self.state.view.status == QUIT_CONFIRM_STATUS {
-                self.state.set_status("Ready");
-            }
+        if self.state.view.quit_armed {
+            self.state.view.quit_armed = false;
+            self.state.request_redraw();
         }
     }
 
@@ -315,7 +284,6 @@ impl App {
                 if let Overlay::Login(login) = &mut self.state.view.overlay {
                     login.error = Some(error.to_string());
                 }
-                self.state.set_status("Provider save error");
                 return Ok(());
             }
         };
@@ -368,7 +336,7 @@ impl App {
         self.cancel_pending_compression();
         let mut config = self.session.config.clone();
         config.id = session.id;
-        self.open_session_in_background(config, true, "Session resumed", None);
+        self.open_session_in_background(config, true, None);
     }
 
     pub(super) fn open_tree(&mut self) {
@@ -378,7 +346,6 @@ impl App {
             request_id,
             session_id.clone(),
         )));
-        self.state.set_status("Session tree");
         let memory = self.memory.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
@@ -425,7 +392,6 @@ impl App {
                 self.state
                     .push_system("No agent is connected yet. Type / and choose /model.");
             }
-            self.state.set_status("No agent attached");
             return;
         }
 
@@ -458,10 +424,8 @@ impl App {
     }
 
     pub(super) fn fail_tree_navigation(&mut self, message: &str) {
-        self.state.view.finish_stream("Error");
-        if self.restore_tree_overlay_after_operation(message) {
-            self.state.set_status("Tree navigation failed");
-        } else {
+        self.state.view.finish_stream();
+        if !self.restore_tree_overlay_after_operation(message) {
             self.state.fail_stream(message);
         }
     }
@@ -516,7 +480,6 @@ impl App {
         };
         pending.cancellation.cancel();
         self.restore_tree_overlay_after_operation("Tree fork cancelled");
-        self.state.set_status("Operation aborted");
         true
     }
 
@@ -558,7 +521,6 @@ impl App {
             }
             Err(error) => {
                 self.restore_tree_overlay_after_operation(&error);
-                self.state.set_status("Tree fork failed");
                 Ok(())
             }
         }
@@ -588,7 +550,7 @@ impl App {
         }
         let mut config = self.session.config.clone();
         config.id = result.target_session_id;
-        self.open_session_in_background(config, true, "Forked session", result.editor_text);
+        self.open_session_in_background(config, true, result.editor_text);
     }
 
     pub(super) fn apply_session_projection(&mut self, projection: &SessionProjectionSnapshot) {

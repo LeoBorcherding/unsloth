@@ -14,7 +14,6 @@ use super::super::{
 };
 use super::shell::{
     justify_between, render_dialog_header, render_modal_frame, render_selectable_list,
-    selected_row_style,
 };
 
 const SETTINGS_DIALOG_WIDTH: u16 = 52;
@@ -62,7 +61,6 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
         "",
         Rect::new(content_x, inner.y.saturating_add(3), content_width, 2),
         Style::default().fg(text_color()).bg(modal_bg()),
-        selected_row_style(),
         buf,
     );
 

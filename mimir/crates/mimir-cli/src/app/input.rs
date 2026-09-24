@@ -67,16 +67,13 @@ impl App {
             && let Some(command_name) = shortcut
         {
             let command_text = format!("/{command_name}");
-            if let Some(command) = self
+            if let Some(Ok(command)) = self
                 .controller()
                 .command_snapshot()
                 .expect("attached TUI session is active")
                 .accept(&command_text)
             {
-                match command {
-                    Ok(command) => self.execute_accepted_command(command, None).await,
-                    Err(error) => self.state.set_status(format!("Command rejected: {error}")),
-                }
+                self.execute_accepted_command(command, None).await;
             }
             return Ok(());
         }
@@ -100,6 +97,7 @@ impl App {
                             | crate::state::Overlay::CommandMenu(_)
                             | crate::state::Overlay::Stats(_)
                             | crate::state::Overlay::Extensions(_)
+                            | crate::state::Overlay::Warnings(_)
                     )
                 }
                 InputSurface::UserRequest => self
@@ -176,7 +174,6 @@ impl App {
                 }
                 crate::goal::GoalViewAction::Edit => {
                     self.state.restore_prompt_text("/goal edit ");
-                    self.state.set_status("Enter the updated goal objective");
                 }
                 crate::goal::GoalViewAction::Pause => {
                     self.execute_session_command(
@@ -205,6 +202,7 @@ impl App {
             UiAction::Global(GlobalAction::InterruptOrQuit) => self.interrupt_or_quit(),
             UiAction::Global(GlobalAction::TogglePlanView) => self.toggle_plan_view(),
             UiAction::Global(GlobalAction::ToggleDetails) => self.state.toggle_details(),
+            UiAction::Global(GlobalAction::OpenWarnings) => self.open_warnings(),
             UiAction::Overlay(action) => {
                 self.handle_overlay_key_events(action).await?;
             }
@@ -259,6 +257,13 @@ impl App {
         }
 
         match mouse_event.kind {
+            MouseEventKind::Down(MouseButton::Left)
+                if self.state.view.warnings_notice_area.is_some_and(|area| {
+                    area.contains(SelectionPoint::new(mouse_event.column, mouse_event.row).into())
+                }) =>
+            {
+                self.open_warnings();
+            }
             MouseEventKind::Down(_) if self.state.plan.is_view_open() => {
                 if let Some(area) = self.state.view.messages_area
                     && let Some(tab) =
@@ -362,7 +367,7 @@ impl App {
                     self.state.request_redraw();
                     return true;
                 };
-                self.copy_selection_text(&text);
+                let _ = clipboard::copy_text(&text);
                 self.state.request_redraw();
                 true
             }
@@ -382,19 +387,10 @@ impl App {
         let Some(text) = self.state.view.text_selection.selected_text() else {
             return false;
         };
-        self.copy_selection_text(&text);
+        let _ = clipboard::copy_text(&text);
         self.state.view.text_selection.clear();
         self.state.request_redraw();
         true
-    }
-
-    fn copy_selection_text(&mut self, text: &str) {
-        let status = if clipboard::copy_text(text).is_ok() {
-            "Copied"
-        } else {
-            "Copy failed"
-        };
-        self.state.set_status(status);
     }
 
     fn update_selection_autoscroll(&mut self, point: SelectionPoint) {
@@ -546,11 +542,7 @@ impl App {
                 true
             }
             Err(clipboard::ImageReadError::NoImage(_)) => false,
-            Err(error) => {
-                self.state
-                    .set_status(format!("Paste image failed: {error}"));
-                true
-            }
+            Err(_) => true,
         }
     }
 }

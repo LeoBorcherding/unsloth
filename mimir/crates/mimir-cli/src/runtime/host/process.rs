@@ -66,7 +66,7 @@ impl RuntimeHost {
             frontend,
             mimir_plugin::PluginLifetime::Runtime,
         );
-        let mut warnings = selection.diagnostics().to_vec();
+        let mut warnings = Vec::new();
         if let Ok(runtime) = &self.plugin_runtime
             && let Some(warning) = runtime.cache_warning()
         {
@@ -137,6 +137,7 @@ impl RuntimeHost {
                 ),
             )))
             .await?;
+        // Reconciliation reports the selection diagnostics with its own.
         warnings.extend(
             plugins
                 .loader
@@ -189,7 +190,7 @@ impl RuntimeHost {
         } else {
             outcome
                 .diagnostics
-                .push("plugin=<runtime> stage=reconcile: runtime plugins are not started".into());
+                .push("runtime plugins are not started".into());
         }
         drop(process);
         outcome.merge(host.reconcile_plugins(self).await);

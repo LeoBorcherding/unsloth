@@ -2298,8 +2298,7 @@ fn acp_surfaces_every_attributed_plugin_diagnostic() {
     let stderr = acp.finish();
     assert!(stderr.contains("com.example.first"), "{stderr}");
     assert!(stderr.contains("com.example.second"), "{stderr}");
-    assert!(stderr.contains("frontend=acp"), "{stderr}");
-    assert!(stderr.contains("stage=manifest"), "{stderr}");
+    assert!(stderr.contains(" · manifest: "), "{stderr}");
 }
 
 fn complete_client_terminal(acp: &mut AcpProcess, session: &str, terminal: &str) {

@@ -96,16 +96,6 @@ impl HistoryCheckpointNotice {
             SessionCompactionTrigger::Manual => "Manual",
         }
     }
-
-    #[must_use]
-    pub const fn phase_label(&self) -> &'static str {
-        match self.phase {
-            HistoryCheckpointPhase::Running => "running",
-            HistoryCheckpointPhase::Applied => "applied",
-            HistoryCheckpointPhase::Skipped => "skipped",
-            HistoryCheckpointPhase::Failed => "failed",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

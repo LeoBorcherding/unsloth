@@ -55,8 +55,7 @@ async fn ctrl_c_empty_prompt_requires_second_press_to_quit() {
         .await
         .unwrap();
 
-    assert!(app.quit_armed);
-    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+    assert!(app.state.view.quit_armed);
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
@@ -84,8 +83,7 @@ async fn ctrl_c_twice_quits_even_when_overlay_is_open() {
         .unwrap();
 
     assert!(app.state.view.overlay.is_open());
-    assert!(app.quit_armed);
-    assert_eq!(app.state.view.status, QUIT_CONFIRM_STATUS);
+    assert!(app.state.view.quit_armed);
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
@@ -131,7 +129,6 @@ async fn slash_extensions_delivers_a_terminal_app_event() {
     };
     assert!(manager.inventory.is_some());
     assert!(manager.error.is_none());
-    assert_eq!(app.state.view.status, "Extensions");
 }
 
 #[tokio::test]
@@ -283,7 +280,6 @@ async fn expired_user_request_submit_exits_question_ui() {
         app.state.input_surface(),
         crate::state::InputSurface::Prompt
     );
-    assert_eq!(app.state.view.status, "Question expired");
 }
 
 #[tokio::test]
@@ -603,7 +599,6 @@ async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
             .unwrap();
         assert!(app.has_active_goal());
         assert!(app.controller().is_busy());
-        assert_eq!(app.state.view.status, "Command rejected");
     }
     assert!(app.state.input_is_empty());
 }
@@ -616,7 +611,6 @@ async fn failed_goal_start_does_not_commit_active_state() {
         .await;
 
     assert!(!app.controller().host_for_test().session.has_active_goal());
-    assert_eq!(app.state.view.status, "No agent attached");
 }
 
 #[tokio::test]
@@ -656,7 +650,6 @@ async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
         app.active_agent_turn_interruption,
         AgentTurnInterruption::None
     );
-    assert_eq!(app.state.view.status, "Goal steering queued");
 }
 
 #[tokio::test]
@@ -859,7 +852,6 @@ async fn blocked_submission_restores_image_attachment() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
-    assert_eq!(app.state.view.status, "Waiting for context compression...");
 }
 
 #[tokio::test]
@@ -967,7 +959,6 @@ async fn slash_init_submits_bundled_prompt_without_agent() {
     app.submit_prompt(prompt_submission("/init api docs")).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
-    assert_eq!(app.state.view.status, "No agent attached");
     let text = app
         .state
         .transcript
@@ -1116,6 +1107,23 @@ async fn inline_non_argument_command_stays_in_menu() {
 }
 
 #[tokio::test]
+async fn tab_completes_inline_command_into_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    for character in "/mo".chars() {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "/model ");
+}
+
+#[tokio::test]
 async fn inline_init_command_submits_expanded_prompt() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
@@ -1134,7 +1142,6 @@ async fn inline_init_command_submits_expanded_prompt() {
     handle_next_app_event(&mut app).await;
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert_eq!(app.state.view.status, "No agent attached");
     assert!(
         app.state
             .transcript
@@ -1413,7 +1420,6 @@ async fn paste_file_url_image_survives_source_deletion() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
-    assert_eq!(app.state.view.status, "Copied");
     assert_ne!(owned, path);
     image::open(&owned).expect("submitted image should remain readable");
     std::fs::remove_file(owned).expect("test-owned PNG should be removable");
@@ -1435,7 +1441,6 @@ async fn paste_quoted_image_path_attaches_prompt_image() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
-    assert_eq!(app.state.view.status, "Copied");
 }
 
 #[tokio::test]
@@ -1463,7 +1468,6 @@ async fn clipboard_paste_error_is_visible_and_actionable() {
 
     app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
 
-    assert_eq!(app.state.view.status, "Paste failed: no image on clipboard");
     assert!(
         app.state
             .transcript
@@ -1492,7 +1496,6 @@ async fn pasted_image_path_invalidates_stale_clipboard_completion() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
-    assert_eq!(app.state.view.status, "Copied");
 }
 
 #[tokio::test]
@@ -1522,7 +1525,6 @@ async fn image_submit_blocks_no_agent_and_preserves_draft() {
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert!(app.state.prompt.history().is_empty());
-    assert_eq!(app.state.view.status, "No agent attached");
     assert!(app.state.transcript.turns.iter().any(|turn| {
         turn.text_content()
             .contains("Connect a model before submitting images.")
@@ -1542,7 +1544,7 @@ async fn repeated_ctrl_c_does_not_arm_quit() {
     .await
     .unwrap();
 
-    assert!(!app.quit_armed);
+    assert!(!app.state.view.quit_armed);
     assert!(!app.state.view.should_quit);
 }
 
@@ -1691,4 +1693,38 @@ async fn replacing_a_completion_request_cancels_the_obsolete_callback() {
 
     assert!(cancellation.is_cancelled());
     assert!(app.pending_composer_completion.is_none());
+}
+
+#[tokio::test]
+async fn f2_and_the_footer_notice_open_the_warnings_viewer() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.add_warning("com.example.plugin · settings: bad");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Function(2), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    let Overlay::Warnings(warnings) = &app.state.view.overlay else {
+        panic!("F2 should open the warnings viewer");
+    };
+    assert_eq!(warnings.warnings, ["com.example.plugin · settings: bad"]);
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert!(!app.state.view.overlay.is_open());
+
+    let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+    crate::ui::render_app_for_test(&mut app, area, &mut ratatui::buffer::Buffer::empty(area));
+    let notice = app
+        .state
+        .view
+        .warnings_notice_area
+        .expect("the footer draws the notice");
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: notice.x,
+        row: notice.y,
+        modifiers: KeyModifiers::NONE,
+    })
+    .await;
+    assert!(matches!(app.state.view.overlay, Overlay::Warnings(_)));
 }

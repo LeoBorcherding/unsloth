@@ -37,12 +37,8 @@ impl ExtensionKind for PluginKind<'_> {
         item.package.id.clone()
     }
 
-    fn label(&self, id: &str) -> String {
-        format!("plugin={id} frontend={}", self.frontend.as_str())
-    }
-
     async fn prepare(&self, selected: &SelectedPlugin) -> Result<Arc<GuestComponent>, String> {
-        prepare(self.runtime, selected, self.frontend, self.status).await
+        prepare(self.runtime, selected, self.status).await
     }
 
     fn component(prepared: &Arc<GuestComponent>) -> Arc<dyn Component> {
@@ -147,24 +143,23 @@ impl PluginLoader {
 async fn prepare(
     runtime: &RuntimeHost,
     selected: &SelectedPlugin,
-    frontend: SessionFrontend,
     status: Option<&PluginStatusSink>,
 ) -> Result<Arc<GuestComponent>, String> {
-    let engine = runtime.plugin_runtime.as_ref().map_err(|error| format!(
-        "plugin={} path={} frontend={} stage=runtime: Wasmtime engine initialization failed: {error}",
-        selected.package.id, selected.package.package_path.display(), frontend.as_str()
-    ))?.clone();
+    let engine = runtime
+        .plugin_runtime
+        .as_ref()
+        .map_err(|error| {
+            format!(
+                "{} · runtime: Wasmtime engine initialization failed: {error}",
+                selected.package.id
+            )
+        })?
+        .clone();
     let package = selected.package.clone();
     let factory = tokio::task::spawn_blocking(move || engine.compile(&package))
         .await
-        .map_err(|error| {
-            format!(
-                "plugin={} frontend={} stage=compilation: {error}",
-                selected.package.id,
-                frontend.as_str()
-            )
-        })?
-        .map_err(|diagnostic| diagnostic.attributed(frontend))?;
+        .map_err(|error| format!("{} · compilation: {error}", selected.package.id))?
+        .map_err(|diagnostic| diagnostic.attributed())?;
     let mut factory = factory.with_memory_limit(selected.memory_limit);
     if let Some(timeout) = selected.activation_timeout {
         factory = factory.with_activation_timeout(timeout);
@@ -174,7 +169,7 @@ async fn prepare(
     }
     let component = factory
         .instantiate_with_configuration(selected.config.to_string())
-        .map_err(|diagnostic| diagnostic.attributed(frontend))?;
+        .map_err(|diagnostic| diagnostic.attributed())?;
     Ok(Arc::new(component))
 }
 
@@ -293,7 +288,7 @@ mod tests {
             diagnostics
                 .diagnostics
                 .iter()
-                .any(|message| message.contains("stage=manifest"))
+                .any(|message| message.contains(" · manifest: "))
         );
         assert_eq!(
             loader.mount("com.example.reload").unwrap().id(),

@@ -127,7 +127,6 @@ impl App {
         }
 
         let Some(response) = self.state.transcript.selected_user_request_response() else {
-            self.state.set_status("Type reply and press Enter");
             self.state.request_redraw();
             return;
         };
@@ -138,11 +137,8 @@ impl App {
             .active_user_request()
             .and_then(crate::state::ActiveRequest::request_id)
         else {
-            if self.controller().is_busy() {
-                self.state.set_status("Question is still opening");
-            } else {
+            if !self.controller().is_busy() {
                 self.state.clear_active_user_requests();
-                self.state.set_status("Question expired");
             }
             self.state.request_redraw();
             return;
@@ -155,11 +151,9 @@ impl App {
                 .transcript
                 .promote_answered_user_request(response);
             self.state.clear_input();
-            self.state.set_status("Sent response");
             self.state.scroll_to_bottom();
         } else {
             self.state.clear_active_user_requests();
-            self.state.set_status("Question expired");
         }
         self.state.request_redraw();
     }

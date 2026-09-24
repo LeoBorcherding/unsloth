@@ -21,6 +21,7 @@ pub(crate) enum GlobalAction {
     InterruptOrQuit,
     TogglePlanView,
     ToggleDetails,
+    OpenWarnings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +164,10 @@ impl UiAction {
             && matches!(key_event.code, KeyCode::Char('o' | 'O'))
         {
             return Self::Global(GlobalAction::ToggleDetails);
+        }
+
+        if key_event.code == KeyCode::Function(2) {
+            return Self::Global(GlobalAction::OpenWarnings);
         }
 
         match surface {
@@ -531,6 +536,20 @@ mod tests {
                     modified_key(KeyCode::Char('o'), KeyModifiers::CONTROL),
                 ),
                 UiAction::Global(GlobalAction::ToggleDetails)
+            );
+        }
+    }
+
+    #[test]
+    fn f2_opens_warnings_on_every_surface() {
+        for surface in [
+            InputSurface::Prompt,
+            InputSurface::TranscriptExpansion,
+            InputSurface::Overlay,
+        ] {
+            assert_eq!(
+                UiAction::from_key(surface, key(KeyCode::Function(2))),
+                UiAction::Global(GlobalAction::OpenWarnings)
             );
         }
     }

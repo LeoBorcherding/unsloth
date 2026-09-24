@@ -13,20 +13,20 @@ use crate::{
 
 pub(super) struct PendingTransition {
     pub id: u64,
-    pub label: &'static str,
     pub task: tokio::task::JoinHandle<()>,
 }
 
 pub(crate) enum TransitionResult {
     Configured {
         message: String,
+        /// Diagnostics for the warnings store, kept out of `message`.
+        warnings: Vec<String>,
         model: bool,
         feedback: bool,
     },
     PlanDecision {
         document: crate::plan::PlanDocument,
         result: Result<(), String>,
-        decision: mimir_plugin::session_control::PlanDecision,
     },
 
     Session {
@@ -36,7 +36,6 @@ pub(crate) enum TransitionResult {
         prepared: Box<crate::state::AppState>,
         render_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
         warnings: Vec<String>,
-        message: &'static str,
         editor_text: Option<String>,
     },
 }
@@ -101,18 +100,12 @@ pub(crate) async fn resolve_and_configure_connection(
 }
 
 impl App {
-    pub(super) fn transition_pending(&mut self) -> bool {
-        if let Some(pending) = &self.pending_transition {
-            self.state.set_status(pending.label);
-            true
-        } else {
-            false
-        }
+    pub(super) const fn transition_pending(&self) -> bool {
+        self.pending_transition.is_some()
     }
 
     pub(super) fn start_transition(
         &mut self,
-        label: &'static str,
         operation: impl Future<Output = Result<TransitionResult, String>> + Send + 'static,
     ) {
         if self.transition_pending() {
@@ -133,8 +126,7 @@ impl App {
                 result: Box::new(result),
             }));
         });
-        self.pending_transition = Some(PendingTransition { id, label, task });
-        self.state.set_status(label);
+        self.pending_transition = Some(PendingTransition { id, task });
     }
 
     pub(super) fn configure_in_background(
@@ -144,10 +136,11 @@ impl App {
         feedback: bool,
     ) {
         let controller = self.controller().clone();
-        self.start_transition("Updating settings…", async move {
+        self.start_transition(async move {
             controller.configure(change).await?;
             Ok(TransitionResult::Configured {
                 message,
+                warnings: Vec::new(),
                 model: false,
                 feedback,
             })
@@ -162,13 +155,14 @@ impl App {
         let controller = self.controller().clone();
         let store = self.config_store.config_store().clone();
         let config = self.session.config.clone();
-        self.start_transition("Connecting model…", async move {
+        self.start_transition(async move {
             let connection =
                 resolve_and_configure_connection(controller, store.clone(), config, connection)
                     .await?;
             let Some(connection) = connection else {
                 return Ok(TransitionResult::Configured {
                     message: "Select a model with /model".into(),
+                    warnings: Vec::new(),
                     model: false,
                     feedback: false,
                 });
@@ -182,6 +176,7 @@ impl App {
             }
             Ok(TransitionResult::Configured {
                 message,
+                warnings: Vec::new(),
                 model: true,
                 feedback: false,
             })
@@ -192,7 +187,6 @@ impl App {
         &mut self,
         config: crate::session::SessionConfig,
         restore: bool,
-        message: &'static str,
         editor_text: Option<String>,
     ) {
         if self.transition_pending() {
@@ -203,7 +197,7 @@ impl App {
         let connection = self.session.connection.clone();
         let mode = self.session_mode();
         let width = self.state.view.messages_area.map(|area| area.width);
-        self.start_transition("Loading session…", async move {
+        self.start_transition(async move {
             let (attachment, warnings, restored) = runtime
                 .open_controller(
                     crate::runtime::SessionHostOpen {
@@ -261,7 +255,6 @@ impl App {
                 prepared,
                 render_cache,
                 warnings,
-                message,
                 editor_text,
             })
         });
@@ -283,15 +276,18 @@ impl App {
                 }
                 self.state
                     .push_system(format!("Could not finish loading: {error}"));
-                self.state.set_status("Loading failed · draft retained");
             }
             Ok(TransitionResult::Configured {
                 message,
+                warnings,
                 model,
                 feedback,
             }) => {
                 if feedback {
                     self.state.push_system(message.clone());
+                }
+                for warning in warnings {
+                    self.state.add_warning(warning);
                 }
                 self.session = self.controller().presentation().as_ref().clone();
                 self.provider_credentials = self.config_store.config_store().load_auth().0;
@@ -300,42 +296,14 @@ impl App {
                 }
                 self.sync_runtime_plan_artifact();
                 self.refresh_agents_overlay();
-                let overridden = model
-                    && self.session.connection.as_ref().is_some_and(|connection| {
-                        self.trusted_project_overrides_default_model(
-                            connection.provider_id(),
-                            connection.model(),
-                        )
-                    });
-                self.state.set_status(if overridden && message == "Ready" {
-                    "Project settings override saved default model".into()
-                } else {
-                    message
-                });
             }
-            Ok(TransitionResult::PlanDecision {
-                document,
-                result,
-                decision,
-            }) => match result {
-                Ok(()) => {
-                    // SessionUpdate::PlanChanged is the sole owner of lifecycle state.
-                    // This transition only settles the TUI's loading presentation.
-                    match decision {
-                        mimir_plugin::session_control::PlanDecision::SaveAndStop => self
-                            .state
-                            .set_status(format!("Plan saved · {}", document.path.display())),
-                        mimir_plugin::session_control::PlanDecision::Implement => {
-                            self.state.set_status("Implementing plan");
-                        }
-                    }
-                }
-                Err(error) => {
+            Ok(TransitionResult::PlanDecision { result, .. }) => {
+                // SessionUpdate::PlanChanged is the sole owner of lifecycle state.
+                if let Err(error) = result {
                     self.state
                         .push_system(format!("Error saving plan decision: {error}"));
-                    self.state.set_status("Plan decision failed");
                 }
-            },
+            }
 
             Ok(TransitionResult::Session {
                 attachment,
@@ -344,7 +312,6 @@ impl App {
                 prepared,
                 render_cache,
                 warnings,
-                message,
                 editor_text,
             }) => {
                 self.clear_stream_control();
@@ -371,7 +338,9 @@ impl App {
                 self.pending_clipboard_paste = None;
                 self.cancel_composer_completion();
                 let draft = std::mem::take(&mut self.state.prompt);
+                let earlier_warnings = std::mem::take(&mut self.state.view.warnings);
                 self.state = *prepared;
+                self.state.view.warnings = earlier_warnings;
                 self.prepared_transcript_cache = render_cache;
                 self.finish_session_projection(&projection);
                 if let Some(connection) = &self.session.connection {
@@ -385,12 +354,9 @@ impl App {
                     self.state.restore_prompt_text(&text);
                 }
                 self.sync_tui_composer();
-                self.state.set_status(if self.session.connection.is_some() {
-                    message.to_string()
-                } else {
-                    format!("{message} · connect a model")
-                });
-                self.show_startup_warnings(warnings);
+                for warning in warnings {
+                    self.state.add_warning(warning);
+                }
             }
         }
         self.state.request_redraw();

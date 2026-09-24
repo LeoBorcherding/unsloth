@@ -24,16 +24,13 @@ impl App {
             if edit.session_id != self.session.config.id {
                 continue;
             }
-            match self.state.prompt.edit_draft(
-                edit.revision,
-                edit.range,
-                &edit.replacement,
-                edit.cursor,
-            ) {
-                Ok(_) => changed = true,
-                Err(error) => self
-                    .state
-                    .set_status(format!("Composer edit rejected: {error:?}")),
+            if self
+                .state
+                .prompt
+                .edit_draft(edit.revision, edit.range, &edit.replacement, edit.cursor)
+                .is_ok()
+            {
+                changed = true;
             }
         }
         if let Ok(draft) = self.state.prompt.draft_snapshot() {
@@ -68,10 +65,7 @@ impl App {
                 // Safety bindings are addressed to the host, never a guest capture chain.
                 Some(self.tui_broker().host_focus())
             }
-            Err(error) => {
-                self.state.set_status(format!("TUI input failed: {error}"));
-                None
-            }
+            Err(_) => None,
         }
     }
 }

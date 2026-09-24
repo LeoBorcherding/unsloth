@@ -1,6 +1,6 @@
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, justify_between, render_modal_frame, render_selectable_list,
-    selectable_row_width, selected_row_style,
+    selectable_row_width,
 };
 use crate::ui::{
     layout::centered_rect,
@@ -245,7 +245,6 @@ fn render_list(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
         Style::default()
             .fg(theme::text_color())
             .bg(theme::modal_bg()),
-        selected_row_style(),
         buf,
     );
 }

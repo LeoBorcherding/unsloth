@@ -4,14 +4,15 @@ use mimir_types::text::take_chars;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Modifier,
     text::{Line, Span},
     widgets::{Paragraph, Widget},
 };
 
 use super::{
     layout::pad_to_width,
-    theme::{accent_color, prompt_style, subtle_color, text_color},
+    overlays::selected_line,
+    theme::{accent_color, prompt_style, subtle_color},
 };
 
 const CHOOSER_DESCRIPTION_GAP: usize = 4;
@@ -55,7 +56,7 @@ pub(super) fn render_action_chooser(
             break;
         }
         let y = area.y.saturating_add(row);
-        Paragraph::new(choice_line(index, choice, label_width, area.width))
+        choice_line(index, choice, label_width, area.width)
             .render(Rect::new(area.x, y, area.width, 1), buf);
     }
 }
@@ -90,20 +91,6 @@ fn choice_line(
     label_width: usize,
     width: u16,
 ) -> Line<'static> {
-    let selected_style = prompt_style()
-        .fg(accent_color())
-        .add_modifier(Modifier::BOLD);
-    let selected_description_style = prompt_style().fg(accent_color());
-    let label_style = if choice.selected {
-        selected_style
-    } else {
-        prompt_style().fg(text_color())
-    };
-    let description_style = if choice.selected {
-        selected_description_style
-    } else {
-        prompt_style().fg(subtle_color())
-    };
     let prefix = if choice.selected { "→ " } else { "  " };
     let label = numbered_label(index, choice.label);
     let prefix_width = prefix.chars().count();
@@ -112,8 +99,8 @@ fn choice_line(
         .saturating_add(label_width)
         .saturating_add(CHOOSER_DESCRIPTION_GAP);
     let mut spans = vec![
-        Span::styled(prefix.to_string(), selected_marker_style(choice.selected)),
-        Span::styled(label, label_style),
+        Span::styled(prefix.to_string(), prompt_style()),
+        Span::styled(label, prompt_style()),
     ];
 
     let width = usize::from(width);
@@ -123,20 +110,15 @@ fn choice_line(
         let remaining_width = width.saturating_sub(description_column);
         let description = take_chars(&choice.description, remaining_width);
         if !description.is_empty() {
-            spans.push(Span::styled(description, description_style));
+            spans.push(Span::styled(description, prompt_style().fg(subtle_color())));
         }
     }
 
-    Line::from(spans)
-}
-
-fn selected_marker_style(selected: bool) -> Style {
-    if selected {
-        prompt_style()
-            .fg(accent_color())
-            .add_modifier(Modifier::BOLD)
+    let line = Line::from(spans);
+    if choice.selected {
+        selected_line(line)
     } else {
-        prompt_style().fg(text_color())
+        line
     }
 }
 
@@ -207,17 +189,18 @@ mod tests {
         let mut buffer = Buffer::empty(area);
         render_action_chooser("Choose one", &choices, area, &mut buffer);
         assert_eq!(buffer[(0, 3)].symbol(), "→", "selected marker");
-        assert_eq!(buffer[(0, 3)].fg, super::super::theme::accent_color());
+        for x in area.x..area.right() {
+            assert_eq!(
+                (buffer[(x, 3)].fg, buffer[(x, 3)].bg),
+                (super::super::theme::app_bg(), accent_color()),
+                "selected row fill at column {x}"
+            );
+            assert_ne!(buffer[(x, 4)].bg, accent_color(), "unselected row");
+        }
         assert!(
             buffer[(0, 3)]
                 .modifier
                 .contains(ratatui::style::Modifier::BOLD)
-        );
-        assert!(
-            buffer
-                .content
-                .iter()
-                .all(|cell| cell.bg != super::super::theme::highlight_bg())
         );
         assert_eq!(char_index(&row_text(&buffer, area, 1), "Choose"), Some(2));
         assert_eq!(

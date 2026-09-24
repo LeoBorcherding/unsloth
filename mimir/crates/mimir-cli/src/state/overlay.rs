@@ -8,6 +8,7 @@ mod sessions;
 mod settings;
 mod stats;
 mod tree;
+mod warnings;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ pub use self::tree::{
     TreeActionChoice as TreeOverlayActionChoice, TreeActionTarget, TreeMode,
     TreeNavigationSelection, TreeOverlay,
 };
+pub use self::warnings::WarningsOverlay;
 
 #[derive(Debug, Clone, Default)]
 pub enum Overlay {
@@ -43,6 +45,7 @@ pub enum Overlay {
     Extensions(Box<ExtensionsOverlay>),
     Tree(Box<TreeOverlay>),
     Agents(Box<AgentsOverlay>),
+    Warnings(Box<WarningsOverlay>),
 }
 
 impl Overlay {
@@ -67,7 +70,7 @@ impl Overlay {
             Self::Agents(agents) => agents.insert_paste_text(text),
             Self::Extensions(extensions) => extensions.insert_paste_text(text),
             Self::Tree(tree) => tree.insert_paste_text(text),
-            Self::Settings(_) | Self::Stats(_) | Self::None => false,
+            Self::Settings(_) | Self::Stats(_) | Self::Warnings(_) | Self::None => false,
         }
     }
 }

@@ -45,7 +45,7 @@ pub use overlay::{
     LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
     ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay,
     StatsOverlay, StatsPeriod, StatsTab, TreeActionTarget, TreeMode, TreeNavigationSelection,
-    TreeOverlay,
+    TreeOverlay, WarningsOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanState};
