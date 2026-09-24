@@ -16,7 +16,7 @@ use super::super::{
     theme::{accent_color, modal_bg, subtle_color, text_color, warning_color},
 };
 use super::shell::{
-    DIALOG_SELECTION_SYMBOL, empty_list_line, render_dialog_header, render_editor,
+    DIALOG_SELECTION_SYMBOL, empty_list_line, key_hints, render_dialog_header, render_editor,
     render_modal_frame, render_selectable_list,
 };
 
@@ -56,11 +56,7 @@ pub(super) fn render(
         AgentsSection::Settings => render_settings(agents, body, buffer),
     }
 
-    Paragraph::new(Span::styled(
-        footer(agents),
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .render(
+    Paragraph::new(key_hints(footer(agents), Style::default().bg(modal_bg()))).render(
         Rect::new(
             content_x,
             inner.bottom().saturating_sub(1),
@@ -384,14 +380,12 @@ const fn row_width(width: u16) -> u16 {
 fn footer(agents: &AgentsOverlay) -> &'static str {
     match (&agents.section, &agents.run_mode) {
         (AgentsSection::Runs, AgentsRunMode::Actions { .. }) => {
-            "up/down action | enter select | esc runs"
+            "↑/↓ action · enter select · esc runs"
         }
-        (AgentsSection::Runs, AgentsRunMode::Steering { .. }) => "enter send | esc cancel",
-        (AgentsSection::Runs, AgentsRunMode::List) => "tab sections | enter run actions | esc back",
-        (AgentsSection::Subagents, _) => "tab sections | enter refresh catalog | esc back",
-        (AgentsSection::Settings, _) => {
-            "tab sections | up/down setting | left/right change | esc back"
-        }
+        (AgentsSection::Runs, AgentsRunMode::Steering { .. }) => "enter send · esc cancel",
+        (AgentsSection::Runs, AgentsRunMode::List) => "tab sections · enter run actions · esc back",
+        (AgentsSection::Subagents, _) => "tab sections · enter refresh catalog · esc back",
+        (AgentsSection::Settings, _) => "tab sections · ↑/↓ setting · ←/→ change · esc back",
     }
 }
 

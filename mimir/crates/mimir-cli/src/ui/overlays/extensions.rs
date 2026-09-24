@@ -1,6 +1,6 @@
 use super::shell::{
-    DIALOG_SELECTION_SYMBOL, justify_between, render_modal_frame, render_selectable_list,
-    selectable_row_width,
+    DIALOG_SELECTION_SYMBOL, justify_between, key_hints, render_modal_frame,
+    render_selectable_list, selectable_row_width,
 };
 use crate::ui::{
     layout::centered_rect,
@@ -82,6 +82,8 @@ pub(super) fn render(
         .unwrap_or("");
     let notice = if manager.request_id.is_some() {
         "Working… · Esc backs out without cancelling accepted work"
+    } else if notice.is_empty() && matches!(manager.page, ExtensionPage::Editor { .. }) {
+        "Save persists; Apply changes the live session when idle"
     } else {
         notice
     };
@@ -110,15 +112,11 @@ pub(super) fn render(
             "e Edit · t Toggle · d Remove · a Apply · Esc back"
         }
         ExtensionPage::Details => "e Edit · t Toggle · d Remove · n Add · a Apply · Esc back",
-        ExtensionPage::Editor { .. } => {
-            "Ctrl-S Save · Esc Cancel · Save persists; Apply changes the live session when idle"
-        }
+        ExtensionPage::Editor { .. } => "Ctrl-S Save · Esc Cancel",
         ExtensionPage::Report => "↑↓ scroll · a Apply saved changes · Esc back",
         ExtensionPage::Remove { .. } => "y Remove · Esc Cancel",
     };
-    Paragraph::new(help)
-        .style(Style::default().fg(theme::subtle_color()))
-        .render(footer, buf);
+    Paragraph::new(key_hints(help, Style::default().bg(theme::modal_bg()))).render(footer, buf);
 }
 
 fn render_page(manager: &ExtensionsOverlay, body: Rect, cursor_visible: bool, buf: &mut Buffer) {
@@ -249,7 +247,7 @@ fn render_list(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
     );
 }
 
-/// Icon and name, a dim description, and the status badge at the right edge.
+/// Name, a dim description, and the status badge at the right edge.
 fn entry_line(entry: &ExtensionEntry, row_width: u16) -> Line<'static> {
     entry_line_with(entry, &one_line(&entry.description), row_width)
 }
@@ -258,13 +256,8 @@ fn entry_line_with(entry: &ExtensionEntry, description: &str, row_width: u16) ->
     let (badge, badge_color) = status_badge(entry);
     let width = usize::from(row_width);
     let left_width = width.saturating_sub(usize::from(badge.cell_width()) + 2);
-    let icon = format!("{} ", kind_icon(entry.tab));
-    let icon_width = usize::from(icon.cell_width());
-    let name = truncate_to_width_with_ellipsis(
-        &one_line(&entry.name),
-        left_width.saturating_sub(icon_width),
-    );
-    let mut used = icon_width + usize::from(name.cell_width());
+    let name = truncate_to_width_with_ellipsis(&one_line(&entry.name), left_width);
+    let mut used = usize::from(name.cell_width());
     let description = if description.is_empty() || used + 5 > left_width {
         String::new()
     } else {
@@ -280,20 +273,10 @@ fn entry_line_with(entry: &ExtensionEntry, description: &str, row_width: u16) ->
         u16::try_from(width.saturating_sub(used)).unwrap_or(u16::MAX),
     );
     Line::from(vec![
-        Span::styled(icon, Style::default().fg(theme::accent_color())),
         Span::styled(name, Style::default().fg(theme::text_color())),
         Span::styled(description, Style::default().fg(theme::subtle_color())),
         Span::styled(right, Style::default().fg(badge_color)),
     ])
-}
-
-const fn kind_icon(tab: ExtensionTab) -> &'static str {
-    match tab {
-        ExtensionTab::Plugins => "◆",
-        ExtensionTab::Skills => "✦",
-        ExtensionTab::Hooks => "↯",
-        ExtensionTab::Mcp => "⇄",
-    }
 }
 
 fn status_badge(entry: &ExtensionEntry) -> (String, Color) {

@@ -17,8 +17,8 @@ use super::super::{
 };
 use super::shell::{
     dialog_content_row as content_row, dialog_footer_row as footer_row, empty_list_line,
-    justify_between, render_dialog_header, render_editor, render_field_label, render_inline_editor,
-    render_modal_frame, render_selectable_list,
+    justify_between, key_hints, render_dialog_header, render_editor, render_field_label,
+    render_inline_editor, render_modal_frame, render_selectable_list,
 };
 
 const LOGIN_DIALOG_WIDTH: u16 = 64;
@@ -405,11 +405,7 @@ fn render_modal_shell(
 }
 
 fn render_footer(text: &str, inner: Rect, buf: &mut Buffer) {
-    Paragraph::new(Span::styled(
-        text.to_string(),
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .render(footer_row(inner), buf);
+    Paragraph::new(key_hints(text, Style::default().bg(modal_bg()))).render(footer_row(inner), buf);
 }
 
 fn render_error(login: &LoginOverlay, inner: Rect, row: u16, buf: &mut Buffer) {

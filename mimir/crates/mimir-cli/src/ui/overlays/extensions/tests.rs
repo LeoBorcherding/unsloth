@@ -221,13 +221,13 @@ fn column_of(line: &str, needle: &str) -> u16 {
 }
 
 #[test]
-fn extensions_list_rows_show_icon_description_and_status_badges() {
+fn extensions_list_rows_show_name_description_and_status_badges() {
     let manager = plugins_manager();
     let (buffer, lines) = rendered(&manager, 94, 16);
     println!("{}", lines.join("\n"));
 
     let (_, row) = row_with(&lines, "Unsloth Workbench");
-    assert!(row.contains("→ ◆ Unsloth Workbench  Fine-tune and evaluate"));
+    assert!(row.contains("→ Unsloth Workbench  Fine-tune and evaluate"));
     assert!(row.ends_with("● mounted│"));
     let (y, row) = row_with(&lines, "Browser Review");
     assert!(row.ends_with("○ disabled│"));
@@ -252,7 +252,7 @@ fn extensions_list_rows_show_icon_description_and_status_badges() {
     );
 
     let (_, row) = row_with(&lines, "dev.example.broken");
-    assert!(row.contains("◆ dev.example.broken  manifest version 3"));
+    assert!(row.contains("dev.example.broken  manifest version 3"));
     assert!(row.ends_with("⚠ warning│"));
     assert!(!lines.join("\n").contains("Configuration warning"));
 }

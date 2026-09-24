@@ -19,8 +19,8 @@ use super::super::{
     },
 };
 use super::shell::{
-    DialogLayout, dialog_layout, empty_list_line, render_dialog_header, render_modal_frame,
-    render_selectable_list,
+    DialogLayout, dialog_layout, empty_list_line, key_hints, render_dialog_header,
+    render_modal_frame, render_selectable_list,
 };
 const TREE_HEADER_LABEL: &str = "Session Tree";
 pub(super) fn render_tree_overlay(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
@@ -148,12 +148,9 @@ fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
     } else {
         tree.mode.help()
     };
-    Paragraph::new(Span::styled(
-        help,
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .wrap(ratatui::widgets::Wrap { trim: false })
-    .render(area, buf);
+    Paragraph::new(key_hints(help, Style::default().bg(modal_bg())))
+        .wrap(ratatui::widgets::Wrap { trim: false })
+        .render(area, buf);
 }
 
 fn tree_row_line(

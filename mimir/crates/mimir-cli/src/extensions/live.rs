@@ -70,16 +70,9 @@ impl ExtensionInventory {
                 id: format!("plugin:{id}"),
                 tab: ExtensionTab::Plugins,
                 scope: ExtensionScope::Global,
-                name: package
-                    .map_or_else(|| id.clone(), |package| package.display_name().to_owned()),
+                name: plugin_name(id, package),
                 description: package
-                    .and_then(|package| {
-                        let metadata = &package.metadata;
-                        metadata
-                            .description
-                            .clone()
-                            .or_else(|| metadata.name.is_some().then(|| id.clone()))
-                    })
+                    .and_then(|package| package.metadata.description.clone())
                     .unwrap_or_default(),
                 status: status.into(),
                 details,
@@ -103,6 +96,14 @@ impl ExtensionInventory {
                     .cloned(),
             )
         {
+            // `dev.mimir.loop · linking: …` reads as `loop · linking: …`.
+            let diagnostic = match diagnostic.split_once(" · ") {
+                Some((id, rest)) if mimir_plugin::valid_plugin_id(id) => {
+                    let package = catalog.packages.iter().find(|package| package.id == id);
+                    format!("{} · {rest}", plugin_name(id, package))
+                }
+                _ => diagnostic,
+            };
             self.diagnostic(ExtensionTab::Plugins, diagnostic);
         }
     }
@@ -257,6 +258,13 @@ impl ExtensionInventory {
             self.diagnostic(ExtensionTab::Mcp, diagnostic);
         }
     }
+}
+
+/// The declared name, else the last segment of the ID; Details keep the full ID.
+fn plugin_name(id: &str, package: Option<&mimir_plugin::Package>) -> String {
+    package
+        .and_then(|package| package.metadata.name.clone())
+        .unwrap_or_else(|| id.rsplit('.').next().unwrap_or(id).to_owned())
 }
 
 fn plugin_details(package: &mimir_plugin::Package, runtime: bool) -> Vec<ExtensionDetail> {

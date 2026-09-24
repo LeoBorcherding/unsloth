@@ -14,8 +14,8 @@ use super::super::{
 };
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, dialog_content_row as content_row, dialog_footer_row as footer_row,
-    empty_list_line, render_dialog_header, render_editor, render_field_label, render_modal_frame,
-    render_selectable_list, selectable_row_width,
+    empty_list_line, key_hints, render_dialog_header, render_editor, render_field_label,
+    render_modal_frame, render_selectable_list, selectable_row_width,
 };
 
 const MODEL_DIALOG_WIDTH: u16 = 84;
@@ -152,9 +152,9 @@ fn render_status(model: &ModelOverlay, inner: Rect, row: u16, buf: &mut Buffer) 
 }
 
 fn render_footer(inner: Rect, buf: &mut Buffer) {
-    Paragraph::new(Span::styled(
-        "type filter | up/down choose | enter select | esc back",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
+    Paragraph::new(key_hints(
+        "↑/↓ choose · enter select · esc back",
+        Style::default().bg(modal_bg()),
     ))
     .render(footer_row(inner), buf);
 }

@@ -13,7 +13,7 @@ use super::super::{
     theme::{app_bg, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
-    DIALOG_SELECTION_SYMBOL, DialogLayout, dialog_layout, render_dialog_header,
+    DIALOG_SELECTION_SYMBOL, DialogLayout, dialog_layout, key_hints, render_dialog_header,
     render_inline_editor, render_modal_frame, render_selectable_list, selectable_row_width,
 };
 
@@ -59,9 +59,9 @@ pub(super) fn render_command_palette(
         buf,
     );
 
-    Paragraph::new(Span::styled(
+    Paragraph::new(key_hints(
         "↑/↓ choose · enter confirm · esc cancel",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
+        Style::default().bg(modal_bg()),
     ))
     .render(layout.footer, buf);
 }

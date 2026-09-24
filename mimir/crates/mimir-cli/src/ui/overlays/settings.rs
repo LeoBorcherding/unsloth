@@ -10,10 +10,10 @@ use crate::state::SettingsOverlay;
 
 use super::super::{
     layout::centered_rect,
-    theme::{accent_color, modal_bg, subtle_color, text_color},
+    theme::{accent_color, modal_bg, text_color},
 };
 use super::shell::{
-    justify_between, render_dialog_header, render_modal_frame, render_selectable_list,
+    justify_between, key_hints, render_dialog_header, render_modal_frame, render_selectable_list,
 };
 
 const SETTINGS_DIALOG_WIDTH: u16 = 52;
@@ -64,9 +64,9 @@ pub(super) fn render_settings_overlay(settings: &SettingsOverlay, area: Rect, bu
         buf,
     );
 
-    Paragraph::new(Span::styled(
-        "left/right adjust | esc back",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
+    Paragraph::new(key_hints(
+        "←/→ adjust · esc back",
+        Style::default().bg(modal_bg()),
     ))
     .render(
         Rect::new(

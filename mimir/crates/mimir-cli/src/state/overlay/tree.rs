@@ -87,9 +87,9 @@ impl TreeMode {
             Self::Browse => {
                 "↑↓ move · PgUp/PgDn page · ←→ fold/branch · / search · f filter · Enter actions · Esc close"
             }
-            Self::Search => "type to search · Enter keep · Esc browse",
+            Self::Search => "Enter keep · Esc browse",
             Self::Actions => "↑↓ choose · Enter confirm · Esc browse",
-            Self::CustomSummary => "type instructions · Enter confirm · Esc actions",
+            Self::CustomSummary => "Enter confirm · Esc actions",
             Self::Busy => "Esc cancel operation",
         }
     }

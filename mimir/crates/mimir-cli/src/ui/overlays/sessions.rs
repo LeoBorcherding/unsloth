@@ -17,7 +17,7 @@ use super::super::{
     theme::{error_color, modal_bg, subtle_color, text_color},
 };
 use super::shell::{
-    DialogLayout, dialog_layout, empty_list_line, justify_between, render_dialog_header,
+    DialogLayout, dialog_layout, empty_list_line, justify_between, key_hints, render_dialog_header,
     render_inline_editor, render_modal_frame, render_selectable_list,
 };
 
@@ -58,9 +58,9 @@ pub(super) fn render_sessions_overlay(
         buf,
     );
 
-    Paragraph::new(Span::styled(
+    Paragraph::new(key_hints(
         "↑/↓ choose · enter resume · esc back",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
+        Style::default().bg(modal_bg()),
     ))
     .render(layout.footer, buf);
 }

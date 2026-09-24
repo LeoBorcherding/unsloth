@@ -246,6 +246,27 @@ pub(super) fn dialog_content_row(inner: Rect, row: u16) -> Rect {
     )
 }
 
+/// `Tab tabs · / search`: each hint's key in the accent colour, its label and
+/// the separators dim; an item without a label is dim throughout.
+pub(in crate::ui) fn key_hints(text: &str, base: Style) -> Line<'static> {
+    let dim = base.fg(subtle_color());
+    let key = base.fg(accent_color());
+    let mut spans = Vec::new();
+    for (index, item) in text.split(" · ").enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" · ", dim));
+        }
+        match item.split_once(' ') {
+            Some((hint, label)) => {
+                spans.push(Span::styled(hint.to_string(), key));
+                spans.push(Span::styled(format!(" {label}"), dim));
+            }
+            None => spans.push(Span::styled(item.to_string(), dim)),
+        }
+    }
+    Line::from(spans)
+}
+
 pub(super) fn dialog_footer_row(inner: Rect) -> Rect {
     Rect::new(
         inner.x.saturating_add(2),

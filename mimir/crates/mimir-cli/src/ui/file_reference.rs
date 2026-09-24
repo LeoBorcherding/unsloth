@@ -10,6 +10,7 @@ use crate::file_reference::{MentionKind, MentionMatch, MentionPicker, MentionSea
 
 use super::{
     layout::pad_to_width,
+    overlays::key_hints,
     overlays::selected_line,
     theme::{accent_color, app_bg, link_color, subtle_color, text_color},
 };
@@ -359,9 +360,7 @@ fn footer_line(active: MentionSearchMode, row_width: u16) -> Line<'static> {
     let hint_width = usize::from(hint.as_str().cell_width());
 
     let mut spans = Vec::new();
-    if !hint.is_empty() {
-        spans.push(Span::styled(hint, Style::default().fg(subtle_color())));
-    }
+    spans.extend(key_hints(&hint, Style::default()).spans);
     let padding = row_width.saturating_sub(hint_width.saturating_add(mode_width));
     spans.push(Span::raw(" ".repeat(padding)));
     spans.extend(mode_spans);

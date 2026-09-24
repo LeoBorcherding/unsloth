@@ -10,7 +10,8 @@ use crate::{app::App, goal::GoalViewState};
 
 use super::{
     layout::pad_to_width,
-    theme::{accent_color, app_bg, subtle_color, text_color},
+    overlays::key_hints,
+    theme::{accent_color, app_bg, text_color},
 };
 
 pub(super) struct PreparedGoalView {
@@ -91,15 +92,15 @@ pub(super) fn render(app: &App, prepared: &PreparedGoalView, buf: &mut Buffer) {
             }
         })
         .collect::<Vec<_>>()
-        .join(" · ");
+        .join(" / ");
     let footer = if actions.is_empty() {
         "Esc close · ↑/↓ scroll".to_string()
     } else {
-        format!("Esc close · ↑/↓ scroll/select · Enter · {actions}")
+        format!("Esc close · ↑/↓ scroll/select · Enter {actions}")
     };
-    Paragraph::new(Span::styled(
-        pad_to_width(footer, prepared.footer.width),
-        Style::default().fg(subtle_color()).bg(app_bg()),
+    Paragraph::new(key_hints(
+        &pad_to_width(footer, prepared.footer.width),
+        Style::default().bg(app_bg()),
     ))
     .render(prepared.footer, buf);
 }

@@ -7,7 +7,7 @@ mod sessions;
 
 mod settings;
 mod shell;
-pub(super) use shell::{render_modal_frame, selected_line};
+pub(super) use shell::{key_hints, render_modal_frame, selected_line};
 mod stats;
 mod tree;
 

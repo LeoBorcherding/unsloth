@@ -13,7 +13,7 @@ use super::super::{
     text::{cache_hit_percent, width::truncate_to_width_with_ellipsis},
     theme::{accent_color, modal_bg, muted_color, subtle_color, text_color},
 };
-use super::shell::{render_dialog_header, render_modal_frame};
+use super::shell::{key_hints, render_dialog_header, render_modal_frame};
 
 fn cache_hit_label(totals: &mimir_memory::UsageTotals) -> String {
     if totals.requests == 0 {
@@ -134,9 +134,7 @@ pub(super) fn render(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
         .render(body, buf);
     }
 
-    Paragraph::new(footer_line(footer.width))
-        .style(Style::default().fg(subtle_color()).bg(modal_bg()))
-        .render(footer, buf);
+    Paragraph::new(footer_line(footer.width)).render(footer, buf);
 }
 
 fn navigation_line(stats: &StatsOverlay, width: u16) -> Line<'static> {
@@ -191,40 +189,45 @@ fn tab_span(label: &'static str, selected: bool) -> Span<'static> {
 }
 
 fn footer_line(width: u16) -> Line<'static> {
-    const GROUPS: [&str; 4] = [
-        "tab / ← →  pages",
-        "r / 1–4  range",
-        "↑ / ↓  models",
-        "esc close",
+    const GROUPS: [(&str, &str); 4] = [
+        ("tab / ← →", "  pages"),
+        ("r / 1–4", "  range"),
+        ("↑ / ↓", "  models"),
+        ("esc", " close"),
     ];
+    let base = Style::default().bg(modal_bg());
     let content_width = GROUPS
         .iter()
-        .map(|group| group.chars().count())
+        .map(|(key, label)| key.chars().count() + label.chars().count())
         .sum::<usize>();
     let available = usize::from(width);
     if available < content_width + GROUPS.len() {
         const COMPACT: &str = "tab pages · r range · ↑/↓ models · esc close";
         if usize::from(COMPACT.cell_width()) <= available {
-            return Line::from(COMPACT);
+            return key_hints(COMPACT, base);
         }
-        return Line::from(truncate_to_width_with_ellipsis(
-            "tab · r · ↑↓ · esc",
-            available,
-        ));
+        return key_hints(
+            &truncate_to_width_with_ellipsis("tab · r · ↑↓ · esc", available),
+            base,
+        );
     }
 
     let whitespace = available - content_width;
     let gaps = GROUPS.len() - 1;
     let gap_width = whitespace / gaps;
     let extra = whitespace % gaps;
-    let mut text = String::with_capacity(available);
-    for (index, group) in GROUPS.into_iter().enumerate() {
-        text.push_str(group);
+    let mut spans = Vec::with_capacity(GROUPS.len() * 3);
+    for (index, (key, label)) in GROUPS.into_iter().enumerate() {
+        spans.push(Span::styled(key, base.fg(accent_color())));
+        spans.push(Span::styled(label, base.fg(subtle_color())));
         if index < gaps {
-            text.push_str(&" ".repeat(gap_width + usize::from(index < extra)));
+            spans.push(Span::styled(
+                " ".repeat(gap_width + usize::from(index < extra)),
+                base,
+            ));
         }
     }
-    Line::from(text)
+    Line::from(spans)
 }
 
 fn render_overview(

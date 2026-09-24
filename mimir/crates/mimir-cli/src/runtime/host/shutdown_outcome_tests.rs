@@ -2195,7 +2195,7 @@ async fn runtime_start_reports_each_selection_diagnostic_once() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
         temp.path().join("settings.json"),
-        r#"{"plugins":{"com.absent.plugin":{"enabled":true}}}"#,
+        r#"{"plugins":{"com.absent.plugin":{"enabled":"yes"}}}"#,
     )
     .unwrap();
     let runtime = RuntimeHost::new(
@@ -2203,9 +2203,10 @@ async fn runtime_start_reports_each_selection_diagnostic_once() {
         crate::runtime::SessionFrontend::Headless,
     );
     let warnings = runtime.start_plugins(temp.path()).await.unwrap();
-    assert_eq!(
-        warnings,
-        ["com.absent.plugin · settings: global settings reference an absent installed plugin ID"]
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("com.absent.plugin · settings: invalid plugin settings"),
+        "{warnings:?}"
     );
     runtime.shutdown().await.unwrap();
 }

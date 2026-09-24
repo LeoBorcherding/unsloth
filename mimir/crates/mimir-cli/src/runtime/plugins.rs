@@ -264,24 +264,7 @@ impl PluginSelectionPlan {
         for id in &explicitly_disabled {
             blocked_ids.remove(id);
         }
-        let installed = packages
-            .iter()
-            .map(|package| package.id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        for (source, settings) in [("global", &global), ("project", &project)] {
-            for id in settings
-                .entries
-                .keys()
-                .filter(|id| !installed.contains(id.as_str()))
-            {
-                diagnostics.push(attributed(
-                    id,
-                    "settings",
-                    &format!("{source} settings reference an absent installed plugin ID"),
-                ));
-            }
-        }
-
+        // Settings for a plugin that is not installed stay inert until it is.
         // Lifetime and frontend applicability are declarations, not problems:
         // a package outside them is not part of this selection.
         let mut selected = packages
@@ -1044,7 +1027,7 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_project_settings_are_ignored_and_absent_ids_are_diagnostic() {
+    fn untrusted_project_settings_are_ignored_and_absent_ids_are_inert() {
         let temp = tempfile::tempdir().unwrap();
         let agent = temp.path().join("agent");
         let cwd = temp.path().join("project");
@@ -1070,11 +1053,7 @@ mod tests {
         );
 
         assert_eq!(plan.selected.len(), 1);
-        assert_eq!(plan.diagnostics.len(), 1);
-        assert_eq!(
-            plan.diagnostics[0],
-            "com.absent.plugin · settings: global settings reference an absent installed plugin ID"
-        );
+        assert!(plan.diagnostics.is_empty(), "{:?}", plan.diagnostics);
     }
 
     #[test]
