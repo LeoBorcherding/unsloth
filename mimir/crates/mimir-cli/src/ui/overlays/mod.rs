@@ -10,7 +10,6 @@ mod shell;
 pub(super) use shell::{render_modal_frame, selected_line};
 mod stats;
 mod tree;
-mod warnings;
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
@@ -55,7 +54,8 @@ pub(super) fn render_dialog(
     buf: &mut Buffer,
 ) {
     match overlay {
-        Overlay::None => {}
+        // The warnings view draws in place of the composer, not as a dialog.
+        Overlay::None | Overlay::Warnings(_) => {}
         Overlay::CommandMenu(commands) => {
             commands::render_command_menu(commands, inline_menu, buf);
         }
@@ -76,7 +76,6 @@ pub(super) fn render_dialog(
         Overlay::Agents(agent_overlay) => {
             agents::render(agent_overlay, area, cursor_visible, buf);
         }
-        Overlay::Warnings(warnings_overlay) => warnings::render(warnings_overlay, area, buf),
     }
 }
 

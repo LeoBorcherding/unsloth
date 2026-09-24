@@ -10,6 +10,7 @@ mod layout;
 mod plan_controls;
 mod transcript_controls;
 mod user_request;
+mod warnings;
 
 pub(crate) use editor::{PromptRenderCache, PromptVerticalDirection, prompt_vertical_target};
 pub(super) use help::{render_composer_help, warnings_notice_area};
@@ -47,7 +48,9 @@ pub(super) fn prompt_area_height_cached(
     prompt_width: u16,
     cache: &mut PromptRenderCache,
 ) -> u16 {
-    if user_request_action_chooser_is_visible(app) {
+    if matches!(app.state.view.overlay, crate::state::Overlay::Warnings(_)) {
+        warnings::WARNINGS_VIEW_HEIGHT
+    } else if user_request_action_chooser_is_visible(app) {
         user_request_area_height(app, prompt_width, cache)
     } else if plan_action_chooser_is_visible(app) {
         plan_review_area_height(app, prompt_width, cache)
@@ -81,6 +84,11 @@ pub(super) fn render_prompt_area_cached(
 ) {
     let prompt_style = prompt_style();
     buf.set_style(area, prompt_style);
+
+    if let crate::state::Overlay::Warnings(view) = &app.state.view.overlay {
+        warnings::render_warnings_view(view, area, buf);
+        return;
+    }
 
     if app.state.transcript.transcript_expansion_is_open() {
         buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));

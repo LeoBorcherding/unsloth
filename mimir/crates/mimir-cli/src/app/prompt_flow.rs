@@ -359,7 +359,7 @@ impl App {
             TuiCommand::Extensions => self.open_extensions(),
             TuiCommand::Mcp(command) => self.run_mcp_command(command),
             TuiCommand::Ps => self.show_retained_terminals(),
-            TuiCommand::Warnings => self.open_warnings(),
+            TuiCommand::Warnings => self.toggle_warnings(),
             TuiCommand::Effort(effort) => {
                 self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default());
             }

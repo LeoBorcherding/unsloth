@@ -202,7 +202,7 @@ impl App {
             UiAction::Global(GlobalAction::InterruptOrQuit) => self.interrupt_or_quit(),
             UiAction::Global(GlobalAction::TogglePlanView) => self.toggle_plan_view(),
             UiAction::Global(GlobalAction::ToggleDetails) => self.state.toggle_details(),
-            UiAction::Global(GlobalAction::OpenWarnings) => self.open_warnings(),
+            UiAction::Global(GlobalAction::ToggleWarnings) => self.toggle_warnings(),
             UiAction::Overlay(action) => {
                 self.handle_overlay_key_events(action).await?;
             }
@@ -262,7 +262,7 @@ impl App {
                     area.contains(SelectionPoint::new(mouse_event.column, mouse_event.row).into())
                 }) =>
             {
-                self.open_warnings();
+                self.toggle_warnings();
             }
             MouseEventKind::Down(_) if self.state.plan.is_view_open() => {
                 if let Some(area) = self.state.view.messages_area

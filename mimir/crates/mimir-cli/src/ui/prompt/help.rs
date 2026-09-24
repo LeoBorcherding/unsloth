@@ -33,6 +33,21 @@ const DETAILS: HelpItem = HelpItem {
     key: "Ctrl+O",
     description: "details",
 };
+/// The warnings view's own keys, in place of the composer's.
+const WARNINGS_VIEW: [HelpItem; 3] = [
+    HelpItem {
+        key: "Esc",
+        description: "back",
+    },
+    HelpItem {
+        key: "←/→",
+        description: "warning",
+    },
+    HelpItem {
+        key: "↑/↓",
+        description: "scroll",
+    },
+];
 
 pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffer) {
     if area.is_empty() {
@@ -40,12 +55,17 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
     }
 
     buf.set_style(area, Style::default().bg(app_bg()));
-    let notice = warnings_notice(app.state.view.warnings.len(), area);
+    let viewing_warnings = matches!(app.state.view.overlay, crate::state::Overlay::Warnings(_));
+    let notice = (!viewing_warnings)
+        .then(|| warnings_notice(app.state.view.warnings.len(), area))
+        .flatten();
     let help_width = notice
         .as_ref()
         .map_or(area.width, |(notice, _)| notice.x - area.x - 1);
     let line = if app.state.view.quit_armed {
         quit_hint_line()
+    } else if viewing_warnings {
+        item_line(&WARNINGS_VIEW, help_width)
     } else {
         help_line(
             app.state.view.is_streaming,
@@ -123,6 +143,10 @@ fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
     } else {
         &[SEND, MODE, DETAILS]
     };
+    item_line(items, width)
+}
+
+fn item_line(items: &[HelpItem], width: u16) -> Line<'static> {
     let mut spans = Vec::new();
     let mut used = 0;
     let description_style = Style::default().fg(subtle_color()).bg(app_bg());

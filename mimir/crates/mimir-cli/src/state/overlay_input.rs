@@ -112,14 +112,20 @@ impl Overlay {
     }
 }
 
+const WARNINGS_PAGE_ROWS: isize = 8;
+
 fn handle_warnings_key(
     warnings: &mut crate::state::WarningsOverlay,
     action: OverlayInputAction,
 ) -> OverlayEffect {
     match action {
         OverlayInputAction::Back => return OverlayEffect::Back,
-        OverlayInputAction::Previous => warnings.select_previous(),
-        OverlayInputAction::Next => warnings.select_next(),
+        OverlayInputAction::MoveLeft => warnings.show_previous(),
+        OverlayInputAction::MoveRight => warnings.show_next(),
+        OverlayInputAction::Previous => warnings.scroll(-1),
+        OverlayInputAction::Next => warnings.scroll(1),
+        OverlayInputAction::PageUp => warnings.scroll(-WARNINGS_PAGE_ROWS),
+        OverlayInputAction::PageDown => warnings.scroll(WARNINGS_PAGE_ROWS),
         _ => {}
     }
     OverlayEffect::None

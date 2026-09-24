@@ -21,7 +21,7 @@ pub(crate) enum GlobalAction {
     InterruptOrQuit,
     TogglePlanView,
     ToggleDetails,
-    OpenWarnings,
+    ToggleWarnings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +167,7 @@ impl UiAction {
         }
 
         if key_event.code == KeyCode::Function(2) {
-            return Self::Global(GlobalAction::OpenWarnings);
+            return Self::Global(GlobalAction::ToggleWarnings);
         }
 
         match surface {
@@ -549,7 +549,7 @@ mod tests {
         ] {
             assert_eq!(
                 UiAction::from_key(surface, key(KeyCode::Function(2))),
-                UiAction::Global(GlobalAction::OpenWarnings)
+                UiAction::Global(GlobalAction::ToggleWarnings)
             );
         }
     }

@@ -25,9 +25,11 @@ fn tui_renders_a_fresh_session_at_representative_sizes_and_settles_on_quit() {
         // Plugin diagnostics stay out of the transcript, each counted once.
         PtyAction::WaitFor("⚠ 2 warnings · F2"),
         PtyAction::Key(b"\x1bOQ"),
-        PtyAction::WaitFor("Warnings"),
+        // F2 shows them one at a time in place of the composer; → pages.
+        PtyAction::WaitFor("Warnings · 1 of 2"),
         PtyAction::AssertScreen("com.example.first"),
-        PtyAction::AssertScreen("com.example.second"),
+        PtyAction::Key(b"\x1b[C"),
+        PtyAction::WaitFor("com.example.second"),
         PtyAction::Key(b"\x1b"),
         PtyAction::Resize { rows: 24, cols: 80 },
         PtyAction::WaitFor("offline"),

@@ -159,7 +159,9 @@ fn contribution(stable_id: &str, author_order: i32, scene: SceneSnapshot) -> Sur
 fn overlay_contribution(app: &App, area: Rect) -> Option<SurfaceContribution> {
     if matches!(
         app.state.view.overlay,
-        crate::state::Overlay::None | crate::state::Overlay::CommandMenu(_)
+        crate::state::Overlay::None
+            | crate::state::Overlay::CommandMenu(_)
+            | crate::state::Overlay::Warnings(_)
     ) {
         return None;
     }
