@@ -921,15 +921,26 @@ impl App {
 
     async fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
         match event {
+            // Input and app events redraw by default: a handler never has to
+            // remember to, and an unchanged frame costs little.
             Event::Terminal(event, received_at) => match event {
                 ratatui::termina::Event::Key(key_event) if should_handle_key_event(key_event) => {
                     self.handle_key_events_at(key_event, received_at).await?;
+                    self.state.request_redraw();
                 }
                 ratatui::termina::Event::Paste(text) => {
                     self.handle_paste(&text).await;
+                    self.state.request_redraw();
                 }
                 ratatui::termina::Event::Mouse(mouse_event) => {
+                    let moved = matches!(
+                        mouse_event.kind,
+                        ratatui::termina::event::MouseEventKind::Moved
+                    );
                     self.handle_mouse_event(mouse_event).await;
+                    if !moved {
+                        self.state.request_redraw();
+                    }
                 }
                 ratatui::termina::Event::WindowResized(_)
                     if self.resize_redraw.request(Instant::now()) =>
@@ -938,7 +949,10 @@ impl App {
                 }
                 _ => {}
             },
-            Event::App(app_event) => self.handle_app_event(app_event).await?,
+            Event::App(app_event) => {
+                self.handle_app_event(app_event).await?;
+                self.state.request_redraw();
+            }
         }
         self.sync_tui_composer();
         Ok(())
@@ -1208,10 +1222,16 @@ impl App {
         self.refresh_command_availability();
     }
 
-    fn open_warnings(&mut self) {
-        self.state.view.overlay = Overlay::Warnings(Box::new(crate::state::WarningsOverlay::new(
-            self.state.view.warnings.clone(),
-        )));
+    /// F2 and `/warnings` open the warnings view in place of the composer; F2
+    /// closes it again.
+    fn toggle_warnings(&mut self) {
+        self.state.view.overlay = if matches!(self.state.view.overlay, Overlay::Warnings(_)) {
+            Overlay::None
+        } else {
+            Overlay::Warnings(Box::new(crate::state::WarningsOverlay::new(
+                self.state.view.warnings.clone(),
+            )))
+        };
     }
 
     fn open_command_menu(&mut self) {

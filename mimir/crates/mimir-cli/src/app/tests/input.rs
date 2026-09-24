@@ -3,6 +3,24 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
+async fn a_first_slash_opens_the_menu_and_redraws() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.state.mark_clean();
+
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::CommandMenu(_)));
+    assert!(app.state.view.dirty);
+}
+
+#[tokio::test]
 async fn resize_event_requests_redraw() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.mark_clean();
