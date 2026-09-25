@@ -1337,7 +1337,12 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect::<String>();
-    std::env::temp_dir().join(format!(
+    // TMPDIR can be removed while Mimir runs (a cleanup deleting its parent);
+    // recreate it rather than failing every later command. Opening the file
+    // reports the error if that fails too.
+    let temp = std::env::temp_dir();
+    let _ = std::fs::create_dir_all(&temp);
+    temp.join(format!(
         "mimir-shell-{safe_session}-{process_session_id}-{}.log",
         uuid::Uuid::new_v4()
     ))
