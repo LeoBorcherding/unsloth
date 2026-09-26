@@ -10,6 +10,21 @@ use crate::runtime::controller::SessionUpdate;
 use crate::session::ActiveStreamKind;
 
 impl PromptLease {
+    async fn native_delivery_cut(
+        &self,
+    ) -> Result<
+        (
+            mimir_memory::SessionLeafTarget,
+            tokio::sync::OwnedMutexGuard<()>,
+        ),
+        String,
+    > {
+        self.actor.observation_broker.drain().await;
+        let guard = self.actor.observation_broker.projection_commit().await;
+        let projection = self.actor.projection().await?;
+        Ok((projection.active_leaf.clone(), guard))
+    }
+
     pub(crate) fn spawn_compression(self, cancellation: CancellationToken) {
         tokio::spawn(async move {
             let result = async {
@@ -30,10 +45,16 @@ impl PromptLease {
                     })
                 })
                 .map_err(|error| PromptError::Failed(error.clone()));
+            let (outcome, checkpoint, projection_commit) = match self.native_delivery_cut().await {
+                Ok((target, guard)) => (outcome, Some(target), Some(guard)),
+                Err(error) => (Err(PromptError::Failed(error)), None, None),
+            };
             drop(PromptCompletion {
                 lease: self,
                 outcome,
                 terminal_update: Some(SessionUpdate::CompressionFinished(result)),
+                checkpoint,
+                projection_commit,
             });
         });
     }
@@ -41,10 +62,16 @@ impl PromptLease {
     pub(crate) fn spawn_navigation(self, request: mimir_agent::TreeNavigationRequest) {
         tokio::spawn(async move {
             let result = self.actor.run_navigation(request, &self.token).await;
+            let (result, checkpoint, projection_commit) = match self.native_delivery_cut().await {
+                Ok((target, guard)) => (result, Some(target), Some(guard)),
+                Err(error) => (Err(PromptError::Failed(error)), None, None),
+            };
             drop(PromptCompletion {
                 lease: self,
                 outcome: result,
                 terminal_update: None,
+                checkpoint,
+                projection_commit,
             });
         });
     }
@@ -62,10 +89,16 @@ impl PromptLease {
                     })
                 })
                 .map_err(|error| PromptError::Failed(error.clone()));
+            let (outcome, checkpoint, projection_commit) = match self.native_delivery_cut().await {
+                Ok((target, guard)) => (outcome, Some(target), Some(guard)),
+                Err(error) => (Err(PromptError::Failed(error)), None, None),
+            };
             drop(PromptCompletion {
                 lease: self,
                 outcome,
                 terminal_update: Some(SessionUpdate::ShellFinished(Arc::new(result))),
+                checkpoint,
+                projection_commit,
             });
         });
     }
@@ -226,7 +259,7 @@ impl super::SessionController {
                         let _ = finished.send(tool);
                     }
                 } else {
-                    updates.send((
+                    let _ = updates.send((
                         id.clone(),
                         SessionUpdate::Event {
                             event: Arc::new(observation.event),

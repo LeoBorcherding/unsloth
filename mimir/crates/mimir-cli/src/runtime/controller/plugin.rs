@@ -115,6 +115,41 @@ impl SessionAccess {
 
 #[async_trait]
 impl PluginSession for SessionAccess {
+    fn commands(&self) -> Result<Vec<mimir_plugin::human_commands::Descriptor>, String> {
+        use crate::commands::{CommandArgument, CommandAvailability};
+        use mimir_plugin::human_commands::{Argument, Availability, Descriptor};
+        Ok(self
+            .controller()?
+            .command_snapshot()?
+            .descriptors()
+            .map(|d| Descriptor {
+                name: d.name.clone(),
+                description: d.description.clone(),
+                aliases: d.aliases.clone(),
+                argument: match &d.argument {
+                    CommandArgument::None => Argument::None,
+                    CommandArgument::Optional { hint, .. } => Argument::Optional(hint.clone()),
+                },
+                availability: match d.availability {
+                    CommandAvailability::Any => Availability::Any,
+                    CommandAvailability::IdleOnly => Availability::IdleOnly,
+                },
+                order: d.order,
+            })
+            .collect())
+    }
+
+    async fn command(
+        &self,
+        name: String,
+        tail: String,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<api::CommandResult, String> {
+        self.controller()?
+            .invoke_command(&name, &tail, &cancel)
+            .await
+    }
+
     async fn tools(
         self: Arc<Self>,
         call: mimir_plugin::ToolCallContext,
@@ -744,7 +779,7 @@ impl RuntimeHost {
             }
             selected.apply(&change)?;
             config.thinking_effort = selected.selected.reasoning;
-            let (attachment, warnings, _) = self
+            let (attachment, warnings) = self
                 .open_controller(
                     SessionHostOpen {
                         session_config: config,

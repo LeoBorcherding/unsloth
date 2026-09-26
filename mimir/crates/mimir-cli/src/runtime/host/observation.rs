@@ -136,12 +136,6 @@ pub(super) fn guest_observation_event(
                     is_error: *is_error,
                 })
             }
-            ToolEvent::TerminalAttached { id, terminal_id } => {
-                guest::Event::ToolTerminalAttached(guest::ToolTerminal {
-                    id: id.clone(),
-                    terminal_id: terminal_id.clone(),
-                })
-            }
             ToolEvent::OutputDelta(delta) => guest::Event::ToolOutputDelta(guest::ToolOutput {
                 tool_call_id: delta.tool_call_id.clone(),
                 output_stream: match delta.stream {

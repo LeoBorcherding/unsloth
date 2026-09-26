@@ -362,6 +362,12 @@ impl Normalizer {
                 continue;
             }
             let values = &mut lane_values.by_value[rule_index];
+            // Restored, previously unseen IDs are lane-qualified so two replay
+            // conversations never emit the same identity. Canonicalize them back
+            // to the cassette token before applying the original regex.
+            for (value, token) in values.iter().filter(|(value, _)| value.starts_with('<')) {
+                text = text.replace(value, token);
+            }
             text = rule
                 .regex
                 .replace_all(&text, |captures: &regex::Captures<'_>| {
@@ -380,13 +386,18 @@ impl Normalizer {
 
     fn restore_text(&mut self, lane: &str, mut text: String) -> String {
         let lane_values = self.lanes.entry(lane.to_string()).or_default();
-        restore_tokens(&mut text, "wire-id", &mut lane_values.identities);
+        restore_tokens(&mut text, "wire-id", &mut lane_values.identities, lane);
         lane_values
             .by_value
             .resize_with(self.rules.len(), HashMap::new);
         for (rule_index, rule) in self.rules.iter().enumerate() {
             if rule.replacement.is_none() {
-                restore_tokens(&mut text, &rule.name, &mut lane_values.by_value[rule_index]);
+                restore_tokens(
+                    &mut text,
+                    &rule.name,
+                    &mut lane_values.by_value[rule_index],
+                    lane,
+                );
             }
         }
         text
@@ -420,7 +431,7 @@ fn sort_all_objects(value: &mut serde_json::Value) {
     }
 }
 
-fn restore_tokens(text: &mut String, name: &str, values: &mut HashMap<String, String>) {
+fn restore_tokens(text: &mut String, name: &str, values: &mut HashMap<String, String>, lane: &str) {
     let token_pattern = format!(r"<{}:(\d+)>", regex::escape(name));
     let token_regex = Regex::new(&token_pattern).expect("escaped token name is a valid regex");
     let mut observed = token_regex
@@ -454,9 +465,10 @@ fn restore_tokens(text: &mut String, name: &str, values: &mut HashMap<String, St
         for reserved in 1..=index {
             let placeholder = format!("<{name}:{reserved}>");
             if !values.values().any(|value| value == &placeholder) {
-                values.insert(placeholder.clone(), placeholder);
+                values.insert(format!("<{name}:{reserved}@{lane}>"), placeholder);
             }
         }
+        substitutions.push((token, format!("<{name}:{index}@{lane}>")));
     }
     substitutions.sort_by_key(|(token, _)| std::cmp::Reverse(token.len()));
     for (token, actual) in substitutions {
@@ -671,23 +683,69 @@ pub(crate) fn lane_keys(
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return keys;
     };
-    if let Some(initial) = initial_user_content(&value) {
-        keys.push(format!("initial-user:{initial}"));
-    }
     for key in ["prompt_cache_key", "session_id", "conversation_id"] {
-        if let Some(value) = value.get(key).and_then(serde_json::Value::as_str) {
+        if let Some(value) = value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
             keys.push(format!("wire:{value}"));
         }
     }
     if let Some(previous) = value
         .get("previous_response_id")
         .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
     {
-        keys.push(format!("wire:{previous}"));
+        keys.push(format!("response:{previous}"));
+    }
+    // Prompt content may identify an otherwise anonymous conversation, but must
+    // never join distinct strongly identified sessions into one lane.
+    if keys.is_empty()
+        && let Some(initial) = initial_user_content(&value)
+    {
+        keys.push(format!("initial-user:{initial}"));
     }
     keys.sort();
     keys.dedup();
     keys
+}
+
+/// Response IDs are lane aliases, not prompt-equality edges. Accept JSON response
+/// objects and SSE `data` events (including CRLF and multiline data fields).
+pub(crate) fn response_ids(body: &[u8]) -> Vec<String> {
+    fn collect(text: &str, ids: &mut Vec<String>) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        if let Some(id) = value
+            .get("response")
+            .unwrap_or(&value)
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    collect(text, &mut ids);
+    let mut data = String::new();
+    for line in text.lines().chain(std::iter::once("")) {
+        if line.is_empty() {
+            collect(&data, &mut ids);
+            data.clear();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            data.push_str(value.strip_prefix(' ').unwrap_or(value));
+            data.push('\n');
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 fn initial_user_content(value: &serde_json::Value) -> Option<String> {
@@ -935,6 +993,44 @@ mod tests {
     }
 
     #[test]
+    fn prompt_lane_is_only_a_fallback_for_missing_strong_identity() {
+        let options = TransportOptions::default();
+        let mut headers = http::HeaderMap::new();
+        let body = br#"{"messages":[{"role":"user","content":"same"}]}"#;
+        assert_eq!(
+            lane_keys(&headers, body, &options),
+            vec!["initial-user:\"same\""]
+        );
+        headers.insert("session-id", "header-session".parse().unwrap());
+        assert_eq!(
+            lane_keys(&headers, body, &options),
+            vec!["wire:header-session"]
+        );
+        headers.insert("x-mimir-cassette-lane", "explicit-session".parse().unwrap());
+        assert_eq!(
+            lane_keys(&headers, body, &options),
+            vec!["explicit:explicit-session", "wire:header-session"]
+        );
+        for field in ["prompt_cache_key", "session_id", "conversation_id"] {
+            let mut body: serde_json::Value = serde_json::from_slice(body).unwrap();
+            body[field] = "body-session".into();
+            assert_eq!(
+                lane_keys(
+                    &http::HeaderMap::new(),
+                    body.to_string().as_bytes(),
+                    &options
+                ),
+                vec!["wire:body-session"],
+                "{field}"
+            );
+        }
+        assert_eq!(
+            lane_keys(&http::HeaderMap::new(), br#"{"previous_response_id":"previous","input":[{"role":"user","content":"same"}]}"#, &options),
+            vec!["response:previous"]
+        );
+    }
+
+    #[test]
     fn utf8_recording_chunks_stay_reviewable() {
         let body = recorded_body(b"data: hello\n\n", &[6, 7], None);
         assert!(matches!(body.chunks[0], RecordedChunk::Utf8(_)));
@@ -1102,6 +1198,37 @@ mod tests {
             restored,
             format!("continue /tmp/mimir-replay-z/repository child-991 {provider_replay}")
         );
+    }
+
+    #[test]
+    fn replay_generated_identities_are_lane_unique_and_match_canonical_tokens() {
+        let mut normalizer =
+            Normalizer::new(&TransportOptions::default().normalization_rules).unwrap();
+        let recorded = br#"{"id":"<provider-id:1>"}"#;
+        let left = normalizer.restore_response("left", recorded).unwrap();
+        let right = normalizer.restore_response("right", recorded).unwrap();
+        assert_ne!(left, right);
+        for (lane, restored) in [("left", left), ("right", right)] {
+            assert_eq!(normalizer.scrub_request(lane, &restored).unwrap(), recorded);
+            assert_eq!(
+                normalizer.restore_response(lane, recorded).unwrap(),
+                restored
+            );
+            let next = normalizer
+                .scrub_response(lane, b"resp_abcdefghijklmnopqrstuvwxyz")
+                .unwrap();
+            assert_eq!(next, b"<provider-id:2>");
+        }
+    }
+
+    #[test]
+    fn response_identity_extraction_handles_json_and_multiline_sse() {
+        assert_eq!(
+            response_ids(br#"{"id":"first","output":[{"id":"not-a-response"}]}"#),
+            vec!["first"]
+        );
+        assert_eq!(response_ids(b"event: response.completed\r\ndata: {\"response\":\r\ndata: {\"id\":\"second\"}}\r\n\r\ndata: [DONE]\r\n\r\n"), vec!["second"]);
+        assert!(response_ids(br#"{"id":""}"#).is_empty());
     }
 
     #[test]

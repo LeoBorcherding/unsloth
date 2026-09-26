@@ -8,7 +8,7 @@ wit_bindgen::generate!({
         world fixture {
             import mimir:agents/agent-runtime@2.0.0;
             export run: interface {
-                use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+                use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
                 run: async func(context: borrow<call-context>) -> result<string, string>;
             }
         }"#,

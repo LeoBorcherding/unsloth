@@ -65,8 +65,6 @@ async fn guidance_is_not_delivered_while_the_real_driver_is_cleaning_up() {
             .expect("real driver must reach cleanup");
         let before = runs.snapshot(&id).unwrap();
         assert_eq!(before.status, SubagentRunStatus::Running);
-        let mut changes = runs.subscribe();
-        changes.borrow_and_update();
 
         let result = send(&runs, &id, before.attempt, "guidance during cleanup").await;
         assert_eq!(result["status"], "not_delivered");
@@ -75,7 +73,6 @@ async fn guidance_is_not_delivered_while_the_real_driver_is_cleaning_up() {
         assert_eq!(result["current_status"], "running");
         assert!(result["action"].as_str().unwrap().contains("Do not retry"));
         assert_eq!(runs.snapshot(&id).unwrap().activity, before.activity);
-        assert!(!changes.has_changed().unwrap());
 
         cleanup.release.cancel();
         let outcome = wait_outcome(&runs, &id).await;
@@ -176,8 +173,6 @@ async fn terminal_and_closed_finalizing_guidance_are_not_tool_errors() {
         snapshot.status = status;
         // The fixture's receiver is closed, reproducing the cleanup/finalizing gap.
         runs.insert_snapshot_for_test(snapshot.clone());
-        let mut changes = runs.subscribe();
-        changes.borrow_and_update();
         let result = send(&runs, &snapshot.id, 7, "late guidance").await;
         assert_eq!(result["status"], "not_delivered");
         assert_eq!(
@@ -199,10 +194,6 @@ async fn terminal_and_closed_finalizing_guidance_are_not_tool_errors() {
         assert_eq!(
             runs.snapshot(&snapshot.id).unwrap().activity,
             snapshot.activity
-        );
-        assert!(
-            !changes.has_changed().unwrap(),
-            "rejected guidance must not publish progress"
         );
     }
 }

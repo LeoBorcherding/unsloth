@@ -13,8 +13,6 @@ use std::{
 
 use parking_lot::Mutex;
 
-use tokio::sync::watch;
-
 use super::TuiCommand;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -267,7 +265,6 @@ impl CommandEntry {
 
 #[derive(Default)]
 struct RegistryState {
-    views: HashMap<u64, std::sync::Weak<SessionCommands>>,
     names: BTreeMap<(Option<u64>, String), CommandGeneration>,
     entries: HashMap<CommandGeneration, Arc<CommandEntry>>,
 }
@@ -275,7 +272,6 @@ struct RegistryState {
 struct RegistryInner {
     next_generation: AtomicU64,
     state: Mutex<RegistryState>,
-    changes: watch::Sender<u64>,
 }
 
 #[derive(Clone)]
@@ -285,7 +281,6 @@ pub(crate) struct HumanCommandRegistry {
 }
 
 struct SessionCommands {
-    changes: watch::Sender<u64>,
     scope: u64,
     id: Arc<str>,
     registry: std::sync::Weak<RegistryInner>,
@@ -297,7 +292,6 @@ impl Drop for SessionCommands {
             return;
         };
         let mut state = registry.state.lock();
-        state.views.remove(&self.scope);
         state
             .names
             .retain(|(scope, _), _| *scope != Some(self.scope));
@@ -334,12 +328,10 @@ impl fmt::Debug for HumanCommandRegistry {
 
 impl HumanCommandRegistry {
     pub(crate) fn new() -> Self {
-        let (changes, _) = watch::channel(0);
         Self {
             inner: Arc::new(RegistryInner {
                 next_generation: AtomicU64::new(1),
                 state: Mutex::new(RegistryState::default()),
-                changes,
             }),
             session: None,
         }
@@ -347,18 +339,11 @@ impl HumanCommandRegistry {
 
     /// A session contributes locally and sees the process's runtime commands.
     pub(crate) fn for_session(&self, id: impl Into<Arc<str>>) -> Self {
-        let (changes, _) = watch::channel(0);
         let session = Arc::new(SessionCommands {
-            changes,
             scope: self.inner.next_generation.fetch_add(1, Ordering::Relaxed),
             id: id.into(),
             registry: Arc::downgrade(&self.inner),
         });
-        self.inner
-            .state
-            .lock()
-            .views
-            .insert(session.scope, Arc::downgrade(&session));
         Self {
             inner: self.inner.clone(),
             session: Some(session),
@@ -367,35 +352,6 @@ impl HumanCommandRegistry {
 
     fn scope(&self) -> Option<u64> {
         self.session.as_ref().map(|session| session.scope)
-    }
-
-    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
-        self.session.as_ref().map_or_else(
-            || self.inner.changes.subscribe(),
-            |session| session.changes.subscribe(),
-        )
-    }
-
-    fn notify_changed(&self) {
-        let notify = |changes: &watch::Sender<u64>| {
-            changes.send_modify(|version| *version = version.wrapping_add(1));
-        };
-        if let Some(session) = &self.session {
-            notify(&session.changes);
-        } else {
-            notify(&self.inner.changes);
-            let views = self
-                .inner
-                .state
-                .lock()
-                .views
-                .values()
-                .filter_map(std::sync::Weak::upgrade)
-                .collect::<Vec<_>>();
-            for view in views {
-                notify(&view.changes);
-            }
-        }
     }
 
     pub(crate) fn add<F, Fut>(
@@ -538,7 +494,6 @@ impl HumanCommandRegistry {
         }
         state.entries.insert(generation, entry);
         drop(state);
-        self.notify_changed();
         Ok(CommandContribution { generation })
     }
 
@@ -625,7 +580,6 @@ impl HumanCommandRegistry {
 
             entry
         };
-        self.notify_changed();
         Ok(entry)
     }
 }
@@ -989,8 +943,6 @@ mod tests {
             .unwrap();
         let first = runtime.for_session("first");
         let second = runtime.for_session("second");
-        let first_updates = first.subscribe();
-        let second_updates = second.subscribe();
         for view in [&first, &second] {
             view.add(
                 CommandOwner::native("native"),
@@ -999,10 +951,6 @@ mod tests {
             )
             .unwrap();
         }
-        let mut first_updates = first_updates;
-        let mut second_updates = second_updates;
-        first_updates.borrow_and_update();
-        second_updates.borrow_and_update();
         first
             .add(
                 CommandOwner::guest("example.local", "activation"),
@@ -1010,8 +958,7 @@ mod tests {
                 |_| async { Ok(CommandOutcome::Display("local".into())) },
             )
             .unwrap();
-        assert!(first_updates.has_changed().unwrap());
-        assert!(!second_updates.has_changed().unwrap());
+        assert!(first.snapshot().accept("/local").is_some());
         assert!(second.snapshot().accept("/local").is_none());
         assert!(runtime.snapshot().accept("/new").is_none());
         let first_snapshot = first.snapshot();
@@ -1446,18 +1393,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subscribers_observe_add_replace_and_withdraw_commits() {
+    async fn snapshots_observe_add_replace_and_withdraw_commits() {
         let registry = HumanCommandRegistry::new();
         let owner = CommandOwner::native("mimir.native");
-        let mut updates = registry.subscribe();
 
         let first = registry
             .add(owner.clone(), descriptor("live"), |_| async {
                 Ok(CommandOutcome::Display("first".to_string()))
             })
             .unwrap();
-        updates.changed().await.unwrap();
-        assert_eq!(*updates.borrow_and_update(), 1);
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/live")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("first".into())
+        );
 
         let second = registry
             .register(
@@ -1469,15 +1424,35 @@ mod tests {
                 None,
             )
             .unwrap();
-        updates.changed().await.unwrap();
-        assert_eq!(*updates.borrow_and_update(), 2);
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/live")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("second".into())
+        );
 
         registry
             .withdraw(&owner, second.generation())
             .await
             .unwrap();
-        updates.changed().await.unwrap();
-        assert_eq!(*updates.borrow_and_update(), 3);
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/live")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("first".into())
+        );
+        registry.withdraw(&owner, first.generation()).await.unwrap();
+        assert!(registry.snapshot().accept("/live").is_none());
     }
 
     #[tokio::test]

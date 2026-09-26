@@ -691,7 +691,7 @@ mod tests {
             .await
             .unwrap();
 
-        for frontend in [Frontend::Tui, Frontend::Acp, Frontend::Headless] {
+        for frontend in [Frontend::Tui, Frontend::Headless] {
             let warnings = [
                 (
                     DiagnosticSeverity::Info,
@@ -1071,7 +1071,7 @@ mod tests {
             &ConfigStore::from_agent_dir(&agent),
             Path::new("."),
             false,
-            Frontend::Acp,
+            Frontend::Headless,
             mimir_plugin::PluginLifetime::Session,
         );
 

@@ -32,6 +32,7 @@ pub(crate) enum TransitionResult {
     Session {
         attachment: Arc<SessionAttachment>,
         broker: mimir_plugin::TuiBrokerService,
+        updates: crate::runtime::controller::delivery::DeliveryReceiver,
         projection: Arc<mimir_memory::SessionProjectionSnapshot>,
         prepared: Box<crate::state::AppState>,
         render_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
@@ -192,13 +193,14 @@ impl App {
         if self.transition_pending() {
             return;
         }
+        self.cancel_stats();
         self.state.view.overlay = Overlay::None;
         let runtime = self.config_store.clone();
         let connection = self.session.connection.clone();
         let mode = self.session_mode();
         let width = self.state.view.messages_area.map(|area| area.width);
         self.start_transition(async move {
-            let (attachment, warnings, restored) = runtime
+            let (attachment, warnings) = runtime
                 .open_controller(
                     crate::runtime::SessionHostOpen {
                         session_config: config,
@@ -215,10 +217,7 @@ impl App {
                 )
                 .await?;
             let broker = attachment.controller.attach_tui().await?;
-            let projection = match restored {
-                Some(projection) => projection,
-                None => attachment.controller.projection().await?,
-            };
+            let (projection, updates) = attachment.controller.delivery_snapshot().await?;
             if let Some(goal) = attachment.controller.presentation().goal.clone() {
                 crate::goal::persist_changes(
                     attachment.controller.memory(),
@@ -230,6 +229,7 @@ impl App {
             }
             let preparing = Arc::clone(&projection);
             let config = attachment.controller.presentation().config.clone();
+            let live_invocations = updates.live_invocations().to_vec();
             let (prepared, render_cache) = tokio::task::spawn_blocking(move || {
                 let mut state = crate::state::AppState::for_session(&config.id);
                 state.replace_history_projection_with_artifact_root(
@@ -239,6 +239,7 @@ impl App {
                         .map_err(|error| error.to_string())?,
                     &config.cwd.join(".mimir").join("plans"),
                 );
+                state.transcript.restore_live_invocations(&live_invocations);
                 let render_cache = width.map(|width| {
                     Box::new(crate::ui::TranscriptRenderCache::for_history(
                         &config.id, &state, width,
@@ -251,6 +252,7 @@ impl App {
             Ok(TransitionResult::Session {
                 attachment,
                 broker,
+                updates,
                 projection,
                 prepared,
                 render_cache,
@@ -308,12 +310,15 @@ impl App {
             Ok(TransitionResult::Session {
                 attachment,
                 broker,
+                updates,
                 projection,
                 prepared,
                 render_cache,
                 warnings,
                 editor_text,
             }) => {
+                self.cancel_stats();
+                self.cancel_sessions();
                 self.clear_stream_control();
                 self.pending_shell_command = None;
                 self.pending_turn_input_echo = None;
@@ -328,7 +333,7 @@ impl App {
                         let _ = sender.send(Event::App(AppEvent::SessionCleanupFailed(error)));
                     }
                 });
-                self.updates = self.controller().subscribe();
+                self.updates = updates;
                 self.session = self.controller().presentation().as_ref().clone();
                 self.memory = self.controller().memory().clone();
                 self.subagents = self.controller().subagents();
@@ -343,6 +348,7 @@ impl App {
                 self.state.view.warnings = earlier_warnings;
                 self.prepared_transcript_cache = render_cache;
                 self.finish_session_projection(&projection);
+                self.reconcile_delivery_checkpoint(&self.updates.checkpoint());
                 if let Some(connection) = &self.session.connection {
                     self.state.stats.context_window = connection.context_window();
                 }

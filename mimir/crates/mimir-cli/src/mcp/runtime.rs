@@ -270,32 +270,14 @@ impl McpRuntime {
     pub(crate) async fn reload(&self) -> Vec<String> {
         let _configuration = self.inner.configuration.lock().await;
         let clients = read_lock(&self.inner.session_servers).clone();
-        self.reconfigure(clients, false)
+        self.reconfigure(clients)
             .await
             .unwrap_or_else(|error| vec![error])
-    }
-
-    /// Replace the MCP servers supplied by the attached frontend. Existing
-    /// configured servers and unchanged connections retain their identity.
-    pub(crate) async fn set_session_servers(
-        &self,
-        servers: Vec<SessionMcpServer>,
-    ) -> Result<Vec<String>, String> {
-        let _configuration = self.inner.configuration.lock().await;
-        let clients = servers
-            .into_iter()
-            .map(SessionMcpServer::into_config)
-            .collect();
-        if *read_lock(&self.inner.session_servers) == clients {
-            return Ok(Vec::new());
-        }
-        self.reconfigure(clients, true).await
     }
 
     async fn reconfigure(
         &self,
         clients: BTreeMap<String, ServerConfig>,
-        required: bool,
     ) -> Result<Vec<String>, String> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err("MCP runtime is closing".into());
@@ -330,7 +312,6 @@ impl McpRuntime {
                     .insert(name.clone(), current[name].config.clone());
             }
         }
-        let mut created = Vec::new();
         let next = loaded
             .servers
             .into_iter()
@@ -339,29 +320,10 @@ impl McpRuntime {
                     .get(&name)
                     .filter(|server| server.config == config)
                     .cloned()
-                    .unwrap_or_else(|| {
-                        let server = Arc::new(ServerState::new(name.clone(), config));
-                        created.push(server.clone());
-                        server
-                    });
+                    .unwrap_or_else(|| Arc::new(ServerState::new(name.clone(), config)));
                 (name, server)
             })
             .collect::<BTreeMap<_, _>>();
-        // Validate required client connections before replacing a live session's
-        // capabilities. A failed attachment cannot displace the previous set.
-        if required {
-            for name in clients.keys() {
-                if let Err(error) = next[name]
-                    .connect_with_deadline(&CancellationToken::new(), None, true)
-                    .await
-                {
-                    if !retire_all(created).await {
-                        return Err(format!("{error}; staged MCP cleanup did not settle"));
-                    }
-                    return Err(error);
-                }
-            }
-        }
         self.stop_connecting().await;
         let removed = current
             .into_iter()

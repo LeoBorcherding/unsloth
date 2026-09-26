@@ -206,6 +206,17 @@ impl Connection {
         format!("{}/{}", self.provider_id(), self.model())
     }
 
+    /// Only host-native selections may be reconstructed from configuration.
+    /// A retired plugin descriptor must not turn into a same-named native model.
+    pub(crate) fn native_selection(&self) -> Option<(&str, &str)> {
+        if let ConnectionModel::Contributed { descriptor } = &self.model
+            && !descriptor.owner.starts_with("native-session:")
+        {
+            return None;
+        }
+        Some((self.provider_id(), self.model()))
+    }
+
     pub async fn register_native_if_missing(
         &self,
         catalog: &ModelProviderCatalog,
@@ -421,6 +432,7 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     session_config: &mut crate::session::SessionConfig,
     runtime_catalog: ModelProviderCatalog,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
+    selected: Option<(&str, &str)>,
 ) -> mimir_types::Result<Vec<mimir_provider::catalog::ProviderRegistration>> {
     let catalog = ModelProviderCatalog::scoped(runtime_catalog);
     let registry = registry_for_session(session_config);
@@ -432,12 +444,27 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
             Arc<dyn mimir_provider::Provider>,
         )>,
     > = HashMap::new();
-    for row in registry.available_model_rows(&auth) {
-        if !model_provider_is_enabled(&row.provider_id, credentials)
-            || model_is_hidden(session_config, &row.provider_id, &row.model_id)
-        {
-            continue;
-        }
+    let mut rows = registry.available_model_rows(&auth);
+    rows.retain(|row| {
+        model_provider_is_enabled(&row.provider_id, credentials)
+            && !model_is_hidden(session_config, &row.provider_id, &row.model_id)
+    });
+    // Explicit selection requires valid local metadata/auth, not a reachable
+    // endpoint. Rebuild native registrations in the destination session instead
+    // of trying to reuse a source session's catalog-backed connection.
+    if let Some((provider, model)) = selected
+        && catalog.model(&format!("{provider}/{model}")).is_none()
+        && !rows
+            .iter()
+            .any(|row| row.provider_id == provider && row.model_id == model)
+        && let Some(row) = registry
+            .model_rows()
+            .into_iter()
+            .find(|row| row.provider_id == provider && row.model_id == model)
+    {
+        rows.push(row);
+    }
+    for row in rows {
         let resolved = registry.resolve_model(&row.provider_id, &row.model_id, &auth)?;
         let capabilities = resolved.capabilities();
         let descriptor = mimir_provider::catalog::ModelDescriptor {
@@ -773,6 +800,131 @@ mod tests {
             default_model: "custom-default".to_string(),
             models: vec![ModelSpec::new("custom-default")],
         }
+    }
+
+    #[tokio::test]
+    async fn selected_catalog_registration_keeps_unselected_offline_models_hidden() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut provider = openai_proxy_provider();
+        provider.id = "offline-native".into();
+        provider.base_url = format!("http://{}/v1", socket.local_addr().unwrap());
+        provider.models.push(ModelSpec::new("unselected"));
+        let mut other = provider.clone();
+        other.id = "other-offline".into();
+        let mut config = crate::session::SessionConfig::with_id(".", "selected-native");
+        config.custom_providers =
+            HashMap::from([(provider.id.clone(), provider), (other.id.clone(), other)]);
+        let registrations = prepare_session_catalog(
+            &mut config,
+            ModelProviderCatalog::new(),
+            &HashMap::new(),
+            Some(("offline-native", "custom-default")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(registrations.len(), 1);
+        assert_eq!(
+            config
+                .model_catalog
+                .0
+                .models()
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            ["offline-native/custom-default"]
+        );
+        for registration in registrations {
+            registration.retire().await.unwrap();
+        }
+        assert!(config.model_catalog.0.models().is_empty());
+    }
+
+    #[tokio::test]
+    async fn selected_catalog_registration_still_requires_native_credentials() {
+        let mut provider = openai_proxy_provider();
+        provider.id = "requires-auth".into();
+        provider.auth = AuthRequirement::Required;
+        let mut config = crate::session::SessionConfig::with_id(".", "selected-auth");
+        config
+            .custom_providers
+            .insert(provider.id.clone(), provider);
+        assert!(
+            prepare_session_catalog(
+                &mut config,
+                ModelProviderCatalog::new(),
+                &HashMap::new(),
+                Some(("requires-auth", "custom-default"))
+            )
+            .await
+            .is_err()
+        );
+        assert!(config.model_catalog.0.models().is_empty());
+    }
+
+    #[tokio::test]
+    async fn selected_catalog_registration_preserves_contributed_owner_and_removal() {
+        let catalog = ModelProviderCatalog::new();
+        let registration = catalog
+            .register(
+                "runtime-owner",
+                "contributed",
+                Arc::new(mimir_provider::catalog::NativeProviderFactory::new(
+                    Arc::new(mimir_test_support::NoopProvider::new()),
+                    vec!["only-model".into()],
+                )),
+            )
+            .await
+            .unwrap();
+        let original = catalog.model("contributed/only-model").unwrap();
+        let mut config = crate::session::SessionConfig::with_id(".", "selected-contributed");
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut native = openai_proxy_provider();
+        native.id = "contributed".into();
+        native.models = vec![ModelSpec::new("only-model")];
+        native.base_url = format!("http://{}/v1", socket.local_addr().unwrap());
+        config.custom_providers.insert(native.id.clone(), native);
+        let registrations = prepare_session_catalog(
+            &mut config,
+            catalog.clone(),
+            &HashMap::new(),
+            Some(("contributed", "only-model")),
+        )
+        .await
+        .unwrap();
+        assert!(registrations.is_empty());
+        let descriptor = config
+            .model_catalog
+            .0
+            .model("contributed/only-model")
+            .unwrap();
+        assert_eq!(descriptor.owner, "runtime-owner");
+        assert_eq!(descriptor.generation, original.generation);
+        let connection = Connection::contributed(descriptor);
+        registration.retire().await.unwrap();
+        assert!(connection.native_selection().is_none());
+        let registrations = prepare_session_catalog(
+            &mut config,
+            catalog,
+            &HashMap::new(),
+            connection.native_selection(),
+        )
+        .await
+        .unwrap();
+        assert!(registrations.is_empty());
+        assert!(
+            connection
+                .register_native_if_missing(&config.model_catalog.0, "must-not-resurrect")
+                .await
+                .is_err()
+        );
+        config.custom_providers.clear();
+        assert!(
+            connection_for_saved_model("contributed", "only-model", &config, &HashMap::new())
+                .is_err()
+        );
+        assert!(config.model_catalog.0.models().is_empty());
     }
 
     #[tokio::test]

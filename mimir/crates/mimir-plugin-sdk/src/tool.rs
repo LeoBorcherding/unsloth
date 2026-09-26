@@ -10,16 +10,14 @@
 //!     type Plugin = Hello;
 //!     const NAME: &'static str = "greet";
 //!     const DESCRIPTION: &'static str = "Greet someone by name.";
-//!     async fn run(self, _: &Hello, _: &CallContext) -> Result<String, String> {
-//!         Ok(format!("Hello, {}!", self.name))
+//!     async fn run(self, _: &Hello, _: &CallContext) -> Result<agent_types::ToolResult, String> {
+//!         Ok(tool::text(format!("Hello, {}!", self.name)))
 //!     }
 //! }
 //! ```
 //!
-//! For rich results (display content, presentation overrides, structured
-//! metadata), publish through `raw::tool_catalog` and implement
-//! [`ToolExecution`](crate::ToolExecution); list `tool_execution` in `export!`
-//! next to `tools: [...]` to have both.
+//! Return the existing [`agent_types::ToolResult`] for model content, rich display,
+//! metadata, presentation, and retry policy. [`text`] supplies plain-text defaults.
 #![allow(async_fn_in_trait)]
 
 use crate::{
@@ -38,8 +36,12 @@ pub trait Tool: serde::de::DeserializeOwned + schemars::JsonSchema + 'static {
     const PERMISSION: PermissionLevel = PermissionLevel::ReadOnly;
     const USE_SCOPE: UseScope = UseScope::AllModes;
 
-    /// The model-facing result text. `Err` reports a failed call the model may retry.
-    async fn run(self, plugin: &Self::Plugin, context: &CallContext) -> Result<String, String>;
+    /// The final result. `Err` reports a failed call the model may retry.
+    async fn run(
+        self,
+        plugin: &Self::Plugin,
+        context: &CallContext,
+    ) -> Result<agent_types::ToolResult, String>;
 }
 
 /// The catalog contribution of `T`, answered by the `tools` export.
@@ -90,14 +92,23 @@ pub async fn __run<T: Tool>(
         Ok(input) => input.run(plugin, call).await,
         Err(error) => Err(format!("invalid {} input: {error}", T::NAME)),
     };
-    let (content, is_error) = match outcome {
-        Ok(content) => (content, false),
-        Err(error) => (error, true),
-    };
+    match outcome {
+        Ok(result) => result,
+        Err(error) => agent_types::ToolResult {
+            is_error: true,
+            ..text(error)
+        },
+    }
+}
+
+/// A plain-text result with generic presentation and retryable failure policy.
+/// Change the returned fields when the tool needs richer output or error semantics.
+#[must_use]
+pub fn text(content: impl Into<String>) -> agent_types::ToolResult {
     agent_types::ToolResult {
-        content,
+        content: content.into(),
         model_content: None,
-        is_error,
+        is_error: false,
         metadata: None,
         output_profile: json::encode(serde_json::json!({"profile": "generic"})),
         presentation: None,

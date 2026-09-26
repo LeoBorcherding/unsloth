@@ -151,14 +151,6 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
             }),
         ),
 
-        ToolEvent::TerminalAttached { id, terminal_id } => (
-            "tool_terminal_attached",
-            json!({
-                "id": id,
-                "terminal_id": terminal_id,
-                "otel_operation": "execute_tool",
-            }),
-        ),
         ToolEvent::OutputDelta(delta) => (
             "tool_output_delta",
             json!({

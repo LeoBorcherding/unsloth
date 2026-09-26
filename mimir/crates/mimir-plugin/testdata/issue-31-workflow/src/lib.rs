@@ -311,7 +311,6 @@ impl human_command_handler::Guest for WorkspaceScout {
         let frontend = match context.snapshot().unwrap().frontend {
             runtime::Frontend::Tui => "tui",
             runtime::Frontend::Headless => "headless",
-            runtime::Frontend::Acp => "acp",
         };
         let query = if request.tail.trim().is_empty() {
             "RuntimeHost"

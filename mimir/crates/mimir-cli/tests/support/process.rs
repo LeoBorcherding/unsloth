@@ -216,206 +216,138 @@ fn tool_environment() -> Vec<(&'static str, std::ffi::OsString)> {
         .collect()
 }
 
-/// Real ACP stdio process used by CLI integration tests.
-pub struct AcpProcess {
+/// Real installed test-frontend process. Framing belongs to the external fixture.
+pub struct FrontendProcess {
     child: StdChild,
     stdin: Option<ChildStdin>,
     stdout: Receiver<String>,
     pending: VecDeque<Value>,
-    stdout_task: Option<thread::JoinHandle<()>>,
-    stderr_task: Option<thread::JoinHandle<()>>,
+    readers: Vec<thread::JoinHandle<()>>,
     stderr: Arc<Mutex<String>>,
 }
 
-impl AcpProcess {
+impl FrontendProcess {
     pub fn spawn(sandbox: &ProcessSandbox) -> Self {
-        let mut command = sandbox.command();
-        let mut child = command
-            .arg("acp")
+        let mut child = sandbox
+            .command()
+            .args(["plugin", "run", "example.external-frontend"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("launch ACP process");
-        let stdin = child.stdin.take().expect("ACP stdin");
-        let stdout = child.stdout.take().expect("ACP stdout");
-        let stderr_pipe = child.stderr.take().expect("ACP stderr");
-        let stderr: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
-        let stderr_sink = Arc::clone(&stderr);
-        let (send, receive) = mpsc::channel();
-        let stdout_task = thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                send.send(line.expect("read ACP stdout")).ok();
-            }
-        });
-        // Drain stderr continuously: an unread piped stderr blocks the child
-        // once the 64 KiB pipe buffer fills, silently stalling stdout mid-run.
-        let stderr_task = thread::spawn(move || {
-            for line in BufReader::new(stderr_pipe).lines() {
-                let Ok(line) = line else { break };
-                let mut buffer = stderr_sink.lock().expect("lock ACP stderr buffer");
-                buffer.push_str(&line);
-                buffer.push('\n');
-            }
-        });
+            .expect("launch external frontend");
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let stderr_pipe = child.stderr.take().unwrap();
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let sink = stderr.clone();
+        let (sender, receiver) = mpsc::channel();
+        let readers = vec![
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    if sender.send(line.unwrap()).is_err() {
+                        break;
+                    }
+                }
+            }),
+            thread::spawn(move || {
+                let _ = BufReader::new(stderr_pipe).read_to_string(&mut sink.lock().unwrap());
+            }),
+        ];
         Self {
             child,
-            stdin: Some(stdin),
-            stdout: receive,
+            stdin,
+            stdout: receiver,
             pending: VecDeque::new(),
-            stdout_task: Some(stdout_task),
-            stderr_task: Some(stderr_task),
+            readers,
             stderr,
         }
     }
 
-    pub fn send(&mut self, id: u64, method: &str, params: Value) {
-        self.send_value(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}));
-    }
-
-    pub fn notify(&mut self, method: &str, params: Value) {
-        self.send_value(json!({"jsonrpc":"2.0", "method":method, "params":params}));
-    }
-
-    pub fn send_value(&mut self, value: Value) {
-        let stdin = self.stdin.as_mut().expect("ACP stdin open");
-        writeln!(stdin, "{value}").expect("write ACP request");
-        stdin.flush().expect("flush ACP request");
-    }
-
-    pub fn recv(&mut self) -> Value {
-        self.pending.pop_front().unwrap_or_else(|| self.recv_wire())
-    }
-
-    fn recv_wire(&self) -> Value {
-        let line = self
-            .stdout
-            .recv_timeout(PROCESS_DEADLINE)
-            .unwrap_or_else(|error| {
-                let stderr = self
-                    .stderr
-                    .lock()
-                    .map(|buffer| buffer.clone())
-                    .unwrap_or_default();
-                let pending = self
-                    .pending
-                    .iter()
-                    .map(serde_json::to_string)
-                    .collect::<Result<Vec<_>, _>>()
-                    .unwrap_or_default()
-                    .join("\n");
-                panic!(
-                    "ACP output deadline: {error}\ncollected ACP stderr:\n{stderr}\
-                     \nbuffered ACP frames:\n{pending}"
-                )
-            });
-        serde_json::from_str(&line)
-            .unwrap_or_else(|error| panic!("invalid ACP output {line:?}: {error}"))
+    pub fn send(&mut self, id: u64, op: &str, mut params: Value) {
+        params["id"] = json!(id);
+        params["op"] = json!(op);
+        let stdin = self.stdin.as_mut().expect("frontend stdin open");
+        writeln!(stdin, "{params}").expect("write frontend request");
+        stdin.flush().expect("flush frontend request");
     }
 
     pub fn matching(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
         if let Some(index) = self.pending.iter().position(&predicate) {
-            return self.pending.remove(index).expect("pending ACP message");
+            return self.pending.remove(index).unwrap();
         }
         loop {
-            // Pending frames were checked above; only fresh wire frames can
-            // satisfy this wait. Recycling the queue would spin forever.
-            let message = self.recv_wire();
-            if let Some(error) = message.get("error") {
-                panic!("unexpected JSON-RPC error while waiting for a matching ACP frame: {error}");
+            let line = self
+                .stdout
+                .recv_timeout(PROCESS_DEADLINE)
+                .expect("frontend output deadline");
+            let frame: Value = serde_json::from_str(&line).expect("non-protocol frontend stdout");
+            if predicate(&frame) {
+                return frame;
             }
-            if predicate(&message) {
-                return message;
-            }
-            self.pending.push_back(message);
+            self.pending.push_back(frame);
         }
     }
 
     pub fn response(&mut self, id: u64) -> Value {
-        self.matching(|message| message.get("id").and_then(Value::as_u64) == Some(id))
+        self.matching(|frame| frame["id"].as_u64() == Some(id))
     }
 
-    pub fn collect_response(&mut self, id: u64, session_id: &str) -> (Value, Vec<Value>) {
-        let mut updates = Vec::new();
-        loop {
-            let message = self.recv();
-            if message.get("id").and_then(Value::as_u64) == Some(id) {
-                return (message, updates);
-            }
-            assert_eq!(
-                message["method"], "session/update",
-                "unexpected ACP frame: {message}"
-            );
-            assert_eq!(
-                message["params"]["sessionId"], session_id,
-                "wrong ACP session"
-            );
-            updates.push(message["params"]["update"].clone());
-        }
+    pub fn call(&mut self, id: u64, op: &str, params: Value) -> Value {
+        self.send(id, op, params);
+        let response = self.response(id);
+        assert!(response.get("error").is_none(), "{response}");
+        response["result"].clone()
     }
 
-    pub fn initialize(&mut self, forms: bool) {
-        let capabilities = if forms {
-            json!({"elicitation":{"form":{}}})
-        } else {
-            json!({})
-        };
-        self.send(
-            1,
-            "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":capabilities}),
-        );
-        assert!(self.response(1).get("result").is_some());
+    pub fn prompt(&mut self, id: u64, handle: &str, text: &str, delivery: &str) -> String {
+        self.call(id, "prompt", json!({"handle":handle,"input":{"text":text,"images":[],"skills":[]},"delivery":delivery}))
+            .as_str().expect("accepted host request ID").to_string()
     }
 
-    pub fn new_session(&mut self, cwd: &Path) -> String {
-        self.send(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}));
-        let response = self.response(2);
-        response["result"]["sessionId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("session/new failed: {response}"))
-            .to_string()
+    pub fn completed(&mut self, request: &str) -> Value {
+        self.matching(|frame| frame["event"]["completed"]["request_id"] == request)
     }
 
-    pub fn prompt(&mut self, id: u64, session_id: &str, text: &str) {
-        self.send(
-            id,
-            "session/prompt",
-            json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
-        );
+    pub fn interrupt(&self) {
+        #[cfg(unix)]
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(self.child.id()).unwrap()),
+            nix::sys::signal::Signal::SIGINT,
+        )
+        .unwrap();
     }
 
     pub fn finish(mut self) -> String {
         drop(self.stdin.take());
-        let deadline = Instant::now() + PROCESS_DEADLINE;
+        let deadline = Instant::now() + Duration::from_secs(30);
         let status = loop {
-            if let Some(status) = self.child.try_wait().expect("poll ACP process") {
+            if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
-            assert!(Instant::now() < deadline, "ACP process did not exit");
+            assert!(
+                Instant::now() < deadline,
+                "frontend shutdown did not settle"
+            );
             thread::sleep(Duration::from_millis(10));
         };
-        self.stdout_task
-            .take()
-            .expect("ACP stdout task")
-            .join()
-            .expect("join ACP stdout task");
-        self.stderr_task
-            .take()
-            .expect("ACP stderr task")
-            .join()
-            .expect("join ACP stderr task");
-        let stderr = self.stderr.lock().expect("lock ACP stderr buffer").clone();
-        assert!(status.success(), "ACP exited with {status}: {stderr}");
+        for reader in self.readers.drain(..) {
+            reader.join().unwrap();
+        }
+        let stderr = self.stderr.lock().unwrap().clone();
+        assert!(status.success(), "frontend exited {status}: {stderr}");
         stderr
     }
 }
 
-impl Drop for AcpProcess {
+impl Drop for FrontendProcess {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
+        }
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
         }
     }
 }
@@ -852,17 +784,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn acp_matching_reads_past_an_unrelated_pending_response() {
-        let sandbox = ProcessSandbox::empty();
-        let mut acp = AcpProcess::spawn(&sandbox);
-        acp.send(99, "test/unknown", json!({}));
-        let unrelated = acp.recv();
-        assert_eq!(unrelated["id"], 99);
-        assert!(unrelated["error"].is_object());
-        acp.pending.push_back(unrelated);
-        acp.initialize(false);
-        assert!(acp.response(99)["error"].is_object());
-        acp.finish();
+    fn matching_reads_past_an_unrelated_pending_response() {
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(r#"{"id":1,"result":"ready"}"#.to_string())
+            .unwrap();
+        let child = Command::new("/bin/true").spawn().unwrap();
+        let mut frontend = FrontendProcess {
+            child,
+            stdin: None,
+            stdout: receiver,
+            pending: VecDeque::from([json!({"id":99,"error":"unrelated"})]),
+            readers: Vec::new(),
+            stderr: Arc::default(),
+        };
+        assert_eq!(frontend.response(1)["result"], "ready");
+        assert_eq!(frontend.response(99)["error"], "unrelated");
     }
 
     #[test]

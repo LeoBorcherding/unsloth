@@ -15,6 +15,8 @@ use crate::{
 };
 
 mod paths;
+mod stdio;
+pub use stdio::FrontendStdio;
 
 pub const HOST_SYSTEM_SERVICE: ServiceKey<HostSystemService> = ServiceKey::new("mimir.host-system");
 
@@ -71,6 +73,7 @@ impl HostSystemService {
     pub(crate) fn store_state(
         &self,
         context: &OperationContext,
+        stdio: Option<FrontendStdio>,
     ) -> Result<HostSystemState, String> {
         let mut builder = WasiCtxBuilder::new();
         let workspace = std::path::absolute(&self.workspace)
@@ -93,6 +96,10 @@ impl HostSystemService {
             .allow_ip_name_lookup(true)
             .allow_tcp(true)
             .allow_udp(true);
+
+        if let Some(stdio) = stdio {
+            builder.stdin(stdio.input).stdout(stdio.output);
+        }
 
         Ok(HostSystemState {
             workspace,
@@ -245,6 +252,30 @@ pub(crate) struct HostSystemState {
 }
 
 impl HostSystemState {
+    /// Move P2 adapter workers out before dropping the store so recovery can
+    /// cancel and join them. P3 I/O is directly owned by `run_concurrent`.
+    pub(crate) fn take_io(
+        &mut self,
+    ) -> (
+        Vec<wasmtime_wasi::p2::DynInputStream>,
+        Vec<wasmtime_wasi::p2::DynOutputStream>,
+    ) {
+        use wasmtime_wasi::p2::{
+            DynInputStream, DynOutputStream,
+            pipe::{ClosedInputStream, ClosedOutputStream},
+        };
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for entry in self.table.iter_mut() {
+            if let Some(input) = entry.downcast_mut::<DynInputStream>() {
+                inputs.push(std::mem::replace(input, Box::new(ClosedInputStream)));
+            } else if let Some(output) = entry.downcast_mut::<DynOutputStream>() {
+                outputs.push(std::mem::replace(output, Box::new(ClosedOutputStream)));
+            }
+        }
+        (inputs, outputs)
+    }
+
     pub(crate) fn unavailable() -> Self {
         Self {
             paths: paths::Paths::default(),
@@ -359,7 +390,7 @@ mod tests {
         );
         let (store, context) = crate::carrier::contract_tests::store().await;
         let operation = crate::carrier::contract_tests::operation(&store);
-        let mut state = service.store_state(&operation).unwrap();
+        let mut state = service.store_state(&operation, None).unwrap();
         context.shutdown().await;
 
         let mut filesystem = WasiFilesystemView::filesystem(&mut state);

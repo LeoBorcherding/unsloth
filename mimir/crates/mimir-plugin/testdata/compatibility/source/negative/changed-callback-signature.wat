@@ -1,6 +1,6 @@
 (component
   (type $runtime-type (instance (export "call-context" (type (sub resource)))))
-  (import "mimir:plugin-core/plugin-runtime@1.0.1" (instance $runtime (type $runtime-type)))
+  (import "mimir:plugin-core/plugin-runtime@3.0.1" (instance $runtime (type $runtime-type)))
   (alias export $runtime "call-context" (type $context))
   (core module $module
     (func $start unreachable)
@@ -12,5 +12,5 @@
   (func $get-handler (result u32) (canon lift (core func $instance "get-handler")))
   (instance $lifecycle (export "activate" (func $activate)))
   (instance $callback (export "get-handler" (func $get-handler)))
-  (export "mimir:commands/human-command-handler@1.1.0" (instance $callback))
-  (export "mimir:plugin-core/lifecycle@1.0.1" (instance $lifecycle)))
+  (export "mimir:commands/human-command-handler@3.1.0" (instance $callback))
+  (export "mimir:plugin-core/lifecycle@3.0.1" (instance $lifecycle)))

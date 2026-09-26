@@ -76,6 +76,7 @@ pub enum AppEvent {
 
     StatsLoaded {
         request_id: u64,
+        session_id: String,
         result: Box<Result<mimir_memory::UsageSnapshot, String>>,
     },
 

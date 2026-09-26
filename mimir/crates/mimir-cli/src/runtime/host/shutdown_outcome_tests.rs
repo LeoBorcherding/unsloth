@@ -597,13 +597,9 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
     install_guest(tempdir.path(), "com.example.valid", &valid);
     install_guest(tempdir.path(), "com.example.broken", b"not a component");
 
-    for (index, frontend) in [
-        SessionFrontend::Tui,
-        SessionFrontend::Headless,
-        SessionFrontend::Acp,
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, frontend) in [SessionFrontend::Tui, SessionFrontend::Headless]
+        .into_iter()
+        .enumerate()
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
@@ -1010,13 +1006,9 @@ async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend()
         HUMAN_COMMAND_GUEST.as_slice(),
     );
 
-    for (index, frontend) in [
-        SessionFrontend::Tui,
-        SessionFrontend::Headless,
-        SessionFrontend::Acp,
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, frontend) in [SessionFrontend::Tui, SessionFrontend::Headless]
+        .into_iter()
+        .enumerate()
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
@@ -1158,13 +1150,9 @@ async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
         TOOL_CATALOG_GUEST.as_slice(),
     );
 
-    for (index, frontend) in [
-        SessionFrontend::Tui,
-        SessionFrontend::Headless,
-        SessionFrontend::Acp,
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, frontend) in [SessionFrontend::Tui, SessionFrontend::Headless]
+        .into_iter()
+        .enumerate()
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
@@ -1723,13 +1711,9 @@ async fn every_frontend_delivers_parent_and_child_observations_to_installed_gues
     let observer = mimir_test_support::guest("session_observer");
     install_guest(tempdir.path(), "com.example.observer", &observer);
 
-    for (index, frontend) in [
-        SessionFrontend::Tui,
-        SessionFrontend::Headless,
-        SessionFrontend::Acp,
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, frontend) in [SessionFrontend::Tui, SessionFrontend::Headless]
+        .into_iter()
+        .enumerate()
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let mut host = open_test_host(
@@ -1908,9 +1892,9 @@ async fn production_frontends_share_composition_and_settle_shutdown() {
         ConfigStore::from_agent_dir(tempdir.path()),
         SessionFrontend::Tui,
     );
-    let acp_runtime = RuntimeHost::new(
+    let sibling_runtime = RuntimeHost::new(
         ConfigStore::from_agent_dir(tempdir.path()),
-        SessionFrontend::Acp,
+        SessionFrontend::Headless,
     );
     let mut tui = open_test_host(&tui_runtime, tempdir.path(), "tui", SessionFrontend::Tui).await;
     let mut headless = open_test_host(
@@ -1920,14 +1904,24 @@ async fn production_frontends_share_composition_and_settle_shutdown() {
         SessionFrontend::Headless,
     )
     .await;
-    let mut acp_a =
-        open_test_host(&acp_runtime, tempdir.path(), "acp-a", SessionFrontend::Acp).await;
-    let mut acp_b =
-        open_test_host(&acp_runtime, tempdir.path(), "acp-b", SessionFrontend::Acp).await;
+    let mut sibling_a = open_test_host(
+        &sibling_runtime,
+        tempdir.path(),
+        "sibling-a",
+        SessionFrontend::Headless,
+    )
+    .await;
+    let mut sibling_b = open_test_host(
+        &sibling_runtime,
+        tempdir.path(),
+        "sibling-b",
+        SessionFrontend::Headless,
+    )
+    .await;
 
     let tui_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let headless_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let acp_tui_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sibling_tui_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
     tui.context()
         .mount(Arc::new(TuiConsumer(Arc::clone(&tui_active))))
         .await
@@ -1937,40 +1931,40 @@ async fn production_frontends_share_composition_and_settle_shutdown() {
         .mount(Arc::new(TuiConsumer(Arc::clone(&headless_active))))
         .await
         .expect("unsatisfied headless consumer should remain mounted");
-    acp_a
+    sibling_a
         .context()
-        .mount(Arc::new(TuiConsumer(Arc::clone(&acp_tui_active))))
+        .mount(Arc::new(TuiConsumer(Arc::clone(&sibling_tui_active))))
         .await
-        .expect("unsatisfied ACP consumer should remain mounted");
+        .expect("unsatisfied headless consumer should remain mounted");
     assert!(tui_active.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!headless_active.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!acp_tui_active.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!sibling_tui_active.load(std::sync::atomic::Ordering::SeqCst));
 
-    acp_a
+    sibling_a
         .context()
         .mount(Arc::new(SiblingProvider))
         .await
-        .expect("first ACP sibling should accept provider");
-    let acp_a_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let acp_b_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    acp_a
+        .expect("first sibling should accept provider");
+    let sibling_a_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sibling_b_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    sibling_a
         .context()
-        .mount(Arc::new(SiblingConsumer(Arc::clone(&acp_a_active))))
+        .mount(Arc::new(SiblingConsumer(Arc::clone(&sibling_a_active))))
         .await
-        .expect("first ACP sibling consumer should mount");
-    acp_b
+        .expect("first sibling consumer should mount");
+    sibling_b
         .context()
-        .mount(Arc::new(SiblingConsumer(Arc::clone(&acp_b_active))))
+        .mount(Arc::new(SiblingConsumer(Arc::clone(&sibling_b_active))))
         .await
-        .expect("second ACP sibling consumer should remain mounted");
-    assert!(acp_a_active.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(!acp_b_active.load(std::sync::atomic::Ordering::SeqCst));
+        .expect("second sibling consumer should remain mounted");
+    assert!(sibling_a_active.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!sibling_b_active.load(std::sync::atomic::Ordering::SeqCst));
 
     for (runtime, host) in [
         (&tui_runtime, &mut tui),
         (&headless_runtime, &mut headless),
-        (&acp_runtime, &mut acp_a),
-        (&acp_runtime, &mut acp_b),
+        (&sibling_runtime, &mut sibling_a),
+        (&sibling_runtime, &mut sibling_b),
     ] {
         assert!(runtime.close_session(host).await.completed());
     }
@@ -2296,9 +2290,10 @@ async fn unsettled_controller_cleanup_is_retained_for_retry() {
         let temp = tempfile::tempdir().unwrap();
         let runtime = RuntimeHost::new(
             ConfigStore::from_agent_dir(temp.path()),
-            SessionFrontend::Acp,
+            SessionFrontend::Headless,
         );
-        let mut host = open_test_host(&runtime, temp.path(), "retired", SessionFrontend::Acp).await;
+        let mut host =
+            open_test_host(&runtime, temp.path(), "retired", SessionFrontend::Headless).await;
         let incomplete = SessionHostShutdownOutcome {
             parent: mimir_agent::HostCleanupStatus::TimedOut,
             subagents_settled: true,
@@ -2309,15 +2304,19 @@ async fn unsettled_controller_cleanup_is_retained_for_retry() {
         let attachment = attach_test_host(&runtime, host);
         let retained_owner = explicit_close.then(|| attachment.clone());
         let result = if explicit_close {
-            attachment.close().await
+            runtime.sessions.shutdown().await
         } else {
             attachment.release().await
         };
         assert!(result.is_err());
         assert!(runtime.sessions.reserve("retired").is_err());
         if let Some(owner) = retained_owner {
-            owner.close().await.unwrap();
-            assert!(runtime.sessions.reserve("retired").is_ok());
+            runtime.sessions.shutdown().await.unwrap();
+            assert!(
+                runtime.sessions.reserve("retired").is_err(),
+                "process shutdown closes admission"
+            );
+            drop(owner);
         }
         runtime.shutdown().await.unwrap();
     }
@@ -2328,9 +2327,9 @@ async fn cancelling_release_keeps_controller_cleanup_owned() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = RuntimeHost::new(
         ConfigStore::from_agent_dir(temp.path()),
-        SessionFrontend::Acp,
+        SessionFrontend::Headless,
     );
-    let host = open_test_host(&runtime, temp.path(), "previous", SessionFrontend::Acp).await;
+    let host = open_test_host(&runtime, temp.path(), "previous", SessionFrontend::Headless).await;
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     host.context()
@@ -2361,7 +2360,7 @@ async fn runtime_retains_host_until_its_retired_agent_generation_settles() {
         &runtime,
         tempdir.path(),
         "retiring-agent",
-        SessionFrontend::Acp,
+        SessionFrontend::Headless,
     )
     .await;
     let old_agent = Arc::new(
@@ -2430,13 +2429,9 @@ fn staged_subagent_bindings_share_the_live_profile_catalog_until_cutover() {
 #[tokio::test]
 async fn every_frontend_host_replacement_preserves_context() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    for (index, frontend) in [
-        SessionFrontend::Tui,
-        SessionFrontend::Headless,
-        SessionFrontend::Acp,
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, frontend) in [SessionFrontend::Tui, SessionFrontend::Headless]
+        .into_iter()
+        .enumerate()
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let id = format!("replace-{index}");
@@ -2984,7 +2979,7 @@ async fn replacement_agent_restores_persisted_projection_before_cutover() {
         &runtime,
         tempdir.path(),
         "replacement-projection",
-        SessionFrontend::Acp,
+        SessionFrontend::Headless,
     )
     .await;
     let persisted = mimir_types::Message::assistant_with_metadata(
@@ -3088,7 +3083,7 @@ async fn unsettled_agent_generation_remains_owned_until_retry_settles() {
         &runtime,
         tempdir.path(),
         "retired-agent",
-        SessionFrontend::Acp,
+        SessionFrontend::Headless,
     )
     .await;
     let old_agent = Arc::new(
@@ -3148,7 +3143,7 @@ fn completion_requires_parent_subagents_and_mcp_to_settle() {
 }
 
 #[tokio::test]
-async fn shared_headless_and_acp_resolver_discovers_live_explicit_default() {
+async fn shared_resolver_discovers_live_explicit_default() {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -3263,7 +3258,7 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
         require_trace: false,
         tool_extensions: mimir_tools::Extensions::default(),
     };
-    let (attachment, _, _) = runtime.open_controller(request(), false).await.unwrap();
+    let (attachment, _) = runtime.open_controller(request(), false).await.unwrap();
     let controller = &attachment.controller;
     let target_a = controller
         .memory()
@@ -3303,7 +3298,7 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
         .pop()
         .unwrap();
     attachment.release().await.unwrap();
-    let (attachment, _, _) = runtime.open_controller(request(), true).await.unwrap();
+    let (attachment, _) = runtime.open_controller(request(), true).await.unwrap();
     let controller = &attachment.controller;
     assert_eq!(controller.presentation().mode, SessionMode::Plan);
     assert_eq!(
@@ -3421,7 +3416,7 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
         "model-a"
     );
     attachment.release().await.unwrap();
-    let (attachment, _, _) = runtime.open_controller(request(), true).await.unwrap();
+    let (attachment, _) = runtime.open_controller(request(), true).await.unwrap();
     assert_eq!(
         attachment
             .controller

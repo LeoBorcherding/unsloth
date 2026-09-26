@@ -132,15 +132,16 @@ pub(super) async fn execute_tool_once(
     for event in reductions {
         event_emitter.emit(event);
     }
-    if let Err(error) =
-        super::tool_invocation::persist_public_tool_result(&agent.runtime.tools, &finished).await
+    if let Err(error) = super::tool_invocation::publish_public_tool_result(
+        &agent.runtime.tools,
+        &finished,
+        Some(&event_emitter),
+    )
+    .await
     {
         tracing::error!(%error, "tool result persistence failed");
         return finished;
     }
 
-    event_emitter.emit(SessionEvent::Tool(crate::events::ToolEvent::Finished(
-        finished.clone(),
-    )));
     finished
 }

@@ -60,7 +60,9 @@ pub use foundation::{
     DiagnosticSeverity, FoundationDiagnostic, FoundationHost, OperationSnapshot,
     PROMPT_CONTEXT_SERVICE,
 };
-pub use host_system::{HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService};
+pub use host_system::{
+    FrontendStdio, HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService,
+};
 pub use log::plugin_log_path;
 
 pub use mcp_runtime::{

@@ -228,6 +228,7 @@ impl App {
             }
             UiAction::Ignore => {}
         }
+        self.cancel_closed_overlay_queries();
         Ok(())
     }
 

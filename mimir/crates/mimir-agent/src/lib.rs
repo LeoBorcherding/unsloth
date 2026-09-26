@@ -60,8 +60,9 @@ pub use interception::{
 };
 
 pub use observations::{
-    ObservationDiagnostic, ObservationOwner, ObservationRegistration, SessionEventEmitter,
-    SessionObservation, SessionObservationBroker, SessionObservationSource,
+    NativeDeliveryRegistration, NativeSessionDelivery, ObservationDiagnostic, ObservationOwner,
+    ObservationRegistration, SessionEventEmitter, SessionObservation, SessionObservationBroker,
+    SessionObservationSource,
 };
 
 pub use run_input::{
@@ -417,6 +418,10 @@ impl ToolExecutionRuntime {
 
     pub async fn shutdown(&self) {
         self.cancellation.cancel();
+        self.settle().await;
+    }
+
+    async fn settle(&self) {
         let _calls = self.calls.write().await;
         runner::tool_output::release_session_artifact_publications(self).await;
         self.tool_runtime.terminate_shell_processes().await;
@@ -1093,17 +1098,36 @@ impl Agent {
             .await
     }
 
-    /// Cancel active work and clean up host-owned transient runtime state within `timeout`.
+    /// Irreversibly withdraws this session's tool authority and cancels active work.
     ///
-    /// Timed-out cleanup remains retryable: tracked run tasks stay registered and
-    /// no shell state is cleared until all active runs have quiesced.
+    /// This only closes admission. The owner must retain the Agent and await
+    /// [`Self::shutdown_for_host`], retrying failed cleanup before releasing it.
+    pub fn request_retirement(&self) {
+        self.runtime.tools.cancellation.cancel();
+        self.cancel();
+    }
+
+    /// Permanently closes tool admission, cancels active work, and settles the session.
+    ///
+    /// This Agent cannot be reused for tool execution after shutdown. Use
+    /// [`Self::settle_for_host`] between attempts of a retained child conversation.
     pub async fn shutdown_for_host(&self, timeout: std::time::Duration) -> HostShutdownOutcome {
+        self.request_retirement();
+        self.settle_for_host(timeout).await
+    }
+
+    /// Settles an attempt without retiring its conversation's tool session.
+    ///
+    /// Joins active run tasks before draining tool calls and transient shell/artifact
+    /// state. Each run's cancellation remains sticky; later runs get fresh lifetimes.
+    /// Timed-out cleanup remains retryable and must complete before reusing the Agent.
+    pub async fn settle_for_host(&self, timeout: std::time::Duration) -> HostShutdownOutcome {
         let started = std::time::Instant::now();
         let mut outcome = self.quiesce_for_host(timeout).await;
         if outcome.cleanup_completed()
             && tokio::time::timeout(
                 timeout.saturating_sub(started.elapsed()),
-                self.runtime.tools.shutdown(),
+                self.runtime.tools.settle(),
             )
             .await
             .is_err()

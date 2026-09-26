@@ -33,6 +33,7 @@ use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
 
 /// Valid session summaries plus per-file parse diagnostics.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -104,6 +105,8 @@ pub struct JsonlSessionStore {
     session_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
     #[cfg(test)]
     mutation_faults: Arc<Mutex<Vec<TestMutationFault>>>,
+    #[cfg(test)]
+    query_lock_contended: Arc<tokio::sync::Notify>,
 }
 
 #[cfg(test)]
@@ -150,6 +153,8 @@ impl JsonlSessionStore {
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
             mutation_faults: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(test)]
+            query_lock_contended: Arc::default(),
         }
     }
 
@@ -168,6 +173,8 @@ impl JsonlSessionStore {
             session_locks: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
             mutation_faults: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(test)]
+            query_lock_contended: Arc::default(),
         }
     }
 
@@ -232,6 +239,43 @@ impl JsonlSessionStore {
         })
         .await
         .map_err(|error| MimirError::Config(format!("Session write lock task failed: {error}")))?
+    }
+
+    /// Listing reads do not refresh the transcript cache or monopolize a blocking
+    /// worker while another process holds the writer lock.
+    async fn lock_session_query(
+        &self,
+        session_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<SessionWriteGuard> {
+        let root = self
+            .root(true)?
+            .ok_or_else(|| MimirError::Config("Session root could not be created".to_string()))?;
+        let name = Self::session_write_lock_name(session_id)?;
+        let file = tokio::task::spawn_blocking(move || root.open_lock(name))
+            .await
+            .map_err(|error| {
+                MimirError::Config(format!("Session query lock task failed: {error}"))
+            })??;
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(MimirError::Cancelled);
+            }
+            match fs2::FileExt::try_lock_shared(&file) {
+                Ok(()) => return Ok(SessionWriteGuard { file }),
+                Err(error)
+                    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                {
+                    #[cfg(test)]
+                    self.query_lock_contended.notify_one();
+                }
+                Err(error) => return Err(error.into()),
+            }
+            tokio::select! {
+                () = cancellation.cancelled() => return Err(MimirError::Cancelled),
+                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
     }
 
     fn session_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
@@ -304,8 +348,7 @@ impl JsonlSessionStore {
             .open_session_read(session_id)
             .await?
             .ok_or_else(|| MimirError::Config(format!("Session '{session_id}' does not exist")))?;
-        metrics::JSONL_SUMMARY_SCANS.increment();
-        let summary = read_session_summary_file(file).await?;
+        let summary = read_session_summary_file(file, None).await?;
         validate_header_identity(&summary.header, session_id, &self.cwd)?;
         Ok(summary)
     }
@@ -842,11 +885,15 @@ impl JsonlSessionStore {
         Ok(())
     }
 
-    /// Lists valid persisted sessions and isolated file diagnostics.
+    /// Lists sessions with history beyond creation metadata, plus isolated file diagnostics.
+    /// Cancellation is cooperative; awaiting the result also settles the active scan.
     ///
     /// # Errors
-    /// Returns an error when the session root cannot be inspected.
-    pub async fn sessions(&self) -> Result<SessionListing> {
+    /// Returns an error when cancelled or the session root cannot be inspected.
+    pub async fn sessions(&self, cancellation: CancellationToken) -> Result<SessionListing> {
+        if cancellation.is_cancelled() {
+            return Err(MimirError::Cancelled);
+        }
         let mut listing = SessionListing::default();
         let Some(root) = self.root(false)? else {
             return Ok(listing);
@@ -857,6 +904,9 @@ impl JsonlSessionStore {
                 MimirError::Config(format!("Session listing task failed: {error}"))
             })??;
         for name in names {
+            if cancellation.is_cancelled() {
+                return Err(MimirError::Cancelled);
+            }
             let path = PathBuf::from(&name);
             if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
                 continue;
@@ -871,35 +921,46 @@ impl JsonlSessionStore {
             }
             let diagnostic_path = self.dir.join(&name);
             let session_lock = self.session_lock(&id);
-            let _guard = session_lock.lock().await;
-            let _read_guard = self.lock_session_read(&id).await?;
+            let _guard = tokio::select! {
+                () = cancellation.cancelled() => return Err(MimirError::Cancelled),
+                guard = session_lock.lock() => guard,
+            };
+            let _read_guard = self.lock_session_query(&id, &cancellation).await?;
             let result = async {
-                let metadata = self.session_metadata(&id).await?.ok_or_else(|| {
-                    MimirError::Config(format!("Session '{id}' disappeared during listing"))
-                })?;
-                let created_at = metadata.created().ok().and_then(system_time_to_utc);
-                let modified_at = metadata.modified().ok().and_then(system_time_to_utc);
                 let file = self.open_session_read(&id).await?.ok_or_else(|| {
                     MimirError::Config(format!("Session '{id}' disappeared during listing"))
                 })?;
-                session_info_from_jsonl_file(&id, &diagnostic_path, file, created_at, modified_at)
-                    .await
+                let metadata = file.metadata().await?;
+                let summary = read_session_summary_file(file, Some(cancellation.clone())).await?;
+                let info = session_info_from_summary(
+                    &id,
+                    &diagnostic_path,
+                    &summary,
+                    metadata.created().ok().and_then(system_time_to_utc),
+                    metadata.modified().ok().and_then(system_time_to_utc),
+                )?;
+                validate_session_info_cwd(&info, &self.cwd)?;
+                // Preserve zero-message histories (plans, goals, tool activity,
+                // etc.) without rereading their full transcripts in the frontend.
+                let creation_only = summary.entries.iter().all(|entry| {
+                    matches!(
+                        entry.kind,
+                        SessionSummaryEntryKind::BranchState
+                            | SessionSummaryEntryKind::SelectedMode
+                    )
+                });
+                Ok((!creation_only).then_some(info))
             }
             .await;
             match result {
-                Ok(session) => match validate_session_info_cwd(&session, &self.cwd) {
-                    Ok(()) => listing.sessions.push(session),
-                    Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
-                        path: diagnostic_path,
-                        message: error.to_string(),
-                    }),
-                },
+                Ok(Some(session)) => listing.sessions.push(session),
+                Ok(None) => {}
+                Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
                 Err(error) => listing.diagnostics.push(SessionFileDiagnostic {
                     path: diagnostic_path,
                     message: error.to_string(),
                 }),
             }
-            tokio::task::yield_now().await;
         }
         listing
             .sessions
@@ -1331,17 +1392,36 @@ async fn session_info_from_jsonl_file(
     file_created_at: Option<chrono::DateTime<chrono::Utc>>,
     file_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<SessionInfo> {
-    let summary = read_session_summary_file(file).await?;
+    let summary = read_session_summary_file(file, None).await?;
     session_info_from_summary(id, path, &summary, file_created_at, file_updated_at)
 }
 
-async fn read_session_summary_file(file: tokio::fs::File) -> Result<SessionSummary> {
+async fn read_session_summary_file(
+    file: tokio::fs::File,
+    cancellation: Option<CancellationToken>,
+) -> Result<SessionSummary> {
     let file = file.into_std().await;
     tokio::task::spawn_blocking(move || {
         use std::io::BufRead as _;
+        metrics::JSONL_SUMMARY_SCANS.increment();
         let mut parser = SessionSummaryParser::default();
-        for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
-            parser.push_line(index + 1, &line?)?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        let mut line_number = 0;
+        loop {
+            if cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                return Err(MimirError::Cancelled);
+            }
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            metrics::JSONL_SUMMARY_BYTES.add(line.len());
+            line_number += 1;
+            parser.push_line(line_number, &line)?;
+            line.clear();
         }
         let (header, entries, active_leaf, generation, usage) = parser.finish()?;
         Ok(SessionSummary {
@@ -1647,19 +1727,12 @@ impl SessionSummaryParser {
     ) {
         let role = message.role();
         let title = (role == Role::User)
-            .then(|| {
-                let title = message
-                    .display_text()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (!title.is_empty()).then_some(title)
-            })
+            .then(|| crate::session_tree::summary::session_title(message))
             .flatten();
-        let model = (role == Role::Assistant)
-            .then(|| message.metadata().and_then(|metadata| metadata.model))
-            .flatten()
-            .and_then(|model| summary_optional_string(Some(&model)));
+        let model = match message {
+            Message::Assistant(message) => summary_optional_string(message.model.as_deref()),
+            _ => None,
+        };
         self.entries.push(SessionSummaryEntry {
             id,
             parent_id,

@@ -703,13 +703,15 @@ impl TranscriptState {
         let Some(checkpoint) = self.model_attempt_checkpoint.clone() else {
             return;
         };
-        let notices = self
+        // A failed provider attempt owns only its text/thinking. Tool activity
+        // and notices can arrive independently while that attempt is running.
+        let independent = self
             .progressing
             .parts
             .drain(checkpoint.part_count..)
-            .filter(|part| matches!(part, TurnPart::SubagentNotice(_)))
+            .filter(|part| !matches!(part, TurnPart::Text(_) | TurnPart::Thinking(_)))
             .collect::<Vec<_>>();
-        self.progressing.parts.extend(notices);
+        self.progressing.parts.extend(independent);
         self.progressing.stream_blocks = checkpoint.stream_blocks;
         self.progressing.clock_origin = Some(Instant::now());
         self.mark_progressing_changed();
@@ -773,6 +775,58 @@ impl TranscriptState {
         changed
     }
 
+    /// A live attachment differs from disk-only restoration: unfinished exact
+    /// invocations still owned by the controller are running, not interrupted.
+    pub(crate) fn restore_live_invocations(&mut self, invocations: &[String]) {
+        for index in 0..self.turns.len() {
+            let mut changed = false;
+            for part in &mut self.turns[index].parts {
+                if let TurnPart::Tool(tool) = part
+                    && tool
+                        .invocation_id
+                        .as_ref()
+                        .is_some_and(|id| invocations.contains(id))
+                {
+                    tool.resume_live();
+                    changed = true;
+                }
+            }
+            if changed {
+                self.mark_turn_render_changed(index);
+                self.mark_transcript_changed();
+            }
+        }
+    }
+
+    fn update_running_tool(
+        &mut self,
+        id: &str,
+        update: impl FnOnce(&mut ToolCall) -> bool,
+    ) -> bool {
+        if let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, id)
+            .filter(|tool| tool.status == ToolStatus::Running)
+        {
+            let changed = update(tool);
+            if changed {
+                self.mark_progressing_changed();
+            }
+            return changed;
+        }
+        for index in (0..self.turns.len()).rev() {
+            if let Some(tool) = find_tool_by_id_mut(&mut self.turns[index].parts, id)
+                .filter(|tool| tool.status == ToolStatus::Running)
+            {
+                let changed = update(tool);
+                if changed {
+                    self.mark_turn_render_changed(index);
+                    self.mark_transcript_changed();
+                }
+                return changed;
+            }
+        }
+        false
+    }
+
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
         if update.display_kind() == ToolDisplayKind::UserRequest {
             let changed = self.active_requests.start_tool(update);
@@ -782,6 +836,14 @@ impl TranscriptState {
             return changed;
         }
 
+        if let Some(invocation) = &update.invocation_id
+            && self.turns.iter().flat_map(|turn| &turn.parts).any(|part| {
+                matches!(part,
+                TurnPart::Tool(tool) if tool.invocation_id.as_ref() == Some(invocation))
+            })
+        {
+            return false;
+        }
         let changed = self.progressing.start_tool(update);
         if changed {
             self.mark_progressing_changed();
@@ -807,6 +869,39 @@ impl TranscriptState {
         // Live events already carry exact display output. Artifact restoration is only needed
         // when rebuilding persisted transcripts.
         restoration.use_live_output(&tool.result);
+        for index in (0..self.turns.len()).rev() {
+            if let Some(existing) = self.turns[index]
+                .parts
+                .iter_mut()
+                .find_map(|part| match part {
+                    TurnPart::Tool(existing)
+                        if existing.invocation_id.as_deref()
+                            == Some(tool.invocation_id.as_str()) =>
+                    {
+                        Some(existing)
+                    }
+                    _ => None,
+                })
+            {
+                if matches!(existing.status, ToolStatus::Done | ToolStatus::Error)
+                    && !existing.is_provisionally_completed()
+                {
+                    return false;
+                }
+                existing.finish_with_restoration(tool, restoration);
+                self.mark_turn_render_changed(index);
+                self.mark_transcript_changed();
+                return true;
+            }
+        }
+        self.finish_progressing_tool(tool, restoration)
+    }
+
+    fn finish_progressing_tool(
+        &mut self,
+        tool: &FinishedTool,
+        restoration: ToolFinishRestoration,
+    ) -> bool {
         let changed = self.progressing.finish_tool(tool, restoration);
         if !changed {
             return false;
@@ -891,51 +986,34 @@ impl TranscriptState {
         if id.is_empty() {
             return false;
         }
-        // A shell call stays running until its finish carries the process outcome.
-        let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, id).filter(|tool| {
-            tool.status == ToolStatus::Running && tool.name != mimir_tools::tool_names::SHELL
-        }) else {
-            return false;
-        };
-        tool.set_provisional_completion(is_error);
-        self.mark_progressing_changed();
-        true
+        self.update_running_tool(id, |tool| {
+            // A shell stays running until its authoritative process outcome.
+            if tool.name == mimir_tools::tool_names::SHELL {
+                return false;
+            }
+            tool.set_provisional_completion(is_error);
+            true
+        })
     }
 
     pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) -> bool {
-        let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
-            .filter(|tool| tool.status == ToolStatus::Running)
-            .is_some_and(|tool| tool.set_live_output(text));
-        if changed {
-            self.mark_progressing_changed();
-        }
-        changed
+        self.update_running_tool(id, |tool| tool.set_live_output(text))
     }
 
     pub(crate) fn style_tool(&mut self, id: &str, style: &mimir_types::ToolRowStyle) -> bool {
-        let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, id)
-            .filter(|tool| tool.status == ToolStatus::Running)
-        else {
-            return false;
-        };
-        let mut presentation = tool.presentation.clone();
-        style.apply(&mut presentation);
-        if presentation == tool.presentation {
-            return false;
-        }
-        tool.presentation = presentation;
-        self.mark_progressing_changed();
-        true
+        self.update_running_tool(id, |tool| {
+            let mut presentation = tool.presentation.clone();
+            style.apply(&mut presentation);
+            if presentation == tool.presentation {
+                return false;
+            }
+            tool.presentation = presentation;
+            true
+        })
     }
 
     pub(crate) fn append_tool_output(&mut self, id: &str, bytes: &[u8]) -> bool {
-        let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
-            .filter(|tool| tool.status == ToolStatus::Running)
-            .is_some_and(|tool| tool.append_live_output(bytes));
-        if changed {
-            self.mark_progressing_changed();
-        }
-        changed
+        self.update_running_tool(id, |tool| tool.append_live_output(bytes))
     }
 
     pub(crate) fn update_live_subagent(
@@ -1188,6 +1266,7 @@ impl TranscriptState {
         self.turns = turns;
         self.details = false;
         self.progressing.clear();
+        self.model_attempt_checkpoint = None;
         self.optimistic_user_turns.clear();
         self.active_requests.clear();
         self.reset_turn_render_versions();

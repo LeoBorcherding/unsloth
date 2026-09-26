@@ -87,7 +87,7 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
         result = runtime.start_plugins(&session_config.cwd) => result?,
     };
     let preparation = async {
-        let (attachment, warnings, _) = runtime
+        let (attachment, warnings) = runtime
             .open_controller(
                 SessionHostOpen {
                     session_config,
@@ -571,6 +571,7 @@ impl<'a> RunOutput<'a> {
             | SessionUpdate::CompressionFinished(_)
             | SessionUpdate::FollowUpAccepted { .. }
             | SessionUpdate::State
+            | SessionUpdate::Checkpoint(_)
             | SessionUpdate::Finished(_)
             | SessionUpdate::ContextWindow(_)
             | SessionUpdate::WorkerCompleted(_)

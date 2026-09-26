@@ -89,6 +89,7 @@ struct Supervisor {
     log: Option<ActivationLog>,
     /// The current generation committed its activation.
     activated: bool,
+    never_restart: bool,
     /// The current generation is a supervised restart.
     restarted: bool,
     /// The newest carrier failure and the generation it ended.
@@ -131,6 +132,10 @@ pub(super) struct MountFailure {
 }
 
 impl MountFailure {
+    pub(super) fn prevent_restart(&self) {
+        self.supervisor().never_restart = true;
+    }
+
     pub(super) fn new(plugin_id: String, sink: Option<PluginStatusSink>) -> Self {
         Self {
             supervisor: Arc::new(Mutex::new(Supervisor {
@@ -203,7 +208,7 @@ impl MountFailure {
             return;
         }
         supervisor.failure = Some((self.generation, message.clone()));
-        supervisor.restart = if supervisor.activated {
+        supervisor.restart = if supervisor.activated && !supervisor.never_restart {
             Restart::Expected
         } else {
             Restart::Refused

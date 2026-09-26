@@ -164,8 +164,6 @@ where
                 exercise(recorder.endpoint(), true),
             )
             .await;
-            // Give the proxy the final SSE body after the native adapter sees its terminal event.
-            tokio::time::sleep(Duration::from_millis(100)).await;
             recorder.finish().await.expect("finalize recording");
             result.expect("bounded live run")
         }

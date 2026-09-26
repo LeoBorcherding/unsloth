@@ -21,7 +21,7 @@ pub(super) mod callback {
         exports: { default: async | store },
         with: {
             "mimir:tui/tui-broker@4.1.0": super::wit,
-            "mimir:plugin-core/plugin-runtime@2.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
+            "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
 }
@@ -179,7 +179,7 @@ pub(super) mod completion_callback {
         exports: { default: async | store },
         with: {
             "mimir:tui/composer@4.1.0": super::composer_wit,
-            "mimir:plugin-core/plugin-runtime@2.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
+            "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
 }

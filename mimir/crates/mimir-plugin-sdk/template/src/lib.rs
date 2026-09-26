@@ -1,7 +1,8 @@
 use mimir_plugin_sdk::{
     CallContext, Commands, Plugin, Tool,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
-    raw::human_commands,
+    raw::{agent_types::ToolResult, human_commands},
+    tool,
 };
 use std::cell::Cell;
 
@@ -50,8 +51,8 @@ impl Tool for Greet {
     const NAME: &'static str = "greet";
     const DESCRIPTION: &'static str = "Greet someone by name.";
 
-    async fn run(self, _: &Counter, _: &CallContext) -> Result<String, String> {
-        Ok(format!("Hello, {}!", self.name))
+    async fn run(self, _: &Counter, _: &CallContext) -> Result<ToolResult, String> {
+        Ok(tool::text(format!("Hello, {}!", self.name)))
     }
 }
 

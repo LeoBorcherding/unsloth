@@ -97,56 +97,7 @@ impl Driver {
                 failure.report("execution", error.clone());
             }
             completed.send_replace(Some(outcome));
-            let store = instance.store.data_mut();
-            let mut services = std::mem::take(&mut store.dropped_services);
-            services.extend(store.services.drain().map(|(_, service)| service));
-            let inferences = store.take_model_inferences();
-            let operations = store.take_mcp_operations();
-            let runs = store.take_agent_runs();
-            let processes = store.take_processes();
-            let mut sessions = std::mem::take(&mut store.retirements);
-            for (_, attachment) in store.mcp_attachments.drain() {
-                sessions.spawn(async move { attachment.close().await });
-            }
-            for (_, session) in store.session_handles.drain() {
-                sessions.spawn(session.release());
-            }
-            let mut errors = std::mem::take(&mut store.cleanup_errors);
-            for process in &processes {
-                if let Err(error) = process.cancel() {
-                    errors.push(format!("process cancellation failed: {error:?}"));
-                }
-            }
-            // Drop guest tasks and their gate leases before awaiting recovery.
-            drop(instance);
-            drop(receiver);
-            for service in services {
-                service.shutdown().await;
-            }
-            for inference in inferences {
-                inference.shutdown().await;
-            }
-            for operation in operations {
-                operation.shutdown().await;
-            }
-            for run in runs {
-                if let Err(error) = run.shutdown().await {
-                    errors.push(error);
-                }
-            }
-            for process in processes {
-                if let Err(error) = process.shutdown().await {
-                    errors.push(format!("process cleanup failed: {error:?}"));
-                }
-            }
-            while let Some(result) = sessions.join_next().await {
-                match result {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => errors.push(error),
-                    Err(error) => errors.push(format!("plugin cleanup failed: {error}")),
-                }
-            }
-            errors
+            Self::recover(instance, receiver).await
         });
         Self {
             endpoint: Endpoint {
@@ -157,6 +108,78 @@ impl Driver {
             stop,
             task,
         }
+    }
+
+    async fn recover(
+        mut instance: GuestInstance,
+        receiver: mpsc::UnboundedReceiver<Call>,
+    ) -> Vec<String> {
+        let store = instance.store.data_mut();
+        let mut services = std::mem::take(&mut store.dropped_services);
+        services.extend(store.services.drain().map(|(_, service)| service));
+        let inferences = store.take_model_inferences();
+        let operations = store.take_mcp_operations();
+        let usage_queries = std::mem::take(&mut store.usage_queries);
+        for (cancellation, _) in &usage_queries {
+            cancellation.cancel();
+        }
+        let runs = store.take_agent_runs();
+        let processes = store.take_processes();
+        let mut sessions = std::mem::take(&mut store.retirements);
+        for (_, attachment) in store.mcp_attachments.drain() {
+            sessions.spawn(async move { attachment.close().await });
+        }
+        for (_, session) in store.session_handles.drain() {
+            sessions.spawn(session.release());
+        }
+        let mut errors = std::mem::take(&mut store.cleanup_errors);
+        for process in &processes {
+            if let Err(error) = process.cancel() {
+                errors.push(format!("process cancellation failed: {error:?}"));
+            }
+        }
+        let (inputs, outputs) = store.host_system.take_io();
+        // Drop guest tasks and their gate leases before awaiting recovery.
+        drop(instance);
+        drop(receiver);
+        for (_, query) in usage_queries {
+            if let Err(error) = query.await {
+                errors.push(format!("usage query cleanup failed: {error}"));
+            }
+        }
+        for mut input in inputs {
+            input.cancel().await;
+        }
+        for mut output in outputs {
+            output.cancel().await;
+        }
+        for service in services {
+            service.shutdown().await;
+        }
+        for inference in inferences {
+            inference.shutdown().await;
+        }
+        for operation in operations {
+            operation.shutdown().await;
+        }
+        for run in runs {
+            if let Err(error) = run.shutdown().await {
+                errors.push(error);
+            }
+        }
+        for process in processes {
+            if let Err(error) = process.shutdown().await {
+                errors.push(format!("process cleanup failed: {error:?}"));
+            }
+        }
+        while let Some(result) = sessions.join_next().await {
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => errors.push(error),
+                Err(error) => errors.push(format!("plugin cleanup failed: {error}")),
+            }
+        }
+        errors
     }
 
     pub(super) async fn stop(self) -> Result<Vec<String>, String> {

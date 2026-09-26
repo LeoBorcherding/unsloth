@@ -1,9 +1,9 @@
-package mimir:plugin-core@2.0.0;
+package mimir:plugin-core@3.0.0;
 
 /// Activation-scoped configuration, invocation identity, coherent cancellation,
 /// and attributed diagnostics.
 interface plugin-runtime {
-    enum frontend { tui, headless, acp }
+    enum frontend { tui, headless }
     record operation {
         frontend: frontend,
         /// The actual session handle, absent in a runtime activation/service.

@@ -40,6 +40,7 @@ impl SessionController {
 
     // The caller holds lifecycle admission until the cancellation token is installed.
     fn prompt_lease(self: &Arc<Self>, id: String) -> PromptLease {
+        self.updates.begin_request();
         let token = CancellationToken::new();
         *self
             .prompt_cancel
@@ -64,15 +65,6 @@ impl SessionController {
         self: &Arc<Self>,
         input: RunInput,
         delivery: InputDelivery,
-    ) -> Result<InputReceipt, String> {
-        self.submit_observed(input, delivery, None).await
-    }
-
-    pub(super) async fn submit_observed(
-        self: &Arc<Self>,
-        input: RunInput,
-        delivery: InputDelivery,
-        observer: Option<&super::commands::RequestObserver>,
     ) -> Result<InputReceipt, String> {
         let id = format!("prompt-{}", mimir_memory::new_session_id());
         let completion = self.observe_request_completion(&id);
@@ -143,9 +135,6 @@ impl SessionController {
                 input: Arc::new(input.clone()),
                 steered: false,
             });
-        }
-        if let Some(observer) = observer {
-            observer(id.clone(), completion.clone());
         }
         if let Some(lease) = lease {
             lease.spawn(input, None, None);
@@ -308,7 +297,6 @@ impl SessionController {
             return Err(format!("failed to persist cancelled requests: {error}"));
         }
         for follow_up in queued {
-            self.end_request_observer(follow_up.command_id(), self.request_boundary().await?);
             self.follow_ups.remove(follow_up.command_id());
             self.publish_completion(
                 follow_up.command_id(),
@@ -323,7 +311,7 @@ impl SessionController {
         &self,
         input: &RunInput,
         status: PromptCommandStatus,
-    ) -> Result<(), String> {
+    ) -> Result<mimir_memory::SessionLeafTarget, String> {
         let id = input
             .prompt_command_id()
             .expect("accepted input carries its request id");
@@ -336,7 +324,9 @@ impl SessionController {
                 )],
             )
             .await
-            .map(|_| ())
+            .map(|outcome| {
+                mimir_memory::SessionLeafTarget::from_entry_id(outcome.entry_ids.last().cloned())
+            })
             .map_err(|error| format!("failed to persist session request: {error}"))
     }
 
@@ -344,7 +334,7 @@ impl SessionController {
         &self,
         input: &RunInput,
         outcome: &Result<PromptOutcome, PromptError>,
-    ) -> Result<(), String> {
+    ) -> Result<mimir_memory::SessionLeafTarget, String> {
         let id = input
             .prompt_command_id()
             .expect("accepted input carries its request id");
@@ -368,7 +358,7 @@ impl SessionController {
                         PromptCommandStatus::Errored | PromptCommandStatus::Cancelled
                     )))
         {
-            return Ok(());
+            return Ok(projection.active_leaf.clone());
         }
         self.persist_request(input, status).await
     }
@@ -377,7 +367,7 @@ impl SessionController {
         &self,
         id: &str,
         outcome: &Result<PromptOutcome, PromptError>,
-        terminal_update: Option<SessionUpdate>,
+        sequence: Option<u64>,
     ) {
         let (reason, error) = match outcome {
             Ok(output) => (
@@ -386,15 +376,12 @@ impl SessionController {
             ),
             Err(error) => ("error", Some(error.to_string())),
         };
-        if let Some(update) = terminal_update {
-            self.updates.send((Some(id.to_string()), update));
-        }
         let _ = self.api_updates.send(Event::Completed(Completion {
             request_id: id.to_string(),
             stop_reason: reason.to_string(),
             error,
         }));
-        self.complete_request_observer(id, outcome);
+        self.complete_request_observer(id, outcome, sequence);
     }
 }
 
@@ -412,6 +399,8 @@ pub(crate) struct PromptCompletion {
     lease: PromptLease,
     pub(crate) outcome: Result<PromptOutcome, PromptError>,
     terminal_update: Option<SessionUpdate>,
+    checkpoint: Option<mimir_memory::SessionLeafTarget>,
+    projection_commit: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl PromptCompletion {
@@ -443,15 +432,18 @@ impl Drop for PromptCompletion {
             .expect("session stream control mutex poisoned")
             .take();
         lifecycle.finish_prompt();
-        self.lease.actor.publish_completion(
-            &self.lease.id,
-            &self.outcome,
-            Some(
-                self.terminal_update
-                    .take()
-                    .unwrap_or_else(|| SessionUpdate::Finished(self.outcome.clone())),
-            ),
+        let terminal = self
+            .terminal_update
+            .take()
+            .unwrap_or_else(|| SessionUpdate::Finished(self.outcome.clone()));
+        let sequence = self.lease.actor.updates.settle(
+            (Some(self.lease.id.clone()), terminal),
+            self.checkpoint.take(),
         );
+        self.lease
+            .actor
+            .publish_completion(&self.lease.id, &self.outcome, Some(sequence));
+        drop(self.projection_commit.take());
         self.lease.settled = true;
     }
 }
@@ -523,12 +515,6 @@ impl PromptLease {
         tokio::spawn(async move {
             let input = input.with_prompt_command_id(&self.id);
             let outcome = async {
-                let boundary = self
-                    .actor
-                    .request_boundary()
-                    .await
-                    .map_err(PromptError::Failed)?;
-                self.actor.start_request_observer(&self.id, boundary);
                 if let Some(configuration) = configuration {
                     self.actor
                         .configure(configuration)
@@ -548,32 +534,25 @@ impl PromptLease {
             .await;
             let outcome = self.drain_outcome(outcome).await;
 
-            let outcome = match self.actor.settle_request(&input, &outcome).await {
-                Ok(()) => outcome,
-                Err(error) => Err(PromptError::Failed(error)),
-            };
-            let outcome = match self.actor.request_boundary().await {
-                Ok(boundary) => {
-                    self.actor.end_request_observer(&self.id, boundary);
-                    outcome
-                }
-                Err(error) => Err(PromptError::Failed(error)),
+            // Drain this request before taking the persistence/publication fence:
+            // observers may invoke independent tools and must not wait on our guard.
+            self.actor.observation_broker.drain().await;
+            let projection_commit = self.actor.observation_broker.projection_commit().await;
+            let (outcome, checkpoint) = match self.actor.settle_request(&input, &outcome).await {
+                Ok(target) => (outcome, Some(target)),
+                Err(error) => (Err(PromptError::Failed(error)), None),
             };
             // The durable plan lifecycle transition must reach frontends before
             // this request's completion releases admission for successor work.
             self.actor.publish_implementing_plan_lifecycle(&input).await;
 
-            // Deliver accepted tool observations before the request's completion.
-            self.actor
-                .observation_broker
-                .clone()
-                .enqueue_after_drain(move || {
-                    let _ = completed.send(PromptCompletion {
-                        lease: self,
-                        outcome,
-                        terminal_update: None,
-                    });
-                });
+            let _ = completed.send(PromptCompletion {
+                lease: self,
+                outcome,
+                checkpoint,
+                projection_commit: Some(projection_commit),
+                terminal_update: None,
+            });
         });
         receiver
     }
@@ -594,6 +573,7 @@ impl Drop for PromptLease {
                 .expect("session stream control mutex poisoned")
                 .take();
             lifecycle.finish_prompt();
+            self.actor.updates.end_request();
         }
         self.actor.idle.notify_waiters();
         self.actor.start_next();
@@ -1101,12 +1081,14 @@ mod tests {
                 mimir_types::StopReason::EndTurn
             }
         );
-        controller.settle_request(&input, &outcome).await.unwrap();
+        let checkpoint = controller.settle_request(&input, &outcome).await.unwrap();
         let old_id = lease.id().to_string();
         drop(PromptCompletion {
             lease,
             outcome,
             terminal_update: None,
+            checkpoint: Some(checkpoint),
+            projection_commit: None,
         });
         let Event::Completed(completion) = events.try_recv().unwrap() else {
             panic!("terminal event");
@@ -1390,14 +1372,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retained_boundaries_survive_delayed_out_of_order_receipts_and_semantic_lag() {
+    async fn completion_survives_delayed_out_of_order_receipts_and_broadcast_lag() {
         let temp = tempfile::tempdir().unwrap();
         let mut config = crate::session::SessionConfig::with_id(temp.path(), "receipt-boundaries");
         config.dir = temp.path().join("sessions");
         config.agent_dir = temp.path().join("agent");
         let runtime = crate::runtime::RuntimeHost::new(
             crate::config::ConfigStore::from_agent_dir(&config.agent_dir),
-            crate::runtime::SessionFrontend::Acp,
+            crate::runtime::SessionFrontend::Headless,
         );
         let mut host = crate::runtime::SessionHost::for_test(config.clone());
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1415,36 +1397,20 @@ mod tests {
             Arc::new(std::sync::Mutex::new(CancellationToken::new())),
         ));
         let active = controller.acquire_prompt().unwrap();
-        let receipts = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = receipts.clone();
-        let observer: super::super::commands::RequestObserver = Arc::new(move |id, receipt| {
-            assert!(
-                receipt.snapshot().start.is_none(),
-                "registered before execution"
-            );
-            captured.lock().unwrap().push((id, receipt));
-        });
+        let mut updates = controller.subscribe();
         let mut b = controller
-            .submit_observed(
-                RunInput::new("only-b"),
-                InputDelivery::FollowUp,
-                Some(&observer),
-            )
+            .submit(RunInput::new("only-b"), InputDelivery::FollowUp)
             .await
             .unwrap();
         let mut c = controller
-            .submit_observed(
-                RunInput::new("only-c"),
-                InputDelivery::FollowUp,
-                Some(&observer),
-            )
+            .submit(RunInput::new("only-c"), InputDelivery::FollowUp)
             .await
             .unwrap();
-        assert!(
-            b.completion.snapshot().start.is_none(),
-            "queue acceptance is not execution start"
+        assert_ne!(b.id, c.id);
+        assert_eq!(
+            controller.follow_ups.ids(),
+            vec![b.id.clone(), c.id.clone()]
         );
-        assert_eq!(receipts.lock().unwrap().len(), 2);
         drop(active);
         // Await C first: retaining B's receipt must not hold controller admission.
         tokio::time::timeout(std::time::Duration::from_secs(5), c.completion.outcome())
@@ -1454,40 +1420,28 @@ mod tests {
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         for _ in 0..300 {
-            controller
+            let _ = controller
                 .updates
                 .send((Some(c.id.clone()), SessionUpdate::State));
         }
         let outcome = b.completion.outcome().await.unwrap().unwrap();
         assert_eq!(outcome.stop_reason, mimir_types::StopReason::EndTurn);
-        let b_state = b.completion.snapshot();
-        let start = b_state.start.unwrap();
-        let end = b_state.end.unwrap();
-        assert!(start.sequence < end.sequence);
-        assert!(end.sequence <= c.completion.snapshot().start.unwrap().sequence);
-        let batch = controller.updates_through(start.sequence, end.sequence);
-        assert!(batch.reconcile, "forced 256-entry semantic eviction");
-        assert_eq!(batch.sequence, end.sequence);
-        assert!(
-            batch.entries.is_empty(),
-            "successor updates cannot leak into B"
-        );
-        let before = controller.projection_at(start.target).await.unwrap();
-        let completed = controller.projection_at(end.target.clone()).await.unwrap();
-        let before_text = format!("{:?}", before.model_messages);
-        let completed_text = format!("{:?}", completed.model_messages);
-        assert!(!before_text.contains("only-b"));
-        assert!(completed_text.contains("only-b"));
-        assert!(!completed_text.contains("only-c"));
-        assert!(
-            format!(
-                "{:?}",
-                controller.projection().await.unwrap().model_messages
-            )
-            .contains("only-c")
-        );
-        assert_eq!(b.completion.snapshot().end.unwrap().target, end.target);
-        receipts.lock().unwrap().clear();
+        assert!(matches!(
+            updates.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        while let Ok((id, _)) = updates.try_recv() {
+            assert_eq!(
+                id.as_deref(),
+                Some(c.id.as_str()),
+                "retained successor updates keep their own identity"
+            );
+        }
+        let projection = controller.projection().await.unwrap();
+        let text = format!("{:?}", projection.model_messages);
+        assert!(text.contains("only-b"));
+        assert!(text.contains("only-c"));
+        assert!(controller.follow_ups.ids().is_empty());
         controller.shutdown().await.unwrap();
         runtime.shutdown().await.unwrap();
     }

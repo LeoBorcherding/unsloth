@@ -6,7 +6,7 @@ use std::{fs, path::Path, sync::Mutex, time::Duration};
 const HEALTHY_COMPONENT: &str = r#"
 (component
   (type $runtime-type (instance (export "call-context" (type (sub resource)))))
-  (import "mimir:plugin-core/plugin-runtime@2.0.0" (instance $runtime (type $runtime-type)))
+  (import "mimir:plugin-core/plugin-runtime@3.0.0" (instance $runtime (type $runtime-type)))
   (alias export $runtime "call-context" (type $call-context))
   (core func $drop-context (canon resource.drop $call-context))
   (core instance $host (export "drop-context" (func $drop-context)))
@@ -16,13 +16,13 @@ const HEALTHY_COMPONENT: &str = r#"
   (core instance $instance (instantiate $module (with "host" (instance $host))))
   (func $activate (param "context" (borrow $call-context)) (canon lift (core func $instance "activate")))
   (instance $lifecycle (export "activate" (func $activate)))
-  (export "mimir:plugin-core/lifecycle@2.0.0" (instance $lifecycle)))
+  (export "mimir:plugin-core/lifecycle@3.0.0" (instance $lifecycle)))
 "#;
 
 const TRAPPING_COMPONENT: &str = r#"
 (component
   (type $runtime-type (instance (export "call-context" (type (sub resource)))))
-  (import "mimir:plugin-core/plugin-runtime@2.0.0" (instance $runtime (type $runtime-type)))
+  (import "mimir:plugin-core/plugin-runtime@3.0.0" (instance $runtime (type $runtime-type)))
   (alias export $runtime "call-context" (type $call-context))
   (core func $drop-context (canon resource.drop $call-context))
   (core instance $host (export "drop-context" (func $drop-context)))
@@ -32,7 +32,7 @@ const TRAPPING_COMPONENT: &str = r#"
   (core instance $instance (instantiate $module (with "host" (instance $host))))
   (func $activate (param "context" (borrow $call-context)) (canon lift (core func $instance "activate")))
   (instance $lifecycle (export "activate" (func $activate)))
-  (export "mimir:plugin-core/lifecycle@2.0.0" (instance $lifecycle)))
+  (export "mimir:plugin-core/lifecycle@3.0.0" (instance $lifecycle)))
 "#;
 
 fn install(agent: &Path, component: &str) {

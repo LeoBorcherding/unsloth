@@ -502,7 +502,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@2.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@3.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {

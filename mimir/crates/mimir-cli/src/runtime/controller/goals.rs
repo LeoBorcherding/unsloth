@@ -4,6 +4,11 @@ use super::SessionController;
 use crate::commands::GoalCommand;
 use mimir_agent::RunInput;
 
+pub(crate) struct GoalCommandResult {
+    pub(super) record: Option<mimir_types::GoalRecord>,
+    pub(super) request_id: Option<String>,
+}
+
 impl SessionController {
     /// Goal controls can operate while the owned request is running. Starting or
     /// resuming a goal uses the same admission and driver as an ordinary prompt.
@@ -11,7 +16,7 @@ impl SessionController {
         self: &Arc<Self>,
         command: GoalCommand,
         input: Option<RunInput>,
-    ) -> Result<Option<mimir_types::GoalRecord>, String> {
+    ) -> Result<GoalCommandResult, String> {
         let lease = if matches!(
             command,
             GoalCommand::Start { .. } | GoalCommand::Resume { .. }
@@ -50,10 +55,13 @@ impl SessionController {
         if let Some(cancel) = captured_cancel {
             cancel.cancel();
         }
-        match action {
+        let mut request_id = None;
+        let record = match action {
             crate::goal::GoalAction::Start(goal) | crate::goal::GoalAction::Resume(goal) => {
                 let input = goal.input();
-                lease.expect("goal startup retains admission").spawn(
+                let lease = lease.expect("goal startup retains admission");
+                request_id = Some(lease.id().to_string());
+                lease.spawn(
                     input,
                     Some(crate::runtime::config::SessionConfigChange {
                         mode: Some(mimir_agent::SessionMode::Build),
@@ -61,9 +69,9 @@ impl SessionController {
                     }),
                     Some(goal),
                 );
-                Ok(None)
+                None
             }
-            crate::goal::GoalAction::Show(record) => Ok(record),
+            crate::goal::GoalAction::Show(record) => record,
             crate::goal::GoalAction::Changed(record) | crate::goal::GoalAction::Cleared(record) => {
                 self.persist_goal_changes().await?;
                 if let Some(host) = self.host.lock().await.as_mut() {
@@ -71,9 +79,10 @@ impl SessionController {
                     Self::settle_terminal_goal(host);
                     self.publish_presentation(host);
                 }
-                Ok(Some(record))
+                Some(record)
             }
-        }
+        };
+        Ok(GoalCommandResult { record, request_id })
     }
 
     pub(crate) async fn cancel_from_user(&self) -> Result<(), String> {

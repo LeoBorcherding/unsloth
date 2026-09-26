@@ -14,7 +14,7 @@ interface plugin-services {
 }
 
 interface service-handler {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:json/types@1.0.0.{json-value};
     run: async func(context: borrow<call-context>, name: string, input: json-value) -> result<_, string>;
 }

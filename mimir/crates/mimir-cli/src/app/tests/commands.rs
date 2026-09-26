@@ -66,7 +66,7 @@ async fn busy_guest_command_is_listed_and_runs_without_interrupting_stream() {
     attach_pending_agent_with_memory(&mut app, memory);
     let _registration = app
         .controller()
-        .add_acp_test_command("loop", CommandOutcome::Display("loop command ran".into()));
+        .add_test_command("loop", CommandOutcome::Display("loop command ran".into()));
     app.submit_prompt(prompt_submission("keep working")).await;
     wait_for_active_session_entry(&mut app).await;
 

@@ -56,8 +56,6 @@ keywords = ["ai", "agent", "coding", "llm", "tools"]
 categories = ["development-tools", "command-line-utilities"]
 
 [workspace.dependencies]
-# Agent Client Protocol
-agent-client-protocol = { version = "2.0.0", default-features = false, features = ["unstable_elicitation"] }
 
 # Async runtime
 tokio = { version = "1.52", features = ["full"] }

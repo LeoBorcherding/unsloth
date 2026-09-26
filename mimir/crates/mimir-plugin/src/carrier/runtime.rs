@@ -131,7 +131,6 @@ impl wit::HostCallContext for GuestStore {
             frontend: match snapshot.frontend {
                 crate::Frontend::Tui => wit::Frontend::Tui,
                 crate::Frontend::Headless => wit::Frontend::Headless,
-                crate::Frontend::Acp => wit::Frontend::Acp,
             },
             session_id: snapshot.session_id,
             workspace_id: snapshot.workspace_id,

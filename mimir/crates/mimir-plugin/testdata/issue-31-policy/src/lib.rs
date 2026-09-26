@@ -146,7 +146,6 @@ impl exports::mimir::agent::turn_input_handler::Guest for PolicyTelemetry {
         let frontend = match snapshot.frontend {
             runtime::Frontend::Tui => "tui",
             runtime::Frontend::Headless => "headless",
-            runtime::Frontend::Acp => "acp",
         };
         let observed = latest_observation().unwrap_or_else(|| "sequence=0 agent=none".into());
         let _ = write!(

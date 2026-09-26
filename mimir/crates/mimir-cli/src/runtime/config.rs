@@ -448,7 +448,7 @@ mod tests {
             .insert(provider.id.clone(), provider);
         let runtime = RuntimeHost::new(
             crate::config::ConfigStore::from_agent_dir(&settings.agent_dir),
-            SessionFrontend::Acp,
+            SessionFrontend::Headless,
         );
         let controller = SessionController::new(
             runtime.clone(),
@@ -490,7 +490,7 @@ mod tests {
                 SessionHostOpen {
                     session_config: settings,
                     mode: SessionMode::Build,
-                    frontend: SessionFrontend::Acp,
+                    frontend: SessionFrontend::Headless,
                     interactive: false,
                     connection: None,
                     resolve_default: true,

@@ -268,7 +268,6 @@ pub(crate) struct SubagentOutcome {
 
 #[derive(Default)]
 struct Admission {
-    changed: bool,
     completions: Vec<SubagentCompletion>,
     terminalized: Vec<String>,
 }
@@ -362,7 +361,6 @@ struct SubagentRunsInner {
     state: Mutex<RunsState>,
     #[cfg(test)]
     cleanup_barrier: Mutex<Option<CleanupBarrier>>,
-    changes: watch::Sender<()>,
     builder: RwLock<Option<Arc<AgentBuilder>>>,
     catalog: RwLock<CatalogBinding>,
     profiles: mimir_agent::profiles::AgentProfileCatalog,
@@ -433,6 +431,9 @@ struct RunsState {
     queued: VecDeque<String>,
     pending_completions: BTreeSet<String>,
     records: HashMap<String, RunRecord>,
+    // Recovery ownership moves here when a cached lifetime is withdrawn. Entries
+    // remain until awaited shutdown succeeds, including across timeout/cancellation.
+    retiring_agents: Vec<(String, Arc<Agent>)>,
 
     assignments: AssignmentLedger,
 }
@@ -544,13 +545,13 @@ impl SubagentRuns {
                     queued: VecDeque::new(),
                     pending_completions: BTreeSet::new(),
                     records: HashMap::new(),
+                    retiring_agents: Vec::new(),
 
                     assignments: AssignmentLedger::default(),
                 }),
                 #[cfg(test)]
                 cleanup_barrier: Mutex::new(None),
                 builder: RwLock::new(None),
-                changes: watch::channel(()).0,
                 catalog: RwLock::new(CatalogBinding::Frozen {
                     types: Vec::new(),
                     warnings: Vec::new(),
@@ -564,12 +565,6 @@ impl SubagentRuns {
                 completion_sink: Arc::new(completion_sink),
             }),
         }
-    }
-
-    /// Coalesced child-driven invalidations. Subscribe before reading snapshots;
-    /// after `changed()` resolves, read the latest snapshots rather than counting ticks.
-    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
-        self.inner.changes.subscribe()
     }
 
     pub(crate) fn set_inherited_reasoning(&self, effort: crate::session::ThinkingEffort) {
@@ -661,50 +656,6 @@ impl SubagentRuns {
         }
     }
 
-    /// Recover presentation-only parent linkage from accepted durable launch results.
-    /// Retrieval/steering cards and previous attempts cannot become launch owners.
-    pub(crate) fn restore_parent_links(
-        &self,
-        projection: &mimir_memory::SessionProjectionSnapshot,
-    ) {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned");
-        for entry in projection.display_items.iter().rev() {
-            let mimir_memory::SessionDisplayItem::Message(mimir_types::Message::ToolResult(result)) =
-                &entry.item
-            else {
-                continue;
-            };
-            if result.tool_name != "agent" {
-                continue;
-            }
-            let (Some(invocation), Some(run)) = (
-                result.invocation_id.as_ref(),
-                result
-                    .presentation
-                    .as_ref()
-                    .and_then(|presentation| presentation.subagent.as_ref()),
-            ) else {
-                continue;
-            };
-            let Some(attempt) = state.assignments.current_attempt(&run.agent_id) else {
-                continue;
-            };
-            if run.attempt != Some(attempt.attempt) {
-                continue;
-            }
-            let Some(record) = state.records.get_mut(&run.agent_id) else {
-                continue;
-            };
-            if record.snapshot.parent_invocation_id.is_none() {
-                record.snapshot.parent_invocation_id = Some(invocation.clone());
-            }
-        }
-    }
-
     fn persist_attempt(&self, run_id: &str) {
         let record = self
             .inner
@@ -746,7 +697,7 @@ impl SubagentRuns {
     /// Durable run records and continuation metadata remain available until the
     /// owning session is dropped, but live catalog captures, builders, and warm
     /// agents must not outlive a completed host shutdown.
-    pub(crate) async fn retire_session_runtime(&self) {
+    pub(crate) async fn retire_session_runtime(&self) -> Result<(), String> {
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
             let builder = inner
@@ -759,36 +710,70 @@ impl SubagentRuns {
                     .catalog
                     .write()
                     .expect("subagent catalog lock poisoned");
-                if matches!(&*binding, CatalogBinding::Live(_)) {
-                    let frozen = CatalogBinding::Frozen {
-                        types: binding.types(),
-                        warnings: binding.warnings(),
+                // Listing is live authority, not durable conversation state. Do
+                // not freeze plugin profiles before their owners finish recovery.
+                std::mem::replace(
+                    &mut *binding,
+                    CatalogBinding::Frozen {
+                        types: Vec::new(),
+                        warnings: Vec::new(),
                         #[cfg(test)]
                         resolver: None,
-                    };
-                    Some(std::mem::replace(&mut *binding, frozen))
-                } else {
-                    None
-                }
+                    },
+                )
             };
-            let retained_agents = inner
-                .state
-                .lock()
-                .expect("subagent state lock poisoned")
-                .records
-                .values_mut()
-                .filter_map(|record| {
-                    record.cache_retired = true;
-                    record.retained.as_mut()?.agent.take()
-                })
-                .collect::<Vec<_>>();
+            {
+                let mut state = inner.state.lock().expect("subagent state lock poisoned");
+                let ids = state.records.keys().cloned().collect::<Vec<_>>();
+                for id in ids {
+                    state.retire_agent(&id);
+                }
+            }
 
-            // Native catalogs point back to `inner`; destroy their potentially
-            // large Agent histories off the async scheduler and outside locks.
-            drop((builder, catalog, retained_agents));
+            // Native catalogs point back to `inner`; release them outside locks.
+            drop((builder, catalog));
         })
         .await
-        .expect("subagent retirement worker panicked");
+        .map_err(|error| format!("Subagent retirement worker failed: {error}"))?;
+        self.settle_retired_agents().await
+    }
+
+    async fn settle_retired_agents(&self) -> Result<(), String> {
+        // Borrow a snapshot, never take ownership out of the session across await:
+        // timeout, panic, or cancellation must leave recovery retryable.
+        let retiring = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .retiring_agents
+            .clone();
+        let mut failures = Vec::new();
+        for (run_id, agent) in retiring {
+            let cleanup = agent.shutdown_for_host(Duration::from_secs(5)).await;
+            if cleanup.cleanup_completed() {
+                self.inner
+                    .state
+                    .lock()
+                    .expect("subagent state lock poisoned")
+                    .retiring_agents
+                    .retain(|(_, retained)| !Arc::ptr_eq(retained, &agent));
+                // Potentially large histories are still destroyed off the scheduler.
+                tokio::task::spawn_blocking(move || drop(agent))
+                    .await
+                    .map_err(|error| format!("Subagent destruction failed: {error}"))?;
+            } else {
+                failures.push(format!("{run_id}: {:?}", cleanup.cleanup));
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Subagent retirement incomplete: {}",
+                failures.join("; ")
+            ))
+        }
     }
 
     #[cfg(test)]
@@ -826,19 +811,20 @@ impl SubagentRuns {
                     .expect("subagent catalog lock poisoned"),
                 CatalogBinding::Frozen { .. }
             )
-            && self
-                .inner
-                .state
-                .lock()
-                .expect("subagent state lock poisoned")
-                .records
-                .values()
-                .all(|record| {
-                    record
-                        .retained
-                        .as_ref()
-                        .is_none_or(|retained| retained.agent.is_none())
-                })
+            && {
+                let state = self
+                    .inner
+                    .state
+                    .lock()
+                    .expect("subagent state lock poisoned");
+                state.retiring_agents.is_empty()
+                    && state.records.values().all(|record| {
+                        record
+                            .retained
+                            .as_ref()
+                            .is_none_or(|retained| retained.agent.is_none())
+                    })
+            }
     }
 
     #[cfg(test)]
@@ -991,7 +977,7 @@ impl SubagentRuns {
         drop(previous);
     }
 
-    pub(crate) fn set_max_concurrent(&self, max_concurrent: usize) -> Result<(), String> {
+    pub(crate) async fn set_max_concurrent(&self, max_concurrent: usize) -> Result<(), String> {
         if max_concurrent == 0 {
             return Err("Subagent concurrency must be greater than zero".to_string());
         }
@@ -1007,7 +993,7 @@ impl SubagentRuns {
             state.admit_queued()
         };
         self.complete_admission(admission);
-        Ok(())
+        self.settle_retired_agents().await
     }
 
     pub(crate) fn launch_request(
@@ -1075,13 +1061,8 @@ impl SubagentRuns {
             )?;
             launch.attempt.handoff = Some(handoff);
 
-            if let DelegationOperation::Replace { worker } = &launch.attempt.operation
-                && let Some(predecessor) = state.records.get_mut(worker)
-            {
-                predecessor.cache_retired = true;
-                if let Some(retained) = &mut predecessor.retained {
-                    retained.agent = None;
-                }
+            if let DelegationOperation::Replace { worker } = &launch.attempt.operation {
+                state.retire_agent(worker);
             }
 
             let review_target = state.assignments.review_target(&run_id);
@@ -1130,8 +1111,7 @@ impl SubagentRuns {
                 },
             );
             state.queued.push_back(run_id.clone());
-            let mut admission = state.admit_queued();
-            admission.changed = true;
+            let admission = state.admit_queued();
             // Bind the receipt before another attempt can replace this record.
             let admitted = state
                 .snapshot(&run_id)
@@ -1159,6 +1139,9 @@ impl SubagentRuns {
                 retained_agent: None,
             })
             .await;
+            if let Err(error) = runs.settle_retired_agents().await {
+                tracing::warn!(target: "mimir_cli", %error, "subagent retirement remains pending");
+            }
         });
         Ok(admitted)
     }
@@ -1318,8 +1301,7 @@ impl SubagentRuns {
                 agent: agent.as_ref().map(Arc::clone),
             });
             state.queued.push_back(run_id.to_string());
-            let mut admission = state.admit_queued();
-            admission.changed = true;
+            let admission = state.admit_queued();
             let admitted = state
                 .snapshot(run_id)
                 .expect("continued run has durable attempt");
@@ -1344,6 +1326,9 @@ impl SubagentRuns {
                 retained_agent: agent,
             })
             .await;
+            if let Err(error) = runs.settle_retired_agents().await {
+                tracing::warn!(target: "mimir_cli", %error, "subagent retirement remains pending");
+            }
         });
         Ok(admitted)
     }
@@ -1481,10 +1466,7 @@ impl SubagentRuns {
         {
             Some(GuidanceNotDeliveredReason::Finalizing)
         } else {
-            if record.snapshot.activity != "guidance queued" {
-                record.snapshot.activity = "guidance queued".to_string();
-                self.inner.changes.send_replace(());
-            }
+            record.snapshot.activity = "guidance queued".to_string();
             None
         };
         Ok(GuidanceDelivery {
@@ -1574,14 +1556,13 @@ impl SubagentRuns {
                 .get_mut(run_id)
                 .expect("goal-owned subagent remains present while locked");
             record.completion_suppressed = true;
-            record.cache_retired = true;
-            if let Some(retained) = &mut record.retained {
-                retained.agent = None;
-            }
             if !is_terminal {
                 record.cancel.cancel();
                 stopped += 1;
             }
+        }
+        for run_id in &owned {
+            state.retire_agent(run_id);
         }
         for run_id in owned {
             state.pending_completions.remove(&run_id);
@@ -2107,14 +2088,22 @@ impl SubagentRuns {
             }
         };
 
-        self.update(&run_id, |record, _| {
-            if let Some(retained) = &mut record.retained {
-                retained.launch = launch.clone();
-                if !record.cache_retired {
+        {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned");
+            if let Some(record) = state.records.get_mut(&run_id) {
+                if let Some(retained) = &mut record.retained {
+                    retained.launch = launch.clone();
                     retained.agent = Some(Arc::clone(&agent));
                 }
+                if record.cache_retired {
+                    state.retire_agent(&run_id);
+                }
             }
-        });
+        }
 
         let result = self
             .drive_agent(
@@ -2163,7 +2152,7 @@ impl SubagentRuns {
         let mut cleanup_failure = None;
         for attempt in 1..=2 {
             let cleanup = agent
-                .shutdown_for_host(std::time::Duration::from_secs(5))
+                .settle_for_host(std::time::Duration::from_secs(5))
                 .await;
             match cleanup.cleanup {
                 mimir_agent::HostCleanupStatus::Completed => {
@@ -2188,12 +2177,11 @@ impl SubagentRuns {
         // runtime unsafe to reuse, so retire the cached agent and keep the result.
         if let Some(error) = cleanup_failure {
             tracing::warn!(target: "mimir_cli", %run_id, %error, "subagent runtime cleanup failed");
-            self.update(&run_id, |record, _| {
-                record.cache_retired = true;
-                if let Some(retained) = &mut record.retained {
-                    retained.agent = None;
-                }
-            });
+            self.inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned")
+                .retire_agent(&run_id);
         }
         self.finish_run(&run_id, result, &launch, &session_id);
         // A background child's completion is queued for its parent by now.
@@ -2543,15 +2531,7 @@ impl SubagentRuns {
         let Some((record, attempt)) = state.record_mut(run_id) else {
             return false;
         };
-        let before = record.snapshot.snapshot(attempt);
         update(record, attempt);
-        let mut after = record.snapshot.snapshot(attempt);
-        // Clock movement alone is not progress. Consumers sample timing when they render.
-        after.elapsed = before.elapsed;
-        after.remaining = before.remaining;
-        if before != after {
-            self.inner.changes.send_replace(());
-        }
         true
     }
 
@@ -2666,7 +2646,6 @@ impl SubagentRuns {
         state.prune_warm_agents();
 
         let mut admission = state.admit_queued();
-        admission.changed = true;
         if notify_parent {
             admission.completions.insert(
                 0,
@@ -2687,9 +2666,6 @@ impl SubagentRuns {
             self.persist_attempt(&run_id);
         }
         self.notify_completions(admission.completions);
-        if admission.changed {
-            self.inner.changes.send_replace(());
-        }
     }
 
     fn notify_completions(&self, completions: Vec<SubagentCompletion>) {
@@ -2761,6 +2737,27 @@ impl RunsState {
         let (record, attempt) = self.record(run_id)?;
         Some(record.outcome(attempt))
     }
+    fn retire_agent(&mut self, run_id: &str) {
+        let Some(record) = self.records.get_mut(run_id) else {
+            return;
+        };
+        record.cache_retired = true;
+        if let Some(agent) = record
+            .retained
+            .as_mut()
+            .and_then(|retained| retained.agent.take())
+        {
+            agent.request_retirement();
+            if !self
+                .retiring_agents
+                .iter()
+                .any(|(_, retained)| Arc::ptr_eq(retained, &agent))
+            {
+                self.retiring_agents.push((run_id.to_string(), agent));
+            }
+        }
+    }
+
     fn prune_warm_agents(&mut self) {
         let limit = warm_agent_limit(self.max_concurrent);
         let mut warm = self
@@ -2791,13 +2788,7 @@ impl RunsState {
         warm.sort_unstable();
         let evict = warm.len() - limit;
         for (_, run_id) in warm.into_iter().take(evict) {
-            if let Some(retained) = self
-                .records
-                .get_mut(&run_id)
-                .and_then(|record| record.retained.as_mut())
-            {
-                retained.agent = None;
-            }
+            self.retire_agent(&run_id);
         }
     }
 
@@ -2914,7 +2905,6 @@ impl RunsState {
             let admitted_at = Instant::now();
             record.snapshot.started_at = Some(admitted_at);
             record.snapshot.activity = "starting".to_string();
-            admission.changed = true;
             self.running = self.running.saturating_add(1);
             let _ = start.send(admitted_at);
         }
@@ -2982,7 +2972,6 @@ impl RunsState {
             });
         }
         admission.terminalized.push(run_id);
-        admission.changed = true;
         self.prune_warm_agents();
     }
 }

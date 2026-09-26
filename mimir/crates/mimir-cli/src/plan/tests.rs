@@ -322,22 +322,6 @@ fn invalid_structured_proposal_is_rejected_before_writing() {
     assert!(!temp.path().join(".mimir/plans").exists());
 }
 
-#[test]
-fn delete_for_session_removes_only_owned_plan_files() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = PlanStore::for_cwd(temp.path());
-    let owned = store
-        .save_submitted("session-a", &proposal("Owned"))
-        .unwrap();
-    let sibling = store
-        .save_submitted("session-b", &proposal("Sibling"))
-        .unwrap();
-    assert_eq!(store.delete_for_session("session-a").unwrap(), 1);
-    assert!(!owned.path.exists());
-    assert!(sibling.path.exists());
-    assert_eq!(store.delete_for_session("session-a").unwrap(), 0);
-}
-
 /// A document for session `session-a` at `plan.md` with an identity of
 /// (id, slug, title).
 pub(crate) fn document(

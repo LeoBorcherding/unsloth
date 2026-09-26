@@ -42,29 +42,6 @@ impl SessionPresentation {
 }
 
 impl SessionController {
-    /// A child's durable public projection is accessible only through its parent.
-    pub(crate) async fn child_projection(
-        &self,
-        child_id: &str,
-    ) -> Result<Arc<mimir_memory::SessionProjectionSnapshot>, String> {
-        if self.is_retiring() || self.subagents().snapshot(child_id).is_none() {
-            return Err("unknown child in this session".into());
-        }
-        let config = &self.presentation().config;
-        let memory = mimir_memory::JsonlSessionStore::with_cwd(
-            config.dir.join("subagents").join(&config.id),
-            &config.cwd,
-        );
-        let target = memory
-            .active_leaf_target(child_id)
-            .await
-            .map_err(|_| "child transcript is not available yet".to_string())?;
-        memory
-            .project_session(child_id, target)
-            .await
-            .map_err(|_| "child transcript is unavailable".to_string())
-    }
-
     pub(crate) fn memory(&self) -> &mimir_memory::JsonlSessionStore {
         &self.memory
     }

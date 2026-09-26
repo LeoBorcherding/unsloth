@@ -1,5 +1,7 @@
 //! Token usage and provider usage accounting.
 
+mod cache_telemetry;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -31,30 +33,17 @@ impl Usage {
     /// its writer; treat it as unknown rather than claiming a measured miss.
     #[must_use]
     pub fn cache_read_reported(&self) -> bool {
-        if self.cache_read_tokens > 0 {
-            return true;
-        }
-        let mut metadata = &self.provider_usage;
-        loop {
-            if [
-                "/cache_read_tokens",
-                "/openai/prompt_tokens_details/cached_tokens",
-                "/openai/prompt_cache_hit_tokens",
-                "/openai/cached_tokens",
-                "/openai/input_tokens_details/cached_tokens",
-                "/anthropic/cache_read_input_tokens",
-                "/gemini/cachedContentTokenCount",
-            ]
-            .iter()
-            .any(|path| metadata.pointer(path).and_then(Value::as_u64) == Some(0))
-            {
-                return true;
-            }
-            let Some(last) = metadata.get("last_provider_usage") else {
-                return false;
-            };
-            metadata = last;
-        }
+        self.cache_read_tokens > 0 || cache_telemetry::from_value(&self.provider_usage)
+    }
+
+    /// Tests cache telemetry in validated, borrowed provider JSON without allocating
+    /// the provider's diagnostic payload. Uses the same policy as `cache_read_reported`.
+    #[must_use]
+    pub fn cache_read_reported_from_json(
+        cache_read_tokens: u64,
+        metadata: Option<&serde_json::value::RawValue>,
+    ) -> bool {
+        cache_read_tokens > 0 || metadata.is_some_and(cache_telemetry::from_json)
     }
 
     #[must_use]
@@ -166,7 +155,45 @@ mod tests {
             let restored: Usage =
                 serde_json::from_str(&serde_json::to_string(&usage).unwrap()).unwrap();
             assert_eq!(restored.cache_read_reported(), expected);
+            let raw = serde_json::value::to_raw_value(&usage.provider_usage).unwrap();
+            assert_eq!(
+                Usage::cache_read_reported_from_json(0, Some(&raw)),
+                expected
+            );
         }
+    }
+
+    #[test]
+    fn borrowed_cache_metadata_preserves_scalar_and_duplicate_key_semantics() {
+        for json in [
+            "null",
+            "[]",
+            "0",
+            "true",
+            "\"text\"",
+            r#"{"openai":{"cached_tokens":0,"cached_tokens":7}}"#,
+            r#"{"openai":{"cached_tokens":7,"cached_tokens":0}}"#,
+            r#"{"openai":{"cached_tokens":0},"openai":null}"#,
+            r#"{"openai":{"cached_tokens":0.0}}"#,
+            r#"{"openai":{"cached_tokens":-0}}"#,
+            r#"{"openai":{"cached_tokens":"0"},"last_provider_usage":{"gemini":{"cachedContentTokenCount":0}}}"#,
+            r#"{"last_provider_usage":null,"last_provider_usage":{"anthropic":{"cache_read_input_tokens":0}}}"#,
+            r#"{"openai":{"cached\u005ftokens":0}}"#,
+        ] {
+            let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
+            let usage = Usage {
+                provider_usage: serde_json::from_str(json).unwrap(),
+                ..Usage::default()
+            };
+            assert_eq!(
+                Usage::cache_read_reported_from_json(0, Some(raw)),
+                usage.cache_read_reported(),
+                "{json}"
+            );
+            assert!(Usage::cache_read_reported_from_json(1, Some(raw)));
+        }
+        assert!(!Usage::cache_read_reported_from_json(0, None));
+        assert!(Usage::cache_read_reported_from_json(1, None));
     }
 
     #[test]

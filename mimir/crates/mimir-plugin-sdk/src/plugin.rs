@@ -9,6 +9,12 @@ pub trait Plugin: Sized + 'static {
     async fn activate(context: &CallContext) -> Result<Self, String>;
 }
 
+/// One selected runtime frontend lifetime. Use native WASI byte streams for
+/// transport; session execution and recovery remain host-owned.
+pub trait Frontend: Plugin {
+    async fn run(&self, context: &CallContext) -> Result<(), String>;
+}
+
 /// Async work with a lifetime explicitly owned by a retained service resource.
 pub trait Services: Plugin {
     async fn run_service(

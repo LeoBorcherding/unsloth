@@ -344,7 +344,11 @@ async fn sessions_counts_message_entries() {
         .await
         .unwrap();
 
-    let sessions = memory.sessions().await.unwrap().sessions;
+    let sessions = memory
+        .sessions(CancellationToken::new())
+        .await
+        .unwrap()
+        .sessions;
 
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].id, "session-a");
@@ -409,7 +413,11 @@ async fn sessions_use_persisted_active_leaf_metadata() {
         .unwrap();
 
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-    let sessions = memory.sessions().await.unwrap().sessions;
+    let sessions = memory
+        .sessions(CancellationToken::new())
+        .await
+        .unwrap()
+        .sessions;
 
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].message_count, 2);
@@ -442,7 +450,7 @@ async fn sessions_isolate_malformed_files_with_diagnostics() {
         .await
         .unwrap();
 
-    let listing = memory.sessions().await.unwrap();
+    let listing = memory.sessions(CancellationToken::new()).await.unwrap();
 
     assert_eq!(listing.sessions.len(), 1);
     assert_eq!(listing.sessions[0].id, "valid");
@@ -555,7 +563,7 @@ async fn session_listing_has_canonical_schema_and_invariant_parity() {
             .unwrap();
 
         let listing = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
-            .sessions()
+            .sessions(CancellationToken::new())
             .await
             .unwrap();
 
@@ -654,7 +662,7 @@ async fn dot_header_transcript_is_neither_listed_nor_resumable() {
     tokio::fs::write(&malicious_path, content).await.unwrap();
     tokio::fs::remove_file(valid_path).await.unwrap();
 
-    let listing = memory.sessions().await.unwrap();
+    let listing = memory.sessions(CancellationToken::new()).await.unwrap();
     assert!(listing.sessions.is_empty());
     assert!(listing.diagnostics.is_empty());
     let error = memory

@@ -726,6 +726,9 @@ mod tests {
         let area = Rect::new(0, 0, 100, 27);
         let mut buffer = Buffer::empty(area);
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+        // The fixed header occupies row zero; the splash starts in the body.
+        assert!(row_text(&buffer, area, 0).contains(temp.path().to_str().unwrap()));
+        assert_eq!(row_text(&buffer, area, 1), " ".repeat(100));
 
         let banner = include_str!("../../assets/mimir-banner.txt")
             .trim_end_matches('\n')
@@ -733,7 +736,7 @@ mod tests {
             .map(|row| format!("  {row:<98}"))
             .collect::<Vec<_>>();
         for (source_offset, expected) in banner.iter().enumerate() {
-            let row = 1 + u16::try_from(source_offset).expect("visible banner row");
+            let row = 2 + u16::try_from(source_offset).expect("visible banner row");
             assert_eq!(
                 &row_text(&buffer, area, row),
                 expected,
@@ -741,11 +744,11 @@ mod tests {
             );
         }
         assert_eq!(
-            row_text(&buffer, area, 9),
+            row_text(&buffer, area, 10),
             " ".repeat(100),
             "banner-to-metadata gap"
         );
-        let metadata = row_text(&buffer, area, 10);
+        let metadata = row_text(&buffer, area, 11);
         let version = format!(
             "mimir coding agent  ●  version: v{}  ●  dir: ",
             env!("CARGO_PKG_VERSION")
@@ -756,7 +759,7 @@ mod tests {
         );
         assert!(!metadata.contains("model:"), "unset model is omitted");
         assert_eq!(
-            row_text(&buffer, area, 11),
+            row_text(&buffer, area, 12),
             " ".repeat(100),
             "metadata-to-command gap"
         );
@@ -768,7 +771,7 @@ mod tests {
         .iter()
         .enumerate()
         {
-            let row = 12 + u16::try_from(offset).expect("command row");
+            let row = 13 + u16::try_from(offset).expect("command row");
             assert_eq!(
                 row_text(&buffer, area, row),
                 format!("{expected:<100}"),
@@ -776,17 +779,17 @@ mod tests {
             );
         }
         assert_eq!(
-            buffer[(5, 1)].fg,
+            buffer[(5, 2)].fg,
             theme::accent_color(),
             "logo role at first banner row"
         );
         assert_eq!(
-            buffer[(2, 12)].fg,
+            buffer[(2, 13)].fg,
             theme::link_color(),
             "first command symbol role"
         );
         assert_eq!(
-            row_text(&buffer, area, 15),
+            row_text(&buffer, area, 16),
             " ".repeat(100),
             "splash clipping boundary after commands"
         );

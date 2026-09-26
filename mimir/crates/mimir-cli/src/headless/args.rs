@@ -12,13 +12,13 @@ Usage:
   mimir [--approve|--no-approve]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
-  mimir acp [--approve|--no-approve]
   mimir plugin new <directory>
   mimir plugin dev <directory>
   mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
   mimir plugin check <directory>
   mimir plugin list
   mimir plugin remove <plugin-id>
+  mimir plugin run <plugin-id>
   mimir plugin logs [-f] <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
 
@@ -34,7 +34,6 @@ pub(crate) enum Command {
 
     Version,
 
-    Acp(AcpArgs),
     Run(RunArgs),
     PluginStatePurge(PluginStatePurgeArgs),
     PluginInstall {
@@ -44,6 +43,7 @@ pub(crate) enum Command {
     PluginCheck(PathBuf),
     PluginList,
     PluginRemove(String),
+    PluginRun(String),
     PluginLogs {
         id: String,
         follow: bool,
@@ -66,11 +66,6 @@ pub(crate) struct RunArgs {
     pub(super) output: OutputFormat,
     pub(super) trace_dir: Option<PathBuf>,
     pub(super) run_timeout_seconds: Option<u64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AcpArgs {
-    pub(crate) project_trust_override: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,10 +112,6 @@ where
                 project_trust_override: Some(command == "--approve"),
             })
         }
-        "acp" => {
-            let args = args.collect::<Vec<_>>();
-            parse_acp_args(&args)
-        }
         "run" => {
             let args = args.collect::<Vec<_>>();
             parse_run_args(&args)
@@ -133,7 +124,14 @@ where
                     if matches!(help.as_str(), "-h" | "--help")
                         && matches!(
                             command.as_str(),
-                            "install" | "check" | "list" | "remove" | "logs" | "new" | "dev"
+                            "install"
+                                | "check"
+                                | "list"
+                                | "remove"
+                                | "logs"
+                                | "new"
+                                | "dev"
+                                | "run"
                         ) =>
                 {
                     Ok(Command::Help)
@@ -153,6 +151,7 @@ where
                 }
                 [command] if command == "list" => Ok(Command::PluginList),
                 [command, id] if command == "remove" => Ok(Command::PluginRemove(id.clone())),
+                [command, id] if command == "run" => Ok(Command::PluginRun(id.clone())),
                 [command, directory] if command == "new" => {
                     Ok(Command::PluginNew(directory.into()))
                 }
@@ -172,7 +171,7 @@ where
                     })
                 }
                 _ => Err(eyre!(
-                    "expected plugin new, dev, install, check, list, remove, or logs\n\n{USAGE}"
+                    "expected plugin new, dev, install, check, list, remove, logs, or run\n\n{USAGE}"
                 )),
             }
         }
@@ -220,28 +219,6 @@ fn parse_plugin_state_args(args: &[String]) -> Result<Command> {
     Ok(Command::PluginStatePurge(PluginStatePurgeArgs {
         plugin_id: plugin_id.ok_or_else(|| eyre!("plugin ID is required\n\n{USAGE}"))?,
         scope: scope.ok_or_else(|| eyre!("--scope is required\n\n{USAGE}"))?,
-    }))
-}
-
-pub(super) fn parse_acp_args(args: &[String]) -> Result<Command> {
-    let mut project_trust_override = None;
-    for arg in args {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Command::Help),
-            "--approve" => {
-                set_project_trust_override(&mut project_trust_override, true, "--approve")?;
-            }
-            "--no-approve" => {
-                set_project_trust_override(&mut project_trust_override, false, "--no-approve")?;
-            }
-            flag if flag.starts_with('-') => {
-                return Err(eyre!("unknown flag: {flag}\n\n{USAGE}"));
-            }
-            extra => return Err(eyre!("unexpected argument: {extra}\n\n{USAGE}")),
-        }
-    }
-    Ok(Command::Acp(AcpArgs {
-        project_trust_override,
     }))
 }
 

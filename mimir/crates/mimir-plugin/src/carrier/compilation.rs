@@ -20,6 +20,27 @@ impl fmt::Debug for InstanceFactory {
 }
 
 impl InstanceFactory {
+    /// Assign exclusive byte streams to one runtime frontend activation.
+    /// The grant is consumed once; replacement activations cannot replay input.
+    ///
+    /// # Errors
+    /// Returns an error if the plugin does not have runtime lifetime or export
+    /// the frontend interface.
+    pub fn with_frontend_stdio(mut self, stdio: crate::FrontendStdio) -> Result<Self, String> {
+        if self.package.lifetime != crate::PluginLifetime::Runtime {
+            return Err("a frontend must have runtime lifetime".into());
+        }
+        if self
+            .component
+            .get_export_index(None, "mimir:frontend/frontend@1.0.0")
+            .is_none()
+        {
+            return Err("plugin has no mimir:frontend/frontend@1.0.0 export".into());
+        }
+        self.frontend_stdio = Some(Arc::new(Mutex::new(Some(stdio))));
+        Ok(self)
+    }
+
     /// Select a host-authorized per-memory ceiling for this factory's activations.
     #[must_use]
     pub fn with_memory_limit(mut self, limit: super::GuestMemoryLimit) -> Self {
@@ -103,6 +124,9 @@ impl InstanceFactory {
         let instance = Arc::new(Mutex::new(None));
 
         let mount_failure = MountFailure::new(self.package.id.clone(), self.status_sink.clone());
+        if self.frontend_stdio.is_some() {
+            mount_failure.prevent_restart();
+        }
 
         #[cfg(test)]
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
@@ -165,6 +189,15 @@ impl InstanceFactory {
         activation: Option<GuestActivation>,
     ) -> Result<GuestInstance, CarrierDiagnostic> {
         let pre = self.preinstantiate()?;
+        let stdio = self
+            .frontend_stdio
+            .as_ref()
+            .map(|grant| {
+                grant.lock().expect("frontend stdio grant mutex poisoned").take()
+                .ok_or_else(|| CarrierDiagnostic::new(&self.package, CarrierStage::Instantiation,
+                    "frontend stdio was already consumed; frontend activations cannot restart"))
+            })
+            .transpose()?;
         let mut store = Store::new(
             &self.engine,
             GuestStore::new(
@@ -174,6 +207,7 @@ impl InstanceFactory {
                 activation,
                 self.memory_limit,
                 self.counters.wasm_memory.account(&self.package.id),
+                stdio,
             ),
         );
         store.data_mut().callback_exports = OptionalExports::present(&pre);
@@ -348,6 +382,7 @@ impl PluginRuntime {
             imports: imports.into(),
             activation_timeout: self.activation_timeout,
             status_sink: None,
+            frontend_stdio: None,
         };
         factory.preinstantiate()?;
         Ok(factory)

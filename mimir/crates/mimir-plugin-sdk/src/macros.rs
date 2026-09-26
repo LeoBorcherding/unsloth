@@ -118,6 +118,14 @@ macro_rules! export {
         }
         $crate::export_raw!(@domain Adapter, bus_provider);
     };
+    (@domain $plugin:ty, frontend) => {
+        impl $crate::exports::frontend::Guest for Adapter {
+            async fn run(context: &$crate::CallContext) -> Result<(), String> {
+                $crate::__cancellable(context, <$plugin as $crate::Frontend>::run(&state(), context)).await.unwrap_or_else(|| Err("frontend cancelled".into()))
+            }
+        }
+        $crate::export_raw!(@domain Adapter, frontend);
+    };
     (@domain $plugin:ty, services) => {
         impl $crate::exports::service_handler::Guest for Adapter {
             async fn run(context: &$crate::CallContext, name: String, input: $crate::raw::json::JsonValue) -> Result<(), String> {

@@ -4,8 +4,6 @@ use crate::app::App;
 use crate::app::events::EventHandler;
 use crate::ui::terminal::TerminalHost;
 
-mod acp;
-
 mod agent;
 mod app;
 mod commands;
@@ -59,7 +57,6 @@ async fn run() -> color_eyre::Result<()> {
     let command = headless::parse_env()?;
     let frontend = match &command {
         headless::Command::Tui { .. } => runtime::SessionFrontend::Tui,
-        headless::Command::Acp(_) => runtime::SessionFrontend::Acp,
         _ => runtime::SessionFrontend::Headless,
     };
     let runtime = crate::runtime::RuntimeHost::from_env(frontend);
@@ -75,7 +72,6 @@ async fn run() -> color_eyre::Result<()> {
             print!("{}", headless::usage());
             Ok(())
         }
-        headless::Command::Acp(args) => acp::run(runtime.clone(), args).await,
         headless::Command::Version => {
             println!("{}", headless::version());
             Ok(())
@@ -87,6 +83,7 @@ async fn run() -> color_eyre::Result<()> {
         headless::Command::PluginCheck(directory) => plugin_commands::check(&runtime, &directory),
         headless::Command::PluginList => plugin_commands::list(&runtime),
         headless::Command::PluginRemove(id) => plugin_commands::remove(&runtime, &id),
+        headless::Command::PluginRun(id) => runtime.run_frontend(&id).await,
         headless::Command::PluginNew(directory) => plugin_dev::new_project(&directory),
         headless::Command::PluginDev(directory) => plugin_dev::dev(&runtime, &directory).await,
         headless::Command::PluginLogs { id, follow } => {
@@ -97,7 +94,13 @@ async fn run() -> color_eyre::Result<()> {
         }
     };
     let cleanup = runtime.shutdown().await;
-    result.and(cleanup)
+    match (result, cleanup) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(cleanup)) => Err(cleanup),
+        (Err(error), Err(cleanup)) => {
+            Err(error.wrap_err(format!("runtime cleanup failed: {cleanup}")))
+        }
+    }
 }
 
 async fn run_tui(
@@ -122,7 +125,7 @@ async fn run_tui(
         result = runtime.start_plugins(&session_config.cwd) => result?,
     };
     warnings.extend(plugin_warnings);
-    let (attachment, host_warnings, _) = {
+    let (attachment, host_warnings) = {
         let opening = runtime.open_controller(
             crate::runtime::SessionHostOpen {
                 session_config,
@@ -142,7 +145,7 @@ async fn run_tui(
             biased;
             signal = &mut interrupt => {
                 signal?;
-                let (attachment, _, _) = opening.await.map_err(color_eyre::eyre::Error::msg)?;
+                let (attachment, _) = opening.await.map_err(color_eyre::eyre::Error::msg)?;
                 let shutdown = attachment.release().await;
                 if shutdown.is_err() { return Err(color_eyre::eyre::eyre!("TUI setup cleanup did not settle")); }
                 return Ok(());

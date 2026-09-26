@@ -34,6 +34,8 @@ mod completion_delivery;
 mod continuation;
 #[path = "progress_tests.rs"]
 mod progress;
+#[path = "recovery_tests.rs"]
+mod recovery;
 #[path = "steering_tests.rs"]
 mod steering;
 
@@ -1928,7 +1930,7 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
             queued: 0
         }
     );
-    assert!(runs.set_max_concurrent(0).is_err());
+    assert!(runs.set_max_concurrent(0).await.is_err());
     let first_id = runs
         .launch(launch("first", false, 5))
         .expect("first run should launch")
@@ -1948,6 +1950,7 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
         }
     );
     runs.set_max_concurrent(2)
+        .await
         .expect("increasing concurrency should apply immediately");
     let (second_description, _, second_release) = next_build_start(&mut starts).await;
     assert_eq!(second_description, "second");
@@ -1961,6 +1964,7 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
         }
     );
     runs.set_max_concurrent(1)
+        .await
         .expect("decreasing concurrency should preserve active runs");
     assert_eq!(
         runs.capacity(),
@@ -3487,22 +3491,21 @@ async fn configuration_only_session_retirement_reclaims_production_graph() {
     let catalog_runtime = runs
         .catalog_runtime_probe()
         .expect("production composition should install a live catalog runtime");
-    let final_projection = runs.types();
+    assert!(!runs.types().is_empty(), "production catalog starts live");
 
     assert!(!runs.session_runtime_is_retired());
-    runs.retire_session_runtime().await;
+    runs.retire_session_runtime().await.unwrap();
     assert!(runs.session_runtime_is_retired());
 
-    assert_eq!(
-        runs.types(),
-        final_projection,
-        "retirement must freeze the final synchronous catalog projection"
+    assert!(
+        runs.types().is_empty(),
+        "retirement withdraws live catalog authority instead of freezing plugin contributions"
     );
     assert!(
         catalog_runtime.upgrade().is_none(),
         "retirement must release the live catalog runtime captures"
     );
-    runs.retire_session_runtime().await;
+    runs.retire_session_runtime().await.unwrap();
     drop(builder);
     drop(runs);
 
@@ -3529,7 +3532,7 @@ async fn completed_warm_child_session_retirement_preserves_result_and_reclaims_g
     wait_for_agent_owner_count(&retained_agent, 1).await;
     let ownership = runs.memory_ownership_probe();
 
-    runs.retire_session_runtime().await;
+    runs.retire_session_runtime().await.unwrap();
     wait_for_agent_owner_count(&retained_agent, 0).await;
     assert!(runs.session_runtime_is_retired());
     assert_eq!(

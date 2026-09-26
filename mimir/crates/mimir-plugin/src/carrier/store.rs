@@ -163,6 +163,7 @@ impl GuestStore {
         activation: Option<GuestActivation>,
         memory_limit: super::GuestMemoryLimit,
         memory_account: Arc<PluginMemory>,
+        stdio: Option<crate::FrontendStdio>,
     ) -> Self {
         let host_system = activation
             .as_ref()
@@ -170,7 +171,7 @@ impl GuestStore {
                 activation
                     .host_system
                     .as_ref()
-                    .map(|host| host.store_state(&activation.context))
+                    .map(|host| host.store_state(&activation.context, stdio))
             })
             .transpose()
             .expect("validated Host System configuration")
@@ -211,6 +212,7 @@ impl GuestStore {
             next_mcp_operation_rep: 0,
             mcp_operations: HashMap::new(),
             dropped_mcp_operations: Vec::new(),
+            usage_queries: Vec::new(),
 
             next_agent_run_rep: 0,
             agent_runs: HashMap::new(),
@@ -374,6 +376,10 @@ pub(crate) struct GuestStore {
     pub(super) next_mcp_operation_rep: u32,
     pub(super) mcp_operations: HashMap<u32, McpOperation>,
     pub(super) dropped_mcp_operations: Vec<McpOperation>,
+    pub(super) usage_queries: Vec<(
+        tokio_util::sync::CancellationToken,
+        tokio::task::JoinHandle<()>,
+    )>,
 
     pub(super) next_agent_run_rep: u32,
     pub(super) agent_runs: HashMap<u32, AgentRun>,

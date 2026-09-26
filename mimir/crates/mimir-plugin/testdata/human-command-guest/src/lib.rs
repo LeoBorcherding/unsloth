@@ -96,6 +96,21 @@ impl human_command_handler::Guest for HumanCommandGuest {
                 core::hint::spin_loop();
             },
             (_, "fail") => Err("requested command failure".into()),
+            ("echo", "usage") => {
+                use mimir::usage::aggregate_usage::{self, QueryRequest, Scope};
+                let snapshot = aggregate_usage::query(QueryRequest {
+                    scope: Scope::CurrentRoot,
+                    start_date: None,
+                    end_date: "2026-09-26".into(),
+                    as_of: "2026-09-26T12:00:00Z".into(),
+                    timezone_offset_minutes: 0,
+                })
+                .await?;
+                Ok(human_command_handler::CommandOutcome::Display(format!(
+                    "usage:{}",
+                    snapshot.totals.requests
+                )))
+            }
             ("echo", _) => Ok(human_command_handler::CommandOutcome::Display(format!(
                 "guest:{}",
                 request.tail
@@ -114,7 +129,6 @@ impl human_command_handler::Guest for HumanCommandGuest {
                 let frontend = match context.snapshot().unwrap().frontend {
                     runtime::Frontend::Tui => "tui",
                     runtime::Frontend::Headless => "headless",
-                    runtime::Frontend::Acp => "acp",
                 };
                 Ok(human_command_handler::CommandOutcome::Display(format!(
                     "frontend:{frontend}"

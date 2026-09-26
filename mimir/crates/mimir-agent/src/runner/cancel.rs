@@ -30,7 +30,9 @@ pub(super) fn combined_cancellation(
         combined.cancel();
         return combined;
     }
-    let combined = CancellationToken::new();
+    // Run settlement closes every escaped tool context synchronously. The watcher
+    // only forwards the independent global/graceful signals into this lifetime.
+    let combined = run_cancel.child_token();
     let child = combined.clone();
     tokio::spawn(async move {
         tokio::select! {
@@ -103,5 +105,25 @@ pub(super) fn poll_cancellation(
         graceful_cancel
             .is_cancelled()
             .then_some(CancellationKind::Graceful)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn settled_run_synchronously_closes_tool_cancellation() {
+        let run = CancellationToken::new();
+        let tools = combined_cancellation(
+            CancellationToken::new(),
+            run.clone(),
+            CancellationToken::new(),
+        );
+        run.cancel();
+        assert!(
+            tools.is_cancelled(),
+            "settlement must close stale tool contexts without scheduling a forwarding task"
+        );
     }
 }

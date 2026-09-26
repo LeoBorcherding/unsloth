@@ -266,6 +266,11 @@ impl ToolInvocationBroker {
             Ok(call) => call,
             Err(error) => return ToolResult::error(error),
         };
+        // An escaped attempt context has no authority to start a new call, even
+        // while its retained conversation still accepts later attempts.
+        if context.cancel_token.is_cancelled() {
+            return ToolResult::error("Tool execution cancelled");
+        }
         let name = tool.name().to_string();
         let tool_id = format!("plugin-{}", uuid::Uuid::new_v4());
         let mut context = context;
@@ -371,23 +376,22 @@ async fn finalize_nested_tool(
     let mut result = execution.result;
     result.metadata = (!finished.details.is_null()).then(|| finished.details.clone());
     result.presentation = Some(finished.presentation.clone().into());
-    if let Err(error) = persist_public_tool_result(runtime, &finished).await {
+    if let Err(error) = publish_public_tool_result(runtime, &finished, events).await {
         return ToolResult::error(error);
     }
-    if let Some(events) = events {
-        events.emit(crate::events::SessionEvent::Tool(
-            crate::events::ToolEvent::Finished(finished),
-        ));
-    }
-
     result
 }
 
-pub(super) async fn persist_public_tool_result(
+pub(super) async fn publish_public_tool_result(
     runtime: &crate::ToolExecutionRuntime,
     finished: &crate::FinishedTool,
+    events: Option<&crate::SessionEventEmitter>,
 ) -> Result<(), String> {
-    if let Some(memory) = &runtime.memory {
+    let _commit = match events {
+        Some(events) => Some(events.projection_commit().await),
+        None => None,
+    };
+    let target = if let Some(memory) = &runtime.memory {
         let result = mimir_types::ToolResultMessage {
             tool_call_id: finished.id.clone(),
             tool_name: finished.name.clone(),
@@ -398,7 +402,7 @@ pub(super) async fn persist_public_tool_result(
             is_error: finished.is_error,
             details: finished.details.clone(),
         };
-        memory
+        let outcome = memory
             .append_entries(
                 &runtime.session_id,
                 mimir_memory::SessionAppendParent::Active,
@@ -406,6 +410,21 @@ pub(super) async fn persist_public_tool_result(
             )
             .await
             .map_err(|error| format!("Could not persist tool result: {error}"))?;
+        outcome
+            .entry_ids
+            .last()
+            .cloned()
+            .map(mimir_memory::SessionLeafTarget::entry)
+    } else {
+        None
+    };
+    if let Some(events) = events {
+        events.emit(crate::events::SessionEvent::Tool(
+            crate::events::ToolEvent::Finished(finished.clone()),
+        ));
+        if let Some(target) = target {
+            events.committed_projection(&runtime.session_id, target);
+        }
     }
     Ok(())
 }
@@ -810,6 +829,10 @@ impl ToolStartedEmitter {
         let outcome = self
             .started
             .get_or_init(|| async {
+                let _commit = match &self.events {
+                    Some(events) => Some(events.projection_commit().await),
+                    None => None,
+                };
                 let start = mimir_types::ToolInvocationStart {
                     tool_call_id: self.tool_id.clone(),
                     tool_name: self.tool_name.clone(),
@@ -819,8 +842,8 @@ impl ToolStartedEmitter {
                         start: presentation.clone(),
                     },
                 };
-                if let Some(memory) = &self.runtime.memory {
-                    memory
+                let target = if let Some(memory) = &self.runtime.memory {
+                    let outcome = memory
                         .append_entries(
                             &self.runtime.session_id,
                             mimir_memory::SessionAppendParent::Active,
@@ -828,7 +851,14 @@ impl ToolStartedEmitter {
                         )
                         .await
                         .map_err(|error| format!("Could not persist tool admission: {error}"))?;
-                }
+                    outcome
+                        .entry_ids
+                        .last()
+                        .cloned()
+                        .map(mimir_memory::SessionLeafTarget::entry)
+                } else {
+                    None
+                };
                 if let Some(events) = &self.events {
                     events.emit(crate::events::SessionEvent::Tool(
                         crate::events::ToolEvent::Started {
@@ -843,6 +873,9 @@ impl ToolStartedEmitter {
                             ),
                         },
                     ));
+                    if let Some(target) = target {
+                        events.committed_projection(&self.runtime.session_id, target);
+                    }
                 }
                 Ok(presentation)
             })

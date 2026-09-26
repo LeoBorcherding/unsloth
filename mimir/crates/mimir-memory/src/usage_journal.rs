@@ -1,16 +1,23 @@
 //! Durable global model-request usage journal and pure statistics aggregation.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use fs2::FileExt;
 use mimir_types::{MimirError, Result, Usage, metrics};
 use serde::{Deserialize, Serialize};
+
+use tokio_util::sync::CancellationToken;
+
+mod aggregation;
+mod projection;
+
+pub use aggregation::aggregate_usage;
+use aggregation::{QueryAccumulator, SnapshotAccumulator};
 
 /// The global append-only usage journal.
 #[derive(Debug, Clone)]
@@ -208,9 +215,13 @@ impl UsageJournal {
     /// Returns an error when the journal cannot be locked, read, or parsed.
     pub async fn load(&self) -> Result<Vec<UsageRecord>> {
         let journal = self.clone();
-        tokio::task::spawn_blocking(move || journal.load_blocking())
+        let cancellation = CancellationToken::new();
+        let guard = cancellation.clone().drop_guard();
+        let result = tokio::task::spawn_blocking(move || journal.load_blocking(&cancellation))
             .await
-            .map_err(|error| MimirError::Config(format!("Usage journal task failed: {error}")))?
+            .map_err(|error| MimirError::Config(format!("Usage journal task failed: {error}")));
+        guard.disarm();
+        result?
     }
 
     fn append_blocking(&self, records: &[UsageRecord]) -> Result<()> {
@@ -230,7 +241,14 @@ impl UsageJournal {
             .open(&self.path)?;
         let (append_offset, needs_separator) = inspect_journal_tail(&mut file, &self.path)?;
 
-        file.set_len(append_offset)?;
+        if append_offset < file.metadata()?.len() {
+            recover_interrupted_tail(
+                &mut file,
+                &self.path,
+                append_offset,
+                publish_interrupted_archive,
+            )?;
+        }
         file.seek(SeekFrom::Start(append_offset))?;
         if needs_separator {
             file.write_all(b"\n")?;
@@ -253,16 +271,22 @@ impl UsageJournal {
         Ok(())
     }
 
-    fn load_blocking(&self) -> Result<Vec<UsageRecord>> {
-        let _lock = JournalLock::shared(&self.path)?;
-        let mut file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        parse_journal(&self.path, &bytes)
+    fn load_blocking(&self, cancellation: &CancellationToken) -> Result<Vec<UsageRecord>> {
+        let mut records = Vec::new();
+        self.scan_blocking(cancellation, |row| {
+            records.push(row.into_record()?);
+            Ok(())
+        })?;
+        Ok(records)
+    }
+
+    fn scan_blocking(
+        &self,
+        cancellation: &CancellationToken,
+        visit: impl FnMut(projection::Row<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let _lock = JournalLock::shared(&self.path, cancellation)?;
+        projection::scan(&self.path, cancellation, visit)
     }
 }
 fn inspect_journal_tail(file: &mut File, path: &Path) -> Result<(u64, bool)> {
@@ -309,6 +333,94 @@ fn inspect_journal_tail(file: &mut File, path: &Path) -> Result<(u64, bool)> {
     }
 }
 
+/// The publication callback must make the archive name durable before returning.
+/// Keep truncation here so every publication/sync error leaves the source intact.
+fn recover_interrupted_tail(
+    file: &mut File,
+    path: &Path,
+    offset: u64,
+    publish: impl FnOnce(tempfile::NamedTempFile, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut archive_path = path.as_os_str().to_os_string();
+    archive_path.push(format!(".interrupted-{}", uuid::Uuid::new_v4()));
+    let archive_path = PathBuf::from(archive_path);
+    let mut archive = tempfile::NamedTempFile::new_in(parent)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let bytes = std::io::copy(file, &mut archive)?;
+    archive.as_file().sync_all()?;
+    publish(archive, &archive_path)?;
+    file.set_len(offset)?;
+    tracing::warn!(bytes, archive = %archive_path.display(),
+        "Preserved interrupted usage append before recovery");
+    Ok(())
+}
+
+#[cfg(unix)]
+fn publish_interrupted_archive(
+    archive: tempfile::NamedTempFile,
+    destination: &Path,
+) -> std::io::Result<()> {
+    archive
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    crate::atomic_file::sync_parent(parent)
+}
+
+#[cfg(windows)]
+fn publish_interrupted_archive(
+    archive: tempfile::NamedTempFile,
+    destination: &Path,
+) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_NORMAL, MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileAttributesW,
+    };
+
+    // Close the already-synced file but retain cleanup of its temporary name on
+    // error. tempfile's persist_noclobber uses MoveFileExW without WRITE_THROUGH.
+    let source = archive.into_temp_path();
+    let source_wide: Vec<_> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination_wide: Vec<_> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: paths are NUL-terminated UTF-16. No REPLACE_EXISTING flag: a name
+    // collision must fail, never overwrite another recovery archive.
+    let published = unsafe {
+        SetFileAttributesW(source_wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) != 0
+            && MoveFileExW(
+                source_wide.as_ptr(),
+                destination_wide.as_ptr(),
+                MOVEFILE_WRITE_THROUGH,
+            ) != 0
+    };
+    if published {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn publish_interrupted_archive(
+    _archive: tempfile::NamedTempFile,
+    _destination: &Path,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Durable interrupted usage archive publication is unsupported on this platform",
+    ))
+}
+
 /// Returns the global journal path below `~/.mimir/agent`.
 #[must_use]
 pub fn global_usage_journal_path() -> PathBuf {
@@ -338,216 +450,67 @@ impl UsageService {
         }
     }
 
-    /// Loads and aggregates completed requests for one invoking root session.
+    /// Streams and aggregates completed requests off the async executor.
+    ///
+    /// Cancellation is cooperative, including while waiting for the journal lock.
+    /// Owners must cancel and await this operation before reporting settled recovery.
     ///
     /// # Errors
-    /// Returns journal validation or I/O errors.
+    /// Returns cancellation, journal validation or I/O errors.
     pub async fn snapshot<Tz>(
         &self,
         root_session_id: &str,
         now: DateTime<Utc>,
         timezone: &Tz,
+        cancellation: CancellationToken,
     ) -> Result<UsageSnapshot>
     where
-        Tz: TimeZone,
+        Tz: TimeZone + Clone + Send + 'static,
     {
-        let records = self.journal.load().await?;
-        Ok(aggregate_usage(
-            records.as_slice(),
-            now,
-            timezone,
-            root_session_id,
-        ))
+        let journal = self.journal.clone();
+        let root = root_session_id.to_owned();
+        let timezone = timezone.clone();
+        let guard = cancellation.clone().drop_guard();
+        let result = tokio::task::spawn_blocking(move || {
+            let mut aggregate = SnapshotAccumulator::new(&root, now, &timezone);
+            journal.scan_blocking(&cancellation, |row| {
+                aggregate.record(&row.fact());
+                Ok(())
+            })?;
+            projection::check_cancelled(&cancellation)?;
+            Ok(aggregate.finish())
+        })
+        .await
+        .map_err(|error| MimirError::Config(format!("Usage snapshot task failed: {error}")));
+        guard.disarm();
+        result?
     }
 
-    /// Queries an authorized root or global aggregate over an optional bounded daily range.
+    /// Queries an authorized root/global aggregate without retaining provider payloads.
     ///
     /// # Errors
-    /// Returns an error for invalid bounds, offsets, root identity, or journal I/O.
-    pub async fn query(&self, query: &UsageQuery) -> Result<UsageQueryResult> {
-        let timezone = FixedOffset::east_opt(i32::from(query.timezone_offset_minutes) * 60)
-            .ok_or_else(|| MimirError::Config("Usage timezone offset is invalid".to_string()))?;
-        if query.scope == UsageQueryScope::CurrentRoot && query.root_session_id.trim().is_empty() {
-            return Err(MimirError::Config(
-                "Current-root usage requires an invoking root session".to_string(),
-            ));
-        }
-        let as_of_date = query.as_of.with_timezone(&timezone).date_naive();
-        if query.end_date > as_of_date {
-            return Err(MimirError::Config(
-                "Usage query cannot include dates after as-of".to_string(),
-            ));
-        }
-        let max_daily_buckets = i64::try_from(Self::MAX_DAILY_BUCKETS).unwrap_or(i64::MAX);
-        let daily_len = if let Some(start) = query.start_date {
-            let days = query.end_date.signed_duration_since(start).num_days() + 1;
-            if !(1..=max_daily_buckets).contains(&days) {
-                return Err(MimirError::Config(format!(
-                    "Usage date range must contain 1 to {} days",
-                    Self::MAX_DAILY_BUCKETS
-                )));
-            }
-            usize::try_from(days).unwrap_or(Self::MAX_DAILY_BUCKETS)
-        } else {
-            0
-        };
-
-        let records = self.journal.load().await?;
-        let mut seen = HashSet::new();
-        let mut totals = TotalsAccumulator::default();
-        let mut models = BTreeMap::<(String, String), TotalsAccumulator>::new();
-        let mut daily = BTreeMap::<NaiveDate, DailyUsage>::new();
-        for record in records
-            .iter()
-            .filter(|record| record.completed_at <= query.as_of)
-        {
-            if !seen.insert(record.id.as_str())
-                || query.scope == UsageQueryScope::CurrentRoot
-                    && record.root_session_id != query.root_session_id
-            {
-                continue;
-            }
-            let date = record.completed_at.with_timezone(&timezone).date_naive();
-            if date > query.end_date || query.start_date.is_some_and(|start| date < start) {
-                continue;
-            }
-            totals.record(record, date);
-            models
-                .entry((record.provider.clone(), record.model.clone()))
-                .or_default()
-                .record(record, date);
-            if query.start_date.is_some() {
-                record_activity(&mut daily, record, date);
-            }
-        }
-        let daily = query.start_date.map_or_else(Vec::new, |start| {
-            (0..daily_len)
-                .map(|offset| {
-                    let date = start + Duration::days(i64::try_from(offset).unwrap_or(i64::MAX));
-                    daily.remove(&date).unwrap_or(DailyUsage {
-                        date,
-                        ..DailyUsage::default()
-                    })
-                })
-                .collect()
-        });
-        Ok(UsageQueryResult {
-            totals: totals.finish(),
-            models: models
-                .into_iter()
-                .map(|((provider, model), totals)| UsageQueryModel {
-                    provider,
-                    model,
-                    totals: totals.finish(),
-                })
-                .collect(),
-            daily,
+    /// Returns cancellation, invalid bounds/offset/root, or journal I/O errors.
+    pub async fn query(
+        &self,
+        query: &UsageQuery,
+        cancellation: CancellationToken,
+    ) -> Result<UsageQueryResult> {
+        let journal = self.journal.clone();
+        let mut aggregate = QueryAccumulator::new(query.clone())?;
+        let guard = cancellation.clone().drop_guard();
+        let result = tokio::task::spawn_blocking(move || {
+            journal.scan_blocking(&cancellation, |row| {
+                aggregate.record(&row.fact());
+                Ok(())
+            })?;
+            projection::check_cancelled(&cancellation)?;
+            Ok(aggregate.finish())
         })
+        .await
+        .map_err(|error| MimirError::Config(format!("Usage query task failed: {error}")));
+        guard.disarm();
+        result?
     }
-}
-
-/// Produces deterministic overview and model snapshots as of `now`.
-///
-/// Calendar membership is evaluated in `timezone`; weeks start on Monday.
-/// `root_session_id` binds Session totals and activity to the invoking root,
-/// including completed child requests attributed to that root.
-#[must_use]
-pub fn aggregate_usage<Tz>(
-    records: &[UsageRecord],
-    now: DateTime<Utc>,
-    timezone: &Tz,
-    root_session_id: &str,
-) -> UsageSnapshot
-where
-    Tz: TimeZone,
-{
-    let local_now = now.with_timezone(timezone);
-    let now_date = local_now.date_naive();
-    let now_week = now_date.iso_week();
-
-    let activity_start = now_date - Duration::days(364);
-    let mut overview = PeriodAccumulator::default();
-    let mut models = BTreeMap::<(String, String), PeriodAccumulator>::new();
-
-    let mut activity = BTreeMap::<NaiveDate, DailyUsage>::new();
-
-    let mut session_activity = BTreeMap::<NaiveDate, DailyUsage>::new();
-
-    let mut seen_ids = HashSet::new();
-    for record in records.iter().filter(|record| record.completed_at <= now) {
-        if !seen_ids.insert(record.id.as_str()) {
-            continue;
-        }
-        let local_completed = record.completed_at.with_timezone(timezone);
-        let completed_date = local_completed.date_naive();
-        let periods = PeriodMembership {
-            session: record.root_session_id == root_session_id,
-            week: completed_date.iso_week() == now_week,
-            month: completed_date.year() == now_date.year()
-                && completed_date.month() == now_date.month(),
-        };
-        overview.record(record, periods, completed_date);
-        models
-            .entry((record.provider.clone(), record.model.clone()))
-            .or_default()
-            .record(record, periods, completed_date);
-        if completed_date >= activity_start {
-            record_activity(&mut activity, record, completed_date);
-            if record.root_session_id == root_session_id {
-                record_activity(&mut session_activity, record, completed_date);
-            }
-        }
-    }
-
-    UsageSnapshot {
-        overview: overview.finish(),
-        models: models
-            .into_iter()
-            .map(|((provider, model), periods)| ModelUsage {
-                provider,
-                model,
-                periods: periods.finish(),
-            })
-            .collect(),
-
-        activity: activity_series(&mut activity, activity_start),
-        session_activity: activity_series(&mut session_activity, activity_start),
-    }
-}
-
-fn record_activity(
-    activity: &mut BTreeMap<NaiveDate, DailyUsage>,
-    record: &UsageRecord,
-    completed_date: NaiveDate,
-) {
-    let day = activity
-        .entry(completed_date)
-        .or_insert_with(|| DailyUsage {
-            date: completed_date,
-            ..DailyUsage::default()
-        });
-    day.tokens = day
-        .tokens
-        .saturating_add(record.usage.input_tokens)
-        .saturating_add(record.usage.output_tokens)
-        .saturating_add(record.usage.reasoning_tokens);
-    day.requests = day.requests.saturating_add(1);
-}
-
-fn activity_series(
-    activity: &mut BTreeMap<NaiveDate, DailyUsage>,
-    start: NaiveDate,
-) -> Vec<DailyUsage> {
-    let count = i64::try_from(UsageService::MAX_DAILY_BUCKETS).unwrap_or(i64::MAX);
-    (0_i64..count)
-        .map(|offset| {
-            let date = start + Duration::days(offset);
-            activity.remove(&date).unwrap_or(DailyUsage {
-                date,
-                ..DailyUsage::default()
-            })
-        })
-        .collect()
 }
 
 struct JournalLock {
@@ -556,32 +519,39 @@ struct JournalLock {
 
 impl JournalLock {
     fn exclusive(path: &Path) -> Result<Self> {
-        Self::acquire(path, true)
+        let file = Self::open(path)?;
+        FileExt::lock_exclusive(&file)?;
+        Ok(Self { file })
     }
 
-    fn shared(path: &Path) -> Result<Self> {
-        Self::acquire(path, false)
+    fn shared(path: &Path, cancellation: &CancellationToken) -> Result<Self> {
+        projection::check_cancelled(cancellation)?;
+        let file = Self::open(path)?;
+        loop {
+            projection::check_cancelled(cancellation)?;
+            match FileExt::try_lock_shared(&file) {
+                Ok(()) => return Ok(Self { file }),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
-    fn acquire(path: &Path, exclusive: bool) -> Result<Self> {
+    fn open(path: &Path) -> Result<File> {
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
             std::fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new()
+        Ok(OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(lock_path(path))?;
-        if exclusive {
-            FileExt::lock_exclusive(&file)?;
-        } else {
-            FileExt::lock_shared(&file)?;
-        }
-        Ok(Self { file })
+            .open(lock_path(path))?)
     }
 }
 
@@ -597,62 +567,6 @@ fn lock_path(path: &Path) -> PathBuf {
     value.into()
 }
 
-fn parse_journal(path: &Path, bytes: &[u8]) -> Result<Vec<UsageRecord>> {
-    let mut records = Vec::new();
-    let mut record_indexes = HashMap::new();
-    let mut line_start = 0;
-    let mut line_number = 1;
-
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte != b'\n' {
-            continue;
-        }
-        let record = parse_complete_line(path, line_number, &bytes[line_start..index])?;
-        push_unique_record(path, line_number, record, &mut records, &mut record_indexes)?;
-        line_start = index + 1;
-        line_number += 1;
-    }
-
-    if line_start == bytes.len() {
-        return Ok(records);
-    }
-
-    match serde_json::from_slice::<UsageRecord>(&bytes[line_start..]) {
-        Ok(record) => {
-            push_unique_record(path, line_number, record, &mut records, &mut record_indexes)?;
-            Ok(records)
-        }
-        Err(error) if error.is_eof() => Ok(records),
-        Err(error) => Err(invalid_line(path, line_number, error)),
-    }
-}
-
-fn push_unique_record(
-    path: &Path,
-    line_number: usize,
-    record: UsageRecord,
-    records: &mut Vec<UsageRecord>,
-    record_indexes: &mut HashMap<String, usize>,
-) -> Result<()> {
-    if let Some(index) = record_indexes.get(&record.id).copied() {
-        if records[index] == record {
-            return Ok(());
-        }
-        return Err(MimirError::Config(format!(
-            "Usage journal '{}' line {line_number} conflicts with an earlier record id '{}'",
-            path.display(),
-            record.id
-        )));
-    }
-    record_indexes.insert(record.id.clone(), records.len());
-    records.push(record);
-    Ok(())
-}
-
-fn parse_complete_line(path: &Path, line_number: usize, line: &[u8]) -> Result<UsageRecord> {
-    serde_json::from_slice(line).map_err(|error| invalid_line(path, line_number, error))
-}
-
 #[expect(
     clippy::needless_pass_by_value,
     reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
@@ -664,107 +578,11 @@ fn invalid_line(path: &Path, line_number: usize, error: serde_json::Error) -> Mi
     ))
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PeriodMembership {
-    session: bool,
-    week: bool,
-    month: bool,
-}
-
-#[derive(Default)]
-struct PeriodAccumulator {
-    overall: TotalsAccumulator,
-    session: TotalsAccumulator,
-    week: TotalsAccumulator,
-    month: TotalsAccumulator,
-}
-
-impl PeriodAccumulator {
-    fn record(
-        &mut self,
-        record: &UsageRecord,
-        periods: PeriodMembership,
-        completed_date: NaiveDate,
-    ) {
-        self.overall.record(record, completed_date);
-        if periods.session {
-            self.session.record(record, completed_date);
-        }
-        if periods.week {
-            self.week.record(record, completed_date);
-        }
-        if periods.month {
-            self.month.record(record, completed_date);
-        }
-    }
-
-    fn finish(self) -> UsagePeriods {
-        UsagePeriods {
-            overall: self.overall.finish(),
-            session: self.session.finish(),
-            week: self.week.finish(),
-            month: self.month.finish(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct TotalsAccumulator {
-    totals: UsageTotals,
-    root_sessions: HashSet<String>,
-
-    active_dates: HashSet<NaiveDate>,
-}
-
-impl TotalsAccumulator {
-    fn record(&mut self, record: &UsageRecord, completed_date: NaiveDate) {
-        let usage = &record.usage;
-        self.totals.input_tokens = self.totals.input_tokens.saturating_add(usage.input_tokens);
-        self.totals.output_tokens = self
-            .totals
-            .output_tokens
-            .saturating_add(usage.output_tokens);
-        self.totals.reasoning_tokens = self
-            .totals
-            .reasoning_tokens
-            .saturating_add(usage.reasoning_tokens);
-        self.totals.cache_read_tokens = self
-            .totals
-            .cache_read_tokens
-            .saturating_add(usage.cache_read_tokens);
-        self.totals.cache_write_tokens = self
-            .totals
-            .cache_write_tokens
-            .saturating_add(usage.cache_write_tokens);
-        self.totals.cache_read_reported_requests = self
-            .totals
-            .cache_read_reported_requests
-            .saturating_add(u64::from(usage.cache_read_reported()));
-        if usage.cache_read_reported() {
-            self.totals.cache_reported_input_tokens = self
-                .totals
-                .cache_reported_input_tokens
-                .saturating_add(usage.input_tokens);
-        }
-        self.totals.requests = self.totals.requests.saturating_add(1);
-        self.root_sessions.insert(record.root_session_id.clone());
-
-        self.active_dates.insert(completed_date);
-    }
-
-    fn finish(mut self) -> UsageTotals {
-        self.totals.sessions = self.root_sessions.len() as u64;
-
-        self.totals.active_days = self.active_dates.len() as u64;
-        self.totals
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{collections::HashSet, sync::Arc};
 
-    use chrono::{FixedOffset, TimeZone};
+    use chrono::{Datelike, FixedOffset, TimeZone};
     use serde_json::json;
 
     use super::*;
@@ -923,7 +741,7 @@ mod tests {
             }
         });
 
-        let records = journal.load_blocking().unwrap();
+        let records = journal.load_blocking(&CancellationToken::new()).unwrap();
         assert_eq!(records.len(), 128);
         assert_eq!(
             records
@@ -1210,7 +1028,10 @@ mod tests {
             as_of: utc("2026-04-10T23:59:59Z"),
             timezone_offset_minutes: 0,
         };
-        let result = service.query(&query).await.unwrap();
+        let result = service
+            .query(&query, CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(result.totals.requests, 2);
         assert_eq!(result.totals.input_tokens, 15);
         assert_eq!(result.totals.sessions, 1);
@@ -1219,22 +1040,614 @@ mod tests {
         assert_eq!(result.daily[2].requests, 0);
 
         let global = service
-            .query(&UsageQuery {
-                scope: UsageQueryScope::Global,
-                ..query.clone()
-            })
+            .query(
+                &UsageQuery {
+                    scope: UsageQueryScope::Global,
+                    ..query.clone()
+                },
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(global.totals.requests, 3);
         assert_eq!(global.totals.input_tokens, 114);
 
         let error = service
-            .query(&UsageQuery {
-                start_date: Some(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()),
-                ..query
-            })
+            .query(
+                &UsageQuery {
+                    start_date: Some(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()),
+                    ..query
+                },
+                CancellationToken::new(),
+            )
             .await
             .expect_err("ranges over the contract cap must be rejected");
         assert!(error.to_string().contains("1 to 365 days"));
+    }
+    #[tokio::test]
+    async fn streaming_snapshot_matches_owned_facts_without_losing_diagnostics() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let journal = UsageJournal::new(&path);
+        let root = "root\nwith escaped identity";
+        let records = [
+            record(
+                "a",
+                "2026-04-08T10:00:00.000000001Z",
+                root,
+                "child",
+                "provider",
+                "model",
+                UsageSource::Main,
+                Usage {
+                    input_tokens: 9,
+                    output_tokens: 3,
+                    provider_usage: json!({
+                        "unrelated": "x".repeat(64 * 1024),
+                        "last_provider_usage": {"gemini": {"cachedContentTokenCount": 0}}
+                    }),
+                    ..Usage::default()
+                },
+            ),
+            record(
+                "b",
+                "2026-04-08T11:00:00Z",
+                "other",
+                "other",
+                "provider",
+                "model",
+                UsageSource::Retry,
+                Usage {
+                    input_tokens: 7,
+                    output_tokens: 2,
+                    cache_read_tokens: 3,
+                    ..Usage::default()
+                },
+            ),
+            record(
+                "future",
+                "2026-04-08T12:00:00.000000001Z",
+                root,
+                root,
+                "provider",
+                "model",
+                UsageSource::Main,
+                Usage::default(),
+            ),
+        ];
+        journal.append_all(&records).await.unwrap();
+        journal.append(&records[0]).await.unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"id\":\"unfinished")
+            .unwrap();
+        assert_eq!(journal.load().await.unwrap(), records);
+        let now = utc("2026-04-08T12:00:00Z");
+        let offset = FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        let snapshot = UsageService::new(path)
+            .snapshot(root, now, &offset, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(snapshot, aggregate_usage(&records, now, &offset, root));
+        assert_eq!(snapshot.overview.overall.requests, 2);
+        assert_eq!(snapshot.overview.overall.cache_read_reported_requests, 2);
+        assert_eq!(snapshot.overview.session.requests, 1);
+    }
+
+    #[tokio::test]
+    async fn scoped_query_validates_conflicting_metadata_and_malformed_excluded_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let journal = UsageJournal::new(&path);
+        let mut fact = record(
+            "duplicate",
+            "2026-04-08T10:00:00Z",
+            "excluded",
+            "child",
+            "provider",
+            "model",
+            UsageSource::Main,
+            Usage {
+                provider_usage: json!({"diagnostic": 1}),
+                ..Usage::default()
+            },
+        );
+        journal.append(&fact).await.unwrap();
+        fact.usage.provider_usage = json!({"diagnostic": 2});
+        journal.append(&fact).await.unwrap();
+        let query = UsageQuery {
+            scope: UsageQueryScope::CurrentRoot,
+            root_session_id: "included".into(),
+            start_date: None,
+            end_date: utc("2026-04-08T12:00:00Z").date_naive(),
+            as_of: utc("2026-04-08T12:00:00Z"),
+            timezone_offset_minutes: 0,
+        };
+        let service = UsageService::new(&path);
+        let error = service
+            .query(&query, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("conflicts with an earlier record id")
+        );
+        let malformed = b"{not json}\n";
+        std::fs::write(&path, malformed).unwrap();
+        assert!(
+            service
+                .query(&query, CancellationToken::new())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("line 1")
+        );
+        assert_eq!(std::fs::read(path).unwrap(), malformed);
+    }
+
+    #[tokio::test]
+    async fn cancelled_query_settles_while_another_owner_still_holds_the_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let lock = JournalLock::exclusive(&path).unwrap();
+        let cancellation = CancellationToken::new();
+        let token = cancellation.clone();
+        let task = tokio::spawn(async move {
+            UsageService::new(path)
+                .snapshot("root", Utc::now(), &Utc, token)
+                .await
+        });
+        tokio::task::yield_now().await;
+        cancellation.cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("cancellation must not await the writer's unlock")
+            .unwrap();
+        assert!(matches!(result, Err(MimirError::Cancelled)));
+        drop(lock);
+    }
+
+    #[test]
+    fn streaming_cancellation_between_rows_releases_its_read_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let journal = UsageJournal::new(temp.path().join("usage.jsonl"));
+        journal
+            .append_blocking(&[
+                record(
+                    "a",
+                    "2026-04-08T10:00:00Z",
+                    "root",
+                    "root",
+                    "provider",
+                    "model",
+                    UsageSource::Main,
+                    Usage::default(),
+                ),
+                record(
+                    "b",
+                    "2026-04-08T10:00:00Z",
+                    "root",
+                    "root",
+                    "provider",
+                    "model",
+                    UsageSource::Main,
+                    Usage::default(),
+                ),
+            ])
+            .unwrap();
+        let cancellation = CancellationToken::new();
+        let mut visited = 0;
+        let result = journal.scan_blocking(&cancellation, |_| {
+            visited += 1;
+            cancellation.cancel();
+            Ok(())
+        });
+        assert!(matches!(result, Err(MimirError::Cancelled)));
+        assert_eq!(visited, 1);
+        let lock = JournalLock::open(journal.path()).unwrap();
+        FileExt::try_lock_exclusive(&lock).unwrap();
+        FileExt::unlock(&lock).unwrap();
+    }
+
+    #[test]
+    fn archive_publication_never_clobbers_an_existing_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("archive");
+        std::fs::write(&destination, b"earlier recovery").unwrap();
+        let mut archive = tempfile::NamedTempFile::new_in(temp.path()).unwrap();
+        archive.write_all(b"new interrupted tail").unwrap();
+        archive.as_file().sync_all().unwrap();
+        assert!(publish_interrupted_archive(archive, &destination).is_err());
+        assert_eq!(std::fs::read(destination).unwrap(), b"earlier recovery");
+    }
+
+    #[test]
+    fn archive_publication_and_sync_errors_preserve_source_before_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let prefix = b"complete prefix\n";
+        let tail = b"{\"id\":\"interrupted";
+        let original = [prefix.as_slice(), tail.as_slice()].concat();
+        for fail_after_publication in [false, true] {
+            std::fs::write(&path, &original).unwrap();
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let mut published = None;
+            let error = recover_interrupted_tail(
+                &mut file,
+                &path,
+                prefix.len() as u64,
+                |archive, destination| {
+                    assert_eq!(std::fs::read(&path).unwrap(), original);
+                    assert_eq!(std::fs::read(archive.path()).unwrap(), tail);
+                    if fail_after_publication {
+                        archive
+                            .persist_noclobber(destination)
+                            .map_err(|error| error.error)?;
+                        published = Some(destination.to_path_buf());
+                        return Err(std::io::Error::other(
+                            "injected archive directory sync failure",
+                        ));
+                    }
+                    std::fs::write(destination, b"earlier recovery")?;
+                    let result = publish_interrupted_archive(archive, destination);
+                    assert_eq!(std::fs::read(destination).unwrap(), b"earlier recovery");
+                    result
+                },
+            )
+            .unwrap_err();
+            if fail_after_publication {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("injected archive directory sync failure")
+                );
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            if let Some(published) = published {
+                assert_eq!(std::fs::read(published).unwrap(), tail);
+            }
+            recover_interrupted_tail(
+                &mut file,
+                &path,
+                prefix.len() as u64,
+                publish_interrupted_archive,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), prefix);
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_tail_is_archived_before_append_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let tail = b"{\"id\":\"interrupted";
+        std::fs::write(&path, tail).unwrap();
+        let journal = UsageJournal::new(&path);
+        let fact = record(
+            "kept",
+            "2026-04-08T10:00:00Z",
+            "root",
+            "root",
+            "provider",
+            "model",
+            UsageSource::Main,
+            Usage::default(),
+        );
+        journal.append(&fact).await.unwrap();
+        let archives: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("usage.jsonl.interrupted-")
+            })
+            .collect();
+        assert_eq!(archives.len(), 1);
+        assert_eq!(std::fs::read(&archives[0]).unwrap(), tail);
+        assert_eq!(journal.load().await.unwrap(), [fact]);
+        std::fs::write(&path, b"{not json}").unwrap();
+        assert!(
+            journal
+                .append(&record(
+                    "next",
+                    "2026-04-08T10:00:00Z",
+                    "root",
+                    "root",
+                    "provider",
+                    "model",
+                    UsageSource::Main,
+                    Usage::default()
+                ))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"{not json}");
+    }
+
+    #[tokio::test]
+    async fn streaming_rows_preserve_semantic_duplicates_crlf_and_valid_unterminated_tail() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let fact = record(
+            "kept",
+            "2026-04-08T10:00:00Z",
+            "root",
+            "child",
+            "provider",
+            "model",
+            UsageSource::Main,
+            Usage {
+                input_tokens: u64::MAX,
+                output_tokens: 3,
+                provider_usage: json!({"openai": {"cached_tokens": 0}, "diagnostic": [1, 2, 3]}),
+                ..Usage::default()
+            },
+        );
+        let typed = serde_json::to_string(&fact).unwrap();
+        let value = serde_json::to_value(&fact).unwrap();
+        let fields = value
+            .as_object()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|(key, value)| format!("{}:{value}", serde_json::to_string(key).unwrap()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let reordered = format!("{{{fields}}}");
+        assert_ne!(typed, reordered);
+        let bytes = format!("{typed}\r\n{reordered}");
+        std::fs::write(&path, &bytes).unwrap();
+        let journal = UsageJournal::new(&path);
+        assert_eq!(journal.load().await.unwrap(), std::slice::from_ref(&fact));
+        let snapshot = UsageService::new(&path)
+            .snapshot(
+                "root",
+                utc("2026-04-08T12:00:00Z"),
+                &Utc,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot.overview.overall.requests, 1);
+        assert_eq!(snapshot.overview.overall.input_tokens, u64::MAX);
+        assert_eq!(snapshot.overview.overall.cache_read_reported_requests, 1);
+        assert_eq!(snapshot.activity.last().unwrap().tokens, u64::MAX);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+
+        let mut second = fact.clone();
+        second.id = "second".into();
+        journal.append(&second).await.unwrap();
+        assert_eq!(journal.load().await.unwrap(), [fact, second]);
+    }
+
+    fn provider_row(metadata: &str, cache_read_tokens: u64) -> String {
+        format!(
+            r#"{{"id":"row","completedAt":"2026-04-08T10:00:00Z",
+                "rootSessionId":"excluded","sessionId":"child","provider":"provider",
+                "model":"model","source":"main","usage":{{"input_tokens":1,
+                "output_tokens":0,"cache_read_tokens":{cache_read_tokens},"provider_usage":{metadata}}}}}"#,
+        ).replace('\n', "")
+    }
+
+    fn excluded_root_query() -> UsageQuery {
+        UsageQuery {
+            scope: UsageQueryScope::CurrentRoot,
+            root_session_id: "included".into(),
+            start_date: None,
+            end_date: utc("2026-04-08T12:00:00Z").date_naive(),
+            as_of: utc("2026-04-08T12:00:00Z"),
+            timezone_offset_minutes: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_metadata_rejects_invalid_scalars_before_filtering_or_deduplication() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let journal = UsageJournal::new(&path);
+        let service = UsageService::new(&path);
+        let query = excluded_root_query();
+        for metadata in [
+            r#"{"diagnostic":"\ud800"}"#,
+            r#"{"diagnostic":"\udc00"}"#,
+            r#"{"\ud800":0}"#,
+            r#"{"diagnostic":1e999}"#,
+            r#"{"diagnostic":-1e999}"#,
+            r#"{"diagnostic":[{"nested":"\ud800"}]}"#,
+            r#"{"diagnostic":1e999,"diagnostic":0}"#,
+            r#"{"diagnostic":0,"diagnostic":1e999}"#,
+            r#"{"diagnostic":"\ud800","diagnostic":"valid"}"#,
+            r#"{"openai":{"cached_tokens":0},"diagnostic":1e999}"#,
+        ] {
+            for cache_read_tokens in [0, 1] {
+                let invalid = provider_row(metadata, cache_read_tokens);
+                let owned_error = serde_json::from_str::<UsageRecord>(&invalid).unwrap_err();
+                assert!(!owned_error.is_eof(), "{metadata}");
+                let valid = provider_row("null", cache_read_tokens);
+                for (rows, line) in [
+                    (invalid.clone(), 1),
+                    (format!("{valid}\n{invalid}"), 2),
+                    (format!("{invalid}\n{valid}"), 1),
+                    (format!("{invalid}\n{invalid}"), 1),
+                ] {
+                    for ending in ["", "\n"] {
+                        let bytes = format!("{rows}{ending}");
+                        std::fs::write(&path, &bytes).unwrap();
+                        let errors = [
+                            journal.load().await.unwrap_err(),
+                            service
+                                .snapshot("included", query.as_of, &Utc, CancellationToken::new())
+                                .await
+                                .unwrap_err(),
+                            service
+                                .query(&query, CancellationToken::new())
+                                .await
+                                .unwrap_err(),
+                        ];
+                        for error in errors {
+                            assert!(
+                                error
+                                    .to_string()
+                                    .contains(&format!("line {line} is invalid")),
+                                "{metadata}: {error}"
+                            );
+                        }
+                        assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+                    }
+                }
+                // Invalid metadata must not be hidden by a later EOF in a torn row.
+                let incomplete = &invalid[..invalid.len() - 1];
+                assert!(
+                    !serde_json::from_str::<UsageRecord>(incomplete)
+                        .unwrap_err()
+                        .is_eof()
+                );
+                std::fs::write(&path, incomplete).unwrap();
+                assert!(journal.load().await.is_err());
+                assert!(
+                    service
+                        .snapshot("included", query.as_of, &Utc, CancellationToken::new())
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    service
+                        .query(&query, CancellationToken::new())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), incomplete.as_bytes());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_metadata_preserves_valid_scalars_and_ignored_usage_extensions() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let journal = UsageJournal::new(&path);
+        let service = UsageService::new(&path);
+        let query = excluded_root_query();
+        for metadata in [
+            "null",
+            "true",
+            "[]",
+            "18446744073709551616",
+            "-1e308",
+            "0e999",
+            r#"{"diagnostic":"\ud83d\ude00","\ud83d\ude00":"key"}"#,
+            r#"{"openai":{"cached_tokens":0},"openai":null}"#,
+            r#"{"openai":null,"openai":{"cached_tokens":0},"diagnostic":[false,1.5,-7,"text"]}"#,
+        ] {
+            let row = provider_row(metadata, 0).replace(
+                "\"provider_usage\":",
+                r#""future_usage_field":{"diagnostic":"\ud800","number":1e999},"provider_usage":"#,
+            );
+            let owned: UsageRecord = serde_json::from_str(&row).unwrap();
+            let bytes = format!("{row}\n{row}\n");
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(journal.load().await.unwrap(), std::slice::from_ref(&owned));
+            let snapshot = service
+                .snapshot("included", query.as_of, &Utc, CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(
+                snapshot,
+                aggregate_usage(&[owned], query.as_of, &Utc, "included")
+            );
+            assert_eq!(
+                service
+                    .query(&query, CancellationToken::new())
+                    .await
+                    .unwrap()
+                    .totals
+                    .requests,
+                0
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_metadata_nesting_limit_matches_owned_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let journal = UsageJournal::new(&path);
+        let service = UsageService::new(&path);
+        let query = excluded_root_query();
+        for depth in 123..=129 {
+            let metadata = format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
+            let bytes = format!("{}\n", provider_row(&metadata, 0));
+            let accepted = serde_json::from_str::<UsageRecord>(&bytes).is_ok();
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(journal.load().await.is_ok(), accepted, "depth {depth}");
+            assert_eq!(
+                service
+                    .snapshot("included", query.as_of, &Utc, CancellationToken::new())
+                    .await
+                    .is_ok(),
+                accepted,
+                "depth {depth}"
+            );
+            assert_eq!(
+                service
+                    .query(&query, CancellationToken::new())
+                    .await
+                    .is_ok(),
+                accepted,
+                "depth {depth}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_rows_reject_complete_schema_errors_without_rewriting_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let fact = record(
+            "kept",
+            "2026-04-08T10:00:00Z",
+            "root",
+            "child",
+            "provider",
+            "model",
+            UsageSource::Main,
+            Usage::default(),
+        );
+        let mut unknown = serde_json::to_value(&fact).unwrap();
+        unknown["unknownFact"] = true.into();
+        let mut missing = serde_json::to_value(&fact).unwrap();
+        missing["usage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("input_tokens");
+        let mut invalid_source = serde_json::to_value(&fact).unwrap();
+        invalid_source["source"] = "unrecognized".into();
+        for bytes in [
+            "\n".to_string(),
+            "{\"id\":\"interrupted\n".into(),
+            format!("{unknown}\n"),
+            format!("{missing}\n"),
+            format!("{invalid_source}\n"),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            let error = UsageService::new(&path)
+                .snapshot("root", Utc::now(), &Utc, CancellationToken::new())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("line 1"));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+        }
     }
 }

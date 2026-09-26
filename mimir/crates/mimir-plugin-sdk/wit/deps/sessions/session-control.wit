@@ -3,10 +3,15 @@
 /// exact live incarnation. Releasing the last owner stops its work but never
 /// deletes saved conversation data.
 interface session-control {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:agent/agent-types@3.0.0.{message};
-    use mimir:observations/session-observation@2.0.0.{observation, question-option, question, user-request};
+    use mimir:observations/session-observation@3.0.0.{observation, question-option, question, user-request};
     use mimir:input/types@1.0.0.{input, delivery};
+    use mimir:commands/human-commands@3.0.0.{descriptor};
+
+    /// Display is transient, not a saved assistant message. Submitted identifies
+    /// already-admitted session work; losing the reply does not undo admission.
+    variant command-result { handled, display(string), submitted(string) }
 
     enum mode { build, plan }
     record configuration {
@@ -167,6 +172,11 @@ interface session-control {
 
 
     resource session {
+        /// Effective session registry, including resolved names and availability.
+        commands: func() -> result<list<descriptor>, string>;
+        /// Unknown commands and unavailable native UI actions are errors, never
+        /// model prompts. Acceptance pins the contribution generation.
+        command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, string>;
         /// Connect all declarations before publishing any. Names must be unique
         /// across configured servers and all live attachments, even if identical.
         /// Failure leaves existing capabilities unchanged. Changes refresh tools

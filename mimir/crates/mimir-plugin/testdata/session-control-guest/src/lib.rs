@@ -143,7 +143,7 @@ impl Commands for Probe {
                     let result = snapshot
                         .invoke(tool, mimir_plugin_sdk::json::to_wire(&input)?)
                         .await?;
-                    json!({"content": result.content, "is_error": result.is_error})
+                    json!(result)
                 } else {
                     json!(snapshot.list())
                 }
@@ -178,7 +178,9 @@ impl Commands for Probe {
                 json!(self.session(&name)?.status(context).await?)
             }
             Action::Status { name: None } => {
-                json!(mimir_plugin_sdk::session::status(context).await?)
+                let session =
+                    api::current(context)?.ok_or("this call has no associated session")?;
+                json!(session.status(context).await?)
             }
             Action::Notify {
                 name: Some(name),
@@ -188,7 +190,9 @@ impl Commands for Probe {
                 json!({"notified": true})
             }
             Action::Notify { name: None, notice } => {
-                mimir_plugin_sdk::session::notify(context, &notice)?;
+                let session =
+                    api::current(context)?.ok_or("this call has no associated session")?;
+                session.notify(&notice)?;
                 json!({"notified": true})
             }
             Action::Configure {

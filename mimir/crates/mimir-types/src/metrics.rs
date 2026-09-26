@@ -96,8 +96,10 @@ counters! {
     JSONL_FILE_LOAD_BYTES => jsonl_file_load_bytes;
     /// Cached sessions discarded and reloaded because the file changed underneath.
     JSONL_RELOADS => jsonl_reloads;
-    /// Uncached session files scanned for a summary (revision or projection).
+    /// Session files scanned for listing metadata, revision, or projection.
     JSONL_SUMMARY_SCANS => jsonl_summary_scans;
+    /// Bytes parsed by summary scans, including session discovery.
+    JSONL_SUMMARY_BYTES => jsonl_summary_bytes;
     /// Model-visible projections built from an active path.
     JSONL_PROJECTIONS => jsonl_projections;
     /// Messages cloned into those projections.
@@ -171,6 +173,7 @@ mod tests {
     fn snapshot_renders_every_counter_as_a_key_value_pair() {
         let line = Snapshot {
             jsonl_cached_sessions: 8,
+            jsonl_summary_bytes: 42,
             plugin_mcp_events: 2,
             ..Snapshot::default()
         }
@@ -178,7 +181,8 @@ mod tests {
 
         assert!(line.starts_with("jsonl_cached_sessions=8 jsonl_cached_entries=0 "));
         assert!(line.ends_with(" plugin_mcp_events=2"));
-        assert_eq!(line.split(' ').count(), 26);
+        assert!(line.contains(" jsonl_summary_bytes=42 "));
+        assert_eq!(line.split(' ').count(), 27);
         assert!(line.split(' ').all(|pair| {
             pair.split_once('=')
                 .is_some_and(|(key, value)| !key.is_empty() && value.parse::<u64>().is_ok())

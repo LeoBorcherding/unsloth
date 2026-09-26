@@ -57,40 +57,13 @@ pub(crate) struct RetainedShellState {
     pub env_removed: Vec<String>,
 }
 
-/// Exclusive owner of a retained shell process.
-#[derive(Clone)]
-pub(crate) enum RetainedTerminalBackend {
-    Native(u32),
-    Delegated(crate::ShellProcessHandle),
-}
-
-impl RetainedTerminalBackend {
-    pub(crate) async fn terminate(&self) -> Result<(), String> {
-        match self {
-            Self::Native(pid) => {
-                process_control::terminate_process_tree(*pid).await;
-                Ok(())
-            }
-            Self::Delegated(process) => process.kill().await,
-        }
-    }
-
-    fn retire(&self, running: bool) {
-        match self {
-            Self::Native(pid) if running => process_control::terminate_process_tree_blocking(*pid),
-            Self::Delegated(process) => process.retire(),
-            Self::Native(_) => {}
-        }
-    }
-}
-
 /// Retained shell process and server-owned unread-output position.
 #[derive(Clone)]
 pub(crate) struct RetainedTerminal {
     pub session_id: u32,
     pub launch_id: uuid::Uuid,
     pub started_at_ms: u64,
-    pub backend: RetainedTerminalBackend,
+    pub pid: u32,
     /// The existing per-launch drain lock also identifies snapshots across ID reuse.
     pub drain_lock: Arc<tokio::sync::Mutex<()>>,
     pub cwd: String,
@@ -111,8 +84,9 @@ impl RetainedTerminal {
     }
 
     pub(crate) fn retire(&self) {
-        self.backend
-            .retire(self.status == RetainedTerminalStatus::Running);
+        if self.status == RetainedTerminalStatus::Running {
+            process_control::terminate_process_tree_blocking(self.pid);
+        }
         let _ = std::fs::remove_file(&self.log_path);
     }
 }
@@ -390,10 +364,7 @@ impl ToolRuntimeState {
             .collect::<Vec<_>>();
         let mut terminations = tokio::task::JoinSet::new();
         for terminal in &running {
-            let backend = terminal.backend.clone();
-            terminations.spawn(async move {
-                let _ = backend.terminate().await;
-            });
+            terminations.spawn(process_control::terminate_process_tree(terminal.pid));
         }
         while terminations.join_next().await.is_some() {}
         for terminal in running {
@@ -526,44 +497,12 @@ impl ToolRuntimeState {
 mod tests {
     use super::*;
 
-    struct RetirementProbe {
-        store: std::sync::Weak<RetainedTerminalStore>,
-        retired: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::ShellProcess for RetirementProbe {
-        async fn wait(&self) -> Result<Option<i32>, String> {
-            Ok(Some(0))
-        }
-        async fn output(&self) -> Result<crate::ShellProcessOutput, String> {
-            Ok(crate::ShellProcessOutput::default())
-        }
-        async fn kill(&self) -> Result<(), String> {
-            Ok(())
-        }
-        fn retire(&self) {
-            if let Some(store) = self.store.upgrade() {
-                assert!(
-                    store.registry.try_lock().is_some(),
-                    "retirement must run outside the registry lock"
-                );
-            }
-            self.retired
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    fn completed_terminal(
-        session_id: u32,
-        process: crate::ShellProcessHandle,
-        log_path: PathBuf,
-    ) -> RetainedTerminal {
+    fn completed_terminal(session_id: u32, log_path: PathBuf) -> RetainedTerminal {
         RetainedTerminal {
             session_id,
             launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 0,
-            backend: RetainedTerminalBackend::Delegated(process),
+            pid: u32::MAX,
             drain_lock: Arc::default(),
             cwd: "/repo".into(),
             command: "completed".into(),
@@ -588,14 +527,10 @@ mod tests {
         let state = ToolRuntimeState::new();
         let logs = tempfile::tempdir().unwrap();
         let session_id = state.allocate_terminal_session_id().unwrap();
-        let process = Arc::new(RetirementProbe {
-            store: Arc::downgrade(&state.retained_terminals),
-            retired: std::sync::atomic::AtomicUsize::new(0),
-        });
         let log = logs.path().join("tail");
         let output = format!("{}recent 🦀 output\n", "old\n".repeat(2000));
         std::fs::write(&log, &output).unwrap();
-        let terminal = completed_terminal(session_id, process.clone(), log.clone());
+        let terminal = completed_terminal(session_id, log.clone());
         let launch = terminal.launch_id;
         assert!(state.track_retained_terminal(terminal.clone()));
         for limit in [0, 1, 2, 3, 4, 13, 4096, usize::MAX] {
@@ -639,7 +574,7 @@ mod tests {
             .reserved_ids
             .insert(session_id);
         std::fs::write(&log, "successor").unwrap();
-        let successor = completed_terminal(session_id, process, log);
+        let successor = completed_terminal(session_id, log);
         assert_ne!(successor.launch_id, launch);
         assert!(state.track_retained_terminal(successor.clone()));
         assert_eq!(state.retained_terminal_tail(launch, 4096).unwrap(), None);
@@ -664,58 +599,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn capacity_eviction_removal_and_store_drop_retire_original_launches_outside_locks() {
-        use std::sync::atomic::Ordering;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capacity_eviction_removal_and_store_drop_retire_original_launches() {
         let state = ToolRuntimeState::new();
         let logs = tempfile::tempdir().unwrap();
-        let mut probes = Vec::new();
-        let mut ids = Vec::new();
+        let mut originals = Vec::new();
         for index in 0..MAX_RETAINED_TERMINALS {
             let id = state.allocate_terminal_session_id().unwrap();
-            let probe = Arc::new(RetirementProbe {
-                store: Arc::downgrade(&state.retained_terminals),
-                retired: std::sync::atomic::AtomicUsize::new(0),
-            });
             let log = logs.path().join(index.to_string());
             std::fs::write(&log, "output").unwrap();
-            assert!(state.track_retained_terminal(completed_terminal(id, probe.clone(), log)));
-            probes.push(probe);
-            ids.push(id);
+            let terminal = completed_terminal(id, log);
+            assert!(state.track_retained_terminal(terminal.clone()));
+            originals.push(terminal);
         }
         // The 33rd admission evicts a completed record, not its successor.
         let reserved = state.allocate_terminal_session_id().unwrap();
-        assert_eq!(probes[0].retired.load(Ordering::SeqCst), 1);
-        assert!(!logs.path().join("0").exists());
+        assert!(!originals[0].log_path.exists());
+        assert!(
+            originals[1..]
+                .iter()
+                .all(|terminal| terminal.log_path.exists())
+        );
         state.release_terminal_session_id(reserved);
+        let id = originals[0].session_id;
         state
             .retained_terminals
             .registry
             .lock()
             .reserved_ids
-            .insert(ids[0]);
-        let successor = Arc::new(RetirementProbe {
-            store: Arc::downgrade(&state.retained_terminals),
-            retired: std::sync::atomic::AtomicUsize::new(0),
-        });
-        assert!(state.track_retained_terminal(completed_terminal(
-            ids[0],
-            successor.clone(),
-            logs.path().join("successor")
-        )));
-        assert_eq!(successor.retired.load(Ordering::SeqCst), 0);
-        let successor_record = state.retained_terminal(ids[0]).unwrap();
-        state.remove_retained_terminal(&successor_record).unwrap();
-        assert_eq!(successor.retired.load(Ordering::SeqCst), 1);
-        assert!(state.remove_retained_terminal(&successor_record).is_none());
-        assert_eq!(probes[0].retired.load(Ordering::SeqCst), 1);
+            .insert(id);
+        let mut process = crate::test_support::gated_shell().await;
+        let log = logs.path().join("successor");
+        std::fs::write(&log, "successor").unwrap();
+        let mut successor = completed_terminal(id, log.clone());
+        successor.pid = process.id().unwrap();
+        successor.status = RetainedTerminalStatus::Running;
+        assert!(state.track_retained_terminal(successor.clone()));
+        assert!(state.remove_retained_terminal(&originals[0]).is_none());
+        assert!(process.try_wait().unwrap().is_none());
+        assert!(log.exists());
+
+        state.remove_retained_terminal(&successor).unwrap();
+        let exit = tokio::time::timeout(std::time::Duration::from_secs(5), process.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!exit.success(), "removal must terminate the native launch");
+        assert!(!log.exists());
+        assert!(state.remove_retained_terminal(&successor).is_none());
         drop(state);
-        assert!(
-            probes
-                .iter()
-                .all(|probe| probe.retired.load(Ordering::SeqCst) == 1)
-        );
-        assert_eq!(successor.retired.load(Ordering::SeqCst), 1);
+        assert!(originals.iter().all(|terminal| !terminal.log_path.exists()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_cleanup_and_store_drop_terminate_native_processes() {
+        let logs = tempfile::tempdir().unwrap();
+        for explicit_cleanup in [false, true] {
+            let state = ToolRuntimeState::new();
+            let session_id = state.allocate_terminal_session_id().unwrap();
+            let mut process = crate::test_support::gated_shell().await;
+            let log = logs.path().join(session_id.to_string());
+            std::fs::write(&log, "retained output").unwrap();
+            let mut terminal = completed_terminal(session_id, log.clone());
+            terminal.pid = process.id().unwrap();
+            terminal.status = RetainedTerminalStatus::Running;
+            assert!(state.track_retained_terminal(terminal));
+            if explicit_cleanup {
+                state.terminate_shell_processes().await;
+                let terminal = state.retained_terminal(session_id).unwrap();
+                assert_eq!(terminal.status, RetainedTerminalStatus::Terminated);
+                assert_eq!(
+                    terminal.termination_reason.as_deref(),
+                    Some("session_terminated")
+                );
+                assert!(log.exists(), "explicit cleanup preserves unread output");
+            }
+            drop(state);
+            let exit = tokio::time::timeout(std::time::Duration::from_secs(5), process.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!exit.success(), "cleanup must terminate the native launch");
+            assert!(!log.exists(), "dropping the store removes retained logs");
+        }
     }
 
     #[tokio::test]
@@ -724,17 +692,9 @@ mod tests {
         let state = ToolRuntimeState::new();
         let logs = tempfile::tempdir().unwrap();
         let session_id = state.allocate_terminal_session_id().unwrap();
-        let process = Arc::new(RetirementProbe {
-            store: Arc::downgrade(&state.retained_terminals),
-            retired: std::sync::atomic::AtomicUsize::new(0),
-        });
         let original_log = logs.path().join("original");
         std::fs::write(&original_log, "original output").unwrap();
-        assert!(state.track_retained_terminal(completed_terminal(
-            session_id,
-            process,
-            original_log
-        )));
+        assert!(state.track_retained_terminal(completed_terminal(session_id, original_log)));
         let original = state.retained_terminal(session_id).unwrap();
         let lock = original.drain_lock.clone();
         let held = lock.lock().await;
@@ -757,17 +717,9 @@ mod tests {
             .lock()
             .reserved_ids
             .insert(session_id);
-        let successor = Arc::new(RetirementProbe {
-            store: Arc::downgrade(&state.retained_terminals),
-            retired: std::sync::atomic::AtomicUsize::new(0),
-        });
         let successor_log = logs.path().join("successor");
         std::fs::write(&successor_log, "successor output").unwrap();
-        assert!(state.track_retained_terminal(completed_terminal(
-            session_id,
-            successor,
-            successor_log
-        )));
+        assert!(state.track_retained_terminal(completed_terminal(session_id, successor_log)));
         drop(held);
         let result = inspection.await;
         assert!(
@@ -826,7 +778,7 @@ mod tests {
                 session_id,
                 launch_id: uuid::Uuid::new_v4(),
                 started_at_ms: index,
-                backend: RetainedTerminalBackend::Native(u32::MAX),
+                pid: u32::MAX,
                 drain_lock: Arc::default(),
                 cwd: "/repo".to_string(),
                 command: format!("completed {index}"),
@@ -853,7 +805,7 @@ mod tests {
             session_id: live_id,
             launch_id: uuid::Uuid::new_v4(),
             started_at_ms: 99,
-            backend: RetainedTerminalBackend::Native(u32::MAX),
+            pid: u32::MAX,
             drain_lock: Arc::default(),
             cwd: "/repo".to_string(),
             command: "cargo test --workspace".to_string(),

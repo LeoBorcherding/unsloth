@@ -81,7 +81,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "host_system_process",
     ),
     entry(
-        "mimir:plugin-core/plugin-runtime@2.0.0",
+        "mimir:plugin-core/plugin-runtime@3.0.0",
         HostImport::PluginRuntime,
         "issue_31_policy",
     ),
@@ -106,12 +106,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@2.1.0",
+        "mimir:sessions/session-control@3.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@2.0.0",
+        interface: "mimir:observations/session-observation@3.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -516,7 +516,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@2.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@3.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -611,7 +611,7 @@ mod tests {
                             (result (result (error string)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@2.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@3.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -636,7 +636,7 @@ mod tests {
             r#"(component
                 (type $runtime (instance
                     (export "call-context" (type (sub resource)))))
-                (import "mimir:plugin-core/plugin-runtime@2.0.0" (instance $runtime (type $runtime)))
+                (import "mimir:plugin-core/plugin-runtime@3.0.0" (instance $runtime (type $runtime)))
                 (alias export $runtime "call-context" (type $call-context))
                 (type $service (instance
                     (alias outer 1 $call-context (type $context))
@@ -710,15 +710,15 @@ mod tests {
         let bytes = wat::parse_str(
             r#"(component
                 (type $service (instance))
-                (import "mimir:plugin-core/plugin-runtime@3.0.0"
+                (import "mimir:plugin-core/plugin-runtime@4.0.0"
                     (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
         let error = inspect_imports(&engine, &component).unwrap_err();
-        assert!(error.contains("mimir:plugin-core/plugin-runtime@3.0.0"));
+        assert!(error.contains("mimir:plugin-core/plugin-runtime@4.0.0"));
         assert!(
-            error.contains("supported compatible line: mimir:plugin-core/plugin-runtime@2.0.0")
+            error.contains("supported compatible line: mimir:plugin-core/plugin-runtime@3.0.0")
         );
     }
 

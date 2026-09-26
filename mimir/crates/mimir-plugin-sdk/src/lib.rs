@@ -50,7 +50,6 @@ pub mod bus;
 pub mod json;
 mod macros;
 pub mod model;
-pub mod session;
 pub mod tool;
 pub use tool::Tool;
 

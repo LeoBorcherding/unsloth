@@ -54,11 +54,13 @@ impl App {
         let (request_id, update) = match update {
             Ok(update) => update,
             Err(RecvError::Lagged(_)) => {
-                match self.controller().projection().await {
-                    Ok(projection) => {
+                match self.controller().delivery_snapshot().await {
+                    Ok((projection, receiver)) => {
+                        self.updates = receiver;
                         self.session = self.controller().presentation().as_ref().clone();
                         self.refresh_startup_splash_integrations();
                         self.apply_session_projection(&projection);
+                        self.reconcile_delivery_checkpoint(&self.updates.checkpoint());
                     }
                     Err(error) => self.state.push_system(error),
                 }
@@ -70,11 +72,19 @@ impl App {
             }
         };
         match update {
+            SessionUpdate::Checkpoint(cut) => {
+                match self.controller().projection_at(cut.target.clone()).await {
+                    Ok(projection) => {
+                        self.pending_turn_input_echo = None;
+                        self.state.view.finish_stream();
+                        self.apply_session_projection(&projection);
+                        self.reconcile_delivery_checkpoint(&cut);
+                    }
+                    Err(error) => self.state.push_system(error),
+                }
+            }
             SessionUpdate::State => {
-                self.session = self.controller().presentation().as_ref().clone();
-                self.refresh_startup_splash_integrations();
-                self.sync_input_mode_to_session_mode(self.session.mode);
-                self.refresh_status_from_session();
+                self.reconcile_live_session();
                 self.state.request_redraw();
             }
             SessionUpdate::FollowUpAccepted { input, steered } => {
@@ -222,6 +232,37 @@ impl App {
                 self.refresh_agents_overlay();
                 self.refresh_subagent_waiting();
             }
+        }
+    }
+
+    /// History owns covered transcript content; exact retained request receipts
+    /// own control settlement. Never replay a shell result or compression projection.
+    pub(super) fn reconcile_delivery_checkpoint(
+        &mut self,
+        cut: &crate::runtime::controller::delivery::DeliveryCheckpoint,
+    ) {
+        self.state
+            .transcript
+            .restore_live_invocations(&cut.live_invocations);
+        if self
+            .pending_shell_command
+            .as_ref()
+            .is_some_and(|pending| pending.completion.is_settled_at(cut.sequence))
+        {
+            self.pending_shell_command = None;
+        }
+        if self.pending_compression.as_ref().is_some_and(|pending| {
+            pending.session_id == self.session.config.id
+                && pending.completion.is_settled_at(cut.sequence)
+        }) {
+            self.pending_compression = None;
+        }
+        if let Some(error) = &cut.terminal_error {
+            self.state.push_system(error.clone());
+        }
+        if !self.controller().is_busy() {
+            self.pending_turn_input_echo = None;
+            self.state.view.finish_stream();
         }
     }
 

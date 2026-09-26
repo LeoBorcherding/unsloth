@@ -373,8 +373,8 @@ fn append_validation_facts(text: &mut String, agent: &Agent) {
         .iter()
         .filter(|validation| validation.revision == state.revision)
         .count();
-    let stale = state.validations.len().saturating_sub(current);
-    let _ = write!(text, "- Validation: {current} current, {stale} stale");
+    let outdated = state.validations.len().saturating_sub(current);
+    let _ = write!(text, "- Validation: {current} current, {outdated} stale");
     for validation in state
         .validations
         .iter()

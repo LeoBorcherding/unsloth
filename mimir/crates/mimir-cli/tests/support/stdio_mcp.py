@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic newline-delimited stdio MCP server for ACP process tests."""
+"""Deterministic newline-delimited stdio MCP server for frontend process tests."""
 import json
 import os
 import sys
@@ -19,7 +19,7 @@ for raw in sys.stdin:
         result = {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "acp-test-mcp", "version": "1.0.0"},
+            "serverInfo": {"name": "frontend-test-mcp", "version": "1.0.0"},
         }
     elif method == "tools/list":
         result = {

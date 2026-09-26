@@ -14,13 +14,11 @@ async fn live_and_retained_updates_use_the_same_ownership_policy() {
         &["owned-live", "owned-tail"],
     )
     .await;
-    // ACP observes submitted model work through its single transcript renderer,
-    // so the frontend driver must consume, but not forward, those raw updates.
-    assert_policy(|_| false, &[]).await;
 }
 
 async fn assert_policy(accepts: impl Fn(Option<&str>) -> bool, expected: &[&str]) {
-    let (source, mut updates) = broadcast::channel(8);
+    let source = crate::runtime::controller::delivery::SessionDelivery::default();
+    let mut updates = source.subscribe();
     let (output, mut received) = mpsc::unbounded_channel();
     let mut forwarding = UpdateForwarder {
         updates: &mut updates,
@@ -33,12 +31,10 @@ async fn assert_policy(accepts: impl Fn(Option<&str>) -> bool, expected: &[&str]
             (Some("successor"), "successor"),
             (None, "ambient"),
         ] {
-            source
-                .send((
-                    owner.map(str::to_owned),
-                    SessionUpdate::Display(format!("{label}-{phase}")),
-                ))
-                .unwrap();
+            source.send((
+                owner.map(str::to_owned),
+                SessionUpdate::Display(format!("{label}-{phase}")),
+            ));
         }
         if phase == "live" {
             for _ in 0..3 {
@@ -54,27 +50,30 @@ async fn assert_policy(accepts: impl Fn(Option<&str>) -> bool, expected: &[&str]
 
 #[tokio::test]
 async fn lag_is_nonterminal_but_channel_closure_is_reported() {
-    let (source, mut updates) = broadcast::channel(2);
+    let source = crate::runtime::controller::delivery::SessionDelivery::default();
+    let mut updates = source.subscribe();
     let (output, mut received) = mpsc::unbounded_channel();
     let mut forwarding = UpdateForwarder {
         updates: &mut updates,
         output: &output,
         accepts: |_: Option<&str>| true,
     };
-    for index in 0..6 {
-        source
-            .send((None, SessionUpdate::Display(index.to_string())))
-            .unwrap();
+    let count = crate::runtime::controller::delivery::CAPACITY + 4;
+    for index in 0..count {
+        source.send((None, SessionUpdate::Display(index.to_string())));
     }
     forwarding.forward_next().await.unwrap(); // Lagged, not Closed.
     assert!(received.try_recv().is_err());
     forwarding.forward_next().await.unwrap();
     forwarding.drain_retained();
-    assert_eq!(displays(&mut received), ["4", "5"]);
+    assert_eq!(
+        displays(&mut received),
+        (4..count)
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>()
+    );
 
-    source
-        .send((None, SessionUpdate::Display("future".into())))
-        .unwrap();
+    source.send((None, SessionUpdate::Display("future".into())));
     assert!(
         received.try_recv().is_err(),
         "tail drain cannot await future work"
@@ -90,7 +89,8 @@ async fn lag_is_nonterminal_but_channel_closure_is_reported() {
 
 #[tokio::test]
 async fn dropped_output_does_not_take_ownership_of_accepted_work() {
-    let (source, mut updates) = broadcast::channel(2);
+    let source = crate::runtime::controller::delivery::SessionDelivery::default();
+    let mut updates = source.subscribe();
     let (output, received) = mpsc::unbounded_channel();
     drop(received);
     let mut forwarding = UpdateForwarder {
@@ -98,13 +98,9 @@ async fn dropped_output_does_not_take_ownership_of_accepted_work() {
         output: &output,
         accepts: |_: Option<&str>| true,
     };
-    source
-        .send((None, SessionUpdate::Display("live".into())))
-        .unwrap();
+    source.send((None, SessionUpdate::Display("live".into())));
     forwarding.forward_next().await.unwrap();
-    source
-        .send((None, SessionUpdate::Display("tail".into())))
-        .unwrap();
+    source.send((None, SessionUpdate::Display("tail".into())));
     forwarding.drain_retained();
     assert!(forwarding.updates.is_empty());
     drop(source);

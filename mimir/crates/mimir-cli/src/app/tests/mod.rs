@@ -4,6 +4,7 @@ mod extensions;
 mod input;
 mod models;
 mod plan;
+mod session_delivery;
 mod sessions;
 mod shell;
 mod stats;

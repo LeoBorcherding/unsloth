@@ -249,7 +249,7 @@ impl App {
         if !matches!(
             self.pending_compression.as_ref(),
             Some(pending)
-                if pending.request_id == request_id && pending.session_id == session_id
+                if pending.completion.id() == request_id && pending.session_id == session_id
         ) {
             return;
         }
@@ -403,11 +403,11 @@ impl App {
                 self.state.push_system(message);
             }
             Ok(crate::runtime::controller::SessionCommandCompletion::CompressionStarted {
-                request_id,
+                completion,
                 cancellation,
             }) => {
                 self.pending_compression = Some(super::PendingCompression {
-                    request_id,
+                    completion,
                     session_id: self.session.config.id.clone(),
                     cancellation,
                     started_at: std::time::Instant::now(),
@@ -415,10 +415,10 @@ impl App {
             }
             Ok(crate::runtime::controller::SessionCommandCompletion::Goal {
                 record,
-                started,
+                request_id,
                 show,
             }) => {
-                if started {
+                if request_id.is_some() {
                     self.close_goal_view();
                     self.state.set_input_mode(InputMode::Chat);
                     self.state.set_status_items(Vec::new());
@@ -435,7 +435,11 @@ impl App {
             Ok(crate::runtime::controller::SessionCommandCompletion::ModeChanged(mode)) => {
                 self.present_session_mode(mode);
             }
-            Ok(crate::runtime::controller::SessionCommandCompletion::Submitted { mode, input }) => {
+            Ok(crate::runtime::controller::SessionCommandCompletion::Submitted {
+                mode,
+                input,
+                ..
+            }) => {
                 self.present_session_mode(mode);
                 self.present_submitted_input(&input, true);
             }

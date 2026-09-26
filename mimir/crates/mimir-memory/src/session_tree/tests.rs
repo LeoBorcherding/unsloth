@@ -199,6 +199,9 @@ fn session_entry_wire_shape_and_envelope_strictness_are_stable() {
             expected,
             "persisted payload variant {index} changed wire bytes"
         );
+        let reordered = serde_json::to_value(&entry).unwrap().to_string();
+        let restored: SessionEntry = serde_json::from_str(&reordered).unwrap();
+        assert_eq!(serde_json::to_string(&restored).unwrap(), expected);
     }
 
     let entry = SessionEntry::new_active_leaf(
@@ -234,6 +237,27 @@ fn session_entry_wire_shape_and_envelope_strictness_are_stable() {
             .unwrap_err()
             .to_string()
     );
+}
+#[test]
+fn session_entry_rejects_duplicate_or_missing_envelope_fields() {
+    let valid =
+        r#"{"id":"one","parentId":null,"timestamp":"now","type":"active_leaf","payload":null}"#;
+    for field in ["id", "timestamp", "type", "payload"] {
+        let mut value: serde_json::Value = serde_json::from_str(valid).unwrap();
+        value.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<SessionEntry>(value).is_err(),
+            "missing {field}"
+        );
+    }
+    for field in ["id", "parentId", "timestamp", "type", "payload"] {
+        let value: serde_json::Value = serde_json::from_str(valid).unwrap();
+        let duplicate = format!("{{\"{field}\":{},{}", value[field], &valid[1..]);
+        assert!(
+            serde_json::from_str::<SessionEntry>(&duplicate).is_err(),
+            "duplicate {field}"
+        );
+    }
 }
 
 fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {

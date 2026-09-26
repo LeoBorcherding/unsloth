@@ -5,10 +5,8 @@ use std::{
     convert::Infallible,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -18,8 +16,8 @@ use hyper::{Request, Response, StatusCode, body::Frame, body::Incoming, service:
 use hyper_util::rt::TokioIo;
 use tokio::{
     net::TcpListener,
-    sync::{Notify, mpsc, watch},
-    task::JoinHandle,
+    sync::{mpsc, watch},
+    task::{JoinHandle, JoinSet},
 };
 use tokio_tungstenite::{
     WebSocketStream, connect_async,
@@ -36,7 +34,7 @@ use super::cassette::{
     Cassette, Direction, Interaction, Normalizer, Outcome, RecordedBody, RecordedClose,
     RecordedHeader, RecordedRequest, RecordedResponse, Transport, TransportOptions, WsDisconnect,
     WsEvent, WsMessage, body_bytes, decode_body, lane_keys, manifests, recorded_body,
-    relevant_headers, response_headers, scrub_query, scrub_upstream_url,
+    relevant_headers, response_headers, response_ids, scrub_query, scrub_upstream_url,
 };
 use super::{Result, TransportError};
 
@@ -44,6 +42,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type HttpBody = UnsyncBoxBody<Bytes, BoxError>;
 
 const TRANSPORT_MOUNT: &str = "/__mimir_transport";
+const SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn ensure_tls_crypto_provider() -> Result<()> {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -67,7 +66,7 @@ pub struct RecordingServer {
 /// Credential-free strict cassette server. It never opens an upstream connection.
 pub struct ReplayServer {
     server: Option<Server>,
-    finish_called: bool,
+    finish_completed: bool,
 }
 
 struct Server {
@@ -102,14 +101,35 @@ enum Mode {
 
 #[derive(Default)]
 struct LaneRegistry {
-    values: HashMap<String, String>,
+    values: HashMap<String, std::collections::HashSet<String>>,
     next: usize,
 }
 
-#[derive(Clone, Default)]
+impl LaneRegistry {
+    fn bound(&self, keys: &[String]) -> Result<Option<String>> {
+        let mut candidates = None::<std::collections::HashSet<String>>;
+        for lanes in keys.iter().filter_map(|key| self.values.get(key)) {
+            if let Some(candidates) = &mut candidates {
+                candidates.retain(|lane| lanes.contains(lane));
+            } else {
+                candidates = Some(lanes.clone());
+            }
+        }
+        let Some(candidates) = candidates else {
+            return Ok(None);
+        };
+        if candidates.len() != 1 {
+            return Err(TransportError::Verification(
+                "wire identities resolve to conflicting or ambiguous conversation lanes".into(),
+            ));
+        }
+        Ok(candidates.into_iter().next())
+    }
+}
+
 struct Tasks {
-    active: Arc<AtomicUsize>,
-    idle: Arc<Notify>,
+    // None closes descendant admission as well as the listener's admission.
+    owned: Mutex<Option<JoinSet<()>>>,
 }
 
 impl RecordingServer {
@@ -295,7 +315,7 @@ impl ReplayServer {
         });
         Ok(Self {
             server: Some(Server::start(state).await?),
-            finish_called: false,
+            finish_completed: false,
         })
     }
 
@@ -323,12 +343,15 @@ impl ReplayServer {
     ///
     /// Panics only if an internal mutex was previously poisoned by a panic.
     pub async fn finish(mut self) -> Result<()> {
-        self.finish_called = true;
         let server = self
             .server
             .take()
             .expect("replay server exists before finish");
-        let state = server.stop().await?;
+        let result = server.stop().await;
+        // Cancellation must leave the drop guard armed; a terminal error must
+        // disarm it before propagation to avoid a secondary panic.
+        self.finish_completed = true;
+        let state = result?;
         let mut failures = state
             .errors
             .lock()
@@ -371,7 +394,7 @@ impl ReplayServer {
 
 impl Drop for ReplayServer {
     fn drop(&mut self) {
-        if self.finish_called || std::thread::panicking() {
+        if self.finish_completed || std::thread::panicking() {
             return;
         }
         if let Some(server) = &self.server {
@@ -392,7 +415,6 @@ impl Server {
         let (shutdown, mut shutdown_rx) = watch::channel(false);
         let listener_state = Arc::clone(&state);
         let listener_task = tokio::spawn(async move {
-            let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     changed = shutdown_rx.changed() => {
@@ -406,7 +428,7 @@ impl Server {
                                 let state = Arc::clone(&listener_state);
                                 let error_state = Arc::clone(&listener_state);
                                 let mut connection_shutdown = shutdown_rx.clone();
-                                connections.spawn(async move {
+                                listener_state.tasks.spawn(async move {
                                     let service = service_fn(move |request| {
                                         let state = Arc::clone(&state);
                                         async move { Ok::<_, Infallible>(state.handle(request).await) }
@@ -420,13 +442,13 @@ impl Server {
                                             if let Err(error) = result
                                                 && !error.is_incomplete_message()
                                             {
-                                                listener_state_error(&error_state, format!("loopback connection failed: {error}"));
+                                                error_state.record_error(format!("loopback connection failed: {error}"));
                                             }
                                         }
                                         () = wait_for_shutdown(&mut connection_shutdown) => {
                                             connection.as_mut().graceful_shutdown();
                                             if let Err(error) = connection.await {
-                                                listener_state_error(&error_state, format!("loopback connection shutdown failed: {error}"));
+                                                error_state.record_error(format!("loopback connection shutdown failed: {error}"));
                                             }
                                         }
                                     }
@@ -438,11 +460,6 @@ impl Server {
                             }
                         }
                     }
-                }
-            }
-            while let Some(joined) = connections.join_next().await {
-                if let Err(error) = joined {
-                    listener_state.record_error(format!("connection task panicked: {error}"));
                 }
             }
         });
@@ -458,11 +475,24 @@ impl Server {
         format!("http://{}{TRANSPORT_MOUNT}", self.address)
     }
 
-    async fn stop(self) -> Result<Arc<State>> {
+    async fn stop(mut self) -> Result<Arc<State>> {
         let _ = self.shutdown.send(true);
-        self.listener.await.map_err(TransportError::Join)?;
-        self.state.tasks.wait().await;
-        Ok(self.state)
+        if let Err(error) = (&mut self.listener).await {
+            self.state.tasks.abort_and_wait().await;
+            return Err(TransportError::Join(error));
+        }
+        self.state.tasks.settle().await?;
+        Ok(Arc::clone(&self.state))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // A dropped/cancelled finish cannot await, but must not detach the listener
+        // or leave an Arc cycle of tasks owning the state that owns their handles.
+        let _ = self.shutdown.send(true);
+        self.listener.abort();
+        drop(self.state.tasks.close());
     }
 }
 
@@ -771,10 +801,49 @@ impl State {
             let mut stream = response.bytes_stream();
             let mut chunks = Vec::new();
             let mut outcome = Outcome::Complete;
+            let mut response_identity_bound = false;
+            let encoding = content_encoding(&headers);
+            let sse = encoding.is_none()
+                && headers
+                    .get(http::header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.starts_with("text/event-stream"));
+            let mut identity_event = Vec::new();
             while let Some(next) = stream.next().await {
                 match next {
                     Ok(bytes) => {
                         chunks.push(bytes.to_vec());
+                        // A provider may continue after a terminal SSE event,
+                        // before HTTP EOF. Bind the first complete response ID
+                        // before forwarding it; stop probing once it is known.
+                        if !response_identity_bound {
+                            let decoded = if sse {
+                                identity_event.extend_from_slice(&bytes);
+                                // Retain only an incomplete event when this
+                                // provider emits no response identity.
+                                let end = identity_event
+                                    .windows(2)
+                                    .rposition(|pair| pair == b"\n\n")
+                                    .map(|offset| offset + 2)
+                                    .into_iter()
+                                    .chain(
+                                        identity_event
+                                            .windows(4)
+                                            .rposition(|end| end == b"\r\n\r\n")
+                                            .map(|offset| offset + 4),
+                                    )
+                                    .max()
+                                    .unwrap_or(0);
+                                let complete = identity_event[..end].to_vec();
+                                drop(identity_event.drain(..end));
+                                Ok(complete)
+                            } else {
+                                decode_body(&chunks.concat(), encoding.as_deref())
+                            };
+                            if let Ok(decoded) = decoded {
+                                response_identity_bound = state.bind_response_ids(&lane, &decoded);
+                            }
+                        }
                         if sender.send(Ok(bytes)).await.is_err() {
                             outcome = Outcome::ClientCancelled;
                             break;
@@ -789,7 +858,6 @@ impl State {
                     }
                 }
             }
-            drop(sender);
             match state.completed_recorded_response(
                 status.as_u16(),
                 &headers,
@@ -807,6 +875,7 @@ impl State {
                 }),
                 Err(error) => state.record_error(error.to_string()),
             }
+            drop(sender);
         });
         response_with(status, response_headers_live, channel_body(receiver))
     }
@@ -847,6 +916,7 @@ impl State {
             .lock()
             .expect("normalizer lock should not be poisoned")
             .restore_response(&interaction.lane, &chunks.concat())?;
+        self.bind_response_ids(&interaction.lane, &restored);
         Ok(repartition_body(restored, &lengths))
     }
 
@@ -1069,6 +1139,24 @@ impl State {
         Ok(())
     }
 
+    fn bind_response_ids(&self, lane: &str, body: &[u8]) -> bool {
+        let ids = response_ids(body);
+        if ids.is_empty() {
+            return false;
+        }
+        let mut lanes = self
+            .lanes
+            .lock()
+            .expect("lane registry lock should not be poisoned");
+        for id in ids {
+            let key = format!("response:{id}");
+            // IDs can repeat on distinct sockets/providers. Preserve all aliases;
+            // an unqualified continuation must fail rather than choose a lane.
+            lanes.values.entry(key).or_default().insert(lane.to_owned());
+        }
+        true
+    }
+
     fn record_lane(
         &self,
         method: &http::Method,
@@ -1084,22 +1172,12 @@ impl State {
             .lanes
             .lock()
             .expect("lane registry lock should not be poisoned");
-        let bound = keys
-            .iter()
-            .filter_map(|key| lanes.values.get(key))
-            .cloned()
-            .collect::<std::collections::HashSet<_>>();
-        if bound.len() > 1 {
-            return Err(TransportError::Verification(
-                "wire identities resolve to conflicting conversation lanes".into(),
-            ));
-        }
-        let lane = bound.into_iter().next().unwrap_or_else(|| {
+        let lane = lanes.bound(&keys)?.unwrap_or_else(|| {
             lanes.next += 1;
             format!("lane-{}", lanes.next)
         });
         for key in keys {
-            lanes.values.insert(key, lane.clone());
+            lanes.values.entry(key).or_default().insert(lane.clone());
         }
         Ok(lane)
     }
@@ -1149,17 +1227,7 @@ impl State {
             .lanes
             .lock()
             .expect("lane registry lock should not be poisoned");
-        let bound = keys
-            .iter()
-            .filter_map(|key| lanes.values.get(key))
-            .cloned()
-            .collect::<std::collections::HashSet<_>>();
-        if bound.len() > 1 {
-            return Err(TransportError::Verification(
-                "wire identities resolve to conflicting replay lanes".into(),
-            ));
-        }
-        let bound = bound.into_iter().next();
+        let bound = lanes.bound(&keys)?;
         let mut consumed = consumed
             .lock()
             .expect("replay consumption lock should not be poisoned");
@@ -1240,7 +1308,11 @@ impl State {
             .lock()
             .expect("normalizer lock should not be poisoned") = trial;
         for key in keys {
-            lanes.values.insert(key, expected.lane.clone());
+            lanes
+                .values
+                .entry(key)
+                .or_default()
+                .insert(expected.lane.clone());
         }
         Ok((expected.clone(), expected.lane))
     }
@@ -1258,6 +1330,7 @@ impl State {
         let lengths = chunks.iter().map(Vec::len).collect::<Vec<_>>();
         let raw = chunks.concat();
         let decoded = decode_body(&raw, encoding.as_deref())?;
+        self.bind_response_ids(lane, &decoded);
         let headers = self.recorded_headers(headers, lane, true)?;
         let scrubbed = self
             .normalizer
@@ -1301,6 +1374,9 @@ impl State {
         let raw = ws_message(message)?;
         Ok(match raw {
             WsMessage::Text(text) => {
+                if direction == Direction::Server {
+                    self.bind_response_ids(lane, text.as_bytes());
+                }
                 let mut normalizer = self
                     .normalizer
                     .lock()
@@ -1320,6 +1396,9 @@ impl State {
                 let bytes = STANDARD
                     .decode(encoded)
                     .map_err(|error| TransportError::Protocol(error.to_string()))?;
+                if direction == Direction::Server {
+                    self.bind_response_ids(lane, &bytes);
+                }
                 let mut normalizer = self
                     .normalizer
                     .lock()
@@ -1342,6 +1421,7 @@ impl State {
                     .lock()
                     .expect("normalizer lock should not be poisoned")
                     .restore_response(lane, text.as_bytes())?;
+                self.bind_response_ids(lane, &restored);
                 let text = String::from_utf8(restored)
                     .map_err(|error| TransportError::Cassette(error.to_string()))?;
                 Ok(Message::Text(text.into()))
@@ -1356,6 +1436,7 @@ impl State {
                     .lock()
                     .expect("normalizer lock should not be poisoned")
                     .restore_response(lane, &bytes)?;
+                self.bind_response_ids(lane, &restored);
                 Ok(Message::Binary(restored.into()))
             }
             other => restore_ws_message(other),
@@ -1492,26 +1573,73 @@ fn normalize_headers(
     Ok(recorded)
 }
 
+impl Default for Tasks {
+    fn default() -> Self {
+        Self {
+            owned: Mutex::new(Some(JoinSet::new())),
+        }
+    }
+}
+
 impl Tasks {
     fn spawn<F>(&self, future: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.active.fetch_add(1, Ordering::SeqCst);
-        let active = Arc::clone(&self.active);
-        let idle = Arc::clone(&self.idle);
-        tokio::spawn(async move {
-            future.await;
-            if active.fetch_sub(1, Ordering::SeqCst) == 1 {
-                idle.notify_waiters();
-            }
-        });
+        if let Some(owned) = self
+            .owned
+            .lock()
+            .expect("transport task lock should not be poisoned")
+            .as_mut()
+        {
+            owned.spawn(future);
+        }
     }
 
-    async fn wait(&self) {
-        while self.active.load(Ordering::SeqCst) != 0 {
-            self.idle.notified().await;
+    async fn settle(&self) -> Result<()> {
+        let result = tokio::time::timeout(SETTLEMENT_TIMEOUT, async {
+            // Polling the set only holds the mutex synchronously, never while
+            // awaiting a task that may need it to admit a response/socket child.
+            while let Some(joined) = std::future::poll_fn(|cx| {
+                self.owned
+                    .lock()
+                    .expect("transport task lock should not be poisoned")
+                    .as_mut()
+                    .expect("task admission remains open during settlement")
+                    .poll_join_next(cx)
+            })
+            .await
+            {
+                joined.map_err(TransportError::Join)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(TransportError::Verification(format!(
+                "transport work did not settle within {SETTLEMENT_TIMEOUT:?}"
+            )))
+        });
+        if result.is_err() {
+            self.abort_and_wait().await;
         }
+        result
+    }
+
+    fn close(&self) -> JoinSet<()> {
+        self.owned
+            .lock()
+            .expect("transport task lock should not be poisoned")
+            .take()
+            .unwrap_or_default()
+    }
+
+    async fn abort_and_wait(&self) {
+        // Close admission before aborting: a sibling still being polled cannot
+        // escape cleanup by spawning another descendant. Keep joining after panic.
+        let mut owned = self.close();
+        owned.abort_all();
+        while owned.join_next().await.is_some() {}
     }
 }
 
@@ -1521,10 +1649,6 @@ async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {
             break;
         }
     }
-}
-
-fn listener_state_error(state: &State, error: String) {
-    state.record_error(error);
 }
 
 fn is_websocket_upgrade(request: &Request<Incoming>) -> bool {
@@ -1757,4 +1881,341 @@ fn restore_ws_message(message: WsMessage) -> Result<Message> {
             ));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn repeated_response_alias_requires_a_disambiguating_session_identity() {
+        let mut registry = LaneRegistry::default();
+        for (key, lane) in [
+            ("wire:session-one", "lane-1"),
+            ("wire:session-two", "lane-2"),
+            ("response:repeated-id", "lane-1"),
+            ("response:repeated-id", "lane-2"),
+        ] {
+            registry
+                .values
+                .entry(key.into())
+                .or_default()
+                .insert(lane.into());
+        }
+        assert!(registry.bound(&["response:repeated-id".into()]).is_err());
+        assert_eq!(
+            registry
+                .bound(&["wire:session-two".into(), "response:repeated-id".into()])
+                .unwrap(),
+            Some("lane-2".into())
+        );
+        assert!(
+            registry
+                .bound(&["wire:session-one".into(), "wire:session-two".into()])
+                .is_err()
+        );
+        assert_eq!(registry.values["response:repeated-id"].len(), 2);
+    }
+
+    async fn stop_listener(server: &Server) {
+        server.shutdown.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !server.listener.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("listener must exit before testing task settlement");
+    }
+
+    async fn replay_with_unused_interaction() -> ReplayServer {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("unused.json");
+        let recorder =
+            RecordingServer::start("http://127.0.0.1:1", &tape, TransportOptions::default())
+                .await
+                .unwrap();
+        recorder.server.state.push_interaction(Interaction {
+            lane: "lane-1".into(),
+            sequence: 0,
+            request: RecordedRequest {
+                method: "GET".into(),
+                endpoint: "/unused".into(),
+                query: None,
+                headers: Vec::new(),
+                body: RecordedBody::default(),
+            },
+            response: RecordedResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: RecordedBody::default(),
+                outcome: Outcome::Complete,
+                websocket: Vec::new(),
+            },
+            transport: Transport::Http,
+        });
+        recorder.finish().await.unwrap();
+        ReplayServer::start(&tape, TransportOptions::default())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn cancelled_replay_finish_still_requires_verification() {
+        for during_abort_cleanup in [false, true] {
+            let replay = replay_with_unused_interaction().await;
+            let server = replay.server.as_ref().unwrap();
+            let address = server.address;
+            let state = Arc::clone(&server.state);
+            let weak = Arc::downgrade(&state);
+            if during_abort_cleanup {
+                state
+                    .tasks
+                    .spawn(async { panic!("synthetic replay task panic") });
+            }
+            let (dropped, destroyed) = tokio::sync::oneshot::channel::<()>();
+            server.state.tasks.spawn(async move {
+                let _owned = (state, dropped);
+                std::future::pending::<()>().await;
+            });
+            stop_listener(server).await;
+            let mut finish = Box::pin(replay.finish());
+            assert!(futures::poll!(&mut finish).is_pending());
+            assert_eq!(
+                weak.upgrade()
+                    .unwrap()
+                    .tasks
+                    .owned
+                    .lock()
+                    .unwrap()
+                    .is_none(),
+                during_abort_cleanup,
+                "the finish poll must enter settlement or abort-and-join cleanup"
+            );
+            let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(finish)));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                assert!(destroyed.await.is_err());
+                while weak.upgrade().is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("cancelled replay cleanup must release task/state ownership");
+            assert!(tokio::net::TcpStream::connect(address).await.is_err());
+            assert!(
+                dropped.is_err(),
+                "cancelled finish bypassed consumption verification"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_replay_finish_errors_do_not_trigger_drop_panic() {
+        use futures::FutureExt as _;
+
+        for task_failure in [false, true] {
+            let replay = replay_with_unused_interaction().await;
+            if task_failure {
+                replay.server.as_ref().unwrap().state.tasks.spawn(async {
+                    panic!("synthetic replay task panic");
+                });
+            }
+            let result = std::panic::AssertUnwindSafe(replay.finish())
+                .catch_unwind()
+                .await
+                .expect("a terminal finish error must not cause a secondary drop panic");
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains(if task_failure { "task" } else { "unconsumed" }),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn finish_waits_in_settlement_before_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("gated-settlement.json");
+        let recorder =
+            RecordingServer::start("http://127.0.0.1:1", &tape, TransportOptions::default())
+                .await
+                .unwrap();
+        let (release, released) = tokio::sync::oneshot::channel();
+        recorder
+            .server
+            .state
+            .tasks
+            .spawn(async move { released.await.unwrap() });
+        stop_listener(&recorder.server).await;
+        let mut finish = Box::pin(recorder.finish());
+        assert!(
+            futures::poll!(&mut finish).is_pending(),
+            "not just awaiting the listener"
+        );
+        assert!(!tape.exists());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), finish)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tape.exists());
+    }
+
+    #[tokio::test]
+    async fn settlement_awaits_descendants_admitted_after_its_first_poll() {
+        let tasks = Arc::new(Tasks::default());
+        let (admit, admission) = tokio::sync::oneshot::channel();
+        let (started, child_started) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let child_tasks = Arc::clone(&tasks);
+        tasks.spawn(async move {
+            admission.await.unwrap();
+            child_tasks.spawn(async move {
+                started.send(()).unwrap();
+                released.await.unwrap();
+            });
+        });
+        let settlement = tasks.settle();
+        tokio::pin!(settlement);
+        assert!(futures::poll!(&mut settlement).is_pending());
+        admit.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), child_started)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(futures::poll!(&mut settlement).is_pending());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), settlement)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_finish_closes_admission_and_aborts_owned_tasks() {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("cancelled-finish.json");
+        let recorder =
+            RecordingServer::start("http://127.0.0.1:1", &tape, TransportOptions::default())
+                .await
+                .unwrap();
+        let address = recorder.server.address;
+        let state = Arc::clone(&recorder.server.state);
+        let weak = Arc::downgrade(&state);
+        let (dropped, settled) = tokio::sync::oneshot::channel::<()>();
+        recorder.server.state.tasks.spawn(async move {
+            let _owned = (state, dropped);
+            std::future::pending::<()>().await;
+        });
+        stop_listener(&recorder.server).await;
+        let mut finish = Box::pin(recorder.finish());
+        assert!(futures::poll!(&mut finish).is_pending());
+        drop(finish);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert!(settled.await.is_err());
+            // Observe actual destruction, not just the request to abort. Both
+            // the listener and its descendants hold the transport state alive.
+            while weak.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled finalization must not retain task/state cycles");
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        assert!(!tape.exists());
+    }
+
+    #[tokio::test]
+    async fn recorder_task_panic_refuses_export_without_hanging() {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("panic.json");
+        let recorder =
+            RecordingServer::start("http://127.0.0.1:1", &tape, TransportOptions::default())
+                .await
+                .unwrap();
+        recorder.server.state.tasks.spawn(async {
+            panic!("synthetic transport task panic");
+        });
+        let (dropped, mut settled) = tokio::sync::oneshot::channel::<()>();
+        recorder.server.state.tasks.spawn(async move {
+            let _guard = dropped;
+            std::future::pending::<()>().await;
+        });
+        let error = tokio::time::timeout(Duration::from_secs(2), recorder.finish())
+            .await
+            .expect("a panicked task must not strand settlement")
+            .unwrap_err();
+        assert!(error.to_string().contains("task"), "{error}");
+        assert!(matches!(
+            settled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(!tape.exists());
+    }
+
+    #[tokio::test]
+    async fn held_request_shutdown_settles_and_refuses_export() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("held-request.json");
+        let recorder =
+            RecordingServer::start("http://127.0.0.1:1", &tape, TransportOptions::default())
+                .await
+                .unwrap();
+        let address = recorder.server.address;
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        socket.write_all(b"POST /__mimir_transport/echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n").await.unwrap();
+        let mut interim = [0; 25];
+        socket.read_exact(&mut interim).await.unwrap();
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        let error = tokio::time::timeout(Duration::from_secs(7), recorder.finish())
+            .await
+            .expect("held request bodies need bounded, awaited shutdown")
+            .unwrap_err();
+        assert!(error.to_string().contains("settle"), "{error}");
+        assert!(!tape.exists());
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        assert_eq!(
+            socket.read_u8().await.unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[tokio::test]
+    async fn held_websocket_shutdown_settles_and_refuses_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("held.json");
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let recorder = RecordingServer::start(
+            format!("http://{}", upstream.local_addr().unwrap()),
+            &tape,
+            TransportOptions::default(),
+        )
+        .await
+        .unwrap();
+        let address = recorder.server.address;
+        let connect = connect_async(recorder.endpoint().replace("http://", "ws://"));
+        let accept = async {
+            let (stream, _) = upstream.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap()
+        };
+        let (local, mut remote) = tokio::join!(connect, accept);
+        let (mut local, _) = local.unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(7), recorder.finish())
+            .await
+            .expect("held sockets need bounded, awaited shutdown")
+            .unwrap_err();
+        assert!(error.to_string().contains("settle"), "{error}");
+        assert!(!tape.exists());
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        for terminal in [
+            tokio::time::timeout(Duration::from_secs(1), local.next()).await,
+            tokio::time::timeout(Duration::from_secs(1), remote.next()).await,
+        ] {
+            assert!(matches!(terminal.unwrap(), None | Some(Err(_))));
+        }
+    }
 }

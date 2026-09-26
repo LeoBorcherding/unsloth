@@ -50,9 +50,52 @@ impl RuntimeHost {
         }
     }
 
+    /// Launch without creating an otherwise unused conversation. The plugin owns
+    /// framing and EOF; main always awaits the ordinary runtime shutdown path.
+    pub(crate) async fn run_frontend(&self, id: &str) -> Result<()> {
+        let cwd = std::env::current_dir()?;
+        let interrupt = tokio::signal::ctrl_c();
+        tokio::pin!(interrupt);
+        let starting = self.start_plugins_with_frontend(&cwd, Some(id));
+        tokio::pin!(starting);
+        let warnings = tokio::select! {
+            biased;
+            signal = &mut interrupt => { signal?; return Ok(()); }
+            result = &mut starting => result?,
+        };
+        for warning in warnings {
+            eprintln!("Plugin warning: {warning}");
+        }
+        let component = self
+            .process_plugins
+            .lock()
+            .await
+            .as_ref()
+            .ok_or_else(|| eyre!("runtime plugins not started"))?
+            .loader
+            .frontend()
+            .map_err(color_eyre::eyre::Error::msg)?;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let run = component.run_frontend(cancel.clone());
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => { signal?; cancel.cancel(); let _ = run.await; Ok(()) }
+            result = &mut run => result.map_err(color_eyre::eyre::Error::msg),
+        }
+    }
+
     /// Mount process plugins once at frontend startup, independently of any
     /// session they create or which happens to invoke one of their commands.
     pub(crate) async fn start_plugins(&self, cwd: &std::path::Path) -> Result<Vec<String>> {
+        self.start_plugins_with_frontend(cwd, None).await
+    }
+
+    async fn start_plugins_with_frontend(
+        &self,
+        cwd: &std::path::Path,
+        selected: Option<&str>,
+    ) -> Result<Vec<String>> {
         let _operation = self.plugin_operation.lock().await;
         let mut state = self.process_plugins.lock().await;
         if state.is_some() {
@@ -66,6 +109,9 @@ impl RuntimeHost {
             frontend,
             mimir_plugin::PluginLifetime::Runtime,
         );
+        let launch = selected
+            .map(|id| super::plugin_reconcile::FrontendLaunch::new(id, &selection))
+            .transpose()?;
         let mut warnings = Vec::new();
         if let Ok(runtime) = &self.plugin_runtime
             && let Some(warning) = runtime.cache_warning()
@@ -92,6 +138,9 @@ impl RuntimeHost {
             ),
             resources: resources::ResourceLog::start(self.plugin_runtime.as_ref().ok().cloned()),
         });
+        if let Some(launch) = launch {
+            plugins.loader.select_frontend(launch);
+        }
         plugins.context.mount(foundation.clone()).await?;
 
         plugins

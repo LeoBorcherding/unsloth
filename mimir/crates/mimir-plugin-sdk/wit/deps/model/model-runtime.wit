@@ -1,7 +1,7 @@
 /// Host-owned model discovery and cancellable inference. Provider credentials,
 /// configuration, registration, and raw response bodies never cross this boundary.
 interface model-runtime {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:agent/agent-types@3.0.0.{model-request, model-stream-event, provider-failure, stop-reason, usage};
 
     record capabilities {

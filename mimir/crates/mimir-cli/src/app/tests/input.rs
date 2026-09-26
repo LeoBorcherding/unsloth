@@ -837,7 +837,7 @@ async fn blocked_submission_does_not_overwrite_newer_draft() {
     app.state.insert_str("newer draft");
     let session_id = app.session.config.id.clone();
     app.pending_compression = Some(PendingCompression {
-        request_id: "42".into(),
+        completion: app.controller().observe_request_completion("42"),
         session_id,
         cancellation: CancellationToken::new(),
         started_at: Instant::now(),
@@ -860,7 +860,7 @@ async fn blocked_submission_restores_image_attachment() {
     app.state.commit_input_submission(&submitted);
     let session_id = app.session.config.id.clone();
     app.pending_compression = Some(PendingCompression {
-        request_id: "42".into(),
+        completion: app.controller().observe_request_completion("42"),
         session_id,
         cancellation: CancellationToken::new(),
         started_at: Instant::now(),

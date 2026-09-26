@@ -2,21 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::retained_terminal::{
-    RetainedShellState, RetainedTerminal, RetainedTerminalBackend, RetainedTerminalTimeout,
-};
+use crate::retained_terminal::{RetainedShellState, RetainedTerminal, RetainedTerminalTimeout};
 
 use crate::runtime_state::unix_time_millis;
 use crate::tool_primitives::process_control;
@@ -25,9 +21,8 @@ use crate::tool_primitives::shell::{
     parse_state_payload, wrap_state_command,
 };
 use crate::{
-    PermissionLevel, RetainedTerminalStatus, ShellOutputStream, ShellProcessAdapterHandle,
-    ShellProcessLaunch, ShellState, ShellWaitOutcome, Tool, ToolContext, ToolContract,
-    ToolDisplayKind, ToolPresentation, ToolResult, ToolUpdateEmitter,
+    PermissionLevel, RetainedTerminalStatus, ShellOutputStream, ShellState, ShellWaitOutcome, Tool,
+    ToolContext, ToolContract, ToolDisplayKind, ToolPresentation, ToolResult, ToolUpdateEmitter,
 };
 
 /// Model-facing shell tool.
@@ -230,34 +225,6 @@ impl PreparedShellCommand {
         })
     }
 
-    #[must_use]
-    fn frontend_program_and_args(&self, command: &str) -> (String, Vec<String>) {
-        let command = wrap_state_command(
-            self.shell.kind,
-            &command_with_env_removals(self.shell.kind, &self.env_remove, command),
-        );
-        disconnected_frontend_command(&self.shell, &command)
-    }
-
-    #[must_use]
-    fn native_program_and_args(&self, command: &str) -> (&Path, Vec<String>) {
-        (
-            &self.shell.path,
-            self.shell
-                .command_args(&wrap_state_command(self.shell.kind, command)),
-        )
-    }
-
-    #[must_use]
-    fn cwd(&self) -> &Path {
-        &self.cwd
-    }
-
-    #[must_use]
-    fn env(&self) -> &[(String, String)] {
-        &self.env
-    }
-
     /// Applies final cwd/environment state captured by the wrapped command.
     fn complete(&mut self, ctx: &ToolContext) -> RetainedShellState {
         let mut change = RetainedShellState::default();
@@ -285,79 +252,6 @@ impl Drop for PreparedShellCommand {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.state_path);
     }
-}
-fn disconnected_frontend_command(shell: &DetectedShell, command: &str) -> (String, Vec<String>) {
-    match shell.kind {
-        ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => (
-            shell.path_display(),
-            shell.command_args(&format!("exec </dev/null\n{command}")),
-        ),
-        ShellKind::Cmd => (
-            shell.path_display(),
-            shell.command_args(&format!("({command}) <NUL")),
-        ),
-        ShellKind::PowerShell => {
-            let encoded = STANDARD.encode(
-                command
-                    .encode_utf16()
-                    .flat_map(u16::to_le_bytes)
-                    .collect::<Vec<_>>(),
-            );
-            let command_line = format!(
-                "\"{}\" -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded} <NUL",
-                shell.path_display()
-            );
-            (
-                std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()),
-                vec![
-                    "/D".to_string(),
-                    "/S".to_string(),
-                    "/C".to_string(),
-                    command_line,
-                ],
-            )
-        }
-    }
-}
-
-fn command_with_env_removals(kind: ShellKind, removed: &[String], command: &str) -> String {
-    if removed.is_empty() {
-        return command.to_string();
-    }
-    let mut prefix = String::new();
-    match kind {
-        ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => {
-            prefix.push_str("unset --");
-            for key in removed {
-                prefix.push(' ');
-                prefix.push('\'');
-                prefix.push_str(&key.replace('\'', "'\"'\"'"));
-                prefix.push('\'');
-            }
-            prefix.push('\n');
-        }
-        ShellKind::PowerShell => {
-            for key in removed {
-                prefix.push_str("Remove-Item -LiteralPath 'Env:");
-                prefix.push_str(&key.replace('\'', "''"));
-                prefix.push_str("' -ErrorAction SilentlyContinue\n");
-            }
-        }
-        ShellKind::Cmd => {
-            for key in removed {
-                prefix.push_str("set \"");
-                prefix.push_str(&key.replace('"', "\"\""));
-                prefix.push_str("=\"\r\n");
-            }
-        }
-    }
-    prefix.push_str(command);
-    prefix
-}
-fn process_adapter(ctx: &ToolContext) -> Option<ShellProcessAdapterHandle> {
-    ctx.extensions
-        .get::<ShellProcessAdapterHandle>()
-        .map(|adapter| std::sync::Arc::clone(adapter.as_ref()))
 }
 
 fn prepare_command(
@@ -392,16 +286,16 @@ fn register_retained_terminal(
     prepared: &PreparedShellCommand,
     session_id: u32,
     log_path: PathBuf,
-    backend: RetainedTerminalBackend,
+    pid: u32,
     timeout: RetainedTerminalTimeout,
 ) -> Result<RetainedTerminal, Box<ToolResult>> {
     let terminal = RetainedTerminal {
         session_id,
         launch_id: uuid::Uuid::new_v4(),
         started_at_ms: unix_time_millis(),
-        backend,
+        pid,
         drain_lock: std::sync::Arc::default(),
-        cwd: prepared.cwd().display().to_string(),
+        cwd: prepared.cwd.display().to_string(),
         command: input.command.clone(),
         log_path,
         read_offset: 0,
@@ -449,113 +343,6 @@ fn complete_retained_terminal(
     }
 }
 
-async fn start_frontend_command(
-    input: &ShellInput,
-    ctx: &ToolContext,
-    adapter: ShellProcessAdapterHandle,
-    timeout: RetainedTerminalTimeout,
-) -> Result<RetainedTerminal, Box<ToolResult>> {
-    let (session_id, mut prepared, log_path, log_file) = prepare_command(input, ctx)?;
-    drop(log_file);
-    let (program, args) = prepared.frontend_program_and_args(&input.command);
-    let launch = ShellProcessLaunch {
-        program,
-        args,
-        cwd: prepared.cwd().to_path_buf(),
-        env: prepared.env().to_vec(),
-        output_byte_limit: MAX_TERMINAL_LOG_BYTES,
-    };
-    let process = match adapter.start(launch, ctx).await {
-        Ok(process) => process,
-        Err(error) => {
-            ctx.tool_runtime.release_terminal_session_id(session_id);
-            let _ = std::fs::remove_file(&log_path);
-            return Err(Box::new(ToolResult::error(error)));
-        }
-    };
-    let terminal = register_retained_terminal(
-        input,
-        ctx,
-        &prepared,
-        session_id,
-        log_path,
-        RetainedTerminalBackend::Delegated(process.clone()),
-        timeout,
-    )?;
-
-    let state_ctx = ctx.clone();
-    let monitored = terminal.clone();
-    tokio::spawn(async move {
-        let started = Instant::now();
-        let deadline = tokio::time::Instant::now() + timeout.granted_duration();
-        let (status, exit_code, reason) =
-            match tokio::time::timeout_at(deadline, process.wait()).await {
-                Ok(Ok(Some(0))) => (RetainedTerminalStatus::Completed, Some(0), "completed"),
-                Ok(Ok(exit_code)) => (RetainedTerminalStatus::Failed, exit_code, "failed"),
-                Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed"),
-                Err(_) => {
-                    let _ = process.kill().await;
-                    (RetainedTerminalStatus::Terminated, None, "timeout")
-                }
-            };
-        let _ = sync_frontend_output(&state_ctx, &monitored).await;
-        complete_retained_terminal(
-            &state_ctx,
-            &monitored,
-            &mut prepared,
-            status,
-            exit_code,
-            started,
-            reason,
-        );
-    });
-    Ok(terminal)
-}
-
-async fn sync_frontend_output(
-    ctx: &ToolContext,
-    terminal: &RetainedTerminal,
-) -> Result<(), String> {
-    let RetainedTerminalBackend::Delegated(process) = &terminal.backend else {
-        return Ok(());
-    };
-    let output = process.output().await?;
-    if output.output.is_empty() {
-        return Ok(());
-    }
-    let terminal = ctx
-        .tool_runtime
-        .retained_terminal_state(terminal)
-        .ok_or_else(|| format!("Retained session {} has retired", terminal.session_id))?;
-    let current = std::fs::metadata(&terminal.log_path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    if current >= MAX_TERMINAL_LOG_BYTES {
-        return Ok(());
-    }
-    let data_limit =
-        MAX_TERMINAL_LOG_BYTES.saturating_sub(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
-    let available = data_limit.saturating_sub(current);
-    let bytes = output.output.as_bytes();
-    let retained = bytes
-        .len()
-        .min(usize::try_from(available).unwrap_or(usize::MAX));
-    let mut log = OpenOptions::new()
-        .append(true)
-        .open(&terminal.log_path)
-        .map_err(|error| format!("Failed to open retained output: {error}"))?;
-    if retained > 0 {
-        log.write_all(&bytes[..retained])
-            .map_err(|error| format!("Failed to retain terminal output: {error}"))?;
-    }
-    if retained < bytes.len() {
-        log.write_all(TERMINAL_LOG_TRUNCATION_MARKER)
-            .map_err(|error| format!("Failed to retain terminal output: {error}"))?;
-    }
-    ctx.tool_runtime.notify_terminal_output(terminal.session_id);
-    Ok(())
-}
-
 async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     if input.command.trim().is_empty() {
         return ToolResult::error("action=run requires a non-empty command");
@@ -577,16 +364,9 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         return ToolResult::error("Command lifetime is exhausted before launch");
     }
 
-    let launched = if let Some(adapter) = process_adapter(ctx) {
-        match start_frontend_command(input, ctx, adapter, timeout).await {
-            Ok(terminal) => terminal,
-            Err(result) => return *result,
-        }
-    } else {
-        match start_retained_command(input, ctx, timeout) {
-            Ok(terminal) => terminal,
-            Err(result) => return *result,
-        }
+    let launched = match start_retained_command(input, ctx, timeout) {
+        Ok(terminal) => terminal,
+        Err(result) => return *result,
     };
 
     let requested_yield_ms = input.yield_time_ms.unwrap_or(DEFAULT_RUN_YIELD_MS);
@@ -606,9 +386,7 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(20)) => {}
             () = ctx.cancel_token.cancelled() => {
-                if let Err(error) = terminal.backend.terminate().await {
-                    return ToolResult::error(error);
-                }
+                process_control::terminate_process_tree(terminal.pid).await;
                 ctx.tool_runtime.finish_retained_terminal(
                     &terminal,
                     RetainedTerminalStatus::Terminated,
@@ -644,16 +422,18 @@ fn start_retained_command(
     timeout: RetainedTerminalTimeout,
 ) -> Result<RetainedTerminal, Box<ToolResult>> {
     let (session_id, mut prepared, log_path, log_file) = prepare_command(input, ctx)?;
-    let (program, args) = prepared.native_program_and_args(&input.command);
-    let mut command = tokio::process::Command::new(program);
+    let args = prepared
+        .shell
+        .command_args(&wrap_state_command(prepared.shell.kind, &input.command));
+    let mut command = tokio::process::Command::new(&prepared.shell.path);
     command.kill_on_drop(true);
     for key in &prepared.env_remove {
         command.env_remove(key);
     }
     command
         .args(args)
-        .current_dir(prepared.cwd())
-        .envs(prepared.env().iter().cloned())
+        .current_dir(&prepared.cwd)
+        .envs(prepared.env.iter().cloned())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -678,15 +458,8 @@ fn start_retained_command(
     };
 
     let runtime = ctx.tool_runtime.clone();
-    let terminal = register_retained_terminal(
-        input,
-        ctx,
-        &prepared,
-        session_id,
-        log_path,
-        RetainedTerminalBackend::Native(pid),
-        timeout,
-    )?;
+    let terminal =
+        register_retained_terminal(input, ctx, &prepared, session_id, log_path, pid, timeout)?;
 
     let log = std::sync::Arc::new(tokio::sync::Mutex::new(BoundedTerminalLog {
         file: tokio::fs::File::from_std(log_file),
@@ -809,9 +582,7 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
     if terminal.status == RetainedTerminalStatus::Running {
-        if let Err(error) = terminal.backend.terminate().await {
-            return ToolResult::error(error);
-        }
+        process_control::terminate_process_tree(terminal.pid).await;
         ctx.tool_runtime.finish_retained_terminal(
             &terminal,
             RetainedTerminalStatus::Terminated,
@@ -872,9 +643,6 @@ async fn drain_session(
     }
 
     let output = if drain_guard.is_some() {
-        if let Err(error) = sync_frontend_output(ctx, original).await {
-            return ToolResult::error(error);
-        }
         match drain_available_output(ctx, original) {
             Ok(output) => output,
             Err(error) => return ToolResult::error(error),
@@ -1216,7 +984,7 @@ fn shell_state_snapshot(
         && lookup_env_value(&env_vars, "PSModulePath", true).is_none()
     {
         // An intermediate process inherits PS7's module paths without its PS5 isolation.
-        // Empty lets PS5 use default module discovery through ACP's env-only interface.
+        // Empty lets PS5 discover its default modules instead of using PS7's paths.
         // Explicit session overrides remain authoritative.
         env_vars.insert("PSModulePath".to_string(), String::new());
     }
@@ -1415,174 +1183,106 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct LocalProcessAdapter {
-        launches: std::sync::Mutex<Vec<ShellProcessLaunch>>,
-    }
-
-    struct LocalProcessResult {
-        output: std::sync::Mutex<String>,
-        exit_code: Option<i32>,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::ShellProcessAdapter for LocalProcessAdapter {
-        async fn start(
-            &self,
-            launch: ShellProcessLaunch,
-            _ctx: &ToolContext,
-        ) -> Result<crate::ShellProcessHandle, String> {
-            self.launches
-                .lock()
-                .expect("launches mutex")
-                .push(launch.clone());
-            let output = tokio::process::Command::new(&launch.program)
-                .args(&launch.args)
-                .current_dir(&launch.cwd)
-                .envs(launch.env)
-                .output()
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            Ok(std::sync::Arc::new(LocalProcessResult {
-                output: std::sync::Mutex::new(text),
-                exit_code: output.status.code(),
-            }))
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl crate::ShellProcess for LocalProcessResult {
-        async fn wait(&self) -> Result<Option<i32>, String> {
-            Ok(self.exit_code)
-        }
-
-        async fn output(&self) -> Result<crate::ShellProcessOutput, String> {
-            Ok(crate::ShellProcessOutput {
-                output: std::mem::take(&mut *self.output.lock().unwrap()),
-                truncated: false,
-            })
-        }
-
-        async fn kill(&self) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn retire(&self) {}
-    }
-
-    #[derive(Default)]
-    struct GatedProcess {
-        finished: tokio_util::sync::CancellationToken,
-        kills: std::sync::atomic::AtomicUsize,
-        retirements: std::sync::atomic::AtomicUsize,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::ShellProcess for GatedProcess {
-        async fn wait(&self) -> Result<Option<i32>, String> {
-            self.finished.cancelled().await;
-            Ok(Some(0))
-        }
-        async fn output(&self) -> Result<crate::ShellProcessOutput, String> {
-            Ok(crate::ShellProcessOutput::default())
-        }
-        async fn kill(&self) -> Result<(), String> {
-            self.kills.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.finished.cancel();
-            Ok(())
-        }
-        fn retire(&self) {
-            self.retirements
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.finished.cancel();
-        }
-    }
-
-    struct GatedProcessAdapter {
-        process: std::sync::Arc<GatedProcess>,
-        rollback: bool,
-    }
-
-    #[async_trait::async_trait]
-    impl crate::ShellProcessAdapter for GatedProcessAdapter {
-        async fn start(
-            &self,
-            _launch: ShellProcessLaunch,
-            ctx: &ToolContext,
-        ) -> Result<crate::ShellProcessHandle, String> {
-            if self.rollback {
-                ctx.tool_runtime.clear_shell_state();
-            }
-            Ok(self.process.clone())
-        }
-    }
-
+    #[cfg(unix)]
     #[tokio::test]
-    async fn retained_operations_keep_the_launch_handle_after_adapter_replacement_and_removal() {
-        use std::sync::{Arc, atomic::Ordering};
-        let ctx = test_ctx("immutable-launch-handle");
-        let original = Arc::new(GatedProcess::default());
-        let adapter: crate::ShellProcessAdapterHandle = Arc::new(GatedProcessAdapter {
-            process: original.clone(),
-            rollback: false,
-        });
-        ctx.extensions.insert(adapter);
-        let result = ShellTool
+    async fn retained_operations_target_only_the_original_native_launch() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut ctx = test_ctx("native-launch-identity");
+        ctx.working_dir = workspace.path().to_path_buf();
+        let mut ids = Vec::new();
+        for gate in ["first", "second"] {
+            let result = ShellTool.execute(serde_json::json!({
+                "command": format!("while [ ! -f {gate} ]; do sleep 0.01; done; printf '{gate}-done\\n'"),
+                "yield_time_ms": 250
+            }), &ctx).await;
+            assert!(!result.is_error, "{}", result.content);
+            assert_eq!(result.metadata.as_ref().unwrap()["status"], "running");
+            ids.push(
+                result.metadata.as_ref().unwrap()["sessionId"]
+                    .as_u64()
+                    .unwrap(),
+            );
+        }
+        let terminated = ShellTool
             .execute(
-                serde_json::json!({"command":"held", "yield_time_ms":250}),
+                serde_json::json!({
+                    "action": "terminate", "session_id": ids[0]
+                }),
                 &ctx,
             )
             .await;
-        let session_id = result.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .unwrap();
-        let replacement = Arc::new(GatedProcess::default());
-        let adapter: crate::ShellProcessAdapterHandle = Arc::new(GatedProcessAdapter {
-            process: replacement.clone(),
-            rollback: false,
-        });
-        ctx.extensions.insert(adapter);
-        ShellTool
+        assert_eq!(
+            terminated.metadata.as_ref().unwrap()["status"],
+            "terminated"
+        );
+        assert_eq!(
+            ctx.tool_runtime
+                .retained_terminal(u32::try_from(ids[1]).unwrap())
+                .unwrap()
+                .status,
+            RetainedTerminalStatus::Running
+        );
+        std::fs::write(workspace.path().join("second"), []).unwrap();
+        let completed = ShellTool
             .execute(
-                serde_json::json!({"action":"terminate", "session_id":session_id}),
+                serde_json::json!({
+                    "action": "inspect", "session_id": ids[1]
+                }),
                 &ctx,
             )
             .await;
-        assert_eq!(original.kills.load(Ordering::SeqCst), 1);
-        assert_eq!(replacement.kills.load(Ordering::SeqCst), 0);
-        ctx.extensions.remove::<crate::ShellProcessAdapterHandle>();
+        assert_eq!(completed.metadata.as_ref().unwrap()["status"], "completed");
+        assert!(completed.content.contains("second-done"));
         let inspected = ShellTool
             .execute(
-                serde_json::json!({"action":"inspect", "session_id":session_id}),
+                serde_json::json!({
+                    "action": "inspect", "session_id": ids[0]
+                }),
                 &ctx,
             )
             .await;
-        assert!(
-            inspected.metadata.is_some(),
-            "inspection must not require an ambient adapter"
-        );
+        assert_eq!(inspected.metadata.as_ref().unwrap()["status"], "terminated");
+        assert!(!inspected.content.contains("second-done"));
         ctx.tool_runtime.clear_shell_state();
-        assert_eq!(original.retirements.load(Ordering::SeqCst), 1);
-        assert_eq!(replacement.retirements.load(Ordering::SeqCst), 0);
+        assert!(ctx.tool_runtime.retained_terminals().is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn failed_frontend_registration_retires_the_created_launch() {
-        use std::sync::{Arc, atomic::Ordering};
-        let ctx = test_ctx("launch-registration-rollback");
-        let process = Arc::new(GatedProcess::default());
-        let adapter: crate::ShellProcessAdapterHandle = Arc::new(GatedProcessAdapter {
-            process: process.clone(),
-            rollback: true,
-        });
-        ctx.extensions.insert(adapter);
-        let result = ShellTool
-            .execute(serde_json::json!({"command":"rollback"}), &ctx)
-            .await;
-        assert!(result.is_error);
-        assert_eq!(process.retirements.load(Ordering::SeqCst), 1);
+    async fn failed_native_registration_terminates_the_created_launch() {
+        let ctx = test_ctx("native-registration-rollback");
+        let input: ShellInput =
+            serde_json::from_value(serde_json::json!({"command": "held"})).unwrap();
+        let (session_id, prepared, log_path, log_file) = prepare_command(&input, &ctx).unwrap();
+        let state_path = prepared.state_path.clone();
+        let mut child = crate::test_support::gated_shell().await;
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        let result = register_retained_terminal(
+            &input,
+            &ctx,
+            &prepared,
+            session_id,
+            log_path.clone(),
+            child.id().unwrap(),
+            RetainedTerminalTimeout {
+                requested_seconds: 120,
+                granted_ms: 120_000,
+                deadline_limited: false,
+            },
+        );
+        assert!(result.is_err());
+        let exit = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !exit.success(),
+            "registration rollback must terminate the created process"
+        );
+        drop(log_file);
+        drop(prepared);
+        assert!(!log_path.exists());
+        assert!(!state_path.exists());
         assert!(ctx.tool_runtime.retained_terminals().is_empty());
         for _ in 0..32 {
             assert!(
@@ -1590,29 +1290,7 @@ mod tests {
                 "rollback must release its reservation"
             );
         }
-    }
-
-    #[test]
-    fn frontend_shell_commands_disconnect_stdin_on_every_platform() {
-        let posix = DetectedShell::new(ShellKind::Bash, "/bin/bash");
-        let (program, args) = disconnected_frontend_command(&posix, "echo ready");
-        assert_eq!(program, "/bin/bash");
-        assert_eq!(args, ["-c", "exec </dev/null\necho ready"]);
-
-        let cmd = DetectedShell::new(ShellKind::Cmd, r"C:\Windows\System32\cmd.exe");
-        let (program, args) = disconnected_frontend_command(&cmd, "echo ready");
-        assert_eq!(program, r"C:\Windows\System32\cmd.exe");
-        assert_eq!(args, ["/V:ON", "/C", "(echo ready) <NUL"]);
-
-        let powershell = DetectedShell::new(
-            ShellKind::PowerShell,
-            r"C:\Program Files\PowerShell\7\pwsh.exe",
-        );
-        let (_, args) = disconnected_frontend_command(&powershell, "Write-Output ready");
-        assert_eq!(&args[..3], ["/D", "/S", "/C"]);
-        assert!(args[3].contains("-EncodedCommand"));
-        assert!(args[3].ends_with(" <NUL"));
-        assert!(!args[3].contains("Write-Output ready"));
+        assert!(ctx.tool_runtime.allocate_terminal_session_id().is_none());
     }
 
     #[cfg(windows)]
@@ -1642,7 +1320,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_powershell_cmdlets_work_through_intermediate_process() {
-        // Capture PS7's environment as a Rust/ACP parent would inherit it.
+        // Capture PS7's environment as a Rust parent would inherit it.
         let Ok(inherited) = std::process::Command::new("pwsh")
             .args([
                 "-NoProfile",
@@ -1670,38 +1348,24 @@ mod tests {
 
         let ctx = test_ctx("windows-powershell-parent");
         let (_, env, _) = shell_state_snapshot(&shell, &ShellState::default(), &ctx);
-        for frontend in [false, true] {
-            let state_file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-            let wrapped = wrap_state_command(shell.kind, script);
-            let (program, args) = if frontend {
-                disconnected_frontend_command(&shell, &wrapped)
-            } else {
-                (shell.path_display(), shell.command_args(&wrapped))
-            };
-            let mut command = std::process::Command::new(program);
-            if frontend {
-                use std::os::windows::process::CommandExt;
-                // cmd /C parses shell syntax, not C-runtime escaped arguments.
-                command.args(&args[..3]).raw_arg(format!("\"{}\"", args[3]));
-            } else {
-                command.args(args);
-            }
-            let output = command
-                .env("PSModulePath", &inherited)
-                .envs(&env)
-                .env(STATE_FILE_ENV, &state_file)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(String::from_utf8_lossy(&output.stdout).contains("acl-ok"));
-            let payload =
-                parse_state_payload(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
-            assert_eq!(payload.exit_code, 0);
-        }
+        let state_file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let wrapped = wrap_state_command(shell.kind, script);
+        let output = std::process::Command::new(&shell.path)
+            .args(shell.command_args(&wrapped))
+            .env("PSModulePath", &inherited)
+            .envs(&env)
+            .env(STATE_FILE_ENV, &state_file)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("acl-ok"));
+        let payload = parse_state_payload(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(payload.exit_code, 0);
     }
 
     #[test]
@@ -1746,7 +1410,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn native_and_frontend_shells_receive_policy_and_eof_stdin() {
+    async fn native_shell_receives_policy_and_eof_stdin() {
         let command = r#"printf '%s\n' "$NO_COLOR|$CI|$TERM|$PAGER|$GIT_PAGER|$GIT_TERMINAL_PROMPT|$GIT_OPTIONAL_LOCKS|$GIT_ASKPASS|$SSH_ASKPASS|$DEBIAN_FRONTEND|$PIP_NO_INPUT|$PIP_DISABLE_PIP_VERSION_CHECK|$HOMEBREW_NO_AUTO_UPDATE|$NPM_CONFIG_YES"; if IFS= read -r value; then printf 'stdin=open\n'; else printf 'stdin=eof\n'; fi"#;
         let expected = "1|1|dumb|cat|cat|0|0|/bin/false|/bin/false|noninteractive|1|1|1|true";
 
@@ -1765,31 +1429,6 @@ mod tests {
                 .keys()
                 .all(|key| !is_non_interactive_env_key(key, false))
         );
-
-        let frontend_ctx = test_ctx("frontend-non-interactive-shell");
-        let adapter = std::sync::Arc::new(LocalProcessAdapter::default());
-        let handle: crate::ShellProcessAdapterHandle = adapter.clone();
-        frontend_ctx.extensions.insert(handle);
-        let frontend = ShellTool
-            .execute(serde_json::json!({"command": command}), &frontend_ctx)
-            .await;
-        assert!(!frontend.is_error, "{}", frontend.content);
-        assert!(frontend.content.contains(expected), "{}", frontend.content);
-        assert!(
-            frontend.content.contains("stdin=eof"),
-            "{}",
-            frontend.content
-        );
-        let launches = adapter.launches.lock().expect("launches mutex");
-        let launch = launches.last().expect("frontend launch");
-        for &(key, value) in NON_INTERACTIVE_ENV {
-            assert!(
-                launch
-                    .env
-                    .iter()
-                    .any(|(name, actual)| name == key && actual == value)
-            );
-        }
     }
 
     #[test]
@@ -2238,44 +1877,56 @@ mod tests {
     }
     #[cfg(unix)]
     #[tokio::test]
-    async fn frontend_adapter_uses_canonical_cwd_environment_and_state_persistence() {
+    async fn native_shell_uses_canonical_cwd_environment_and_state_persistence() {
         let workspace = tempfile::tempdir().expect("workspace");
         let destination = workspace.path().join("nested");
         std::fs::create_dir(&destination).expect("nested directory");
-        let mut ctx = test_ctx("frontend-shell-state");
+        let mut ctx = test_ctx("native-shell-state");
         ctx.working_dir = workspace.path().to_path_buf();
-        let adapter = std::sync::Arc::new(LocalProcessAdapter::default());
-        let handle: crate::ShellProcessAdapterHandle = adapter.clone();
-        ctx.extensions.insert(handle);
-
-        let command = format!(
-            "cd '{}'; export MIMIR_FRONTEND_ENV=ready",
-            destination.display()
-        );
         let first = ShellTool
-            .execute(serde_json::json!({"command": command}), &ctx)
-            .await;
-        assert!(!first.is_error, "{}", first.content);
-
-        let second = ShellTool
             .execute(
-                serde_json::json!({"command": "printf '%s\\n' \"$MIMIR_FRONTEND_ENV\"; pwd"}),
+                serde_json::json!({
+                    "command": "cd nested; export MIMIR_NATIVE_ENV=ready; unset HOME"
+                }),
                 &ctx,
             )
             .await;
+        assert!(!first.is_error, "{}", first.content);
+        assert_eq!(
+            ctx.tool_runtime.shell_state_snapshot().cwd.as_deref(),
+            Some(destination.as_path())
+        );
+        assert!(
+            ctx.tool_runtime
+                .shell_state_snapshot()
+                .removed_env_vars
+                .contains("HOME")
+        );
+
+        let second = ShellTool.execute(serde_json::json!({
+            "command": "printf '%s\\n' \"$MIMIR_NATIVE_ENV\"; pwd; printf 'home=%s\\n' \"${HOME-unset}\"; unset MIMIR_NATIVE_ENV"
+        }), &ctx).await;
         assert!(!second.is_error, "{}", second.content);
         assert!(second.content.contains("ready"));
         assert!(second.content.contains(&destination.display().to_string()));
-
-        let launches = adapter.launches.lock().expect("launches mutex");
-        assert_eq!(launches.len(), 2);
-        assert_eq!(launches[1].cwd, destination);
+        assert!(second.content.contains("home=unset"));
         assert!(
-            launches[1]
-                .env
-                .iter()
-                .any(|(name, value)| name == "MIMIR_FRONTEND_ENV" && value == "ready")
+            !ctx.tool_runtime
+                .shell_state_snapshot()
+                .env_vars
+                .contains_key("MIMIR_NATIVE_ENV")
         );
+
+        let third = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "printf 'custom=%s\\n' \"${MIMIR_NATIVE_ENV-unset}\""
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!third.is_error, "{}", third.content);
+        assert!(third.content.contains("custom=unset"));
     }
 
     #[cfg(unix)]

@@ -7,9 +7,9 @@ use mimir_runtime::ServiceKey;
 use tokio::sync::mpsc;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    Answer, Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
-    ContextSnapshot, Delivery, Event, EventDetail, Input, McpRemote, McpServer, McpStdio,
-    McpTransport, Mode, ModelChoice, Notice, PlanArtifact, PlanDecision, PlanStatus,
+    Answer, CommandResult, Completion, Configuration, ConfigurationChange, ContextRevision,
+    ContextSelection, ContextSnapshot, Delivery, Event, EventDetail, Input, McpRemote, McpServer,
+    McpStdio, McpTransport, Mode, ModelChoice, Notice, PlanArtifact, PlanDecision, PlanStatus,
     ProviderChoice, Question, QuestionOption, RequestInfo, RequestStatus, SessionInfo, SessionPage,
     SessionStatus, SkillDescription, Snapshot, UserRequest,
 };
@@ -28,6 +28,17 @@ pub trait PluginMcpAttachment: Send + Sync {
 /// Only dropping the last owning attachment retires its runtime resources.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
+    /// List the session's host-resolved human commands.
+    ///
+    /// # Errors
+    /// Returns an error if the session has retired or its command registry is unavailable.
+    fn commands(&self) -> Result<Vec<crate::human_commands::Descriptor>, String>;
+    async fn command(
+        &self,
+        name: String,
+        tail: String,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<CommandResult, String>;
     /// Pins tools and execution state without starting a model turn.
     async fn tools(
         self: Arc<Self>,

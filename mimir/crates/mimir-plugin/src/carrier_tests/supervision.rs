@@ -42,7 +42,7 @@ async fn foundation_with_log(context: &Context, temp: &Path) -> PathBuf {
     logs
 }
 
-async fn command_mount(id: &str) -> CommandMount {
+async fn command_mount(id: &str, usage: Option<crate::UsageQueryService>) -> CommandMount {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();
     let package = package(temp.path(), id, HUMAN_COMMAND_GUEST.as_slice());
@@ -89,6 +89,12 @@ async fn command_mount(id: &str) -> CommandMount {
         .mount(Arc::new(HumanCommandsAttachment(service)))
         .await
         .unwrap();
+    if let Some(usage) = usage {
+        context
+            .mount(Arc::new(UsageAttachment(usage)))
+            .await
+            .unwrap();
+    }
     let mount = Arc::new(context.mount(guest.clone()).await.unwrap());
     guest.bind_mount(&mount);
     CommandMount {
@@ -165,7 +171,7 @@ async fn execute(command: &CapturedCommand, tail: &str) -> Result<String, String
 
 #[tokio::test]
 async fn carrier_failure_is_logged_to_plugin_log() {
-    let fixture = command_mount("com.example.logged").await;
+    let fixture = command_mount("com.example.logged", None).await;
     let error = execute(&fixture.echo(), "trap-once").await.unwrap_err();
     assert!(error.contains("trap"), "{error}");
 
@@ -187,7 +193,7 @@ async fn carrier_failure_is_logged_to_plugin_log() {
 
 #[tokio::test]
 async fn carrier_failure_reactivates_with_backoff() {
-    let fixture = command_mount("com.example.restarted").await;
+    let fixture = command_mount("com.example.restarted", None).await;
     let first = fixture.echo();
     execute(&first, "trap-once").await.unwrap_err();
     fixture.failed().await;
@@ -246,7 +252,7 @@ async fn carrier_failure_reactivates_with_backoff() {
 
 #[tokio::test]
 async fn restart_limit_leaves_mount_failed() {
-    let fixture = command_mount("com.example.exhausted").await;
+    let fixture = command_mount("com.example.exhausted", None).await;
     let command = fixture.echo();
     command.guest.as_ref().unwrap().spend_restarts();
     execute(&command, "trap-once").await.unwrap_err();
@@ -364,4 +370,100 @@ async fn restarted_guest_ignores_stale_generation_failure() {
     );
     context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);
+}
+
+struct UsageAttachment(crate::UsageQueryService);
+
+#[async_trait]
+impl Component for UsageAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(crate::USAGE_QUERY_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(crate::USAGE_QUERY_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn retirement_joins_native_usage_query_after_cancellation() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("usage.lock");
+    fs::write(&path, b"unchanged usage facts").unwrap();
+    let exclusive = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let observed_token = Arc::new(Mutex::new(None));
+    let (release, held) = std::sync::mpsc::channel();
+    let held = Arc::new(Mutex::new(Some(held)));
+    let service = crate::UsageQueryService::new({
+        let entered = entered.clone();
+        let observed_token = observed_token.clone();
+        let path = path.clone();
+        move |_, _, cancellation| {
+            let entered = entered.clone();
+            let path = path.clone();
+            let held = held.lock().unwrap().take().expect("one gated query");
+            *observed_token.lock().unwrap() = Some(cancellation);
+            async move {
+                // Model an already-admitted native read: cancellation cannot
+                // destroy its blocking worker or release its lock by itself.
+                tokio::task::spawn_blocking(move || {
+                    use std::io::Read as _;
+                    let mut file = fs::File::open(path)?;
+                    fs2::FileExt::lock_shared(&file)?;
+                    let mut facts = String::new();
+                    file.read_to_string(&mut facts)?;
+                    entered.notify_one();
+                    let _ = held.recv(); // Sender drop also releases a failed test.
+                    Ok::<_, std::io::Error>(facts)
+                })
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+                Ok(crate::UsageQueryResponse::default())
+            }
+        }
+    });
+    let fixture = command_mount("com.example.usage-recovery", Some(service)).await;
+    let command = fixture.echo();
+    let invocation = tokio::spawn(async move { execute(&command, "usage").await });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    assert!(fs2::FileExt::try_lock_exclusive(&exclusive).is_err());
+    let cancellation = observed_token.lock().unwrap().clone().unwrap();
+    let mount = fixture.mount.clone();
+    let mut retirement = tokio::spawn(async move { mount.retire().await });
+    tokio::time::timeout(Duration::from_secs(5), cancellation.cancelled())
+        .await
+        .unwrap();
+    // Native entry and cancellation are acknowledged before checking pending
+    // recovery. This deadline is not a performance assertion or a scheduling gate.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut retirement)
+            .await
+            .is_err()
+    );
+    assert!(fs2::FileExt::try_lock_exclusive(&exclusive).is_err());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), retirement)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        invocation.await.unwrap().is_err(),
+        "retirement must close the guest call"
+    );
+    fs2::FileExt::try_lock_exclusive(&exclusive)
+        .expect("recovery must release the native read lock");
+    assert_eq!(fs::read(path).unwrap(), b"unchanged usage facts");
+    fixture.context.shutdown().await;
+    assert_eq!(fixture.runtime.live_instance_count(), 0);
 }

@@ -48,123 +48,100 @@ def build_host_cli() -> Path:
     raise RuntimeError("Cargo did not report the mimir host executable")
 
 
-def acp_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
-    """Dispatch the installed command twice through a real provider-free ACP session."""
+def frontend_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
+    """One installed frontend activation, two counter calls, no model provider."""
     child = subprocess.Popen(
-        [cli, "acp"],
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
+        [cli, "plugin", "run", "example.external-frontend"], cwd=cwd, env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, bufsize=1,
     )
-    messages: queue.Queue[dict | None] = queue.Queue()
+    messages: queue.Queue = queue.Queue()
     stderr: list[str] = []
 
     def read_stdout() -> None:
-        assert child.stdout is not None
-        for line in child.stdout:
-            messages.put(json.loads(line))
-        messages.put(None)
+        try:
+            for line in child.stdout:
+                messages.put(json.loads(line))
+        except Exception as error:
+            messages.put(error)
+        finally:
+            messages.put(None)
 
     def read_stderr() -> None:
-        assert child.stderr is not None
         stderr.extend(child.stderr)
 
-    stdout_task = threading.Thread(target=read_stdout)
-    stderr_task = threading.Thread(target=read_stderr)
-    stdout_task.start()
-    stderr_task.start()
-    transcript = []
+    readers = [threading.Thread(target=read_stdout), threading.Thread(target=read_stderr)]
+    for reader in readers:
+        reader.start()
     request_id = 0
 
-    def call(method: str, params: dict) -> tuple[dict, list[dict]]:
+    def call(op: str, *, allow_error=False, **params):
         nonlocal request_id
         request_id += 1
-        request = {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": method,
-            "params": params,
-        }
-        assert child.stdin is not None
-        child.stdin.write(json.dumps(request) + "\n")
+        child.stdin.write(json.dumps({"id": request_id, "op": op, **params}) + "\n")
         child.stdin.flush()
-        frames = []
-        while True:
-            try:
-                frame = messages.get(timeout=30)
-            except queue.Empty as error:
-                raise RuntimeError(f"ACP response deadline for {method}") from error
-            if frame is None:
-                raise RuntimeError(f"ACP exited during {method}: {''.join(stderr)}")
-            transcript.append(frame)
-            frames.append(frame)
-            if frame.get("id") == request_id:
-                if "error" in frame:
-                    raise RuntimeError(f"ACP {method} failed: {frame['error']}")
-                return frame["result"], frames
-
-    def prompt(session_id: str, expected: str) -> None:
-        result, frames = call("session/prompt", {
-            "sessionId": session_id,
-            "prompt": [{"type": "text", "text": "/counter"}],
-        })
-        if result.get("stopReason") != "end_turn":
-            raise RuntimeError(f"ACP command did not end its turn: {result}")
-        text = "".join(
-            frame.get("params", {}).get("update", {}).get("content", {}).get("text", "")
-            for frame in frames
-            if frame.get("method") == "session/update"
-            and frame.get("params", {}).get("update", {}).get("sessionUpdate")
-            == "agent_message_chunk"
-        )
-        if text != expected:
-            raise RuntimeError(f"ACP /counter returned {text!r}, expected {expected!r}")
+        try:
+            frame = messages.get(timeout=90 if request_id == 1 else 30)
+        except queue.Empty as error:
+            raise RuntimeError(f"frontend {op} deadline: {''.join(stderr)}") from error
+        if not isinstance(frame, dict) or frame.get("id") != request_id:
+            raise RuntimeError(f"unexpected frontend output: {frame!r}; {''.join(stderr)}")
+        if allow_error:
+            if "error" not in frame:
+                raise RuntimeError(f"frontend accepted invalid operation: {frame}")
+            return frame["error"]
+        if "error" in frame:
+            raise RuntimeError(f"frontend {op} failed: {frame['error']}")
+        print(f"frontend {op}: {json.dumps(frame['result'], sort_keys=True)}", flush=True)
+        return frame["result"]
 
     try:
-        initialized, _ = call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-        if initialized.get("protocolVersion") != 1:
-            raise RuntimeError(f"unexpected ACP initialization: {initialized}")
-        session, _ = call("session/new", {"cwd": str(cwd), "mcpServers": []})
-        session_id = session["sessionId"]
-        prompt(session_id, "Count: 1")
-        prompt(session_id, "Count: 2")
-        catalogs = [
-            frame["params"]["update"]["availableCommands"]
-            for frame in transcript
-            if frame.get("method") == "session/update"
-            and frame.get("params", {}).get("update", {}).get("sessionUpdate")
-            == "available_commands_update"
-        ]
-        if not catalogs or "counter" not in {
-            command["name"] for command in catalogs[-1]
-        }:
-            raise RuntimeError("ACP command catalog did not advertise counter")
-        call("session/close", {"sessionId": session_id})
+        session = call("create", handle="one", cwd=str(cwd), configuration={})
+        catalog = call("commands", handle="one")
+        if "counter" not in {command["name"] for command in catalog}:
+            raise RuntimeError(f"command catalog omitted counter: {catalog}")
+        for expected in ["Count: 1", "Count: 2"]:
+            result = call("command", handle="one", name="counter", tail="")
+            if result != {"display": expected}:
+                raise RuntimeError(f"counter returned {result!r}, expected {expected!r}")
+        call("command", handle="one", name="not-a-command", tail="", allow_error=True)
+        snapshot = call("snapshot", handle="one")
+        if snapshot["messages"] or snapshot["requests"]:
+            raise RuntimeError(f"transient commands created model history/work: {snapshot}")
+        call("open", handle="two", session=session["info"]["id"])
+        call("release", handle="one")
+        if call("command", handle="two", name="counter", tail="") != {"display": "Count: 3"}:
+            raise RuntimeError("dropping one owner retired a shared session")
+        call("create", handle="fresh", cwd=str(cwd), configuration={})
+        if call("command", handle="fresh", name="counter", tail="") != {"display": "Count: 1"}:
+            raise RuntimeError("counter state leaked between sessions")
+        # EOF, not a wire-level close acknowledgement, initiates awaited shutdown.
+        child.stdin.close()
+        status = child.wait(timeout=30)
+        if status:
+            raise RuntimeError(f"frontend exited with {status}: {''.join(stderr)}")
     finally:
         if child.stdin is not None and not child.stdin.closed:
             child.stdin.close()
-        try:
-            status = child.wait(timeout=30)
-        except subprocess.TimeoutExpired:
+        if child.poll() is None:
             child.terminate()
             try:
-                status = child.wait(timeout=5)
+                child.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 child.kill()
-                status = child.wait(timeout=5)
-        stdout_task.join()
-        stderr_task.join()
-    if status != 0:
-        raise RuntimeError(f"ACP exited with {status}: {''.join(stderr)}")
+                child.wait(timeout=5)
+        for reader in readers:
+            reader.join(timeout=5)
+            if reader.is_alive():
+                raise RuntimeError("frontend output reader did not settle")
 
 
 def main() -> int:
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
+    # Fresh package payloads and isolated runtime state; Cargo's fingerprinted
+    # build caches can be reused without masking missing distribution files.
+    WORK.mkdir(parents=True, exist_ok=True)
+    for directory in ["extracted", "external-counter", "external-frontend", "home", "agent"]:
+        shutil.rmtree(WORK / directory, ignore_errors=True)
     package_target = WORK / "package-target"
     package_env = dict(os.environ, CARGO_BUILD_JOBS="4", CARGO_TARGET_DIR=str(package_target))
     run([
@@ -232,6 +209,25 @@ def main() -> int:
             if checkout in path.read_text(errors="ignore"):
                 raise RuntimeError(f"source-checkout reference remains in {path}")
 
+    frontend = WORK / "external-frontend"
+    shutil.copytree(ROOT / "tools/quality/fixtures/external-frontend", frontend)
+    frontend_manifest = frontend / "Cargo.toml"
+    frontend_manifest.write_text(frontend_manifest.read_text().replace(
+        f'mimir-plugin-sdk = "{SDK_VERSION}"', f'mimir-plugin-sdk = {{ path = "{sdk}" }}',
+    ))
+    run(["cargo", "generate-lockfile"], cwd=frontend, env=env)
+    frontend_metadata = json.loads(run(
+        ["cargo", "metadata", "--locked", "--format-version", "1"],
+        cwd=frontend, env=env, capture=True,
+    ).stdout)
+    resolved_sdk = next(p for p in frontend_metadata["packages"] if p["name"] == "mimir-plugin-sdk")
+    if not Path(resolved_sdk["manifest_path"]).is_relative_to(sdk):
+        raise RuntimeError("frontend resolved SDK outside extracted package")
+    run(["cargo", "build", "--locked", "--target", "wasm32-wasip2", "--release"], cwd=frontend, env=env)
+    frontend_artifact = external_target / "wasm32-wasip2/release/external_frontend.wasm"
+    run(["wasm-tools", "validate", frontend_artifact])
+    shutil.copy2(frontend_artifact, frontend / "plugin.wasm")
+
     cli = build_host_cli()
 
     tool_home = Path.home()
@@ -250,10 +246,12 @@ def main() -> int:
     if "Compatible: example.counter 0.1.0" not in checked.stdout:
         raise RuntimeError(checked.stdout + checked.stderr)
     run([cli, "plugin", "install", fixture], env=cli_env)
+    run([cli, "plugin", "check", frontend], env=cli_env)
+    run([cli, "plugin", "install", frontend], env=cli_env)
     listed = run([cli, "plugin", "list"], env=cli_env, capture=True)
     if "example.counter 0.1.0 [compatible]" not in listed.stdout:
         raise RuntimeError(listed.stdout + listed.stderr)
-    acp_env = {
+    frontend_env = {
         "HOME": cli_env["HOME"],
         "MIMIR_CODING_AGENT_DIR": cli_env["MIMIR_CODING_AGENT_DIR"],
         "MIMIR_MODELS_PATH": str(WORK / "absent-model-catalog.json"),
@@ -262,9 +260,10 @@ def main() -> int:
         "NO_COLOR": "1",
     }
     try:
-        acp_counter_smoke(cli, fixture, acp_env)
+        frontend_counter_smoke(cli, fixture, frontend_env)
     finally:
         run([cli, "plugin", "remove", "example.counter"], env=cli_env)
+        run([cli, "plugin", "remove", "example.external-frontend"], env=cli_env)
         final_list = run([cli, "plugin", "list"], env=cli_env, capture=True)
         if "No plugins installed." not in final_list.stdout:
             raise RuntimeError(final_list.stdout + final_list.stderr)

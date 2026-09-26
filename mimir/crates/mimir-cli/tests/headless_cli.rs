@@ -110,13 +110,13 @@ Usage:
   mimir [--approve|--no-approve]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
-  mimir acp [--approve|--no-approve]
   mimir plugin new <directory>
   mimir plugin dev <directory>
   mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
   mimir plugin check <directory>
   mimir plugin list
   mimir plugin remove <plugin-id>
+  mimir plugin run <plugin-id>
   mimir plugin logs [-f] <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
 
@@ -478,21 +478,68 @@ fn typed_sdk_tool_is_published_and_callable() {
         .unwrap();
     }
 
-    let output = sandbox.run(
-        &[
-            "run",
-            "--output",
-            "jsonl",
-            r#"/session-probe {"action":"tools","name":null,"tool":"greet","input":{"name":"Ada"}}"#,
-        ],
-        None,
+    let invoke = |input: serde_json::Value| {
+        let command = format!(
+            "/session-probe {}",
+            serde_json::json!({"action":"tools", "name":null, "tool":"greet", "input":input})
+        );
+        let output = sandbox.run(&["run", "--output", "jsonl", &command], None);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let display = stdout
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|record| record["outcome"] == "display")
+            .unwrap_or_else(|| panic!("stdout={stdout}\nstderr={stderr}"));
+        serde_json::from_str::<serde_json::Value>(display["message"].as_str().unwrap()).unwrap()
+    };
+    let plain = invoke(serde_json::json!({"name":"Ada"}));
+    assert_eq!(plain["content"], "Hello, Ada!");
+    assert_eq!(plain["is_error"], false);
+    assert_eq!(plain["retry_policy"], "retryable");
+
+    let rich = invoke(serde_json::json!({"name":"Ada", "rich":true}));
+    assert_eq!(rich["content"], "Hello, Ada!");
+    assert_eq!(rich["is_error"], false);
+    assert_eq!(
+        rich["model_content"][0]["text"]["text"],
+        "Model greeting for Ada"
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        rich["display_content"],
+        serde_json::json!([{"text":"Display greeting"}])
+    );
+    let metadata = &rich["metadata"];
+    let root = usize::try_from(metadata["root"].as_u64().unwrap()).unwrap();
+    let recipient = metadata["nodes"][root]["object"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "recipient")
+        .unwrap();
+    let value = usize::try_from(recipient["value"].as_u64().unwrap()).unwrap();
+    assert_eq!(metadata["nodes"][value]["string_value"], "Ada");
+    assert_eq!(rich["presentation"]["title"], "Rich greeting");
+    assert_eq!(rich["presentation"]["display_kind"], "answer");
+    assert_eq!(rich["presentation"]["summary"], "A typed result");
+    assert_eq!(rich["presentation"]["preview"], "compact");
+    assert_eq!(rich["retry_policy"], "contract_rejected");
+    assert_eq!(rich["model_guidance"], "Do not repeat the greeting");
+
+    let failed = invoke(serde_json::json!({"name":""}));
+    assert_eq!(failed["content"], "name must not be empty");
+    assert_eq!(failed["is_error"], true);
+    assert_eq!(failed["retry_policy"], "retryable");
+
+    let invalid = invoke(serde_json::json!({"name":42}));
+    assert_eq!(invalid["is_error"], true);
+    assert_eq!(invalid["retry_policy"], "contract_rejected");
     assert!(
-        stdout.contains("Hello, Ada!"),
-        "stdout={stdout}\nstderr={stderr}"
+        invalid["content"]
+            .as_str()
+            .unwrap()
+            .contains("Tool input does not match its schema:")
     );
 }
 

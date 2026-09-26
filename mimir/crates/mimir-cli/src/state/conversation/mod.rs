@@ -556,6 +556,13 @@ impl Turn {
 }
 
 impl ToolCall {
+    pub(crate) fn resume_live(&mut self) {
+        self.status = ToolStatus::Running;
+        self.provisional_completion = false;
+        self.output = OutputState::live();
+        self.duration_ms = None;
+    }
+
     pub(crate) fn running(
         id: impl Into<String>,
         name: impl Into<String>,

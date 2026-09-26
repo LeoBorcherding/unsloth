@@ -149,6 +149,13 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
 }
 
 impl wit::HostSession for GuestStore {
+    fn commands(
+        &mut self,
+        handle: Resource<wit::Session>,
+    ) -> Result<Vec<super::human_commands::Descriptor>, String> {
+        session(self, &handle)?.commands()
+    }
+
     fn steer(&mut self, handle: Resource<wit::Session>, text: String) -> Result<(), String> {
         session(self, &handle)?.steer(text)
     }
@@ -183,6 +190,27 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn command(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        name: String,
+        tail: String,
+    ) -> Result<wit::CommandResult, String> {
+        let (session, operation) = accessor.with(|mut access| {
+            let store = access.get();
+            Ok::<_, String>((session(store, &handle)?, operation(store, &context)?))
+        })?;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        let command = session.command(name, tail, cancel.clone());
+        tokio::pin!(command);
+        tokio::select! {
+            result = &mut command => result,
+            () = operation.cancelled() => { cancel.cancel(); command.await }
+        }
+    }
+
     async fn cancel_request(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

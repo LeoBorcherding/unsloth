@@ -98,8 +98,7 @@ impl App {
             }
 
             EventOutcome::ModelRequestStarted(_) => self.state.transcript.begin_model_request(),
-            EventOutcome::ToolTerminalAttached { .. }
-            | EventOutcome::CacheDecision(_)
+            EventOutcome::CacheDecision(_)
             | EventOutcome::TokenWarning
             | EventOutcome::MessageCommitted { .. }
             | EventOutcome::RunStatus(_)

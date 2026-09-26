@@ -73,16 +73,17 @@ pub(crate) fn lower_session_command(
 pub(crate) enum SessionCommandCompletion {
     Reloaded(String),
     CompressionStarted {
-        request_id: String,
+        completion: RequestCompletion,
         cancellation: CancellationToken,
     },
     Goal {
         record: Option<mimir_types::GoalRecord>,
-        started: bool,
+        request_id: Option<String>,
         show: bool,
     },
     ModeChanged(mimir_agent::SessionMode),
     Submitted {
+        request_id: String,
         mode: mimir_agent::SessionMode,
         input: RunInput,
     },
@@ -98,44 +99,49 @@ pub(crate) enum CommandCompletion {
     Display(String),
     Submitted {
         id: String,
-        updates: tokio::sync::broadcast::Receiver<(Option<String>, super::SessionUpdate)>,
+        updates: super::delivery::DeliveryReceiver,
         completion: RequestCompletion,
     },
 }
 
 type RequestOutcome = Result<super::PromptOutcome, super::PromptError>;
-pub(super) type RequestCompletions =
-    std::collections::HashMap<String, tokio::sync::watch::Sender<RequestObservation>>;
-
-#[derive(Clone, Debug)]
-pub(crate) struct RequestBoundary {
-    pub(crate) target: mimir_memory::SessionLeafTarget,
-    pub(crate) sequence: u64,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct RequestObservation {
-    pub(crate) start: Option<RequestBoundary>,
-    pub(crate) end: Option<RequestBoundary>,
-    pub(crate) outcome: Option<RequestOutcome>,
-}
+pub(super) type RequestCompletions = std::collections::HashMap<
+    String,
+    tokio::sync::watch::Sender<Option<(Option<u64>, RequestOutcome)>>,
+>;
 
 /// Retained observation is non-owning: dropping it never cancels accepted work.
 #[derive(Clone, Debug)]
 pub(crate) struct RequestCompletion {
     controller: std::sync::Weak<SessionController>,
     id: String,
-    receiver: tokio::sync::watch::Receiver<RequestObservation>,
+    receiver: tokio::sync::watch::Receiver<Option<(Option<u64>, RequestOutcome)>>,
 }
 
 impl RequestCompletion {
-    pub(crate) fn snapshot(&self) -> RequestObservation {
-        self.receiver.borrow().clone()
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Reconcile only settlement covered by this exact delivery cut. The
+    /// lifecycle lock fences receipt publication after the terminal ring write.
+    pub(crate) fn is_settled_at(&self, sequence: u64) -> bool {
+        let Some(controller) = self.controller.upgrade() else {
+            return false;
+        };
+        let _lifecycle = controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        self.receiver
+            .borrow()
+            .as_ref()
+            .is_some_and(|(settled, _)| settled.is_some_and(|settled| settled <= sequence))
     }
 
     pub(crate) async fn outcome(&mut self) -> Result<RequestOutcome, String> {
         loop {
-            if let Some(outcome) = self.receiver.borrow_and_update().outcome.clone() {
+            if let Some((_, outcome)) = self.receiver.borrow_and_update().clone() {
                 return Ok(outcome);
             }
             self.receiver
@@ -163,30 +169,15 @@ impl Drop for RequestCompletion {
     }
 }
 
-pub(super) type RequestObserverCallback = dyn Fn(String, RequestCompletion) + Send + Sync;
-pub(crate) type RequestObserver = Arc<RequestObserverCallback>;
-
 impl SessionController {
-    /// Observe model intervals regardless of which frontend or plugin admitted them.
-    /// Keeping the returned callback alive retains observation, never session ownership.
-    pub(crate) fn observe_model_requests(&self, observer: RequestObserver) -> RequestObserver {
-        let mut observers = self
-            .model_observers
-            .lock()
-            .expect("model observers mutex poisoned");
-        observers.retain(|observer| observer.strong_count() != 0);
-        observers.push(Arc::downgrade(&observer));
-        observer
-    }
-
-    pub(super) fn observe_request_completion(self: &Arc<Self>, id: &str) -> RequestCompletion {
+    pub(crate) fn observe_request_completion(self: &Arc<Self>, id: &str) -> RequestCompletion {
         let mut observers = self
             .request_completions
             .lock()
             .expect("request completions mutex poisoned");
         let receiver = observers
             .entry(id.to_string())
-            .or_insert_with(|| tokio::sync::watch::channel(RequestObservation::default()).0)
+            .or_insert_with(|| tokio::sync::watch::channel(None).0)
             .subscribe();
         RequestCompletion {
             controller: Arc::downgrade(self),
@@ -195,71 +186,19 @@ impl SessionController {
         }
     }
 
-    pub(crate) async fn request_boundary(&self) -> Result<RequestBoundary, String> {
-        let target = self
-            .memory
-            .active_leaf_target(&self.session_id)
-            .await
-            .map_err(|error| format!("failed to capture request boundary: {error}"))?;
-        Ok(RequestBoundary {
-            target,
-            sequence: *self.updates.observe().borrow(),
-        })
-    }
-
-    pub(super) fn start_request_observer(self: &Arc<Self>, id: &str, boundary: RequestBoundary) {
-        let observers = {
-            let mut observers = self
-                .model_observers
-                .lock()
-                .expect("model observers mutex poisoned");
-            observers.retain(|observer| observer.strong_count() != 0);
-            observers
-                .iter()
-                .filter_map(std::sync::Weak::upgrade)
-                .collect::<Vec<_>>()
-        };
-        // Retain the receipt before publishing its start, even when the plugin
-        // discards its own acceptance receipt. Callbacks run without controller locks.
-        let receipt = self.observe_request_completion(id);
-        if let Some(sender) = self
-            .request_completions
-            .lock()
-            .expect("request completions mutex poisoned")
-            .get(id)
-        {
-            sender.send_modify(|state| state.start = Some(boundary));
-        }
-        for observer in observers {
-            observer(id.to_string(), receipt.clone());
-        }
-    }
-
-    pub(super) fn end_request_observer(&self, id: &str, boundary: RequestBoundary) {
-        if let Some(sender) = self
-            .request_completions
-            .lock()
-            .expect("request completions mutex poisoned")
-            .get(id)
-        {
-            sender.send_modify(|state| state.end = Some(boundary));
-        }
-    }
-
-    pub(super) fn complete_request_observer(&self, id: &str, outcome: &RequestOutcome) {
+    pub(super) fn complete_request_observer(
+        &self,
+        id: &str,
+        outcome: &RequestOutcome,
+        sequence: Option<u64>,
+    ) {
         if let Some(sender) = self
             .request_completions
             .lock()
             .expect("request completions mutex poisoned")
             .remove(id)
         {
-            sender.send_modify(|state| {
-                if let Some(end) = &mut state.end {
-                    end.sequence = *self.updates.observe().borrow();
-                }
-                state.outcome = Some(outcome.clone());
-            });
-            self.updates.wake();
+            sender.send_replace(Some((sequence, outcome.clone())));
         }
     }
 }
@@ -289,6 +228,90 @@ pub(crate) fn plugin_input(input: api::Input) -> Result<RunInput, String> {
 }
 
 impl SessionController {
+    /// Explicit Human Command admission for Session Control. Unknown names never
+    /// fall through to a model prompt; accepted guest generations stay pinned.
+    pub(super) async fn invoke_command(
+        self: &Arc<Self>,
+        name: &str,
+        tail: &str,
+        cancel: &CancellationToken,
+    ) -> Result<api::CommandResult, String> {
+        let token = self.command_token();
+        let invocation = async {
+            if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('/') {
+                return Err(
+                    "command name must be a nonempty name without a slash or whitespace".into(),
+                );
+            }
+            let accepted = self
+                .command_snapshot()?
+                .accept(&format!("/{name} {tail}"))
+                .ok_or_else(|| format!("unknown command: {name}"))?
+                .map_err(|error| error.to_string())?;
+            if !accepted.is_native() || accepted.is_goal_control() || accepted.is_host_control() {
+                return self
+                    .execute_human_command(accepted, &token, None)
+                    .await
+                    .map(|outcome| match outcome {
+                        CommandCompletion::Handled => api::CommandResult::Handled,
+                        CommandCompletion::Display(text) => api::CommandResult::Display(text),
+                        CommandCompletion::Submitted { id, .. } => {
+                            api::CommandResult::Submitted(id)
+                        }
+                    });
+            }
+            let outcome = tokio::select! {
+                biased;
+                () = token.cancelled() => return Err("command cancelled".into()),
+                outcome = accepted.dispatch() => outcome?,
+            };
+            let CommandOutcome::Native(crate::commands::TuiCommand::Session(command)) = outcome
+            else {
+                return Err("command requires the native TUI".into());
+            };
+            if token.is_cancelled() || self.is_retiring() {
+                return Err("command cancelled".into());
+            }
+            let action = lower_session_command(command, RunInput::new(format!("/{name} {tail}")));
+            self.execute_session_action(action)
+                .await
+                .and_then(|completion| match completion {
+                    SessionCommandCompletion::Reloaded(text) => {
+                        Ok(api::CommandResult::Display(text))
+                    }
+                    SessionCommandCompletion::CompressionStarted { completion, .. } => {
+                        Ok(api::CommandResult::Submitted(completion.id().to_owned()))
+                    }
+                    SessionCommandCompletion::Submitted { request_id, .. }
+                    | SessionCommandCompletion::Goal {
+                        request_id: Some(request_id),
+                        ..
+                    } => Ok(api::CommandResult::Submitted(request_id)),
+                    SessionCommandCompletion::ModeChanged(_) => Ok(api::CommandResult::Handled),
+                    SessionCommandCompletion::Goal { record, .. } => Ok(record
+                        .as_ref()
+                        .map_or(api::CommandResult::Handled, |record| {
+                            api::CommandResult::Display(crate::goal::render(record))
+                        })),
+                    SessionCommandCompletion::NoAgent { .. } => {
+                        Err("command requires a connected model".into())
+                    }
+                })
+        };
+        tokio::pin!(invocation);
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                token.cancel();
+                // Cancellation stops a waiting callback, not admitted session work.
+                // Keep polling the same invocation so admission can settle and return
+                // its exact receipt; no detached cancellation task owns this lifetime.
+                invocation.await
+            }
+            result = &mut invocation => result,
+        }
+    }
+
     pub(crate) fn command_token(&self) -> CancellationToken {
         let token = self
             .command_lifetime
@@ -324,11 +347,11 @@ impl SessionController {
                     });
                 }
                 let lease = self.acquire_prompt()?;
-                let request_id = lease.id().to_string();
+                let completion = self.observe_request_completion(lease.id());
                 let cancellation = CancellationToken::new();
                 lease.spawn_compression(cancellation.clone());
                 Ok(SessionCommandCompletion::CompressionStarted {
-                    request_id,
+                    completion,
                     cancellation,
                 })
             }
@@ -349,10 +372,11 @@ impl SessionController {
                 {
                     return Ok(SessionCommandCompletion::NoAgent { mode: None, input });
                 }
-                let record = self.execute_goal(command, input).await?;
+                let super::goals::GoalCommandResult { record, request_id } =
+                    self.execute_goal(command, input).await?;
                 Ok(SessionCommandCompletion::Goal {
                     record,
-                    started,
+                    request_id,
                     show,
                 })
             }
@@ -386,9 +410,14 @@ impl SessionController {
                         input: Some(input),
                     });
                 }
-                self.submit(input.clone(), super::InputDelivery::Start)
+                let receipt = self
+                    .submit(input.clone(), super::InputDelivery::Start)
                     .await?;
-                Ok(SessionCommandCompletion::Submitted { mode, input })
+                Ok(SessionCommandCompletion::Submitted {
+                    request_id: receipt.id,
+                    mode,
+                    input,
+                })
             }
         }
     }
@@ -416,17 +445,6 @@ impl SessionController {
         command: AcceptedCommand,
         token: &CancellationToken,
         window: Option<mimir_agent::ExecutionWindow>,
-    ) -> Result<CommandCompletion, String> {
-        self.execute_observed_command(command, token, window, None)
-            .await
-    }
-
-    async fn execute_observed_command(
-        self: &Arc<Self>,
-        command: AcceptedCommand,
-        token: &CancellationToken,
-        window: Option<mimir_agent::ExecutionWindow>,
-        observer: Option<&RequestObserver>,
     ) -> Result<CommandCompletion, String> {
         // Native session controls retain their action-specific admission rules.
         // Plugin availability is enforced here for every frontend, immediately
@@ -463,7 +481,7 @@ impl SessionController {
                 } else {
                     *input
                 };
-                let receipt = self.submit_observed(input, delivery, observer).await?;
+                let receipt = self.submit(input, delivery).await?;
                 Ok(CommandCompletion::Submitted {
                     id: receipt.id,
                     updates,
@@ -482,7 +500,7 @@ impl SessionController {
                     | crate::commands::GoalCommand::Resume { .. }
             ) =>
             {
-                let record = self.execute_goal(command, None).await?;
+                let record = self.execute_goal(command, None).await?.record;
                 Ok(CommandCompletion::Display(record.as_ref().map_or_else(
                     || "No goal exists in this session.".to_string(),
                     crate::goal::render,
@@ -503,7 +521,6 @@ pub(crate) struct FrontendRequest {
     command: Option<AcceptedCommand>,
     lease: Option<super::PromptLease>,
     token: CancellationToken,
-    observer: Option<RequestObserver>,
 }
 
 pub(crate) struct FrontendCompletion {
@@ -560,7 +577,6 @@ impl SessionController {
             command,
             lease,
             token,
-            observer: None,
         })
     }
 }
@@ -568,7 +584,7 @@ impl SessionController {
 /// Shared forwarding mechanics; each driver retains its own ownership predicate
 /// and decides how channel closure affects the work it owns.
 struct UpdateForwarder<'a, Accepts> {
-    updates: &'a mut tokio::sync::broadcast::Receiver<(Option<String>, super::SessionUpdate)>,
+    updates: &'a mut super::delivery::DeliveryReceiver,
     output: &'a tokio::sync::mpsc::UnboundedSender<super::SessionUpdate>,
     accepts: Accepts,
 }
@@ -604,18 +620,7 @@ impl<Accepts: Fn(Option<&str>) -> bool> UpdateForwarder<'_, Accepts> {
 }
 
 impl FrontendRequest {
-    /// Registration runs synchronously before either direct or submitted work can start.
-    pub(crate) fn observe_requests(mut self, observer: RequestObserver) -> Self {
-        if let Some(lease) = &self.lease {
-            observer(
-                lease.id().to_string(),
-                self.controller.observe_request_completion(lease.id()),
-            );
-        }
-        self.observer = Some(observer);
-        self
-    }
-
+    #[cfg(test)]
     pub(crate) fn is_command(&self) -> bool {
         self.command.is_some()
     }
@@ -637,9 +642,8 @@ impl FrontendRequest {
     async fn drive_prompt(
         lease: super::PromptLease,
         input: RunInput,
-        mut updates: tokio::sync::broadcast::Receiver<(Option<String>, super::SessionUpdate)>,
+        mut updates: super::delivery::DeliveryReceiver,
         output: tokio::sync::mpsc::UnboundedSender<super::SessionUpdate>,
-        observed: bool,
     ) -> Result<FrontendCompletion, super::PromptError> {
         let id = lease.id().to_string();
         let token = lease.cancellation_token();
@@ -661,16 +665,6 @@ impl FrontendRequest {
             }
         };
         forwarding.drain_retained();
-        if observed {
-            let outcome = completed.outcome.clone();
-            drop(completed);
-            return Ok(FrontendCompletion {
-                id,
-                outcome,
-                prompt: None,
-                submitted_controller: None,
-            });
-        }
         Ok(FrontendCompletion {
             id,
             outcome: completed.outcome.clone(),
@@ -682,19 +676,14 @@ impl FrontendRequest {
     async fn drive_command(
         &self,
         command: crate::commands::AcceptedCommand,
-        updates: &mut tokio::sync::broadcast::Receiver<(Option<String>, super::SessionUpdate)>,
+        updates: &mut super::delivery::DeliveryReceiver,
         output: &tokio::sync::mpsc::UnboundedSender<super::SessionUpdate>,
     ) -> Result<CommandCompletion, String> {
         let invocation_id = command.invocation_id().to_string();
         let run = async {
             let completion = self
                 .controller
-                .execute_observed_command(
-                    command,
-                    &self.token,
-                    self.input.execution_window().cloned(),
-                    self.observer.as_ref(),
-                )
+                .execute_human_command(command, &self.token, self.input.execution_window().cloned())
                 .await;
             // Tool finalization queues observations. Settle their delivery before
             // the frontend drops its command-scoped subscription or shows display.
@@ -726,8 +715,7 @@ impl FrontendRequest {
         use super::{PromptError, PromptOutcome, SessionUpdate};
         let mut updates = self.controller.subscribe();
         if let Some(lease) = self.lease {
-            return Self::drive_prompt(lease, self.input, updates, output, self.observer.is_some())
-                .await;
+            return Self::drive_prompt(lease, self.input, updates, output).await;
         }
         let command = self
             .command
@@ -773,9 +761,7 @@ impl FrontendRequest {
         let mut forwarding = UpdateForwarder {
             updates: &mut updates,
             output: &output,
-            accepts: |request: Option<&str>| {
-                self.observer.is_none() && request == Some(id.as_str())
-            },
+            accepts: |request: Option<&str>| request == Some(id.as_str()),
         };
         let mut cancelled = false;
         loop {

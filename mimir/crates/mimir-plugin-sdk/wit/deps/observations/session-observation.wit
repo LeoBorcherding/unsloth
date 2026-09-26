@@ -112,7 +112,6 @@ interface session-observation {
         duration-ms: u64,
     }
     record tool-status { id: string, is-error: bool }
-    record tool-terminal { id: string, terminal-id: string }
     record tool-output { tool-call-id: string, output-stream: string, bytes: list<u8> }
     record tool-progress { id: string, text: string }
     record tool-compaction {
@@ -270,7 +269,6 @@ interface session-observation {
         tool-approval-settled(string),
         tool-finished(tool-finished),
         tool-completion-status(tool-status),
-        tool-terminal-attached(tool-terminal),
         tool-output-delta(tool-output),
         tool-progress(tool-progress),
         tool-result-compacted(tool-compaction),
@@ -311,7 +309,7 @@ interface session-observation {
 }
 
 interface session-observer {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use session-observation.{observation};
     observe: async func(context: borrow<call-context>, observation: observation);
 }

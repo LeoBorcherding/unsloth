@@ -107,15 +107,12 @@ async fn run_dialogue(endpoint: &str, request_id: &str, replay: bool) {
         .unwrap();
     let first = socket.next().await.unwrap().unwrap().into_text().unwrap();
     if replay {
-        assert!(first.contains("<provider-id:2>"));
+        assert!(first.contains("<provider-id:2@"));
     } else {
         assert!(first.contains("resp_abcdefghijklmnopqrstuvwxyz1"));
     }
-    let response_id = if replay {
-        "<provider-id:2>"
-    } else {
-        "resp_abcdefghijklmnopqrstuvwxyz1"
-    };
+    let response: serde_json::Value = serde_json::from_str(&first).unwrap();
+    let response_id = response["id"].as_str().unwrap();
     socket
         .send(Message::Text(
             format!(r#"{{"previous_response_id":"{response_id}","input":"two"}}"#).into(),

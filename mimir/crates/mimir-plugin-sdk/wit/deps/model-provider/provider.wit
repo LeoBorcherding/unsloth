@@ -5,7 +5,7 @@ interface provider-handlers {
 
 /// Runtime-scoped, activation-owned model provider contributions.
 interface provider-catalog {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:model/model-runtime@2.0.0.{model};
 
     use mimir:agent/agent-types@3.0.0.{reasoning-effort};
@@ -85,7 +85,7 @@ interface provider-catalog {
 /// Optional callback exported by an activation that contributes a provider.
 /// Stream EOF is not success; `completion` is the sole terminal outcome.
 interface provider-handler {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:agent/agent-types@3.0.0.{model-request, model-stream-event};
     use mimir:model/model-runtime@2.0.0.{outcome};
     use provider-handlers.{provider};

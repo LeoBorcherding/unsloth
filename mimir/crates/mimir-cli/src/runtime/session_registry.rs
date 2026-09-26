@@ -7,7 +7,7 @@ type CleanupReceiver = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 
 #[derive(Default)]
 pub(crate) struct LiveSessions {
-    state: Mutex<RegistryState<SessionEntry>>,
+    state: Mutex<RegistryState>,
     changed: tokio::sync::Notify,
 }
 
@@ -45,17 +45,6 @@ impl std::fmt::Debug for SessionAttachment {
 }
 
 impl SessionAttachment {
-    /// Retire this incarnation even when another frontend or plugin owns it.
-    /// The registry owns the cleanup task, including cancellation and retries.
-    pub(crate) async fn close(&self) -> Result<(), String> {
-        LiveSessions::wait_cleanup(
-            self.registry
-                .retire(&self.id, Some(&self.controller))
-                .map(|(completed, _)| completed),
-        )
-        .await
-    }
-
     pub(crate) async fn release_plugin(self: Arc<Self>) -> Result<(), String> {
         let Some(mut attachment) = Arc::into_inner(self) else {
             return Ok(());
@@ -133,65 +122,7 @@ impl Drop for SessionOpening {
     }
 }
 
-/// Holds the shared identity through runtime cleanup and persisted deletion.
-pub(crate) struct SessionDeletion {
-    id: String,
-    registry: Arc<LiveSessions>,
-    entry: Option<SessionEntry>,
-    committed: bool,
-}
-
-impl SessionDeletion {
-    pub(crate) async fn shutdown(&self) -> Result<(), String> {
-        if let Some(entry) = &self.entry {
-            entry.controller.retire();
-            entry.controller.shutdown().await?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn commit(mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for SessionDeletion {
-    fn drop(&mut self) {
-        self.registry
-            .state
-            .lock()
-            .expect("session registry mutex poisoned")
-            .finish_retirement_attempt(&self.id, self.committed);
-        if let Some(entry) = &self.entry {
-            entry.completed.send_replace(Some(if self.committed {
-                Ok(())
-            } else {
-                Err("session deletion did not complete; retry deletion to finish cleanup".into())
-            }));
-        }
-        self.registry.changed.notify_waiters();
-    }
-}
-
 impl LiveSessions {
-    pub(crate) fn begin_delete(self: &Arc<Self>, id: &str) -> Result<SessionDeletion, String> {
-        let entry = self
-            .state
-            .lock()
-            .expect("session registry mutex poisoned")
-            .begin_delete(id)
-            .map_err(|_| "session is opening or already retiring".to_string())?;
-        if let Some(entry) = &entry {
-            entry.completed.send_replace(None);
-        }
-        Ok(SessionDeletion {
-            id: id.into(),
-            registry: self.clone(),
-            entry,
-            committed: false,
-        })
-    }
-
     /// Borrow the published incarnation without acquiring attachment ownership.
     pub(crate) fn current(&self, id: &str) -> Result<Weak<SessionController>, String> {
         let state = self.state.lock().expect("session registry mutex poisoned");
@@ -258,8 +189,7 @@ impl LiveSessions {
             .lock()
             .expect("session registry mutex poisoned")
             .retiring
-            .get(id)
-            .is_some_and(|retirement| retirement.kind == RetirementKind::Close);
+            .contains_key(id);
         if !retiring {
             return Ok(());
         }
@@ -329,12 +259,10 @@ impl LiveSessions {
     ) -> Option<(CleanupReceiver, bool)> {
         let (entry, completed) = {
             let mut state = self.state.lock().expect("session registry mutex poisoned");
-            let entry = state.active.get(id).or_else(|| {
-                state
-                    .retiring
-                    .get(id)
-                    .and_then(|retirement| retirement.actor.as_ref())
-            })?;
+            let entry = state
+                .active
+                .get(id)
+                .or_else(|| state.retiring.get(id).map(|retirement| &retirement.actor))?;
             if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &entry.controller)) {
                 return None;
             }
@@ -367,42 +295,25 @@ pub(crate) enum TransitionError {
     Inactive,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RetirementKind {
-    Close,
-    Delete,
-}
-
-struct Retirement<T> {
-    kind: RetirementKind,
-    actor: Option<T>,
+struct Retirement {
+    actor: SessionEntry,
     in_flight: bool,
 }
 
-/// Pure session lifecycle state shared by runtime owners and protocol adapters.
+/// Session ownership state; failed retirement remains retry-only.
 ///
 /// Opening reservations and retiring actors are deliberately distinct. Once an
 /// actor enters `retiring`, it can only be acquired for another cleanup attempt
 /// or removed after cleanup succeeds; it can never become active again.
-pub(crate) struct RegistryState<T> {
+#[derive(Default)]
+struct RegistryState {
     closed: bool,
     opening: HashSet<String>,
-    active: HashMap<String, T>,
-    retiring: HashMap<String, Retirement<T>>,
+    active: HashMap<String, SessionEntry>,
+    retiring: HashMap<String, Retirement>,
 }
 
-impl<T> Default for RegistryState<T> {
-    fn default() -> Self {
-        Self {
-            closed: false,
-            opening: HashSet::new(),
-            active: HashMap::new(),
-            retiring: HashMap::new(),
-        }
-    }
-}
-
-impl<T> RegistryState<T> {
+impl RegistryState {
     pub(crate) fn reserve(&mut self, id: &str) -> bool {
         if self.closed
             || self.opening.contains(id)
@@ -419,7 +330,7 @@ impl<T> RegistryState<T> {
         self.opening.remove(id);
     }
 
-    pub(crate) fn activate(&mut self, id: String, actor: T) -> Result<(), T> {
+    fn activate(&mut self, id: String, actor: SessionEntry) -> Result<(), SessionEntry> {
         if !self.opening.remove(&id)
             || self.active.contains_key(&id)
             || self.retiring.contains_key(&id)
@@ -430,55 +341,25 @@ impl<T> RegistryState<T> {
         Ok(())
     }
 
-    pub(crate) fn actor(&self, id: &str) -> Option<&T> {
+    fn actor(&self, id: &str) -> Option<&SessionEntry> {
         self.active.get(id)
     }
 
-    pub(crate) fn begin_close(&mut self, id: &str) -> Result<T, TransitionError>
-    where
-        T: Clone,
-    {
+    fn begin_close(&mut self, id: &str) -> Result<SessionEntry, TransitionError> {
         if self.opening.contains(id) {
             return Err(TransitionError::Busy);
         }
         if let Some(retirement) = self.retiring.get_mut(id) {
-            if retirement.kind != RetirementKind::Close || retirement.in_flight {
-                return Err(TransitionError::Busy);
-            }
-            retirement.in_flight = true;
-            return retirement.actor.clone().ok_or(TransitionError::Busy);
-        }
-        let actor = self.active.remove(id).ok_or(TransitionError::Inactive)?;
-        self.retiring.insert(
-            id.to_string(),
-            Retirement {
-                kind: RetirementKind::Close,
-                actor: Some(actor.clone()),
-                in_flight: true,
-            },
-        );
-        Ok(actor)
-    }
-
-    pub(crate) fn begin_delete(&mut self, id: &str) -> Result<Option<T>, TransitionError>
-    where
-        T: Clone,
-    {
-        if self.opening.contains(id) {
-            return Err(TransitionError::Busy);
-        }
-        if let Some(retirement) = self.retiring.get_mut(id) {
-            if retirement.kind != RetirementKind::Delete || retirement.in_flight {
+            if retirement.in_flight {
                 return Err(TransitionError::Busy);
             }
             retirement.in_flight = true;
             return Ok(retirement.actor.clone());
         }
-        let actor = self.active.remove(id);
+        let actor = self.active.remove(id).ok_or(TransitionError::Inactive)?;
         self.retiring.insert(
             id.to_string(),
             Retirement {
-                kind: RetirementKind::Delete,
                 actor: actor.clone(),
                 in_flight: true,
             },
@@ -493,21 +374,6 @@ impl<T> RegistryState<T> {
         } else if let Some(retirement) = self.retiring.get_mut(id) {
             retirement.in_flight = false;
         }
-    }
-
-    pub(crate) fn drain(&mut self) -> Vec<T> {
-        self.opening.clear();
-        let mut actors = self
-            .active
-            .drain()
-            .map(|(_, actor)| actor)
-            .collect::<Vec<_>>();
-        actors.extend(
-            self.retiring
-                .drain()
-                .filter_map(|(_, retirement)| retirement.actor),
-        );
-        actors
     }
 }
 
@@ -528,82 +394,59 @@ mod tests {
     }
 
     #[test]
-    fn deletion_retains_shared_admission_until_storage_commits() {
-        let registry = Arc::new(LiveSessions::default());
-        let deletion = registry.begin_delete("persisted").unwrap();
-        assert!(registry.reserve("persisted").is_err());
-        drop(deletion);
-        assert!(registry.reserve("persisted").is_err());
-        registry.begin_delete("persisted").unwrap().commit();
-        assert!(registry.reserve("persisted").is_ok());
-    }
-
-    #[test]
     fn reservations_are_exclusive_and_rollback_releases_them() {
-        let mut state = RegistryState::<&str>::default();
+        let mut state = RegistryState::default();
         assert!(state.reserve("session-a"));
         assert!(!state.reserve("session-a"));
+        assert!(matches!(
+            state.begin_close("session-a"),
+            Err(TransitionError::Busy)
+        ));
         state.rollback_reservation("session-a");
         assert!(state.reserve("session-a"));
     }
 
-    #[test]
-    fn retirement_is_retry_only_until_cleanup_completes() {
+    #[tokio::test]
+    async fn retirement_is_retry_only_until_cleanup_completes() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(temp.path()),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "session-a");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let controller = Arc::new(SessionController::new(
+            runtime.clone(),
+            crate::runtime::SessionHost::for_test(config),
+            Arc::new(Mutex::new(tokio_util::sync::CancellationToken::new())),
+        ));
+        let entry = SessionEntry {
+            controller,
+            attachment: Weak::new(),
+            completed: tokio::sync::watch::channel(None).0,
+        };
         let mut state = RegistryState::default();
         assert!(state.reserve("session-a"));
-        state
-            .activate("session-a".into(), "actor-a")
-            .expect("activate");
-
-        assert_eq!(state.begin_close("session-a"), Ok("actor-a"));
-        assert_eq!(state.actor("session-a"), None);
-        assert_eq!(state.begin_close("session-a"), Err(TransitionError::Busy));
+        assert!(state.activate("session-a".into(), entry.clone()).is_ok());
+        assert!(Arc::ptr_eq(
+            &state.begin_close("session-a").unwrap().controller,
+            &entry.controller
+        ));
+        assert!(state.actor("session-a").is_none());
+        assert!(matches!(
+            state.begin_close("session-a"),
+            Err(TransitionError::Busy)
+        ));
         state.finish_retirement_attempt("session-a", false);
-        assert_eq!(state.begin_close("session-a"), Ok("actor-a"));
-        assert_eq!(state.begin_delete("session-a"), Err(TransitionError::Busy));
+        assert!(Arc::ptr_eq(
+            &state.begin_close("session-a").unwrap().controller,
+            &entry.controller
+        ));
         assert!(!state.reserve("session-a"));
-
         state.finish_retirement_attempt("session-a", true);
         assert!(state.reserve("session-a"));
-    }
-
-    #[test]
-    fn deletion_without_an_actor_remains_reserved_for_retry() {
-        let mut state = RegistryState::<&str>::default();
-        assert_eq!(state.begin_delete("persisted"), Ok(None));
-        assert_eq!(state.begin_delete("persisted"), Err(TransitionError::Busy));
-        state.finish_retirement_attempt("persisted", false);
-        assert_eq!(state.begin_delete("persisted"), Ok(None));
-        assert!(!state.reserve("persisted"));
-        assert_eq!(state.begin_close("persisted"), Err(TransitionError::Busy));
-        state.finish_retirement_attempt("persisted", true);
-        assert!(state.reserve("persisted"));
-    }
-
-    #[test]
-    fn opening_reservation_cannot_be_retired() {
-        let mut state = RegistryState::<&str>::default();
-        assert!(state.reserve("opening"));
-        assert_eq!(state.begin_close("opening"), Err(TransitionError::Busy));
-        assert_eq!(state.begin_delete("opening"), Err(TransitionError::Busy));
-    }
-
-    #[test]
-    fn drain_returns_active_and_retiring_actors_and_releases_every_id() {
-        let mut state = RegistryState::default();
-        for (id, actor) in [("active", 1), ("closing", 2), ("deleting", 3)] {
-            assert!(state.reserve(id));
-            state.activate(id.into(), actor).expect("activate");
-        }
-        assert!(state.reserve("opening"));
-        assert_eq!(state.begin_close("closing"), Ok(2));
-        assert_eq!(state.begin_delete("deleting"), Ok(Some(3)));
-
-        let mut actors = state.drain();
-        actors.sort_unstable();
-        assert_eq!(actors, vec![1, 2, 3]);
-        for id in ["active", "closing", "deleting", "opening"] {
-            assert!(state.reserve(id), "{id} should be released by drain");
-        }
+        entry.controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
     }
 }

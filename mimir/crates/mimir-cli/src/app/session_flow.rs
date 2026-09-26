@@ -7,7 +7,7 @@ use mimir_tools::web_search::WebSearchProvider;
 #[cfg(test)]
 use crate::llm::connection::Connection;
 use crate::runtime::config::SessionConfigChange;
-use crate::session::{SessionListItem, SessionListResult, ThinkingEffort, load_sessions};
+use crate::session::{SessionListItem, SessionListResult, ThinkingEffort};
 use crate::ui::theme;
 
 use crate::state::{
@@ -22,25 +22,55 @@ use super::{
 
 impl App {
     pub(super) fn open_sessions(&mut self) {
+        self.cancel_sessions();
+        self.cancel_stats();
         let request_id = self.next_background_request_id();
         self.pending_sessions_request = Some(request_id);
         self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(request_id)));
         let dir = self.session.config.dir.clone();
         let sender = self.events.sender();
-        tokio::spawn(async move {
-            let result = load_sessions(&dir).await.map_err(|error| error.to_string());
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let task_cancellation = cancellation.clone();
+        let handle = tokio::spawn(async move {
+            let result = mimir_memory::JsonlSessionStore::new(&dir)
+                .sessions(task_cancellation)
+                .await
+                .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionsLoaded {
                 request_id,
                 result,
             }));
         });
+        self.sessions_tasks
+            .insert(request_id, (cancellation, handle));
     }
 
-    pub(super) fn handle_sessions_loaded(
+    pub(super) fn cancel_sessions(&mut self) {
+        if let Some(request_id) = self.pending_sessions_request.take()
+            && let Some((cancellation, _)) = self.sessions_tasks.get(&request_id)
+        {
+            cancellation.cancel();
+        }
+    }
+
+    pub(super) async fn drain_sessions_tasks(&mut self) {
+        self.cancel_sessions();
+        for (cancellation, _) in self.sessions_tasks.values() {
+            cancellation.cancel();
+        }
+        for (_, (_, handle)) in self.sessions_tasks.drain() {
+            let _ = handle.await;
+        }
+    }
+
+    pub(super) async fn handle_sessions_loaded(
         &mut self,
         request_id: u64,
         result: Result<SessionListResult, String>,
     ) {
+        if let Some((_, handle)) = self.sessions_tasks.remove(&request_id) {
+            let _ = handle.await;
+        }
         if self.pending_sessions_request != Some(request_id) {
             return;
         }
@@ -75,6 +105,8 @@ impl App {
     }
 
     pub(super) fn close_overlay(&mut self) {
+        self.cancel_stats();
+        self.cancel_sessions();
         self.state.view.overlay = Overlay::None;
         self.state.view.command_palette_return = None;
     }

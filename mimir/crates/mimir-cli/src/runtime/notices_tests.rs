@@ -188,7 +188,7 @@ impl Harness {
     }
 
     async fn next_finished(
-        updates: &mut tokio::sync::broadcast::Receiver<(Option<String>, SessionUpdate)>,
+        updates: &mut crate::runtime::controller::delivery::DeliveryReceiver,
     ) -> Vec<Arc<mimir_agent::RunInput>> {
         let mut started = Vec::new();
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -415,7 +415,7 @@ impl StatusFixture {
         let mut config = crate::session::SessionConfig::with_id(self.temp.path(), id);
         config.dir = self.temp.path().join("sessions");
         config.agent_dir = self.temp.path().join("agent");
-        let (attachment, warnings, _) = self
+        let (attachment, warnings) = self
             .runtime
             .open_controller(
                 crate::runtime::SessionHostOpen {
@@ -522,8 +522,8 @@ async fn session_plugin_failure_and_restart_notify_only_its_session() {
         StatusFixture::pending(&second.controller).is_empty(),
         "another session's activation of the plugin is unaffected"
     );
-    first.close().await.unwrap();
-    second.close().await.unwrap();
+    first.release().await.unwrap();
+    second.release().await.unwrap();
     fixture.runtime.shutdown().await.unwrap();
 }
 
@@ -547,7 +547,7 @@ async fn runtime_plugin_failure_and_restart_notify_every_live_session() {
     for session in [&first, &second] {
         StatusFixture::status(&session.controller, "restarted").await;
     }
-    first.close().await.unwrap();
-    second.close().await.unwrap();
+    first.release().await.unwrap();
+    second.release().await.unwrap();
     fixture.runtime.shutdown().await.unwrap();
 }

@@ -195,7 +195,7 @@ pub(crate) struct SessionHost {
     plugin_loader: plugin_reconcile::PluginLoader,
 
     pub(super) tool_extensions: mimir_tools::Extensions,
-    pub(super) updates: super::controller::updates::SessionUpdates,
+    pub(super) updates: super::controller::delivery::SessionDelivery,
     pub(super) completion_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<SubagentCompletion>>>,
     shutdown: bool,
 
@@ -263,7 +263,7 @@ fn usage_query_service(
     root_session_id: String,
 ) -> mimir_plugin::UsageQueryService {
     let usage = mimir_memory::UsageService::new(journal_path);
-    mimir_plugin::UsageQueryService::new(move |plugin_id, request| {
+    mimir_plugin::UsageQueryService::new(move |plugin_id, request, cancellation| {
         let config_store = config_store.clone();
         let cwd = cwd.clone();
         let usage = usage.clone();
@@ -292,19 +292,24 @@ fn usage_query_service(
                 .map_err(|error| format!("invalid usage as-of timestamp: {error}"))?
                 .with_timezone(&chrono::Utc);
             let result = usage
-                .query(&mimir_memory::UsageQuery {
-                    scope: match request.scope {
-                        mimir_plugin::UsageScope::CurrentRoot => {
-                            mimir_memory::UsageQueryScope::CurrentRoot
-                        }
-                        mimir_plugin::UsageScope::Global => mimir_memory::UsageQueryScope::Global,
+                .query(
+                    &mimir_memory::UsageQuery {
+                        scope: match request.scope {
+                            mimir_plugin::UsageScope::CurrentRoot => {
+                                mimir_memory::UsageQueryScope::CurrentRoot
+                            }
+                            mimir_plugin::UsageScope::Global => {
+                                mimir_memory::UsageQueryScope::Global
+                            }
+                        },
+                        root_session_id,
+                        start_date,
+                        end_date,
+                        as_of,
+                        timezone_offset_minutes: request.timezone_offset_minutes,
                     },
-                    root_session_id,
-                    start_date,
-                    end_date,
-                    as_of,
-                    timezone_offset_minutes: request.timezone_offset_minutes,
-                })
+                    cancellation,
+                )
                 .await
                 .map_err(|error| error.to_string())?;
             Ok(mimir_plugin::UsageQueryResponse {
@@ -477,6 +482,9 @@ impl SessionHost {
             &mut request.session_config,
             runtime.model_catalog.clone(),
             &credentials,
+            requested_connection
+                .as_ref()
+                .and_then(Connection::native_selection),
         )
         .await?;
         if let Some(connection) = &requested_connection
@@ -556,7 +564,7 @@ impl SessionHost {
         );
 
         let (completion_tx, completion_rx) = mpsc::unbounded_channel();
-        let updates = super::controller::updates::SessionUpdates::new();
+        let updates = super::controller::delivery::SessionDelivery::default();
         let boundary = mimir_tools::BoundarySignal::default();
         request.tool_extensions.insert(boundary.clone());
         request
@@ -922,7 +930,11 @@ impl SessionHost {
                 Err(error) => {
                     context.shutdown().await;
                     mcp.shutdown().await;
-                    subagents.retire_session_runtime().await;
+                    if let Err(cleanup) = subagents.retire_session_runtime().await {
+                        return Err(
+                            error.wrap_err(format!("subagent retirement failed: {cleanup}"))
+                        );
+                    }
                     return Err(error);
                 }
             };
@@ -1017,7 +1029,7 @@ impl SessionHost {
     #[cfg(test)]
     pub(crate) fn for_test(session_config: SessionConfig) -> Self {
         let (completion_tx, completion_rx) = mpsc::unbounded_channel();
-        let updates = super::controller::updates::SessionUpdates::new();
+        let updates = super::controller::delivery::SessionDelivery::default();
         let tool_extensions = mimir_tools::Extensions::default();
         let boundary = mimir_tools::BoundarySignal::default();
         tool_extensions.insert(boundary.clone());
@@ -1530,9 +1542,12 @@ impl SessionHost {
     /// Cancels active work and deterministically retires all host-owned resources.
     pub(crate) async fn shutdown(&mut self) -> SessionHostShutdownOutcome {
         #[cfg(test)]
-        if let Some(outcome) = self.forced_shutdown_outcomes.pop_front() {
-            if outcome.completed() {
-                self.subagents.retire_session_runtime().await;
+        if let Some(mut outcome) = self.forced_shutdown_outcomes.pop_front() {
+            if outcome.completed()
+                && let Err(error) = self.subagents.retire_session_runtime().await
+            {
+                tracing::warn!(target: "mimir_cli", %error, "subagent retirement incomplete");
+                outcome.subagents_settled = false;
             }
             self.shutdown = outcome.completed();
             return outcome;
@@ -1540,8 +1555,16 @@ impl SessionHost {
         if self.shutdown {
             return SessionHostShutdownOutcome::already_completed();
         }
-        let (parent, subagents_settled, retired_settled) =
+        let (parent, mut subagents_settled, retired_settled) =
             self.quiesce_observation_producers().await;
+        if matches!(parent, mimir_agent::HostCleanupStatus::Completed)
+            && subagents_settled
+            && retired_settled
+            && let Err(error) = self.subagents.retire_session_runtime().await
+        {
+            tracing::warn!(target: "mimir_cli", %error, "subagent retirement incomplete");
+            subagents_settled = false;
+        }
         let producers_settled = matches!(parent, mimir_agent::HostCleanupStatus::Completed)
             && retired_settled
             && subagents_settled;
@@ -1568,9 +1591,6 @@ impl SessionHost {
 
             retired_settled,
         };
-        if outcome.completed() {
-            self.subagents.retire_session_runtime().await;
-        }
         self.shutdown = outcome.completed();
         outcome
     }
@@ -1626,13 +1646,13 @@ impl SessionHost {
 /// a parent waiting at its model boundary.
 fn completion_sink(
     completions: mpsc::UnboundedSender<SubagentCompletion>,
-    updates: super::controller::updates::SessionUpdates,
+    updates: super::controller::delivery::SessionDelivery,
     boundary: mimir_tools::BoundarySignal,
 ) -> impl Fn(SubagentCompletion) + Send + Sync + 'static {
     move |completion| {
         let _ = completions.send(completion.clone());
         boundary.signal(mimir_tools::BoundaryUpdate::SubagentCompletion);
-        updates.send((
+        let _ = updates.send((
             None,
             super::controller::SessionUpdate::WorkerCompleted(completion.run_id),
         ));

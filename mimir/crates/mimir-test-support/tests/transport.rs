@@ -61,6 +61,32 @@ impl HttpUpstream {
                                             }
                                             response
                                         }
+                                        "/responses" | "/responses-stream" | "/responses-open" => {
+                                            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                                            let id = format!("resp_abcdefghijklmnopqrstuvwxyz{}{}", request["input"][0]["content"].as_str().unwrap(), request["turn"]);
+                                            let response_body = serde_json::json!({"id": id, "output": request["turn"]});
+                                            if path == "/responses" {
+                                                response(StatusCode::OK, "application/json", full_body(response_body.to_string()))
+                                            } else {
+                                                let event = format!("event: response.completed\r\ndata: {}\r\n\r\n", serde_json::json!({"type": "response.completed", "response": response_body}));
+                                                let (sender, receiver) = mpsc::channel::<Result<Bytes, BoxError>>(1);
+                                                tokio::spawn(async move {
+                                                    // Split the response ID across transport chunks.
+                                                    let split = event.find("abcdefghijklmnopqrstuvwxyz").unwrap() + 3;
+                                                    sender.send(Ok(Bytes::copy_from_slice(&event.as_bytes()[..split]))).await.unwrap();
+                                                    sender.send(Ok(Bytes::copy_from_slice(&event.as_bytes()[split..]))).await.unwrap();
+                                                    if path == "/responses-open" { notify.notified().await; }
+                                                    let _ = sender.send(Ok(Bytes::from_static(b"data: [DONE]\r\n\r\n"))).await;
+                                                });
+                                                response(StatusCode::OK, "text/event-stream", channel_body(receiver))
+                                            }
+                                        }
+
+                                        "/limited" => {
+                                            let mut response = response(StatusCode::TOO_MANY_REQUESTS, "text/plain", full_body("try later"));
+                                            response.headers_mut().insert("retry-after", http::HeaderValue::from_static("7"));
+                                            response
+                                        }
                                         _ => response(StatusCode::IM_A_TEAPOT, "text/plain", full_body("upstream")),
                                     };
                                     Ok::<_, Infallible>(response)
@@ -190,6 +216,262 @@ async fn natural_lanes_bind_new_session_ids_in_reversed_admission_order() {
     assert!(right.unwrap().status().is_success());
     assert!(left.unwrap().status().is_success());
     replay.finish().await.unwrap();
+}
+
+fn response_id(text: &str) -> String {
+    let json = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or(text);
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    value.get("response").unwrap_or(&value)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn returned_response_ids_keep_http_continuations_in_order() {
+    for path in ["/responses", "/responses-stream"] {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("response-chain.json");
+        let upstream = HttpUpstream::start().await;
+        let recorder =
+            RecordingServer::start(&upstream.endpoint, &tape, TransportOptions::default())
+                .await
+                .unwrap();
+        let client = reqwest::Client::new();
+        let body = |prompt: &str, turn: usize, previous: &Option<String>| {
+            let mut body = serde_json::json!({
+                "input": [{"role": "user", "content": prompt}], "turn": turn
+            });
+            if let Some(previous) = previous {
+                body["previous_response_id"] = previous.clone().into();
+            }
+            body.to_string()
+        };
+        let send = |endpoint: String, body: String| {
+            client
+                .post(format!("{endpoint}{path}"))
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+        };
+        let mut previous = [None, None];
+        let mut third_request = None;
+        for turn in 0..3 {
+            for (index, prompt) in ["left", "right"].into_iter().enumerate() {
+                let request = body(prompt, turn, &previous[index]);
+                if turn == 2 && index == 0 {
+                    third_request = Some(request.clone());
+                }
+                let response = send(recorder.endpoint(), request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                previous[index] = Some(response_id(&response.text().await.unwrap()));
+            }
+        }
+        recorder.finish().await.unwrap();
+        upstream.stop().await;
+        let before = tokio::fs::read(&tape).await.unwrap();
+        let cassette: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        let interactions = cassette["interactions"].as_array().unwrap();
+        assert_eq!(interactions.len(), 6);
+        for (chain, lane) in interactions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(["lane-1", "lane-2"])
+        {
+            for (sequence, interaction) in chain.iter().enumerate() {
+                assert_eq!(
+                    interaction["lane"], lane,
+                    "returned IDs must alias the originating lane"
+                );
+                assert_eq!(interaction["sequence"], sequence);
+            }
+        }
+
+        let replay = ReplayServer::start(&tape, TransportOptions::default())
+            .await
+            .unwrap();
+        let mut previous = [None, None];
+        for turn in 0..3 {
+            for (index, prompt) in ["right", "left"].into_iter().enumerate() {
+                let response = send(replay.endpoint(), body(prompt, turn, &previous[index]))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                previous[index] = Some(response_id(&response.text().await.unwrap()));
+            }
+            assert_ne!(
+                previous[0], previous[1],
+                "replay response IDs must distinguish lanes"
+            );
+        }
+        replay.finish().await.unwrap();
+
+        let replay = ReplayServer::start(&tape, TransportOptions::default())
+            .await
+            .unwrap();
+        let response = send(replay.endpoint(), body("left", 0, &None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.bytes().await.unwrap();
+        // Submit the actual recorded third request, including its correct
+        // predecessor ID, before the second interaction has been consumed.
+        let response = send(replay.endpoint(), third_request.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert!(
+            replay
+                .finish()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("request mismatch")
+        );
+        assert_eq!(tokio::fs::read(&tape).await.unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn returned_response_id_binds_before_stream_eof() {
+    let directory = tempfile::tempdir().unwrap();
+    let tape = directory.path().join("open-response-chain.json");
+    let upstream = HttpUpstream::start().await;
+    let recorder = RecordingServer::start(&upstream.endpoint, &tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let response = client
+        .post(format!("{}/responses-open", recorder.endpoint()))
+        .body(r#"{"input":[{"role":"user","content":"same"}],"turn":0}"#)
+        .send()
+        .await
+        .unwrap();
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.extend_from_slice(&stream.next().await.unwrap().unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    let event = String::from_utf8(bytes).unwrap();
+    let data = event
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_str(data).unwrap();
+    let response = client.post(format!("{}/responses", recorder.endpoint()))
+        .body(serde_json::json!({"input":[{"role":"user","content":"same"}],"turn":1,"previous_response_id":event["response"]["id"]}).to_string())
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.bytes().await.unwrap();
+    upstream.second_chunk.notify_one();
+    while stream.next().await.is_some() {}
+    recorder.finish().await.unwrap();
+    upstream.stop().await;
+    let cassette: serde_json::Value =
+        serde_json::from_slice(&tokio::fs::read(tape).await.unwrap()).unwrap();
+    assert_eq!(
+        cassette["interactions"][0]["lane"],
+        cassette["interactions"][1]["lane"]
+    );
+    assert_eq!(cassette["interactions"][0]["sequence"], 0);
+    assert_eq!(cassette["interactions"][1]["sequence"], 1);
+}
+
+#[tokio::test]
+async fn identical_prompts_do_not_merge_strongly_identified_lanes() {
+    let directory = tempfile::tempdir().unwrap();
+    let tape = directory.path().join("identical-prompts.json");
+    let upstream = HttpUpstream::start().await;
+    let recorder = RecordingServer::start(&upstream.endpoint, &tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let body = |model: &str, turn: u8| {
+        serde_json::json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "same prompt"}],
+            "turn": turn,
+        })
+        .to_string()
+    };
+    for turn in 0..2 {
+        for model in ["left", "right"] {
+            let response = natural_request(
+                &client,
+                &recorder.endpoint(),
+                &format!("record-{model}"),
+                body(model, turn),
+            )
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(response.text().await.unwrap(), body(model, turn));
+        }
+    }
+    recorder.finish().await.unwrap();
+    upstream.stop().await;
+    let cassette: serde_json::Value =
+        serde_json::from_slice(&tokio::fs::read(&tape).await.unwrap()).unwrap();
+    let interactions = cassette["interactions"].as_array().unwrap();
+    let lanes = interactions
+        .iter()
+        .map(|interaction| interaction["lane"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(
+        lanes.len(),
+        2,
+        "strong identities must own independent lanes"
+    );
+
+    let replay = ReplayServer::start(&tape, TransportOptions::default())
+        .await
+        .unwrap();
+    for turn in 0..2 {
+        for model in ["right", "left"] {
+            let response = natural_request(
+                &client,
+                &replay.endpoint(),
+                &format!("fresh-{model}"),
+                body(model, turn),
+            )
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let echoed: serde_json::Value =
+                serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(
+                echoed,
+                serde_json::from_str::<serde_json::Value>(&body(model, turn)).unwrap()
+            );
+        }
+    }
+    replay.finish().await.unwrap();
+
+    let replay = ReplayServer::start(&tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let out_of_order = natural_request(&client, &replay.endpoint(), "fresh-left", body("left", 1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out_of_order.status(), StatusCode::BAD_GATEWAY);
+    assert!(
+        replay
+            .finish()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("request mismatch")
+    );
 }
 
 #[tokio::test]
@@ -359,15 +641,29 @@ async fn records_stream_before_eof_and_replays_read_only() {
         .unwrap()
         .unwrap();
     assert_eq!(first, "first\n");
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(30), stream.next())
-            .await
-            .is_err()
-    );
-    upstream.second_chunk.notify_waiters();
+    let endpoint = reqwest::Url::parse(&recorder.endpoint()).unwrap();
+    let address = endpoint.socket_addrs(|| None).unwrap()[0];
+    let finish = recorder.finish();
+    tokio::pin!(finish);
+    // Drive finish through listener shutdown, rather than merely polling its
+    // initial listener join once and releasing EOF before settlement can run.
+    tokio::select! {
+        result = &mut finish => panic!("finish returned before the gated EOF: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while tokio::net::TcpStream::connect(address).await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        }) => result.expect("finish must close listener admission"),
+    }
+    assert!(futures::poll!(&mut finish).is_pending());
+    assert!(!tape.exists(), "export must wait for the gated EOF");
+    upstream.second_chunk.notify_one();
     assert_eq!(stream.next().await.unwrap().unwrap(), "second\n");
     assert!(stream.next().await.is_none());
-    recorder.finish().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), finish)
+        .await
+        .expect("finish must await the complete response without a settling sleep")
+        .unwrap();
     upstream.stop().await;
 
     let before = tokio::fs::read(&tape).await.unwrap();
@@ -646,7 +942,7 @@ async fn explicit_replacement_is_manifested_and_strictly_replayed() {
 }
 
 #[tokio::test]
-async fn json_requests_match_structurally_but_preserve_arrays_and_values() {
+async fn json_requests_match_structurally_but_preserve_wire_contract() {
     let directory = tempfile::tempdir().unwrap();
     let tape = directory.path().join("json-structure.json");
     let upstream = HttpUpstream::start().await;
@@ -658,12 +954,22 @@ async fn json_requests_match_structurally_but_preserve_arrays_and_values() {
         "model":"fixture",
         "arguments":{"query":"rust","limit":2},
         "items":["first","second"],
-        "source":"let answer = 42;"
+        "source":"let answer = 42;",
+        "tools":[{"name":"search","parameters":{"type":"string"}}],
+        "tool_choice":"auto",
+        "parallel_tool_calls":true
     }"#;
-    let response = request(&client, &recorder.endpoint(), "/echo", "root", request_body)
-        .send()
-        .await
-        .unwrap();
+    let response = request(
+        &client,
+        &recorder.endpoint(),
+        "/echo?view=full",
+        "root",
+        request_body,
+    )
+    .header("openai-beta", "responses=v1")
+    .send()
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     recorder.finish().await.unwrap();
     upstream.stop().await;
@@ -671,29 +977,173 @@ async fn json_requests_match_structurally_but_preserve_arrays_and_values() {
     let replay = ReplayServer::start(&tape, TransportOptions::default())
         .await
         .unwrap();
-    let reordered = r#"{"source":"let answer = 42;","items":["first","second"],"arguments":{"limit":2,"query":"rust"},"model":"fixture"}"#;
-    let response = request(&client, &replay.endpoint(), "/echo", "root", reordered)
-        .send()
-        .await
-        .unwrap();
+    let reordered = r#"{"parallel_tool_calls":true,"tool_choice":"auto","tools":[{"parameters":{"type":"string"},"name":"search"}],"source":"let answer = 42;","items":["first","second"],"arguments":{"limit":2,"query":"rust"},"model":"fixture"}"#;
+    let response = request(
+        &client,
+        &replay.endpoint(),
+        "/echo?view=full",
+        "root",
+        reordered,
+    )
+    .header("openai-beta", "responses=v1")
+    .send()
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     replay.finish().await.unwrap();
 
-    for changed in [
-        r#"{"model":"fixture","arguments":{"query":"rust","limit":3},"items":["first","second"],"source":"let answer = 42;"}"#,
-        r#"{"model":"fixture","arguments":{"query":"rust","limit":2},"items":["second","first"],"source":"let answer = 42;"}"#,
-        r#"{"model":"fixture","arguments":{"query":"rust","limit":2},"items":["first","second"],"source":"let answer = 43;"}"#,
+    for (change, value) in [
+        ("/arguments/limit", serde_json::json!(3)),
+        ("/items", serde_json::json!(["second", "first"])),
+        ("/source", serde_json::json!("let answer = 43;")),
+        ("/tools/0/parameters/type", serde_json::json!("number")),
+        ("/tool_choice", serde_json::json!("required")),
+        ("/parallel_tool_calls", serde_json::json!(false)),
+        ("method", serde_json::Value::Null),
+        ("path", serde_json::Value::Null),
+        ("query", serde_json::Value::Null),
+        ("relevant-header", serde_json::Value::Null),
+        ("secret-header-presence", serde_json::Value::Null),
     ] {
         let replay = ReplayServer::start(&tape, TransportOptions::default())
             .await
             .unwrap();
-        let response = request(&client, &replay.endpoint(), "/echo", "root", changed)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let mut changed = request(
+            &client,
+            &replay.endpoint(),
+            "/echo?view=full",
+            "root",
+            request_body,
+        )
+        .header("openai-beta", "responses=v1")
+        .build()
+        .unwrap();
+        match change {
+            "method" => *changed.method_mut() = reqwest::Method::PUT,
+            "path" => changed.url_mut().set_path("/__mimir_transport/other"),
+            "query" => changed.url_mut().set_query(Some("view=brief")),
+            "relevant-header" => {
+                changed
+                    .headers_mut()
+                    .insert("openai-beta", "responses=v2".parse().unwrap());
+            }
+            "secret-header-presence" => {
+                changed.headers_mut().remove("authorization");
+            }
+            pointer => {
+                let mut body: serde_json::Value = serde_json::from_str(request_body).unwrap();
+                *body.pointer_mut(pointer).unwrap() = value;
+                *changed.body_mut() = Some(body.to_string().into());
+            }
+        }
+        let response = client.execute(changed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{change}");
         let error = replay.finish().await.unwrap_err().to_string();
-        assert!(error.contains("request mismatch"), "{error}");
+        assert!(error.contains("request mismatch"), "{change}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn error_status_headers_and_followup_replay_without_upstream() {
+    let directory = tempfile::tempdir().unwrap();
+    let tape = directory.path().join("retry.json");
+    let upstream = HttpUpstream::start().await;
+    let recorder = RecordingServer::start(&upstream.endpoint, &tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    for path in ["/limited", "/echo"] {
+        request(
+            &client,
+            &recorder.endpoint(),
+            path,
+            "root",
+            r#"{"ok":true}"#,
+        )
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    }
+    recorder.finish().await.unwrap();
+    upstream.stop().await;
+    let replay = ReplayServer::start(&tape, TransportOptions::default())
+        .await
+        .unwrap();
+    let response = request(
+        &client,
+        &replay.endpoint(),
+        "/limited",
+        "fresh",
+        r#"{"ok":true}"#,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["retry-after"], "7");
+    assert_eq!(response.text().await.unwrap(), "try later");
+    let response = request(
+        &client,
+        &replay.endpoint(),
+        "/echo",
+        "fresh",
+        r#"{"ok":true}"#,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), r#"{"ok":true}"#);
+    replay.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn abrupt_upstream_failure_refuses_candidate_export() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for after_headers in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let tape = directory.path().join("failure.json");
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let recorder = RecordingServer::start(
+            format!("http://{}", upstream.local_addr().unwrap()),
+            &tape,
+            TransportOptions::default(),
+        )
+        .await
+        .unwrap();
+        let origin = tokio::spawn(async move {
+            let (mut socket, _) = upstream.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(socket.read_u8().await.unwrap());
+            }
+            if after_headers {
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                    .await
+                    .unwrap();
+            }
+            socket.shutdown().await.unwrap();
+        });
+        let response = reqwest::Client::new()
+            .get(format!("{}/failure", recorder.endpoint()))
+            .send()
+            .await;
+        if after_headers {
+            if let Ok(response) = response {
+                assert!(response.bytes().await.is_err());
+            }
+        } else {
+            assert_eq!(response.unwrap().status(), StatusCode::BAD_GATEWAY);
+        }
+        origin.await.unwrap();
+        let error = recorder.finish().await.unwrap_err().to_string();
+        assert!(error.contains("upstream"), "{error}");
+        assert!(!tape.exists());
     }
 }
 

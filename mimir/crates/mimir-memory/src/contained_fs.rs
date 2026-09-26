@@ -558,4 +558,26 @@ mod tests {
 
         assert_eq!(equivalent.read("shared").unwrap(), b"shared");
     }
+    #[test]
+    fn remove_self_preserves_sibling_trees() {
+        // Removing one artifact root must not touch neighboring sessions.
+        let temp = tempfile::tempdir().unwrap();
+        let owned = temp.path().join("session-a");
+        let sibling = temp.path().join("session-b");
+        std::fs::create_dir(&owned).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(owned.join("output.txt"), "owned").unwrap();
+        std::fs::write(sibling.join("output.txt"), "sibling").unwrap();
+        ContainedDir::open(&owned, false)
+            .unwrap()
+            .unwrap()
+            .remove_self()
+            .unwrap();
+        assert!(!owned.exists());
+        assert_eq!(
+            std::fs::read_to_string(sibling.join("output.txt")).unwrap(),
+            "sibling"
+        );
+        assert!(ContainedDir::open(&owned, false).unwrap().is_none());
+    }
 }

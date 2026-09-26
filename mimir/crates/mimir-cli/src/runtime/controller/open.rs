@@ -16,12 +16,11 @@ impl RuntimeHost {
         (
             Arc<crate::runtime::session_registry::SessionAttachment>,
             Vec<String>,
-            Option<Arc<mimir_memory::SessionProjectionSnapshot>>,
         ),
         ConfigurationError,
     > {
         if restore && let Some(attachment) = self.sessions.get(&request.session_config.id) {
-            return Ok((attachment, Vec::new(), None));
+            return Ok((attachment, Vec::new()));
         }
         let opening = self
             .sessions
@@ -80,6 +79,9 @@ impl RuntimeHost {
                 }
                 persisted.map_err(|error| ConfigurationError::from(Report::new(error)))
             };
+            // The restored model/goal state is installed. Frontend attachment
+            // reads its own exact delivery cut; do not retain another history copy.
+            drop(projection);
             if let Err(error) = initialized {
                 runtime.close_failed_controller(&mut host).await;
                 return Err(error);
@@ -92,7 +94,19 @@ impl RuntimeHost {
             if watch_plugins {
                 controller.watch_plugin_catalog();
             }
-            let initialized = controller.persist_goal_changes().await;
+            let initialized = async {
+                controller.persist_goal_changes().await?;
+                // Fix the initial target before any attachment/request is exposed.
+                let _commit = controller.observation_broker.projection_commit().await;
+                let target = controller
+                    .memory
+                    .active_leaf_target(&controller.session_id)
+                    .await
+                    .map_err(|error| format!("failed to read active branch: {error}"))?;
+                controller.updates.checkpoint(target);
+                Ok::<_, String>(())
+            }
+            .await;
             if let Err(error) = initialized {
                 controller.retire();
                 if let Err(cleanup) = controller.shutdown().await {
@@ -102,7 +116,7 @@ impl RuntimeHost {
                 }
                 return Err(ConfigurationError::from(eyre!(error)));
             }
-            Ok((opening.attach(controller), warnings, projection))
+            Ok((opening.attach(controller), warnings))
         })
         .await
         .map_err(|error| ConfigurationError::from(Report::new(error)))?

@@ -35,7 +35,7 @@ impl App {
             }
         };
         self.pending_shell_command = Some(PendingShellCommand {
-            request_id: lease.id().to_string(),
+            completion: self.controller().observe_request_completion(lease.id()),
             command: command.clone(),
         });
 
@@ -52,7 +52,7 @@ impl App {
         let Some(pending) = self.pending_shell_command.take() else {
             return;
         };
-        if pending.request_id != request_id {
+        if pending.completion.id() != request_id {
             self.pending_shell_command = Some(pending);
             return;
         }

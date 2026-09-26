@@ -126,7 +126,7 @@ async fn stale_manual_compression_completion_preserves_pending_request() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let session_id = app.session.config.id.clone();
     app.pending_compression = Some(PendingCompression {
-        request_id: "42".into(),
+        completion: app.controller().observe_request_completion("42"),
         session_id: session_id.clone(),
         cancellation: CancellationToken::new(),
         started_at: Instant::now(),
@@ -191,7 +191,7 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
     app.restore_plan_for_session(Some(lifecycle));
     app.set_input_mode(crate::state::InputMode::Chat).await;
     app.pending_compression = Some(PendingCompression {
-        request_id: "42".into(),
+        completion: app.controller().observe_request_completion("42"),
         session_id: session_id.to_string(),
         cancellation: CancellationToken::new(),
         started_at: Instant::now(),
@@ -215,7 +215,7 @@ async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
     let old_session_id = app.session.config.id.clone();
     let cancellation = CancellationToken::new();
     app.pending_compression = Some(PendingCompression {
-        request_id: "42".into(),
+        completion: app.controller().observe_request_completion("42"),
         session_id: old_session_id.clone(),
         cancellation: cancellation.clone(),
         started_at: Instant::now(),

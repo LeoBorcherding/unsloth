@@ -640,3 +640,107 @@ async fn fork_tree_session_retains_selected_tool_result() {
     );
     assert!(app.state.prompt.is_empty());
 }
+
+#[tokio::test]
+async fn closing_sessions_cancels_but_shutdown_still_awaits_the_owned_query() {
+    use std::{future::Future as _, task::Poll};
+    let temp = tempfile::tempdir().unwrap();
+    let config = SessionConfig::with_id(temp.path(), "query-owner");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    let id = app.next_background_request_id();
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let (release, settling) = tokio::sync::oneshot::channel();
+    app.sessions_tasks.insert(
+        id,
+        (
+            cancellation.clone(),
+            tokio::spawn(async move {
+                settling.await.unwrap();
+            }),
+        ),
+    );
+    app.pending_sessions_request = Some(id);
+    app.state.view.overlay =
+        Overlay::Sessions(Box::new(crate::state::SessionsOverlay::loading(id)));
+    app.close_overlay();
+    assert!(cancellation.is_cancelled());
+    assert!(app.pending_sessions_request.is_none());
+    assert!(
+        app.sessions_tasks.contains_key(&id),
+        "cancellation is not settlement"
+    );
+    {
+        let mut drain = std::pin::pin!(app.drain_sessions_tasks());
+        std::future::poll_fn(|cx| {
+            assert!(drain.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        release.send(()).unwrap();
+        drain.await;
+    }
+    assert!(app.sessions_tasks.is_empty());
+}
+
+#[tokio::test]
+async fn reopened_sessions_ignore_the_closed_query_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = SessionConfig::with_id(temp.path(), "query-owner");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    app.open_sessions();
+    let stale_id = app.pending_sessions_request.unwrap();
+    let cancellation = app.sessions_tasks[&stale_id].0.clone();
+    app.close_overlay();
+    app.open_sessions();
+    let current_id = app.pending_sessions_request.unwrap();
+    assert_ne!(current_id, stale_id);
+    assert!(cancellation.is_cancelled());
+    app.handle_sessions_loaded(stale_id, Err("stale query error".into()))
+        .await;
+    assert!(!app.sessions_tasks.contains_key(&stale_id));
+    assert_eq!(app.pending_sessions_request, Some(current_id));
+    let Overlay::Sessions(overlay) = &app.state.view.overlay else {
+        panic!("new sessions overlay should remain open");
+    };
+    assert_eq!(overlay.request_id, Some(current_id));
+    assert!(overlay.loading);
+    assert!(overlay.error.is_none());
+    app.drain_sessions_tasks().await;
+}
+
+#[tokio::test]
+async fn leaving_sessions_by_palette_back_or_global_shortcut_cancels_its_query() {
+    for exit in [
+        KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let config = SessionConfig::with_id(temp.path(), "query-owner");
+        let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
+            .await
+            .unwrap();
+        for character in "sessions".chars() {
+            app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+                .await
+                .unwrap();
+        }
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
+        assert!(app.state.view.command_palette_return.is_some());
+        let id = app.pending_sessions_request.unwrap();
+        let cancellation = app.sessions_tasks[&id].0.clone();
+        app.handle_key_events(exit).await.unwrap();
+        assert!(matches!(app.state.view.overlay, Overlay::Commands(_)));
+        assert!(cancellation.is_cancelled());
+        assert!(app.pending_sessions_request.is_none());
+        assert!(
+            app.sessions_tasks.contains_key(&id),
+            "retirement still owns settlement"
+        );
+        app.drain_sessions_tasks().await;
+        assert!(app.sessions_tasks.is_empty());
+    }
+}

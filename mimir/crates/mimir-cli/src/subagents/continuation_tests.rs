@@ -73,6 +73,12 @@ async fn completed_child_survives_cleanup_timeout() {
         "a child whose cleanup failed must not be reused"
     );
     drop(stuck_call);
+    assert!(
+        tools.try_configuration_guard().is_err(),
+        "failed cleanup retires admission permanently"
+    );
+    runs.retire_session_runtime().await.unwrap();
+    assert!(runs.session_runtime_is_retired());
 }
 
 async fn assert_pending(mut future: Pin<&mut impl Future>) {

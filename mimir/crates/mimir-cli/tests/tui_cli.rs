@@ -7,6 +7,9 @@ mod plan;
 #[path = "support/provider.rs"]
 mod provider;
 
+#[path = "tui_cli/sessions.rs"]
+mod sessions;
+
 #[cfg(unix)]
 #[path = "tui_cli/shell.rs"]
 mod shell;

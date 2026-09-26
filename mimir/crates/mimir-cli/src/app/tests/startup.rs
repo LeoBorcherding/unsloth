@@ -94,6 +94,151 @@ async fn startup_splash_projects_real_plugins_of_both_lifetimes_without_mcp() {
     app.attachment.clone().release().await.unwrap();
     runtime.shutdown().await.unwrap();
 }
+
+async fn open_offline_native_controller(
+    root: &std::path::Path,
+    address: std::net::SocketAddr,
+) -> (
+    crate::runtime::RuntimeHost,
+    std::sync::Arc<crate::runtime::session_registry::SessionAttachment>,
+) {
+    use crate::runtime::{RuntimeHost, SessionFrontend, SessionHostOpen};
+
+    let store = crate::config::ConfigStore::from_agent_dir(root);
+    std::fs::write(
+        root.join("models.json"),
+        json!({
+            "providers": {"bench": {
+                "baseUrl": format!("http://{address}/v1"),
+                "api": "openai-chat-completions", "auth": "none",
+                "models": {"offline": {"limit": {"context": 128_000}, "reasoning": true}}
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (settings, _) = store.load_settings_with_project(root, false);
+    let mut config = SessionConfig::with_id(root, "offline-initial");
+    config.dir = root.join("sessions");
+    config.custom_providers = settings.custom_providers;
+    config.default_provider = Some("bench".into());
+    config.default_model = Some("offline".into());
+    config.classifier = None;
+    let connection = crate::llm::connection::connection_for_saved_model(
+        "bench",
+        "offline",
+        &config,
+        &std::collections::HashMap::new(),
+    )
+    .unwrap();
+    let runtime = RuntimeHost::new(store, SessionFrontend::Tui);
+    let (attachment, _) = runtime
+        .open_controller(
+            SessionHostOpen {
+                session_config: config,
+                mode: mimir_agent::SessionMode::Build,
+                frontend: SessionFrontend::Tui,
+                interactive: true,
+                connection: Some(connection),
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    (runtime, attachment)
+}
+
+#[tokio::test]
+async fn offline_native_model_survives_session_switch_and_new_session() {
+    let temp = tempfile::tempdir().unwrap();
+    // Reserve an address without listening: no discovery or inference can succeed.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let (runtime, attachment) =
+        open_offline_native_controller(temp.path(), socket.local_addr().unwrap()).await;
+    let initial = attachment.controller.presentation();
+    assert!(
+        initial.connection.as_ref().unwrap().resolved().is_none(),
+        "carry the catalog-backed connection, not a Native draft"
+    );
+    let initial_catalog = initial.config.model_catalog.0.clone();
+    let initial_generation = initial_catalog.model("bench/offline").unwrap().generation;
+    let config = initial.config.clone();
+    let memory = mimir_memory::JsonlSessionStore::with_cwd(&config.dir, &config.cwd);
+    memory
+        .append_entries(
+            "offline-restored",
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::Message(Message::user(
+                "offline restored sentinel",
+            ))],
+        )
+        .await
+        .unwrap();
+    let broker = attachment.controller.attach_tui().await.unwrap();
+    let mut app = App::new_with_session(
+        EventHandler::new_for_test(),
+        attachment,
+        broker,
+        runtime.clone(),
+        Vec::new(),
+    );
+    let mut destination = config.clone();
+    destination.id = "offline-restored".into();
+    // Carried selection, not an unrelated default, governs the destination.
+    destination.default_model = Some("not-selected".into());
+    app.open_session_in_background(destination, true, None);
+    finish_loading(&mut app).await;
+    assert_eq!(app.session.config.id, "offline-restored");
+    assert_eq!(app.state.transcript.turns.len(), 1);
+    assert_eq!(
+        app.state.transcript.turns[0].text_content(),
+        "offline restored sentinel"
+    );
+    assert_eq!(
+        app.session.connection.as_ref().unwrap().display_label(),
+        "bench/offline"
+    );
+    assert_eq!(
+        app.session.connection.as_ref().unwrap().context_window(),
+        128_000
+    );
+    assert!(
+        app.session
+            .connection
+            .as_ref()
+            .unwrap()
+            .capabilities()
+            .thinking
+    );
+    let restored_catalog = app.session.config.model_catalog.0.clone();
+    // Destination composition owns its registration independently of source recovery.
+    assert_ne!(
+        initial_generation,
+        restored_catalog.model("bench/offline").unwrap().generation
+    );
+    let mut fresh = app.session.config.clone();
+    fresh.id = "offline-fresh".into();
+    fresh.default_model = Some("not-selected".into());
+    app.open_session_in_background(fresh, false, None);
+    finish_loading(&mut app).await;
+    assert_eq!(app.session.config.id, "offline-fresh");
+    assert!(app.state.transcript.turns.is_empty());
+    assert_eq!(
+        app.session.connection.as_ref().unwrap().display_label(),
+        "bench/offline"
+    );
+    app.controller().detach_tui().await;
+    app.attachment.clone().release().await.unwrap();
+    runtime.shutdown().await.unwrap();
+    assert!(initial_catalog.models().is_empty());
+    assert!(restored_catalog.models().is_empty());
+}
+
 #[tokio::test]
 async fn opened_controller_config_retains_contributed_models_for_startup_resolution() {
     use crate::runtime::{RuntimeHost, SessionFrontend, SessionHostOpen};
@@ -121,7 +266,7 @@ async fn opened_controller_config_retains_contributed_models_for_startup_resolut
     initial.default_model = Some("only-model".to_string());
     assert!(initial.model_catalog.0.models().is_empty());
 
-    let (attachment, _, _) = runtime
+    let (attachment, _) = runtime
         .open_controller(
             SessionHostOpen {
                 session_config: initial,

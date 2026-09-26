@@ -1,7 +1,7 @@
 mod commands;
 pub(crate) use commands::{
-    CommandCompletion, FrontendRequest, RequestCompletion, RequestObservation,
-    SessionCommandCompletion, lower_session_command, plugin_input,
+    CommandCompletion, RequestCompletion, SessionCommandCompletion, lower_session_command,
+    plugin_input,
 };
 mod extensions;
 mod goals;
@@ -12,8 +12,8 @@ mod plugin_watch;
 mod requests;
 pub(crate) use requests::InputDelivery;
 mod compression;
+pub(crate) mod delivery;
 mod presentation;
-pub(crate) mod updates;
 pub(crate) use presentation::SessionPresentation;
 
 #[cfg(test)]
@@ -44,6 +44,7 @@ use mimir_types::StopReason;
 #[derive(Clone, Debug)]
 pub(crate) enum SessionUpdate {
     State,
+    Checkpoint(Arc<delivery::DeliveryCheckpoint>),
     Started(Arc<RunInput>),
     FollowUpAccepted {
         input: Arc<RunInput>,
@@ -187,7 +188,6 @@ pub(crate) struct SessionController {
     parent_preempt: StdMutex<CancellationToken>,
     command_lifetime: StdMutex<CancellationToken>,
     request_completions: StdMutex<commands::RequestCompletions>,
-    model_observers: StdMutex<Vec<std::sync::Weak<commands::RequestObserverCallback>>>,
     config: StdMutex<crate::runtime::config::SessionConfiguration>,
     config_pending: StdMutex<Option<crate::runtime::config::SessionConfiguration>>,
     capabilities_dirty: std::sync::atomic::AtomicBool,
@@ -212,9 +212,10 @@ pub(crate) struct SessionController {
         Mutex<tokio::sync::mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>>,
     >,
 
-    updates: updates::SessionUpdates,
+    updates: delivery::SessionDelivery,
     api_updates: tokio::sync::broadcast::Sender<mimir_plugin::session_control::Event>,
     _api_observations: mimir_agent::ObservationRegistration,
+    _native_delivery: mimir_agent::NativeDeliveryRegistration,
 
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
     plugin_watch: StdMutex<Option<notify::RecommendedWatcher>>,
@@ -319,6 +320,7 @@ impl SessionController {
         let updates = host.updates.clone();
         let (api_updates, _) = tokio::sync::broadcast::channel(256);
         let api_observations = Self::forward_observations(&host, &api_updates);
+        let native_delivery = updates.attach_native(&host.observation_broker(), &session_id);
         Self {
             runtime,
             tool_runtime: host.tool_runtime.clone(),
@@ -334,7 +336,6 @@ impl SessionController {
             parent_preempt: StdMutex::new(CancellationToken::new()),
             command_lifetime: StdMutex::new(CancellationToken::new()),
             request_completions: StdMutex::new(commands::RequestCompletions::default()),
-            model_observers: StdMutex::new(Vec::new()),
             config_pending: StdMutex::new(None),
             capabilities_dirty: std::sync::atomic::AtomicBool::new(false),
             config: StdMutex::new(config),
@@ -356,6 +357,7 @@ impl SessionController {
             updates,
             api_updates,
             _api_observations: api_observations,
+            _native_delivery: native_delivery,
             subagents: StdMutex::new(subagents),
             plugin_watch: StdMutex::new(None),
             reload_deferred: std::sync::atomic::AtomicBool::new(false),
@@ -369,29 +371,9 @@ impl SessionController {
         api_updates: &tokio::sync::broadcast::Sender<mimir_plugin::session_control::Event>,
     ) -> mimir_agent::ObservationRegistration {
         let updates = api_updates.clone();
-        let frontend_updates = host.updates.clone();
         host.observation_broker().observe(
             mimir_agent::ObservationOwner::native("session-control"),
             move |observation| {
-                // Model and worker drivers forward their own events. Independent
-                // tool activities enter through the same broker and frontend stream.
-                if observation.source.parent_agent_id.is_none()
-                    && observation.source.agent_id != observation.source.session_id
-                    && matches!(observation.event, SessionEvent::Tool(_))
-                {
-                    frontend_updates.send((
-                        observation
-                            .source
-                            .command_invocation
-                            .as_deref()
-                            .map(str::to_owned),
-                        SessionUpdate::Event {
-                            event: Arc::new(observation.event.clone()),
-                            kind: crate::session::ActiveStreamKind::AgentTurn,
-                            plan: None,
-                        },
-                    ));
-                }
                 if updates.receiver_count() != 0 {
                     match crate::runtime::host::observation::guest_observation(&observation) {
                         Ok(Some(guest)) => {
@@ -466,6 +448,7 @@ impl SessionController {
             .is_some_and(|state| state.answer_ask_user(id, response))
     }
 
+    #[cfg(test)]
     pub(crate) fn context_window(&self) -> u64 {
         self.context_window
             .load(std::sync::atomic::Ordering::Acquire)
@@ -485,18 +468,22 @@ impl SessionController {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    pub(crate) fn subscribe(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<(Option<String>, SessionUpdate)> {
+    pub(crate) fn subscribe(&self) -> delivery::DeliveryReceiver {
         self.updates.subscribe()
     }
 
-    pub(crate) fn observe_updates(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.updates.observe()
-    }
-
-    pub(crate) fn updates_through(&self, cursor: u64, end: u64) -> updates::UpdateBatch {
-        self.updates.through(cursor, end)
+    pub(crate) async fn delivery_snapshot(
+        &self,
+    ) -> Result<
+        (
+            Arc<mimir_memory::SessionProjectionSnapshot>,
+            delivery::DeliveryReceiver,
+        ),
+        String,
+    > {
+        let (target, receiver) = self.updates.snapshot();
+        let projection = self.projection_at(target.target.clone()).await?;
+        Ok((projection, receiver))
     }
 
     fn publish_update(&self, update: SessionUpdate) {
@@ -506,7 +493,7 @@ impl SessionController {
             .expect("session lifecycle mutex poisoned")
             .active_request
             .clone();
-        self.updates.send((request_id, update));
+        let _ = self.updates.send((request_id, update));
     }
 
     pub(crate) fn display(&self, message: impl Into<String>) {
@@ -532,7 +519,7 @@ impl SessionController {
         Ok(outcome)
     }
 
-    async fn persist_display(&self, text: &str) -> Result<(), String> {
+    async fn persist_display(&self, text: &str) -> Result<mimir_memory::SessionLeafTarget, String> {
         let outcome = self
             .memory
             .append_entries(
@@ -548,6 +535,8 @@ impl SessionController {
             )
             .await
             .map_err(|error| format!("failed to save public response: {error}"))?;
+        let target =
+            mimir_memory::SessionLeafTarget::from_entry_id(outcome.entry_ids.last().cloned());
         if let Some(entry_id) = outcome.entry_ids.into_iter().next() {
             self.publish_update(SessionUpdate::Event {
                 event: Arc::new(SessionEvent::Run(RunEvent::MessageCommitted { entry_id })),
@@ -555,12 +544,14 @@ impl SessionController {
                 plan: None,
             });
         }
-        Ok(())
+        Ok(target)
     }
 
     async fn display_response(&self, text: &str) -> Result<(), String> {
-        self.persist_display(text).await?;
+        let _commit = self.observation_broker.projection_commit().await;
+        let target = self.persist_display(text).await?;
         self.display(text);
+        self.updates.checkpoint(target);
         Ok(())
     }
 
@@ -569,11 +560,13 @@ impl SessionController {
             || "No goal exists in this session.".to_string(),
             crate::goal::render,
         );
-        self.persist_display(&message).await?;
+        let _commit = self.observation_broker.projection_commit().await;
+        let target = self.persist_display(&message).await?;
         let _ = self
             .api_updates
             .send(mimir_plugin::session_control::Event::Display(message));
         self.publish_update(SessionUpdate::Goal(record));
+        self.updates.checkpoint(target);
         Ok(())
     }
 
@@ -609,14 +602,6 @@ impl SessionController {
             .expect("session lifecycle mutex poisoned")
             .ensure_active()?;
         Ok(self.commands.snapshot())
-    }
-
-    pub(crate) fn command_updates(&self) -> Result<tokio::sync::watch::Receiver<u64>, String> {
-        self.lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .ensure_active()?;
-        Ok(self.commands.subscribe())
     }
 
     pub(crate) async fn configure(
@@ -1314,33 +1299,6 @@ impl SessionController {
         self.cancel_requests();
     }
 
-    /// Semantic observers read listing metadata only after a durable revision changes.
-    pub(crate) async fn session_info_since(
-        &self,
-        previous: Option<&mimir_memory::SessionRevision>,
-    ) -> Result<
-        Option<(
-            mimir_memory::SessionRevision,
-            Option<mimir_types::SessionInfo>,
-        )>,
-        String,
-    > {
-        let revision = self
-            .memory
-            .session_revision(&self.session_id)
-            .await
-            .map_err(|error| format!("failed to read session revision: {error}"))?;
-        if previous == Some(&revision) {
-            return Ok(None);
-        }
-        let info = self
-            .memory
-            .session_info(&self.session_id)
-            .await
-            .map_err(|error| format!("failed to read session metadata: {error}"))?;
-        Ok(Some((revision, info)))
-    }
-
     pub(crate) async fn projection(
         &self,
     ) -> Result<Arc<mimir_memory::SessionProjectionSnapshot>, String> {
@@ -1361,20 +1319,6 @@ impl SessionController {
             .project_session(&self.session_id, target)
             .await
             .map_err(|error| format!("failed to project session replay: {error}"))
-    }
-
-    pub(crate) async fn rollback_persisted_creation(&self) -> Result<(), String> {
-        self.memory
-            .delete_session(&self.session_id)
-            .await
-            .map_err(|error| format!("failed to roll back unactivated session: {error}"))
-    }
-
-    pub(crate) async fn retry_cleanup(self: &Arc<Self>) -> Result<(), String> {
-        self.runtime
-            .sessions
-            .retry_cleanup(&self.session_id, self)
-            .await
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), String> {

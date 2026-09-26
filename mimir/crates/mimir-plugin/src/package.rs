@@ -25,18 +25,16 @@ pub const SUPPORTED_MANIFEST_VERSION: u32 = 1;
 pub enum Frontend {
     Tui,
     Headless,
-    Acp,
 }
 
 impl Frontend {
-    pub const ALL: [Self; 3] = [Self::Tui, Self::Headless, Self::Acp];
+    pub const ALL: [Self; 2] = [Self::Tui, Self::Headless];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Tui => "tui",
             Self::Headless => "headless",
-            Self::Acp => "acp",
         }
     }
 }

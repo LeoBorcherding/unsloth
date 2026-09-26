@@ -22,11 +22,56 @@ pub(crate) struct PluginLoaderSnapshot {
     pub(crate) selection_diagnostics: Vec<String>,
 }
 
+/// A selected process frontend is a single invocation, not a reload target.
+/// Retaining this exact component never grants authority to a replacement mount.
+pub(super) struct FrontendLaunch {
+    id: String,
+    state: std::sync::Mutex<(
+        Option<mimir_plugin::FrontendStdio>,
+        Option<Arc<GuestComponent>>,
+    )>,
+}
+
+impl FrontendLaunch {
+    pub(super) fn new(id: &str, selection: &PluginSelectionPlan) -> color_eyre::Result<Self> {
+        if !selection
+            .selected()
+            .iter()
+            .any(|entry| entry.package.id == id)
+        {
+            return Err(super::eyre!(
+                "frontend {id} must be installed, enabled, headless-eligible, and runtime-lifetime: {}",
+                selection.diagnostics().join("; ")
+            ));
+        }
+        let stdio = mimir_plugin::FrontendStdio::acquire()?;
+        Ok(Self {
+            id: id.to_owned(),
+            state: std::sync::Mutex::new((Some(stdio), None)),
+        })
+    }
+
+    pub(super) fn component(&self) -> Result<Arc<GuestComponent>, String> {
+        self.state
+            .lock()
+            .expect("frontend launch mutex poisoned")
+            .1
+            .clone()
+            .ok_or_else(|| {
+                format!(
+                    "frontend {} did not activate; inspect plugin diagnostics",
+                    self.id
+                )
+            })
+    }
+}
+
 struct PluginKind<'a> {
     runtime: &'a RuntimeHost,
     foundation: &'a FoundationHost,
     frontend: SessionFrontend,
     status: Option<&'a PluginStatusSink>,
+    launch: Option<&'a FrontendLaunch>,
 }
 
 impl ExtensionKind for PluginKind<'_> {
@@ -38,7 +83,29 @@ impl ExtensionKind for PluginKind<'_> {
     }
 
     async fn prepare(&self, selected: &SelectedPlugin) -> Result<Arc<GuestComponent>, String> {
-        prepare(self.runtime, selected, self.status).await
+        let launch = self
+            .launch
+            .filter(|launch| launch.id == selected.package.id);
+        let stdio = launch
+            .map(|launch| {
+                launch
+                    .state
+                    .lock()
+                    .expect("frontend launch mutex poisoned")
+                    .0
+                    .take()
+                    .ok_or("selected frontend cannot be replaced during its lifetime")
+            })
+            .transpose()?;
+        let component = prepare(self.runtime, selected, self.status, stdio).await?;
+        if let Some(launch) = launch {
+            launch
+                .state
+                .lock()
+                .expect("frontend launch mutex poisoned")
+                .1 = Some(component.clone());
+        }
+        Ok(component)
     }
 
     fn component(prepared: &Arc<GuestComponent>) -> Arc<dyn Component> {
@@ -61,6 +128,7 @@ pub(super) struct PluginLoader {
     reconciler: Reconciler<SelectedPlugin>,
     /// Receives the carrier failures and restarts of every plugin this root mounts.
     status: Option<PluginStatusSink>,
+    launch: Option<FrontendLaunch>,
 }
 
 impl std::fmt::Debug for PluginLoader {
@@ -69,15 +137,28 @@ impl std::fmt::Debug for PluginLoader {
             .debug_struct("PluginLoader")
             .field("reconciler", &self.reconciler)
             .field("reports_status", &self.status.is_some())
+            .field("frontend", &self.launch.as_ref().map(|launch| &launch.id))
             .finish()
     }
 }
 
 impl PluginLoader {
+    pub(super) fn select_frontend(&mut self, launch: FrontendLaunch) {
+        self.launch = Some(launch);
+    }
+
+    pub(super) fn frontend(&self) -> Result<Arc<GuestComponent>, String> {
+        self.launch
+            .as_ref()
+            .ok_or("no frontend selected")?
+            .component()
+    }
+
     pub(super) fn reporting_to(status: PluginStatusSink) -> Self {
         Self {
             reconciler: Reconciler::default(),
             status: Some(status),
+            launch: None,
         }
     }
 
@@ -127,6 +208,7 @@ impl PluginLoader {
             foundation,
             frontend,
             status: self.status.as_ref(),
+            launch: self.launch.as_ref(),
         };
         self.reconciler
             .reconcile(&kind, context, &selection.desired())
@@ -144,6 +226,7 @@ async fn prepare(
     runtime: &RuntimeHost,
     selected: &SelectedPlugin,
     status: Option<&PluginStatusSink>,
+    stdio: Option<mimir_plugin::FrontendStdio>,
 ) -> Result<Arc<GuestComponent>, String> {
     let engine = runtime
         .plugin_runtime
@@ -167,6 +250,9 @@ async fn prepare(
     if let Some(status) = status {
         factory = factory.with_status_sink(Arc::clone(status));
     }
+    if let Some(stdio) = stdio {
+        factory = factory.with_frontend_stdio(stdio)?;
+    }
     let component = factory
         .instantiate_with_configuration(selected.config.to_string())
         .map_err(|diagnostic| diagnostic.attributed())?;
@@ -185,7 +271,7 @@ mod tests {
     const COMPONENT: &str = r#"
 (component
   (type $runtime-type (instance (export "call-context" (type (sub resource)))))
-  (import "mimir:plugin-core/plugin-runtime@2.0.0" (instance $runtime (type $runtime-type)))
+  (import "mimir:plugin-core/plugin-runtime@3.0.0" (instance $runtime (type $runtime-type)))
   (alias export $runtime "call-context" (type $call-context))
   (core func $drop-context (canon resource.drop $call-context))
   (core instance $host (export "drop-context" (func $drop-context)))
@@ -195,7 +281,7 @@ mod tests {
   (core instance $instance (instantiate $module (with "host" (instance $host))))
   (func $activate (param "context" (borrow $call-context)) (canon lift (core func $instance "activate")))
   (instance $lifecycle (export "activate" (func $activate)))
-  (export "mimir:plugin-core/lifecycle@2.0.0" (instance $lifecycle)))
+  (export "mimir:plugin-core/lifecycle@3.0.0" (instance $lifecycle)))
 "#;
 
     fn install(agent: &Path) -> std::path::PathBuf {

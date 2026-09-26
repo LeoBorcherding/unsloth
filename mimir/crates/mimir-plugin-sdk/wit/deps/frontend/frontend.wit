@@ -1,0 +1,10 @@
+package mimir:frontend@1.0.0;
+
+/// Optional runtime-plugin entry point selected by `mimir plugin run`.
+/// Native WASI stdin/stdout belong exclusively to this activation. Returning
+/// ends the frontend lifetime; the host then awaits runtime recovery. The host
+/// never restarts this frontend over already-consumed input.
+interface frontend {
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
+    run: async func(context: borrow<call-context>) -> result<_, string>;
+}

@@ -29,6 +29,7 @@ fn shell_foreground(cell: &vt100::Cell) -> Color {
 fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(provider.base_url());
+    sandbox.install_invalid_plugin("com.example.live-overlay");
     fs::write(
         sandbox.project().join("frames.sh"),
         "printf '\\033[0m\\033[1;97mFIRST_FRAME\\033[0m\\033['\n\
@@ -57,11 +58,25 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     assert!(!first.contents().contains("(no output)"));
     assert!(!first.contents().contains("[1;97m"));
 
+    // The warning overlay leaves live output visible and keeps the original
+    // geometry for byte-by-byte first-paint assertions below.
+    tui.send(b"\x1bOQ");
+    tui.wait_for_screen("com.example.live-overlay");
     fs::write(sandbox.project().join("second"), "release").unwrap();
     tui.wait_for_screen("SECOND_FRAME");
+    assert!(
+        tui.screen().contains("com.example.live-overlay"),
+        "overlay must stay open during live output"
+    );
+    tui.send(b"\x1b");
+    tui.wait_until(
+        |screen| !screen.contains("com.example.live-overlay") && screen.contains("SECOND_FRAME"),
+        "updated transcript after closing the overlay",
+    );
     let intermediate = tui.screen_snapshot();
     for token in ["FIRST_FRAME", "SECOND_FRAME"] {
         assert_output_style(&intermediate, token);
+        assert_eq!(intermediate.contents().matches(token).count(), 1);
     }
     assert_first_paint(&tui, "SECOND_FRAME");
     assert!(!intermediate.contents().contains("31m"));

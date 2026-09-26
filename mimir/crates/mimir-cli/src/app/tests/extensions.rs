@@ -46,19 +46,27 @@ async fn typed_extensions_opens_and_browses_while_agent_is_streaming() {
     assert!(matches!(app.state.view.overlay, Overlay::Extensions(_)));
     completion(&mut app).await;
     assert!(app.controller().is_busy());
-    for (width, height) in [(120, 40), (40, 15), (80, 24), (120, 40)] {
+    let mut expected = String::new();
+    for (index, (width, height)) in [(120, 40), (40, 15), (80, 24), (120, 40)]
+        .into_iter()
+        .enumerate()
+    {
         app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
             .await
             .unwrap();
+        let token = format!("phase-{index} ");
+        expected.push_str(&token);
         app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
             index: 0,
-            text: "still working ".into(),
+            text: token,
         })));
         let area = ratatui::layout::Rect::new(0, 0, width, height);
         let mut buffer = ratatui::buffer::Buffer::empty(area);
         crate::ui::render_app_for_test(&mut app, area, &mut buffer);
         assert!(matches!(app.state.view.overlay, Overlay::Extensions(_)));
         assert!(!app.state.view.is_cancelling_stream());
+        let parts = app.state.transcript.progressing_parts();
+        assert!(matches!(parts, [TurnPart::Text(text)] if text.content() == expected));
     }
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
@@ -68,6 +76,21 @@ async fn typed_extensions_opens_and_browses_while_agent_is_streaming() {
     assert!(app.state.view.is_streaming);
     assert!(!app.state.view.is_cancelling_stream());
     app.drain_extension_tasks().await;
+    let area = ratatui::layout::Rect::new(0, 0, 120, 40);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    crate::ui::render_app_for_test(&mut app, area, &mut buffer);
+    let rendered = buffer
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect::<String>();
+    assert_eq!(
+        rendered.matches(expected.trim_end()).count(),
+        1,
+        "{rendered}"
+    );
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
 }
 
 #[tokio::test]

@@ -234,6 +234,7 @@ async fn session_catalog_roundtrip_preserves_native_max_reasoning_metadata() {
         &mut session,
         mimir_provider::catalog::ModelProviderCatalog::new(),
         &credentials,
+        None,
     )
     .await
     .expect("native models should register in the session catalog");

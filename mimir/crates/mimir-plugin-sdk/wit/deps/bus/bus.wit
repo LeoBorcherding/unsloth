@@ -5,7 +5,7 @@ package mimir:bus@1.0.0;
 /// `requires` (it activates only with a provider) or `optional`. When a
 /// provider reactivates, its consumers reactivate too.
 interface bus {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:json/types@1.0.0.{json-value};
 
     /// Call `method` on a declared service. Fails when the service is not
@@ -14,7 +14,7 @@ interface bus {
 }
 
 interface bus-provider {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:json/types@1.0.0.{json-value};
 
     /// Answer a call to one of the services this plugin provides.

@@ -78,6 +78,7 @@ impl SessionHost {
             self.set_web_search_provider(settings.web_search_provider)?;
             self.subagents()
                 .set_max_concurrent(next_config.subagents.max_concurrent.max(1))
+                .await
                 .map_err(|error| eyre!(error))?;
             self.session_config = next_config;
             self.mode = effective.mode;
@@ -91,28 +92,19 @@ impl SessionHost {
         next_config.thinking_effort = effective.reasoning;
 
         let (credentials, _) = runtime.config_store().load_auth();
-        let mut next_model_provider_registrations =
-            crate::llm::connection::prepare_session_catalog(
-                &mut next_config,
-                runtime.model_catalog.clone(),
-                &credentials,
-            )
-            .await?;
-        let selected = crate::llm::connection::connection_for_saved_model(
+        let next_model_provider_registrations = crate::llm::connection::prepare_session_catalog(
+            &mut next_config,
+            runtime.model_catalog.clone(),
+            &credentials,
+            Some((provider, model)),
+        )
+        .await?;
+        crate::llm::connection::connection_for_saved_model(
             provider,
             model,
             &next_config,
             &credentials,
         )?;
-        if let Some(registration) = selected
-            .register_native_if_missing(
-                &next_config.model_catalog.0,
-                format!("native-session:{}", next_config.id),
-            )
-            .await?
-        {
-            next_model_provider_registrations.push(registration);
-        }
         let (next_config, connection, agent, staged_subagents, mut warnings) = self
             .prepare_agent_generation(runtime, next_config, effective.mode)
             .await
@@ -153,6 +145,7 @@ impl SessionHost {
         self.subagents().install_runtime_from(&staged_subagents);
         self.subagents()
             .set_max_concurrent(next_config.subagents.max_concurrent.max(1))
+            .await
             .map_err(|error| eyre!(error))?;
 
         self.session_config = next_config;

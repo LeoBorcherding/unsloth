@@ -40,7 +40,7 @@ impl SessionController {
                     )
             },
             move |observation| {
-                updates.send((
+                let _ = updates.send((
                     request_id.clone(),
                     SessionUpdate::Event {
                         event: Arc::new(observation.event),

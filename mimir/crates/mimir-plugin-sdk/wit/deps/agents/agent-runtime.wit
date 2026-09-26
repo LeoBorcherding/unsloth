@@ -2,7 +2,7 @@
 /// Mimir assigns run identity, resolves effective capabilities, persists work,
 /// and normalizes every terminal outcome.
 interface agent-runtime {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     enum background-hint { either, prefer-foreground, prefer-background }
     enum isolation { shared-workspace, isolated-workspace }
 

@@ -855,9 +855,9 @@ mod tests {
     }
 
     #[test]
-    fn rich_result_projection_is_redacted_and_maps_once_to_acp() {
+    fn rich_result_projection_keeps_each_typed_public_block_once() {
         let mut remote = CallToolResult::success(vec![
-            ContentBlock::text("ACP_MCP_SENTINEL"),
+            ContentBlock::text("PUBLIC_MCP_SENTINEL"),
             ContentBlock::image(test_png_base64(), "image/png"),
             ContentBlock::Resource(EmbeddedResource::new(
                 ResourceContents::TextResourceContents {
@@ -890,7 +890,7 @@ mod tests {
         assert_eq!(
             display
                 .iter()
-                .filter(|block| matches!(block, DisplayContent::Text { text } if text == "ACP_MCP_SENTINEL"))
+                .filter(|block| matches!(block, DisplayContent::Text { text } if text == "PUBLIC_MCP_SENTINEL"))
                 .count(),
             1
         );

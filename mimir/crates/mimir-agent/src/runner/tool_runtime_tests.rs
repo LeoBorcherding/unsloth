@@ -3248,42 +3248,68 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn bounded_host_shutdown_terminates_retained_processes() {
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .tool(mimir_tools::shell::ShellTool)
-            .build()
-            .expect("agent should build");
-        let result = agent
-            .execute_tool_once(
-                mimir_tools::tool_names::SHELL,
-                json!({ "command": "sleep 30", "yield_time_ms": 250 }),
-            )
-            .await
-            .expect("retained shell should run");
-        assert!(!result.is_error, "{}", result.result);
-        assert_eq!(
-            agent
-                .runtime
-                .tools
-                .tool_runtime
-                .retained_terminal_snapshots(usize::MAX)
-                .len(),
-            1
-        );
+        for active in [false, true] {
+            let started = Arc::new(tokio::sync::Notify::new());
+            let agent = Arc::new(
+                Agent::builder()
+                    .provider(mimir_test_support::PendingProvider::signalling(Arc::clone(
+                        &started,
+                    )))
+                    .tool(mimir_tools::shell::ShellTool)
+                    .build()
+                    .expect("agent should build"),
+            );
+            let result = agent
+                .execute_tool_once(
+                    mimir_tools::tool_names::SHELL,
+                    json!({ "command": "sleep 30", "yield_time_ms": 250 }),
+                )
+                .await
+                .expect("retained shell should run");
+            assert!(!result.is_error, "{}", result.result);
+            assert_eq!(
+                agent
+                    .runtime
+                    .tools
+                    .tool_runtime
+                    .retained_terminal_snapshots(usize::MAX)
+                    .len(),
+                1
+            );
 
-        let outcome = agent
-            .shutdown_for_host(std::time::Duration::from_secs(5))
-            .await;
-        assert!(outcome.cleanup_completed());
-        assert!(!outcome.active_run_cancel_requested);
-        assert!(
-            agent
-                .runtime
-                .tools
-                .tool_runtime
-                .retained_terminal_snapshots(usize::MAX)
-                .is_empty()
-        );
+            // Recovery must join retained processes even while an admitted
+            // model request is still pending, not merely request cancellation.
+            let stream = if active {
+                let stream = agent.run_stream(crate::RunInput::new("wait with retained work"));
+                tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+                    .await
+                    .expect("model request should enter before shutdown");
+                Some(stream)
+            } else {
+                None
+            };
+            let outcome = agent
+                .shutdown_for_host(std::time::Duration::from_secs(5))
+                .await;
+            assert!(outcome.cleanup_completed());
+            assert_eq!(outcome.active_run_cancel_requested, active);
+            assert!(
+                agent
+                    .runtime
+                    .tools
+                    .tool_runtime
+                    .retained_terminal_snapshots(usize::MAX)
+                    .is_empty()
+            );
+            if let Some(stream) = stream {
+                let error =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), stream.collect())
+                        .await
+                        .expect("cancelled stream should complete")
+                        .expect_err("host retirement should terminate the pending request");
+                assert_eq!(error.to_string(), "Cancelled");
+            }
+        }
     }
 
     #[tokio::test]

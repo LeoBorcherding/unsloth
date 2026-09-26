@@ -12,6 +12,18 @@ class SdkDistributionTests(unittest.TestCase):
         self.assertEqual(manifest["artifact"], "plugin.wasm")
         self.assertTrue((template / "src/lib.rs").is_file())
 
+    def test_frontend_is_standalone_and_uses_published_sdk_contract(self):
+        fixture = verify_sdk.ROOT / "tools/quality/fixtures/external-frontend"
+        cargo = tomllib.loads((fixture / "Cargo.toml").read_text())
+        self.assertIn("workspace", cargo)
+        self.assertEqual(cargo["dependencies"]["mimir-plugin-sdk"], verify_sdk.SDK_VERSION)
+        self.assertFalse(any(name.startswith("mimir-") and name != "mimir-plugin-sdk"
+                             for name in cargo["dependencies"]))
+        manifest = tomllib.loads((fixture / "mimir-plugin.toml").read_text())
+        self.assertEqual(manifest["lifetime"], "runtime")
+        self.assertEqual(manifest["frontends"], ["headless"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

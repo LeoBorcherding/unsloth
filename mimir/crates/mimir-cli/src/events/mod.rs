@@ -58,11 +58,6 @@ pub(crate) enum EventOutcome<'a> {
         is_error: bool,
     },
 
-    ToolTerminalAttached {
-        id: &'a str,
-        terminal_id: &'a str,
-    },
-
     ToolOutputDelta(&'a mimir_tools::ShellOutputDelta),
     ToolProgress {
         id: &'a str,
@@ -226,10 +221,6 @@ impl<'a> EventOutcome<'a> {
                 id,
                 is_error: *is_error,
             },
-
-            ToolEvent::TerminalAttached { id, terminal_id } => {
-                Self::ToolTerminalAttached { id, terminal_id }
-            }
 
             ToolEvent::OutputDelta(delta) => Self::ToolOutputDelta(delta),
             ToolEvent::Progress { id, text } => Self::ToolProgress { id, text },
@@ -418,7 +409,6 @@ impl<'a> EventOutcome<'a> {
             | Self::ToolApprovalSettled { .. }
             | Self::ToolFinished(_)
             | Self::ToolCompletionStatus { .. }
-            | Self::ToolTerminalAttached { .. }
             | Self::ToolOutputDelta(_)
             | Self::ToolProgress { .. }
             | Self::ToolStyled { .. }
@@ -607,7 +597,6 @@ impl EventRunState {
             | EventOutcome::UserRequestReady { .. }
             | EventOutcome::ToolApprovalRequested { .. }
             | EventOutcome::ToolApprovalSettled { .. }
-            | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::ToolStyled { .. }
@@ -828,7 +817,6 @@ impl EventRunStats {
             | EventOutcome::ToolApprovalRequested { .. }
             | EventOutcome::ToolApprovalSettled { .. }
             | EventOutcome::ToolCompletionStatus { .. }
-            | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::ToolStyled { .. }

@@ -473,13 +473,7 @@ impl MimirAgentBuilder {
         }
         builder = builder.tool_extensions(tool_extensions);
 
-        if root && let Some(policy) = self.tool_extensions.get::<crate::acp::QuestionPolicy>() {
-            builder = builder.role_prompt(format!(
-                "{}\n\n{}",
-                role_prompt.unwrap_or_default(),
-                policy.guidance()
-            ));
-        } else if let Some(role_prompt) = role_prompt {
+        if let Some(role_prompt) = role_prompt {
             builder = builder.role_prompt(role_prompt);
         }
 

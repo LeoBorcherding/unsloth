@@ -209,10 +209,7 @@ pub(crate) struct App {
     pub state: AppState,
     attachment: std::sync::Arc<crate::runtime::session_registry::SessionAttachment>,
     session: crate::runtime::controller::SessionPresentation,
-    updates: tokio::sync::broadcast::Receiver<(
-        Option<String>,
-        crate::runtime::controller::SessionUpdate,
-    )>,
+    updates: crate::runtime::controller::delivery::DeliveryReceiver,
     subagents: crate::subagents::runs::SubagentRuns,
     tui_broker: mimir_plugin::TuiBrokerService,
     memory: mimir_memory::JsonlSessionStore,
@@ -243,9 +240,17 @@ pub(crate) struct App {
     pub events: EventHandler,
     next_background_request_id: u64,
     pending_sessions_request: Option<u64>,
+    sessions_tasks: HashMap<
+        u64,
+        (
+            tokio_util::sync::CancellationToken,
+            tokio::task::JoinHandle<()>,
+        ),
+    >,
 
     pending_stats_request: Option<u64>,
     stats_refresh_dirty: bool,
+    stats_tasks: HashMap<u64, stats_flow::StatsTask>,
     extension_tasks: HashMap<u64, tokio::task::JoinHandle<()>>,
     pending_transition: Option<transition::PendingTransition>,
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
@@ -275,7 +280,7 @@ impl std::fmt::Debug for App {
 
 #[derive(Debug)]
 struct PendingShellCommand {
-    request_id: String,
+    completion: crate::runtime::controller::RequestCompletion,
     command: String,
 }
 
@@ -287,7 +292,7 @@ struct PendingComposerCompletion {
 }
 #[derive(Debug)]
 struct PendingCompression {
-    request_id: String,
+    completion: crate::runtime::controller::RequestCompletion,
     session_id: String,
     cancellation: CancellationToken,
     started_at: Instant,
@@ -429,7 +434,9 @@ impl App {
     #[cfg(test)]
     pub(crate) fn set_compressing_context_for_test(&mut self) {
         self.pending_compression = Some(PendingCompression {
-            request_id: "compression-test".into(),
+            completion: self
+                .controller()
+                .observe_request_completion("compression-test"),
             session_id: self.session.config.id.clone(),
             cancellation: CancellationToken::new(),
             started_at: Instant::now(),
@@ -484,8 +491,10 @@ impl App {
             events,
             next_background_request_id: 0,
             pending_sessions_request: None,
+            sessions_tasks: HashMap::new(),
             pending_stats_request: None,
             stats_refresh_dirty: false,
+            stats_tasks: HashMap::new(),
             extension_tasks: HashMap::new(),
             pending_transition: None,
             prepared_transcript_cache: None,
@@ -821,6 +830,8 @@ impl App {
             task.cancellation.cancel();
             let _ = task.handle.await;
         }
+        self.drain_stats_tasks().await;
+        self.drain_sessions_tasks().await;
         self.drain_extension_tasks().await;
         self.controller().detach_tui().await;
         let shutdown = self
@@ -841,6 +852,7 @@ impl App {
         let mut last_render_at = None;
         self.refresh_git_branch_if_due();
         while !self.state.view.should_quit {
+            self.cancel_closed_overlay_queries();
             rebind_tui_changes(self.tui_broker(), &mut tui_changes);
             self.refresh_command_availability();
             let now = Instant::now();
@@ -1022,7 +1034,7 @@ impl App {
             }
 
             AppEvent::SessionsLoaded { request_id, result } => {
-                self.handle_sessions_loaded(request_id, result);
+                self.handle_sessions_loaded(request_id, result).await;
             }
 
             AppEvent::ExtensionsFinished {
@@ -1033,8 +1045,13 @@ impl App {
                 self.handle_extensions_finished(request_id, &session_id, *result)
                     .await;
             }
-            AppEvent::StatsLoaded { request_id, result } => {
-                self.handle_stats_loaded(request_id, *result);
+            AppEvent::StatsLoaded {
+                request_id,
+                session_id,
+                result,
+            } => {
+                self.handle_stats_loaded(request_id, &session_id, *result)
+                    .await;
             }
             AppEvent::ChatGptOAuthDeviceCodeStarted { request_id, info } => {
                 self.handle_chatgpt_oauth_device_code_started(request_id, info);
@@ -1186,6 +1203,15 @@ impl App {
     pub(crate) fn close_goal_view(&mut self) {
         self.goal_view = None;
         self.state.request_redraw();
+    }
+
+    fn cancel_closed_overlay_queries(&mut self) {
+        if !matches!(self.state.view.overlay, Overlay::Stats(_)) {
+            self.cancel_stats();
+        }
+        if !matches!(self.state.view.overlay, Overlay::Sessions(_)) {
+            self.cancel_sessions();
+        }
     }
 
     pub(super) fn next_background_request_id(&mut self) -> u64 {

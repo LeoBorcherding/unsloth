@@ -479,6 +479,79 @@ fn done_background_agent_launch_becomes_the_live_task_card() {
 }
 
 #[test]
+fn model_attempt_reset_after_history_replacement_discards_old_checkpoint() {
+    let mut transcript = TranscriptState::default();
+    stream_text(&mut transcript, 0, "earlier round");
+    transcript.begin_model_attempt();
+    stream_text(&mut transcript, 1, "failed attempt");
+
+    transcript.replace_history(&[Message::assistant("durable answer")]);
+    transcript.reset_model_attempt();
+    assert_eq!(transcript.turns.len(), 1);
+    assert_eq!(transcript.turns[0].text_content(), "durable answer");
+    assert!(transcript.progressing_parts().is_empty());
+
+    transcript.begin_model_attempt();
+    stream_text(&mut transcript, 0, "fresh attempt");
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    assert!(
+        matches!(&transcript.progressing_parts()[0], TurnPart::Text(text) if text.content() == "fresh attempt")
+    );
+}
+
+#[test]
+fn model_attempt_reset_preserves_independent_tool_identity_and_progress() {
+    let mut transcript = TranscriptState::default();
+    stream_text(&mut transcript, 0, "earlier round");
+    transcript.begin_model_attempt();
+    stream_text(&mut transcript, 1, "failed attempt");
+    let presentation = ToolPresentation::new(ToolDisplayKind::Mcp, "Independent work");
+    let start = started(
+        "independent",
+        "mcp",
+        &serde_json::json!({}),
+        presentation.clone(),
+    );
+    assert!(transcript.start_tool(start.clone()));
+    assert!(transcript.update_tool_progress("independent", "in progress"));
+    stream_text(&mut transcript, 2, "also discarded");
+
+    transcript.reset_model_attempt();
+    assert_eq!(transcript.progressing_parts().len(), 2);
+    assert!(
+        matches!(&transcript.progressing_parts()[0], TurnPart::Text(text) if text.content() == "earlier round")
+    );
+    let tool = tool_part(&transcript.progressing_parts()[1]);
+    assert_eq!(tool.id, "independent");
+    assert_eq!(tool.status, ToolStatus::Running);
+    assert_eq!(tool.output(), Some("in progress".into()));
+    assert!(!transcript.start_tool(start));
+    // A repeated reset must preserve the same independent work too.
+    transcript.reset_model_attempt();
+    assert_eq!(transcript.progressing_parts().len(), 2);
+    assert!(transcript.finish_tool(&finished(
+        "independent",
+        "mcp",
+        "complete",
+        false,
+        presentation
+    )));
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[1]).status,
+        ToolStatus::Done
+    );
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[1]).output(),
+        Some("complete".into())
+    );
+    stream_text(&mut transcript, 1, "successful retry");
+    assert_eq!(transcript.progressing_parts().len(), 3);
+    assert!(
+        matches!(&transcript.progressing_parts()[2], TurnPart::Text(text) if text.content() == "successful retry")
+    );
+}
+
+#[test]
 fn model_attempt_reset_preserves_concurrent_subagent_completion() {
     let mut transcript = TranscriptState::default();
     transcript.start_tool(started(

@@ -10,6 +10,7 @@ wasmtime::component::bindgen!({
         "mimir:sessions/session-control.[method]session.subscribe-detail": store,
         "mimir:sessions/session-control.[method]session.status": store,
         "mimir:sessions/session-control.[method]session.prompt": store,
+        "mimir:sessions/session-control.[method]session.command": store,
         "mimir:sessions/session-control.[method]session.configure": store,
         "mimir:sessions/session-control.[method]session.decide-plan": store,
         "mimir:sessions/session-control.[method]session.attach-mcp": store,

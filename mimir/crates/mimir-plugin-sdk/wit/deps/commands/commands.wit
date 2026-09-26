@@ -7,7 +7,7 @@ interface command-handlers {
 
 /// Owner-scoped access to the session's sole live Human Command Registry.
 interface human-commands {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     variant argument { none, optional(string) }
 
 
@@ -48,7 +48,7 @@ interface human-commands {
 
 /// Optional Human Command callback exported by one Activation.
 interface human-command-handler {
-    use mimir:plugin-core/plugin-runtime@2.0.0.{call-context};
+    use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use command-handlers.{human-command};
     use mimir:input/types@1.0.0.{input, delivery};
     record command-submission { input: input, delivery: delivery }

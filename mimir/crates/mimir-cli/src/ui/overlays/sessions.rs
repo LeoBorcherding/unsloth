@@ -230,7 +230,8 @@ mod tests {
             .join("\n"),
         )
         .expect("session fixture should be written");
-        let listing = crate::session::load_sessions(tempdir.path())
+        let listing = mimir_memory::JsonlSessionStore::new(tempdir.path())
+            .sessions(tokio_util::sync::CancellationToken::new())
             .await
             .expect("sessions should load");
         let session = listing.sessions.first().expect("session should be listed");

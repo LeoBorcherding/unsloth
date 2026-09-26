@@ -13,6 +13,8 @@ pub struct SessionInfo {
     pub cwd: Option<std::path::PathBuf>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// Normalized visible user-text summary, at most 160 scalar characters plus an ellipsis.
+    /// The complete message remains in the session transcript.
     pub title: String,
     pub message_count: usize,
     pub model: Option<String>,

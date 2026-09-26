@@ -70,6 +70,7 @@ mod tests {
             "[1,2]",
             "\"source\"",
             "null",
+            r#"{"z":1,"a":{"right":2,"left":3}}"#,
             "{\"text\":\"λ } ,]\\n\"}",
         ] {
             let (arguments, raw_arguments) = parse_tool_arguments(text);

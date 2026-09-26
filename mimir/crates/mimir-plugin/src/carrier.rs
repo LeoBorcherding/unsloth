@@ -309,6 +309,7 @@ pub struct InstanceFactory {
 
     activation_timeout: Option<Duration>,
     status_sink: Option<PluginStatusSink>,
+    frontend_stdio: Option<Arc<Mutex<Option<crate::host_system::FrontendStdio>>>>,
 }
 
 type GuestPre = component::InstancePre<GuestStore>;
@@ -359,6 +360,9 @@ type CommandCallback = Resource<bindings::mimir::commands::command_handlers::Hum
 type SkillCallback = Resource<bindings::mimir::prompt::skill_handlers::LazySkill>;
 type ProviderCallback = Resource<bindings::mimir::model_provider::provider_handlers::Provider>;
 optional_exports! {
+    frontend: frontend::frontend = "mimir:frontend/frontend@1.0.0" {
+        "run": (CallContext,) => (Result<(), String>,),
+    },
     bus_provider: bus::bus_provider = "mimir:bus/bus-provider@1.0.0" {
         "handle": (CallContext, String, String, agent_types::JsonValue) => (Result<agent_types::JsonValue, String>,),
     },
@@ -399,8 +403,8 @@ optional_exports! {
         "intercept-turn-stopping": (AgentCallback, CallContext, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
 }
-const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@2.0.0";
-const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@2.0.0";
+const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@3.0.0";
+const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@3.0.0";
 const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@4.1.0";
 const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@4.1.0";
 const BUS_PROVIDER_EXPORT: &str = "mimir:bus/bus-provider@1.0.0";
@@ -668,6 +672,46 @@ impl fmt::Debug for GuestComponent {
 }
 
 impl GuestComponent {
+    /// Invoke the exact currently active frontend generation. A replacement
+    /// activation can never take over this call or its consumed byte streams.
+    ///
+    /// # Errors
+    /// Returns an error if no exclusive stdio grant or active frontend is
+    /// available, or if the frontend call is cancelled or fails.
+    pub async fn run_frontend(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), String> {
+        if self.factory.frontend_stdio.is_none() {
+            return Err("frontend has no exclusive stdio grant".into());
+        }
+        let endpoint = self
+            .instance
+            .lock()
+            .map_err(|_| "guest execution unavailable")?
+            .as_ref()
+            .map(|driver| driver.endpoint.clone())
+            .ok_or("frontend activation is unavailable")?;
+        endpoint
+            .call(
+                driver::Invocation {
+                    point: "frontend",
+                    cancel,
+                    ..Default::default()
+                },
+                |bindings, accessor, context| {
+                    Box::pin(async move {
+                        bindings
+                            .callbacks
+                            .frontend()?
+                            .call_run(accessor, context)
+                            .await
+                    })
+                },
+            )
+            .await
+    }
+
     #[must_use]
     pub fn plugin_id(&self) -> &str {
         &self.plugin_id

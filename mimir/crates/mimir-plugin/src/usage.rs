@@ -105,7 +105,9 @@ impl Default for UsageQueryResponse {
 }
 
 type QueryFuture = Pin<Box<dyn Future<Output = Result<UsageQueryResponse, String>> + Send>>;
-type QueryFn = dyn Fn(String, UsageQueryRequest) -> QueryFuture + Send + Sync;
+type QueryFn = dyn Fn(String, UsageQueryRequest, tokio_util::sync::CancellationToken) -> QueryFuture
+    + Send
+    + Sync;
 
 /// Host-owned, read-only aggregate usage capability. Authorization is checked by
 /// plugin identity on every query.
@@ -117,15 +119,22 @@ pub struct UsageQueryService {
 impl UsageQueryService {
     pub fn new<F, Fut>(query: F) -> Self
     where
-        F: Fn(String, UsageQueryRequest) -> Fut + Send + Sync + 'static,
+        F: Fn(String, UsageQueryRequest, tokio_util::sync::CancellationToken) -> Fut
+            + Send
+            + Sync
+            + 'static,
         Fut: Future<Output = Result<UsageQueryResponse, String>> + Send + 'static,
     {
         Self {
-            query: Arc::new(move |plugin_id, request| Box::pin(query(plugin_id, request))),
+            query: Arc::new(move |plugin_id, request, cancellation| {
+                Box::pin(query(plugin_id, request, cancellation))
+            }),
         }
     }
 
     /// Queries usage visible to one plugin.
+    /// The caller retains this future through settlement; cancellation must stop
+    /// work cooperatively, not detach it. Carrier recovery owns guest queries.
     ///
     /// # Errors
     /// Returns the configured query service error.
@@ -133,7 +142,8 @@ impl UsageQueryService {
         &self,
         plugin_id: String,
         request: UsageQueryRequest,
+        cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<UsageQueryResponse, String> {
-        (self.query)(plugin_id, request).await
+        (self.query)(plugin_id, request, cancellation).await
     }
 }

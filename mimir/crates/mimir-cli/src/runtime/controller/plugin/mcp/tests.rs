@@ -118,7 +118,7 @@ async fn exercise() {
 
     assert_rejected_admissions(&first, &first_controller, &fixture).await;
 
-    assert_frontend_changes_preserve_grants(&first_controller, &fixture).await;
+    assert_owner_changes_preserve_grants(&first, &first_controller, &fixture).await;
 
     assert_cancelled_admission(&first, &first_controller).await;
 
@@ -235,48 +235,37 @@ async fn assert_rejected_admissions(
     );
 }
 
-async fn assert_frontend_changes_preserve_grants(
-    first_controller: &SessionController,
+async fn assert_owner_changes_preserve_grants(
+    session: &Arc<dyn api::PluginSession>,
+    controller: &SessionController,
     fixture: &HttpFixture,
 ) {
-    // Existing frontend replace/release and configured reload retain grants.
-    first_controller
-        .mcp
-        .set_session_servers(
-            crate::mcp::SessionMcpServer::validate([(
-                "frontend".into(),
-                crate::mcp::SessionMcpTransport::Http {
-                    url: fixture.url.clone(),
-                    headers: vec![],
-                },
-            )])
-            .unwrap(),
+    let attachment = session
+        .clone()
+        .attach_mcp(
+            vec![remote("frontend", &fixture.url)],
+            CancellationToken::new(),
         )
         .await
-        .unwrap();
-    first_controller
-        .mcp
-        .set_session_servers(Vec::new())
-        .await
-        .unwrap();
-    let warnings = first_controller.mcp.reload().await;
+        .unwrap()
+        .expect("not cancelled");
+    assert_names(
+        &controller.mcp,
+        &["configured", "alpha", "beta", "frontend"],
+    );
+    attachment.close().await.unwrap();
+    let warnings = controller.mcp.reload().await;
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_names(&first_controller.mcp, &["configured", "alpha", "beta"]);
-    let conflict = first_controller
-        .mcp
-        .set_session_servers(
-            crate::mcp::SessionMcpServer::validate([(
-                "alpha".into(),
-                crate::mcp::SessionMcpTransport::Http {
-                    url: fixture.url.clone(),
-                    headers: vec![],
-                },
-            )])
-            .unwrap(),
+    assert_names(&controller.mcp, &["configured", "alpha", "beta"]);
+    let conflict = session
+        .clone()
+        .attach_mcp(
+            vec![remote("alpha", &fixture.url)],
+            CancellationToken::new(),
         )
         .await;
     assert!(conflict.is_err());
-    assert_names(&first_controller.mcp, &["configured", "alpha", "beta"]);
+    assert_names(&controller.mcp, &["configured", "alpha", "beta"]);
 }
 
 async fn assert_cancelled_admission(

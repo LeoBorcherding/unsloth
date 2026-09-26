@@ -1,4 +1,5 @@
 mod forwarding;
+mod review;
 
 use super::*;
 use crate::commands::{CommandArgument, CommandDescriptor, CommandOwner};
@@ -12,7 +13,6 @@ async fn guest_availability_is_rechecked_before_callback_in_every_frontend() {
 
     for frontend in [
         crate::runtime::SessionFrontend::Tui,
-        crate::runtime::SessionFrontend::Acp,
         crate::runtime::SessionFrontend::Headless,
     ] {
         for availability in [CommandAvailability::IdleOnly, CommandAvailability::Any] {
@@ -129,7 +129,7 @@ async fn concurrent_commands_receive_only_their_tagged_tool_observations() {
         SessionEventEmitter,
         events::{SessionEvent, ToolEvent},
     };
-    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Acp);
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
     let parent = controller.acquire_prompt().unwrap();
     let parent_cancel = parent.cancellation_token();
     let entered = Arc::new(tokio::sync::Barrier::new(3));
@@ -316,7 +316,7 @@ async fn lagged_submission_keeps_exact_completion_and_parent_alive() {
     .await
     .unwrap();
     for _ in 0..8192 {
-        controller.updates.send((
+        let _ = controller.updates.send((
             Some("unrelated".into()),
             super::super::SessionUpdate::Display("noise".into()),
         ));
@@ -399,7 +399,7 @@ async fn receipt_completion_survives_eviction_and_observer_drop_does_not_cancel(
     let mut updates = controller.subscribe();
     controller.cancel_request(&receipt.id).await.unwrap();
     for _ in 0..8192 {
-        controller
+        let _ = controller
             .updates
             .send((None, super::super::SessionUpdate::Display("noise".into())));
     }
@@ -432,8 +432,8 @@ async fn receipt_completion_survives_eviction_and_observer_drop_does_not_cancel(
 }
 
 #[tokio::test]
-async fn acp_display_and_handled_finish_while_parent_is_busy_without_model_interest() {
-    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Acp);
+async fn display_and_handled_finish_while_parent_is_busy_without_model_admission() {
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
     let active = controller.acquire_prompt().unwrap();
     let before = controller.projection().await.unwrap();
     let _display = add(
@@ -446,10 +446,7 @@ async fn acp_display_and_handled_finish_while_parent_is_busy_without_model_inter
         let (sender, mut output) = tokio::sync::mpsc::unbounded_channel();
         let request = controller
             .prepare_frontend_input(RunInput::new(format!("/{name}")))
-            .unwrap()
-            .observe_requests(Arc::new(|_, _| {
-                panic!("command-only invocation has no model receipt")
-            }));
+            .unwrap();
         let result = tokio::time::timeout(Duration::from_secs(2), request.run(sender))
             .await
             .unwrap()
@@ -480,8 +477,104 @@ async fn acp_display_and_handled_finish_while_parent_is_busy_without_model_inter
     controller.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn session_command_api_is_transient_busy_safe_and_returns_exact_submitted_id() {
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
+    let active = controller.acquire_prompt().unwrap();
+    let before = controller.projection().await.unwrap();
+    let _display = add(
+        &controller,
+        "display",
+        CommandOutcome::Display("transient".into()),
+    );
+    let _handled = add(&controller, "handled", CommandOutcome::Handled);
+    let _submit = add(
+        &controller,
+        "submit",
+        CommandOutcome::Submit {
+            input: Box::new(RunInput::new("queued from a human command")),
+            delivery: InputDelivery::FollowUp,
+        },
+    );
+    let cancel = CancellationToken::new();
+    assert!(
+        matches!(controller.invoke_command("display", "", &cancel).await.unwrap(), api::CommandResult::Display(text) if text == "transient")
+    );
+    assert!(matches!(
+        controller
+            .invoke_command("handled", "", &cancel)
+            .await
+            .unwrap(),
+        api::CommandResult::Handled
+    ));
+    assert!(
+        controller
+            .invoke_command("unknown", "", &cancel)
+            .await
+            .unwrap_err()
+            .contains("unknown command")
+    );
+    let after = controller.projection().await.unwrap();
+    assert_eq!(
+        format!("{:?}", before.model_messages),
+        format!("{:?}", after.model_messages)
+    );
+    let api::CommandResult::Submitted(id) = controller
+        .invoke_command("submit", "", &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("submit must return admission identity")
+    };
+    assert_eq!(controller.follow_ups.ids(), std::slice::from_ref(&id));
+    cancel.cancel();
+    assert_eq!(
+        controller.follow_ups.ids(),
+        std::slice::from_ref(&id),
+        "response cancellation cannot revoke accepted work"
+    );
+    controller.cancel_request(&id).await.unwrap();
+    assert!(!active.cancellation_token().is_cancelled());
+    drop(active);
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_command_api_rejects_unavailable_and_cancelled_invocations() {
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
+    let active = controller.acquire_prompt().unwrap();
+    let _idle = controller
+        .commands
+        .add(
+            CommandOwner::guest("test.commands", "activation"),
+            CommandDescriptor::new("idle", "idle only", CommandArgument::None, 0)
+                .availability(crate::commands::CommandAvailability::IdleOnly),
+            |_| async { panic!("busy callback must never execute") },
+        )
+        .unwrap();
+    let cancel = CancellationToken::new();
+    assert!(
+        controller
+            .invoke_command("idle", "", &cancel)
+            .await
+            .unwrap_err()
+            .contains("idle session")
+    );
+    drop(active);
+    let _display = add(&controller, "display", CommandOutcome::Display("no".into()));
+    cancel.cancel();
+    assert!(
+        controller
+            .invoke_command("display", "", &cancel)
+            .await
+            .is_err()
+    );
+    assert!(controller.follow_ups.ids().is_empty());
+    controller.shutdown().await.unwrap();
+}
+
 impl SessionController {
-    pub(crate) fn add_acp_test_command(
+    pub(crate) fn add_test_command(
         &self,
         name: &str,
         outcome: CommandOutcome,
@@ -509,7 +602,6 @@ fn add(controller: &SessionController, name: &str, outcome: CommandOutcome) -> i
 async fn explicit_submission_waits_for_exact_queued_completion_in_every_frontend() {
     for frontend in [
         crate::runtime::SessionFrontend::Tui,
-        crate::runtime::SessionFrontend::Acp,
         crate::runtime::SessionFrontend::Headless,
     ] {
         let (_temp, controller) = controller(frontend);

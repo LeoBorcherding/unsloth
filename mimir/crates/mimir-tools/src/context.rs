@@ -50,48 +50,6 @@ pub struct ShellOutputDelta {
     pub bytes: Vec<u8>,
 }
 
-/// One shell process launch delegated to a frontend-owned terminal.
-#[derive(Debug, Clone)]
-pub struct ShellProcessLaunch {
-    pub program: String,
-    pub args: Vec<String>,
-    pub cwd: PathBuf,
-    pub env: Vec<(String, String)>,
-    pub output_byte_limit: u64,
-}
-
-/// Incremental output returned by a frontend-owned terminal.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ShellProcessOutput {
-    pub output: String,
-    pub truncated: bool,
-}
-
-/// Narrow process boundary used when a frontend owns terminal execution.
-#[async_trait::async_trait]
-pub trait ShellProcessAdapter: Send + Sync {
-    async fn start(
-        &self,
-        launch: ShellProcessLaunch,
-        ctx: &ToolContext,
-    ) -> Result<ShellProcessHandle, String>;
-}
-
-pub type ShellProcessAdapterHandle = Arc<dyn ShellProcessAdapter>;
-
-/// Immutable identity of one frontend launch, independent of numeric lookup IDs.
-#[async_trait::async_trait]
-pub trait ShellProcess: Send + Sync {
-    async fn wait(&self) -> Result<Option<i32>, String>;
-    async fn output(&self) -> Result<ShellProcessOutput, String>;
-    async fn kill(&self) -> Result<(), String>;
-    /// Ends runtime retention. Called outside registry locks, including rollback.
-    /// The frontend owns deferred cleanup and unsuccessful-release retries.
-    fn retire(&self);
-}
-
-pub type ShellProcessHandle = Arc<dyn ShellProcess>;
-
 #[derive(Clone)]
 pub struct ToolContext {
     pub working_dir: PathBuf,

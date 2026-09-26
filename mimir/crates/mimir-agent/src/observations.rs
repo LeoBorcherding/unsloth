@@ -15,6 +15,9 @@ use futures::FutureExt;
 
 use tokio::sync::{Notify, mpsc, oneshot};
 
+mod delivery;
+pub use delivery::{NativeDeliveryRegistration, NativeSessionDelivery};
+
 use crate::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent};
 
 const MAX_RETAINED_DIAGNOSTICS: usize = 256;
@@ -139,6 +142,8 @@ enum BrokerMessage {
 }
 
 struct BrokerCore {
+    native_delivery: Arc<Mutex<delivery::NativeDeliveryState>>,
+    projection_commit: Arc<tokio::sync::Mutex<()>>,
     sender: mpsc::UnboundedSender<BrokerMessage>,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<BrokerMessage>>>,
     state: Arc<Mutex<BrokerState>>,
@@ -173,6 +178,8 @@ impl SessionObservationBroker {
         let (sender, receiver) = mpsc::unbounded_channel();
         Self {
             core: Arc::new(BrokerCore {
+                native_delivery: Arc::new(Mutex::new(delivery::NativeDeliveryState::default())),
+                projection_commit: Arc::new(tokio::sync::Mutex::new(())),
                 sender,
                 receiver: Mutex::new(Some(receiver)),
                 state: Arc::new(Mutex::new(BrokerState {
@@ -298,6 +305,7 @@ impl SessionObservationBroker {
             source,
             event,
         };
+        self.deliver_native(NativeSessionDelivery::Observation(&observation));
         let mut candidates = Vec::new();
         let mut overflowed = Vec::new();
         for entry in state.observers.values() {
@@ -791,7 +799,6 @@ fn tool_call_id(event: &SessionEvent, state: &PublisherState) -> Option<String> 
             }
             | ToolEvent::Started { id, .. }
             | ToolEvent::CompletionStatus { id, .. }
-            | ToolEvent::TerminalAttached { id, .. }
             | ToolEvent::Progress { id, .. }
             | ToolEvent::Styled { id, .. },
         ) => Some(id.clone()),

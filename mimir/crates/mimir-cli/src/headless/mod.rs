@@ -13,7 +13,7 @@ mod runner;
 use crate::runtime::{SessionEventPersistence, SessionHostFollowUp, next_subagent_follow_up_for};
 use args::USAGE;
 #[allow(unused_imports)]
-pub(crate) use args::{AcpArgs, Command, PluginStatePurgeArgs, RunArgs};
+pub(crate) use args::{Command, PluginStatePurgeArgs, RunArgs};
 #[cfg(test)]
 use args::{OutputFormat, PromptSource, parse_args};
 
@@ -385,27 +385,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_acp_supports_project_trust_overrides_only() {
+    fn selected_plugin_route_replaces_builtin_protocol_route() {
         assert_eq!(
-            parse_args(["mimir", "acp"]).unwrap(),
-            Command::Acp(AcpArgs {
-                project_trust_override: None,
-            })
+            parse_args(["mimir", "plugin", "run", "example.frontend"]).unwrap(),
+            Command::PluginRun("example.frontend".into())
         );
-        assert_eq!(
-            parse_args(["mimir", "acp", "--approve"]).unwrap(),
-            Command::Acp(AcpArgs {
-                project_trust_override: Some(true),
-            })
-        );
-        assert_eq!(
-            parse_args(["mimir", "acp", "--no-approve"]).unwrap(),
-            Command::Acp(AcpArgs {
-                project_trust_override: Some(false),
-            })
-        );
-        assert!(parse_args(["mimir", "acp", "--approve", "--no-approve"]).is_err());
-        assert!(parse_args(["mimir", "acp", "unexpected"]).is_err());
+        assert!(parse_args(["mimir", "plugin", "run"]).is_err());
+        assert!(parse_args(["mimir", "plugin", "run", "one", "two"]).is_err());
+        assert!(parse_args(["mimir", "acp"]).is_err());
     }
 
     #[test]
