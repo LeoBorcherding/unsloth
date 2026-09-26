@@ -1532,42 +1532,49 @@ impl SubagentRuns {
             .collect()
     }
 
-    /// Cancels active work owned by one goal and suppresses its unclaimed completions.
-    pub(crate) fn settle_goal(&self, goal_id: &mimir_types::GoalId) -> usize {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned");
-        let owned = state
-            .records
-            .iter()
-            .filter(|(_, record)| record.snapshot.goal_owner.as_ref() == Some(goal_id))
-            .map(|(run_id, _)| run_id.clone())
-            .collect::<Vec<_>>();
-        let mut stopped = 0;
-        for run_id in &owned {
-            let is_terminal = state
-                .assignments
-                .current_attempt(run_id)
-                .is_none_or(|attempt| attempt.status.is_terminal());
-            let record = state
+    /// Withdraws one goal's children and awaits retirement of its cached agents.
+    /// Active drivers retain responsibility for agents that are still being built.
+    pub(crate) async fn settle_goal(&self, goal_id: &mimir_types::GoalId) -> Result<usize, String> {
+        let stopped = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned");
+            let owned = state
                 .records
-                .get_mut(run_id)
-                .expect("goal-owned subagent remains present while locked");
-            record.completion_suppressed = true;
-            if !is_terminal {
-                record.cancel.cancel();
-                stopped += 1;
+                .iter()
+                .filter(|(_, record)| record.snapshot.goal_owner.as_ref() == Some(goal_id))
+                .map(|(run_id, _)| run_id.clone())
+                .collect::<Vec<_>>();
+            let mut stopped = 0;
+            for run_id in &owned {
+                let is_terminal = state
+                    .assignments
+                    .current_attempt(run_id)
+                    .is_none_or(|attempt| attempt.status.is_terminal());
+                let record = state
+                    .records
+                    .get_mut(run_id)
+                    .expect("goal-owned subagent remains present while locked");
+                record.completion_suppressed = true;
+                if !is_terminal {
+                    record.cancel.cancel();
+                    stopped += 1;
+                }
             }
-        }
-        for run_id in &owned {
-            state.retire_agent(run_id);
-        }
-        for run_id in owned {
-            state.pending_completions.remove(&run_id);
-        }
-        stopped
+            for run_id in &owned {
+                state.retire_agent(run_id);
+            }
+            for run_id in owned {
+                state.pending_completions.remove(&run_id);
+            }
+            stopped
+        };
+        // A completed child's driver may have exited before withdrawal. Drain here,
+        // outside the state lock, rather than relying on a later launch or shutdown.
+        self.settle_retired_agents().await?;
+        Ok(stopped)
     }
 
     pub(crate) fn live_snapshots(

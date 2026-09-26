@@ -313,6 +313,24 @@ async fn attaching_live_session_keeps_updates_emitted_after_history_preparation(
     runtime.shutdown().await.unwrap();
 }
 
+async fn apply_until_started(app: &mut App) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let update = app.updates.recv().await.unwrap();
+            let started = matches!(
+                &update.1,
+                crate::runtime::controller::SessionUpdate::Started(_)
+            );
+            app.apply_session_update(Ok(update)).await;
+            if started {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn lag_recovery_pins_completed_request_before_a_live_queued_successor() {
     use crate::runtime::controller::SessionUpdate;
@@ -327,6 +345,9 @@ async fn lag_recovery_pins_completed_request_before_a_live_queued_successor() {
         )
         .await
         .unwrap();
+    // Preserve the optimistic A echo but deliberately miss its InputAccepted.
+    apply_until_started(&mut app).await;
+    assert!(app.pending_turn_input_echo.is_some());
     let mut b = app
         .controller()
         .submit(

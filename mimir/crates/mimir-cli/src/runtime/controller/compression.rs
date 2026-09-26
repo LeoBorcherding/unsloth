@@ -5,6 +5,7 @@ use mimir_agent::{
     HistoryCompressionOutcome, ObservationOwner,
     events::{ContextEvent, SessionEvent},
 };
+use mimir_types::MimirError;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -12,14 +13,18 @@ impl SessionController {
     pub(super) async fn compress_history(
         &self,
         token: &CancellationToken,
-    ) -> Result<HistoryCompressionOutcome, String> {
+    ) -> mimir_types::Result<HistoryCompressionOutcome> {
         let agent = {
             let locked = self.host.lock().await;
-            let host = locked.as_ref().ok_or("session is closed")?;
+            let host = locked
+                .as_ref()
+                .ok_or_else(|| MimirError::Config("session is closed".into()))?;
             if host.session().active_stream_kind().is_some() {
-                return Err("an agent stream is already active".into());
+                return Err(MimirError::AlreadyRunning);
             }
-            host.session().agent().ok_or("no agent is connected")?
+            host.session()
+                .agent()
+                .ok_or_else(|| MimirError::Config("no agent is connected".into()))?
         };
         let updates = self.updates.clone();
         let request_id = self
@@ -51,10 +56,7 @@ impl SessionController {
                 std::future::ready(Ok(()))
             },
         );
-        let result = agent
-            .compress_history(token)
-            .await
-            .map_err(|error| error.to_string());
+        let result = agent.compress_history(token).await;
         registration.retire().await;
         // Applied checkpoints already emitted a public lifecycle and real usage.
         // Skipped requests still need a useful answer, not a silent end_turn.
@@ -74,7 +76,9 @@ impl SessionController {
                 }
             };
             if let Some(message) = message {
-                self.display_response(message).await?;
+                self.display_response(message)
+                    .await
+                    .map_err(MimirError::Config)?;
             }
         }
         result

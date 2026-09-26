@@ -32,6 +32,8 @@ mod configuration_guard;
 mod completion_delivery;
 #[path = "continuation_tests.rs"]
 mod continuation;
+#[path = "goal_retirement_tests.rs"]
+mod goal_retirement;
 #[path = "progress_tests.rs"]
 mod progress;
 #[path = "recovery_tests.rs"]
@@ -3662,8 +3664,18 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
     let owned_id = runs.launch(owned).unwrap().id;
     wait_outcome(&runs, &owned_id).await;
     assert!(warm_handles(&runs).contains(&owned_id));
-    assert_eq!(runs.settle_goal(&goal_id), 0);
+    let agent = runs
+        .retained_agent_probe_for_memory_diagnostic(&owned_id)
+        .expect("completed goal child should remain warm");
+    // On this current-thread runtime the driver finishes its empty retirement
+    // drain before yielding after dropping its final temporary Agent owner.
+    wait_for_agent_owner_count(&agent, 1).await;
+    assert_eq!(runs.settle_goal(&goal_id).await.unwrap(), 0);
     assert!(!warm_handles(&runs).contains(&owned_id));
+    assert!(
+        agent.upgrade().is_none(),
+        "goal withdrawal must reclaim an exited child without another launch or session shutdown"
+    );
     assert!(warm_handles(&runs).contains(&ordinary));
     assert!(warm_handles(&runs).contains(&replacement_id));
 }
@@ -3684,7 +3696,7 @@ async fn goal_settlement_stops_only_active_goal_owned_children() {
     let owned_id = runs.launch(owned).unwrap().id;
     let ordinary_id = runs.launch(launch("ordinary", true, 10)).unwrap().id;
 
-    assert_eq!(runs.settle_goal(&goal_id), 1);
+    assert_eq!(runs.settle_goal(&goal_id).await.unwrap(), 1);
     assert_eq!(
         wait_outcome(&runs, &owned_id).await.snapshot.status,
         SubagentRunStatus::Stopped
@@ -3730,7 +3742,7 @@ async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first
     let run_id = runs.launch(owned).unwrap().id;
     let (_, _, release) = next_build_start(&mut starts).await;
 
-    assert_eq!(runs.settle_goal(&goal_id), 1);
+    assert_eq!(runs.settle_goal(&goal_id).await.unwrap(), 1);
     release.send(()).unwrap();
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.status,

@@ -23,6 +23,8 @@ use aggregation::{QueryAccumulator, SnapshotAccumulator};
 #[derive(Debug, Clone)]
 pub struct UsageJournal {
     path: PathBuf,
+    #[cfg(test)]
+    query_lock_contended: std::sync::Arc<tokio::sync::Notify>,
 }
 
 /// One immutable completed model request.
@@ -168,7 +170,11 @@ impl UsageJournal {
     /// Opens a journal at an explicit path.
     #[must_use]
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            #[cfg(test)]
+            query_lock_contended: std::sync::Arc::default(),
+        }
     }
 
     /// Opens the process-global journal below `~/.mimir/agent`.
@@ -285,7 +291,12 @@ impl UsageJournal {
         cancellation: &CancellationToken,
         visit: impl FnMut(projection::Row<'_>) -> Result<()>,
     ) -> Result<()> {
-        let _lock = JournalLock::shared(&self.path, cancellation)?;
+        let _lock = JournalLock::shared(
+            &self.path,
+            cancellation,
+            #[cfg(test)]
+            &self.query_lock_contended,
+        )?;
         projection::scan(&self.path, cancellation, visit)
     }
 }
@@ -524,14 +535,23 @@ impl JournalLock {
         Ok(Self { file })
     }
 
-    fn shared(path: &Path, cancellation: &CancellationToken) -> Result<Self> {
+    fn shared(
+        path: &Path,
+        cancellation: &CancellationToken,
+        #[cfg(test)] contended: &tokio::sync::Notify,
+    ) -> Result<Self> {
         projection::check_cancelled(cancellation)?;
         let file = Self::open(path)?;
         loop {
             projection::check_cancelled(cancellation)?;
             match FileExt::try_lock_shared(&file) {
                 Ok(()) => return Ok(Self { file }),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                // Windows reports ERROR_LOCK_VIOLATION, not ErrorKind::WouldBlock.
+                Err(error)
+                    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                {
+                    #[cfg(test)]
+                    contended.notify_one();
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(error) => return Err(error.into()),
@@ -1189,25 +1209,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_query_settles_while_another_owner_still_holds_the_lock() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("usage.jsonl");
-        let lock = JournalLock::exclusive(&path).unwrap();
-        let cancellation = CancellationToken::new();
-        let token = cancellation.clone();
-        let task = tokio::spawn(async move {
-            UsageService::new(path)
-                .snapshot("root", Utc::now(), &Utc, token)
+    async fn shared_query_waits_for_writer_release_or_cancellation() {
+        for cancel in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("usage.jsonl");
+            let mut writer = Some(JournalLock::exclusive(&path).unwrap());
+            let service = UsageService::new(&path);
+            let contended = service.journal.query_lock_contended.clone();
+            let cancellation = CancellationToken::new();
+            let token = cancellation.clone();
+            let task =
+                tokio::spawn(
+                    async move { service.snapshot("root", Utc::now(), &Utc, token).await },
+                );
+            tokio::time::timeout(std::time::Duration::from_secs(2), contended.notified())
                 .await
-        });
-        tokio::task::yield_now().await;
-        cancellation.cancel();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
-            .await
-            .expect("cancellation must not await the writer's unlock")
-            .unwrap();
-        assert!(matches!(result, Err(MimirError::Cancelled)));
-        drop(lock);
+                .expect("query must encounter the held writer lock");
+            assert!(!task.is_finished(), "contention is not an I/O failure");
+            if cancel {
+                cancellation.cancel();
+            } else {
+                drop(writer.take());
+            }
+            let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                .await
+                .expect("query must settle after unlock or cancellation")
+                .unwrap();
+            if cancel {
+                assert!(matches!(result, Err(MimirError::Cancelled)));
+                assert!(
+                    writer.is_some(),
+                    "cancellation must not await writer release"
+                );
+            } else {
+                assert_eq!(result.unwrap().overview.overall.requests, 0);
+            }
+            drop(writer);
+            JournalLock::exclusive(&path).unwrap();
+        }
     }
 
     #[test]

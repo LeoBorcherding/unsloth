@@ -495,9 +495,20 @@ impl PromptLease {
             self.token.cancel();
             cancelled
         };
+        // This also runs after provider errors, early admission failures and
+        // cancellation. Withdraw before waiting, so goal children enter the drain.
+        let settlement = self.actor.settle_goal_children().await;
+
         let outcome = match self.actor.subagents().wait_for_stopped().await {
             Ok(()) => outcome,
             Err(error) => Err(PromptError::Failed(error)),
+        };
+        let outcome = match settlement {
+            Ok(()) => outcome,
+            Err(error) => Err(PromptError::Failed(match outcome {
+                Ok(_) => error,
+                Err(prior) => format!("{prior}; {error}"),
+            })),
         };
         match outcome {
             Ok(_) if cancelled => Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled)),

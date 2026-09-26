@@ -916,9 +916,6 @@ impl SessionController {
                             }
                             crate::goal::GoalAction::Changed(record) => {
                                 self.persist_goal_changes().await?;
-                                if let Some(host) = self.host.lock().await.as_ref() {
-                                    Self::settle_stopped_goal_children(host);
-                                }
                                 self.display_goal(Some(record.clone())).await?;
                                 return if crate::goal::interaction(&record).is_some() {
                                     Ok(interaction_required_response(&record))
@@ -928,9 +925,6 @@ impl SessionController {
                             }
                             crate::goal::GoalAction::Cleared(record) => {
                                 self.persist_goal_changes().await?;
-                                if let Some(host) = self.host.lock().await.as_mut() {
-                                    Self::settle_terminal_goal(host);
-                                }
                                 self.display_goal(Some(record.clone())).await?;
                                 return Ok(PromptOutcome::new(StopReason::EndTurn));
                             }
@@ -1019,7 +1013,6 @@ impl SessionController {
                 .expect("Session lifecycle mutex poisoned");
             lifecycle.ensure_active()?;
             if token.is_cancelled() {
-                Self::settle_terminal_goal(host);
                 return Ok(PromptOutcome::new(StopReason::Cancelled));
             }
             if host.session().agent().is_none() {
@@ -1109,8 +1102,6 @@ impl SessionController {
                         if cancel_deadline.is_some() {
                             return Ok(PromptOutcome::new(StopReason::Cancelled));
                         }
-
-                        Self::settle_stopped_goal_children(host);
 
                         if let Some(record) = host.session().goal_record()
                             .filter(|record| {
@@ -1211,10 +1202,6 @@ impl SessionController {
             }
         }
         .await;
-        if let Some(host) = self.host.lock().await.as_mut() {
-            Self::settle_terminal_goal(host);
-            self.publish_presentation(host);
-        }
 
         if hard_cancelled {
             self.recover_after_hard_cancel().await?;
@@ -1254,24 +1241,6 @@ impl SessionController {
         crate::goal::persist_changes(&self.memory, &self.session_id, &context)
             .await
             .map_err(|error| format!("failed to persist goal command: {error}"))
-    }
-
-    fn settle_stopped_goal_children(host: &SessionHost) {
-        if let Some(record) = host.session().goal_record()
-            && crate::goal::phase_stops_children(record.phase)
-        {
-            host.subagents().settle_goal(&record.id);
-        }
-    }
-
-    fn settle_terminal_goal(host: &mut SessionHost) {
-        let session = host.session_mut();
-        if let Some(goal_id) = session
-            .take_finished_goal()
-            .or_else(|| session.settle_terminal_goal())
-        {
-            host.subagents().settle_goal(&goal_id);
-        }
     }
 
     pub(crate) fn retire(&self) {

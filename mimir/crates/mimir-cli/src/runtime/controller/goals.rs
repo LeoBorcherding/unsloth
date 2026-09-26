@@ -73,16 +73,41 @@ impl SessionController {
             }
             crate::goal::GoalAction::Show(record) => record,
             crate::goal::GoalAction::Changed(record) | crate::goal::GoalAction::Cleared(record) => {
-                self.persist_goal_changes().await?;
-                if let Some(host) = self.host.lock().await.as_mut() {
-                    Self::settle_stopped_goal_children(host);
-                    Self::settle_terminal_goal(host);
-                    self.publish_presentation(host);
-                }
+                // Persistence failure must not skip withdrawal. Both operations
+                // remain owned by this command, without detached recovery work.
+                let (persistence, settlement) =
+                    tokio::join!(self.persist_goal_changes(), self.settle_goal_children());
+                settlement?;
+                persistence?;
                 Some(record)
             }
         };
         Ok(GoalCommandResult { record, request_id })
+    }
+
+    /// The host, not its frontend, owns goal withdrawal on every terminal path.
+    pub(super) async fn settle_goal_children(&self) -> Result<(), String> {
+        let mut locked = self.host.lock().await;
+        let Some(host) = locked.as_mut() else {
+            return Ok(());
+        };
+        let session = host.session_mut();
+        let goal_id = session
+            .take_finished_goal()
+            .or_else(|| session.settle_terminal_goal())
+            .or_else(|| {
+                session
+                    .goal_record()
+                    .filter(|record| crate::goal::phase_stops_children(record.phase))
+                    .map(|record| record.id)
+            });
+        let result = if let Some(goal_id) = goal_id {
+            host.subagents().settle_goal(&goal_id).await.map(|_| ())
+        } else {
+            Ok(())
+        };
+        self.publish_presentation(host);
+        result
     }
 
     pub(crate) async fn cancel_from_user(&self) -> Result<(), String> {
@@ -99,6 +124,7 @@ impl SessionController {
             Ok(())
         };
         self.cancel();
+        self.settle_goal_children().await?;
         result
     }
 }

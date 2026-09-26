@@ -27,34 +27,44 @@ impl PromptLease {
 
     pub(crate) fn spawn_compression(self, cancellation: CancellationToken) {
         tokio::spawn(async move {
+            let input = mimir_agent::RunInput::new("/compress").with_prompt_command_id(&self.id);
             let result = async {
+                self.actor
+                    .persist_request(&input, mimir_memory::PromptCommandStatus::Started)
+                    .await
+                    .map_err(mimir_types::MimirError::Config)?;
                 let compression = self.actor.compress_history(&self.token);
                 tokio::pin!(compression);
                 tokio::select! {
-                    result = &mut compression => result.map_err(|error| error.to_string()),
-                    () = cancellation.cancelled() => { self.token.cancel(); compression.await.map_err(|error| error.to_string()) },
+                    result = &mut compression => result,
+                    () = cancellation.cancelled() => { self.token.cancel(); compression.await },
                 }
-            }.await;
-            let outcome = result
-                .as_ref()
-                .map(|_| {
-                    PromptOutcome::new(if self.token.is_cancelled() {
-                        mimir_types::StopReason::Cancelled
-                    } else {
-                        mimir_types::StopReason::EndTurn
-                    })
-                })
-                .map_err(|error| PromptError::Failed(error.clone()));
-            let (outcome, checkpoint, projection_commit) = match self.native_delivery_cut().await {
-                Ok((target, guard)) => (outcome, Some(target), Some(guard)),
-                Err(error) => (Err(PromptError::Failed(error)), None, None),
+            }
+            .await;
+            let outcome = match &result {
+                Ok(_) => Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn)),
+                Err(mimir_types::MimirError::Cancelled) => {
+                    Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled))
+                }
+                Err(error) => Err(PromptError::Failed(error.to_string())),
+            };
+            let outcome = self.drain_outcome(outcome).await;
+            // Compression returns a public request ID, so its terminal status must
+            // be durable under the same publication fence as ordinary prompts.
+            self.actor.observation_broker.drain().await;
+            let projection_commit = self.actor.observation_broker.projection_commit().await;
+            let (outcome, checkpoint) = match self.actor.settle_request(&input, &outcome).await {
+                Ok(target) => (outcome, Some(target)),
+                Err(error) => (Err(PromptError::Failed(error)), None),
             };
             drop(PromptCompletion {
                 lease: self,
                 outcome,
-                terminal_update: Some(SessionUpdate::CompressionFinished(result)),
+                terminal_update: Some(SessionUpdate::CompressionFinished(
+                    result.map_err(|error| error.to_string()),
+                )),
                 checkpoint,
-                projection_commit,
+                projection_commit: Some(projection_commit),
             });
         });
     }

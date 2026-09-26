@@ -149,6 +149,229 @@ fn live_session(temp: &tempfile::TempDir, id: &str) -> LiveSession {
     }
 }
 
+async fn receive_completion(
+    events: &mut tokio::sync::mpsc::Receiver<api::Event>,
+) -> api::Completion {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let api::Event::Completed(completion) =
+                events.recv().await.expect("subscription remains live")
+            {
+                break completion;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn compression_submission_survives_lost_completion_in_status_and_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "compression-status");
+    session.live.attach_test_agent(Arc::new(
+        mimir_agent::Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .session_id(&session.live.session_id)
+            .shared_memory(Arc::new(session.live.memory.clone()))
+            .build()
+            .unwrap(),
+    ));
+    // Fill one subscriber's frontend queue so its completion stays in the
+    // bounded broadcast queue and can genuinely be lost, not merely ignored.
+    let mut lagged = session.access.subscribe(api::EventDetail::Full).unwrap();
+    for _ in 0..65 {
+        session
+            .live
+            .api_updates
+            .send(api::Event::Display("fill".into()))
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while lagged.len() < 64 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut events = session.access.subscribe(api::EventDetail::Full).unwrap();
+    let api::CommandResult::Submitted(id) = session
+        .access
+        .command("compress".into(), String::new(), CancellationToken::new())
+        .await
+        .unwrap()
+    else {
+        panic!("compression must return its admitted request id");
+    };
+    let completion = receive_completion(&mut events).await;
+    drop(events);
+    // Evict the terminal event while the slow subscriber is still blocked.
+    for _ in 0..512 {
+        session
+            .live
+            .api_updates
+            .send(api::Event::Display("overflow".into()))
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match lagged.recv().await.expect("subscription remains live") {
+                api::Event::Resync => break,
+                api::Event::Completed(_) => panic!("completion should have been lost"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(lagged);
+    // Resync must recover the missed terminal event from authoritative state.
+    let status = session.access.status().await.unwrap();
+    let snapshot = session.access.snapshot().await.unwrap();
+    session.shutdown().await;
+    assert_eq!(completion.request_id, id);
+    assert_eq!(completion.stop_reason, "end_turn");
+    assert!(completion.error.is_none());
+    assert!(status.active_request.is_none());
+    assert!(snapshot.active_request.is_none());
+    for requests in [&status.requests, &snapshot.requests] {
+        assert_eq!(requests.len(), 1);
+        let request = requests.iter().find(|request| request.id == id);
+        assert!(
+            request.is_some(),
+            "submitted compression missing from request status"
+        );
+        assert!(matches!(
+            request.unwrap().status,
+            api::RequestStatus::Completed
+        ));
+    }
+    let reopened =
+        mimir_memory::JsonlSessionStore::with_cwd(temp.path().join("sessions"), temp.path());
+    let target = reopened
+        .active_leaf_target("compression-status")
+        .await
+        .unwrap();
+    let projection = reopened
+        .project_session("compression-status", target)
+        .await
+        .unwrap();
+    let request = projection
+        .prompt_commands
+        .iter()
+        .find(|request| request.command_id == id)
+        .unwrap();
+    assert_eq!(request.status, mimir_memory::PromptCommandStatus::Completed);
+    assert_eq!(request.text, "/compress");
+}
+
+#[tokio::test]
+async fn compression_cancellation_and_failure_survive_lost_completion() {
+    for cancelled in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let session_id = if cancelled {
+            "compression-cancelled"
+        } else {
+            "compression-failed"
+        };
+        let session = live_session(&temp, session_id);
+        let mut builder = mimir_agent::Agent::builder()
+            .provider(mimir_test_support::NoopProvider::unreachable(
+                "compression must not call a model",
+            ))
+            .session_id(session_id);
+        if cancelled {
+            builder = builder.shared_memory(Arc::new(session.live.memory.clone()));
+        }
+        // Without memory, compression fails through its real ordered-store check.
+        session
+            .live
+            .attach_test_agent(Arc::new(builder.build().unwrap()));
+        let mut events = session.access.subscribe(api::EventDetail::Full).unwrap();
+        let api::CommandResult::Submitted(id) = session
+            .access
+            .command("compress".into(), String::new(), CancellationToken::new())
+            .await
+            .unwrap()
+        else {
+            panic!("compression must return its admitted request id");
+        };
+        if cancelled {
+            // The current-thread driver cannot poll the spawned compression until
+            // admission returns. Hold its host access to gate cancellation cleanup.
+            let host = session.live.host.lock().await;
+            assert!(
+                !session
+                    .access
+                    .cancel_request("other-request")
+                    .await
+                    .unwrap()
+            );
+            assert!(session.access.cancel_request(&id).await.unwrap());
+            assert_eq!(
+                session
+                    .access
+                    .status()
+                    .await
+                    .unwrap()
+                    .active_request
+                    .as_deref(),
+                Some(id.as_str())
+            );
+            assert!(events.try_recv().is_err(), "cancellation is not completion");
+            drop(host);
+        }
+        let completion = receive_completion(&mut events).await;
+        drop(events);
+        assert_eq!(completion.request_id, id);
+        if cancelled {
+            assert_eq!(completion.stop_reason, "cancelled");
+            assert!(completion.error.is_none());
+        } else {
+            assert_eq!(completion.stop_reason, "error");
+            assert!(
+                completion
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("History compression requires an ordered session store")
+            );
+        }
+        let status = session.access.status().await.unwrap();
+        let snapshot = session.access.snapshot().await.unwrap();
+        assert!(status.active_request.is_none());
+        assert!(snapshot.active_request.is_none());
+        assert!(!session.access.cancel_request(&id).await.unwrap());
+        for requests in [&status.requests, &snapshot.requests] {
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].id, id);
+            assert!(matches!(
+                (&requests[0].status, cancelled),
+                (api::RequestStatus::Cancelled, true) | (api::RequestStatus::Failed, false)
+            ));
+        }
+        session.shutdown().await;
+        let reopened =
+            mimir_memory::JsonlSessionStore::with_cwd(temp.path().join("sessions"), temp.path());
+        let target = reopened.active_leaf_target(session_id).await.unwrap();
+        let projection = reopened.project_session(session_id, target).await.unwrap();
+        let request = projection
+            .prompt_commands
+            .iter()
+            .find(|request| request.command_id == id)
+            .unwrap();
+        assert_eq!(
+            request.status,
+            if cancelled {
+                mimir_memory::PromptCommandStatus::Cancelled
+            } else {
+                mimir_memory::PromptCommandStatus::Errored
+            }
+        );
+        assert_eq!(request.text, "/compress");
+    }
+}
+
 #[tokio::test]
 async fn status_matches_snapshot_requests_without_messages() {
     let temp = tempfile::tempdir().unwrap();

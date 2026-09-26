@@ -27,8 +27,6 @@ impl App {
             return;
         }
 
-        self.settle_stopped_goal();
-
         self.state.end_parent_agent_execution();
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         if self.continue_stream_rewind_after_cancel() || self.finish_agent_turn_cancel() {
@@ -55,7 +53,6 @@ impl App {
     fn complete_agent_run(&mut self, output: &mimir_agent::AgentOutput) {
         self.subagent_wait_eligible = output.stop_reason == mimir_types::StopReason::EndTurn;
 
-        self.settle_stopped_goal();
         if self.continue_stream_rewind_after_cancel() {
             return;
         }
@@ -77,18 +74,6 @@ impl App {
         if let Some(error) = overlay_error {
             self.restore_tree_overlay_after_operation(error);
         }
-    }
-
-    pub(crate) fn settle_stopped_goal(&mut self) {
-        let Some(record) = self.goal_record().filter(|record| {
-            matches!(
-                record.phase,
-                mimir_types::GoalPhase::Paused | mimir_types::GoalPhase::Blocked
-            )
-        }) else {
-            return;
-        };
-        self.subagents.settle_goal(&record.id);
     }
 
     fn restore_plan_review_after_refinement_failure(&mut self) {

@@ -59,6 +59,7 @@ impl App {
                         self.updates = receiver;
                         self.session = self.controller().presentation().as_ref().clone();
                         self.refresh_startup_splash_integrations();
+                        self.pending_turn_input_echo = None;
                         self.apply_session_projection(&projection);
                         self.reconcile_delivery_checkpoint(&self.updates.checkpoint());
                     }
