@@ -522,6 +522,9 @@ const CHATGPT_RESPONSES_RESERVED_BODY_PARAMS: &[&str] = &[
     "tools",
     "tool_choice",
     "prompt_cache_key",
+    // Continuation is host-owned, never an endpoint configuration default.
+    "previous_response_id",
+    "conversation",
 ];
 
 fn input_items(request: &CompletionRequest, model: &str) -> Vec<serde_json::Value> {
@@ -1753,6 +1756,47 @@ mod tests {
         assert_eq!(body["model"], "gpt-5.5");
         assert_eq!(body["service_tier"], "priority");
         assert_eq!(body["metadata"]["mode"], "fast");
+    }
+
+    #[test]
+    fn chatgpt_body_params_cannot_inject_continuation() {
+        let mut request = CompletionRequest::new("gpt-5.5");
+        request.messages.push(Message::user("Full explicit input"));
+        request.options.cache_affinity.prompt_cache_key = Some("shared-prefix".into());
+        for conversation in [
+            serde_json::json!("conv-config"),
+            serde_json::json!({"id": "conv-config"}),
+        ] {
+            let params = serde_json::json!({
+                "previous_response_id": "resp-config",
+                "conversation": conversation,
+                "prompt_cache_key": "config-cache"
+            });
+            let body = build_body(&request, "gpt-5.5", None, params.as_object().unwrap());
+            assert!(body.get("previous_response_id").is_none());
+            assert!(body.get("conversation").is_none());
+            assert_eq!(body["prompt_cache_key"], "shared-prefix");
+            assert_eq!(
+                body["input"][0]["content"][0]["text"],
+                "Full explicit input"
+            );
+
+            // No pooled session: cache affinity alone must not activate continuation.
+            assert_eq!(websocket_body_for_session(&body, None, true), body);
+            // Host-validated continuation still works after the config merge.
+            let continuation = ChatGptWebSocketContinuation {
+                request_body: body.clone(),
+                response_id: "resp-host".into(),
+                response_items: Vec::new(),
+            };
+            request.messages.push(Message::user("Follow-up"));
+            let next = build_body(&request, "gpt-5.5", None, params.as_object().unwrap());
+            let cached = cached_websocket_body(&next, &continuation).unwrap();
+            assert_eq!(cached["previous_response_id"], "resp-host");
+            assert_eq!(cached["input"].as_array().unwrap().len(), 1);
+            assert!(cached.get("conversation").is_none());
+            request.messages.pop();
+        }
     }
 
     #[test]

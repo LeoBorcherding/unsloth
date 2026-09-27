@@ -105,59 +105,75 @@ async fn current_revision(
 }
 
 fn catalog_model_event_stream(
-    mut inference: mimir_provider::CompletionStream,
+    inference: mimir_provider::CompletionStream,
 ) -> mimir_plugin::ModelEventStream {
-    let (sender, receiver) = tokio::sync::mpsc::channel(64);
-    tokio::spawn(async move {
-        while let Some(event) = inference.recv().await {
-            let event = crate::agent::guest_interception_codec::stream_event_to_wit(&event)
-                .unwrap_or_else(|_| {
-                    mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
-                        "provider stream conversion failed",
-                    ))
-                });
-            if sender.send(event).await.is_err() {
-                return;
-            }
-        }
-        let outcome = inference.finish().await;
-        let event = match outcome.terminal {
-            mimir_provider::CompletionTerminal::End(reason) => {
-                crate::agent::guest_interception_codec::stream_event_to_wit(
-                    &mimir_types::StreamEvent::MessageDelta {
-                        stop_reason: Some(reason),
-                        usage: outcome.usage,
-                    },
-                )
-                .unwrap_or_else(|_| {
-                    mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
-                        "provider completion conversion failed",
-                    ))
-                })
-            }
-            mimir_provider::CompletionTerminal::Cancelled => {
-                mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
-                    "provider request was cancelled",
-                ))
-            }
-            mimir_provider::CompletionTerminal::Deadline => {
-                mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
-                    "provider request deadline expired",
-                ))
-            }
-            mimir_provider::CompletionTerminal::Failed(failure) => {
-                mimir_plugin::agent_types::ModelStreamEvent::Error(
-                    model_runtime_classified_failure(&failure),
-                )
-            }
-        };
-        let _ = sender.send(event).await;
-    });
-    let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+    // One retained owner drives and settles transport; no detached pump can
+    // survive an inference resource's cancellation or activation recovery.
+    let inference = Arc::new(tokio::sync::Mutex::new(Some(inference)));
+    let cleanup = Arc::clone(&inference);
     mimir_plugin::ModelEventStream::new(move || {
-        let receiver = Arc::clone(&receiver);
-        async move { receiver.lock().await.recv().await }
+        let inference = Arc::clone(&inference);
+        async move {
+            let mut slot = inference.lock().await;
+            let stream = slot.as_mut()?;
+            if let Some(event) = stream.recv().await {
+                return Some(
+                    crate::agent::guest_interception_codec::stream_event_to_wit(&event)
+                        .unwrap_or_else(|_| {
+                            mimir_plugin::agent_types::ModelStreamEvent::Error(
+                                model_runtime_failure("provider stream conversion failed"),
+                            )
+                        }),
+                );
+            }
+            let outcome = stream.finish().await;
+            slot.take();
+            Some(model_completion_event(outcome))
+        }
     })
+    .with_cleanup(move || async move {
+        let mut slot = cleanup.lock().await;
+        if let Some(stream) = slot.as_mut() {
+            stream.cancel();
+            stream.finish().await;
+        }
+        slot.take();
+    })
+}
+
+fn model_completion_event(
+    outcome: mimir_provider::CompletionOutcome,
+) -> mimir_plugin::agent_types::ModelStreamEvent {
+    match outcome.terminal {
+        mimir_provider::CompletionTerminal::End(reason) => {
+            crate::agent::guest_interception_codec::stream_event_to_wit(
+                &mimir_types::StreamEvent::MessageDelta {
+                    stop_reason: Some(reason),
+                    usage: outcome.usage,
+                },
+            )
+            .unwrap_or_else(|_| {
+                mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
+                    "provider completion conversion failed",
+                ))
+            })
+        }
+        mimir_provider::CompletionTerminal::Cancelled => {
+            mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
+                "provider request was cancelled",
+            ))
+        }
+        mimir_provider::CompletionTerminal::Deadline => {
+            mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_failure(
+                "provider request deadline expired",
+            ))
+        }
+        mimir_provider::CompletionTerminal::Failed(failure) => {
+            mimir_plugin::agent_types::ModelStreamEvent::Error(model_runtime_classified_failure(
+                &failure,
+            ))
+        }
+    }
 }
 
 pub(super) fn model_runtime_failure(

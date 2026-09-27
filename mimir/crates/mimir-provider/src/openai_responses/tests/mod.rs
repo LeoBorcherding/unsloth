@@ -173,6 +173,38 @@ fn responses_body_params_are_sent_without_overriding_core_fields() {
     assert_eq!(body["service_tier"], "flex");
     assert_eq!(body["metadata"]["mode"], "fast");
 }
+
+#[test]
+fn responses_body_params_cannot_inject_continuation() {
+    let mut request = CompletionRequest::new("gpt-5.4");
+    request.messages.push(Message::user("Full explicit input"));
+    request.options.cache_affinity.prompt_cache_key = Some("shared-prefix".into());
+    for conversation in [
+        serde_json::json!("conv-config"),
+        serde_json::json!({"id": "conv-config"}),
+    ] {
+        let params = serde_json::json!({
+            "previous_response_id": "resp-config",
+            "conversation": conversation,
+            "prompt_cache_key": "config-cache"
+        });
+        let body = build_body(
+            &request,
+            "gpt-5.4",
+            false,
+            None,
+            params.as_object().unwrap(),
+        );
+        assert!(body.get("previous_response_id").is_none());
+        assert!(body.get("conversation").is_none());
+        assert_eq!(body["prompt_cache_key"], "shared-prefix");
+        assert_eq!(
+            body["input"][0]["content"][0]["text"],
+            "Full explicit input"
+        );
+    }
+}
+
 #[test]
 fn responses_cache_hint_wire_fields_matrix() {
     let cases = [

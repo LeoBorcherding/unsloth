@@ -50,12 +50,16 @@ impl ModelCallContext {
 
 type NextModelEvent =
     Box<dyn FnMut() -> Pin<Box<dyn Future<Output = Option<ModelStreamEvent>> + Send>> + Send>;
+type CleanupModelStream = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
 pub struct ModelEventStream {
     next: NextModelEvent,
+    cleanup: Option<CleanupModelStream>,
 }
 
 impl ModelEventStream {
+    /// Use for sources with no independently running work. Sources that need
+    /// awaited retirement must attach cleanup with `with_cleanup`.
     #[must_use]
     pub fn new<F, Fut>(mut next: F) -> Self
     where
@@ -64,6 +68,25 @@ impl ModelEventStream {
     {
         Self {
             next: Box::new(move || Box::pin(next())),
+            cleanup: None,
+        }
+    }
+
+    /// Retain source cleanup until inference completion. Cleanup is awaited even
+    /// after cancellation or a deadline; it must cancel and settle source work.
+    #[must_use]
+    pub fn with_cleanup<C, Cleanup>(mut self, cleanup: C) -> Self
+    where
+        C: FnOnce() -> Cleanup + Send + 'static,
+        Cleanup: Future<Output = ()> + Send + 'static,
+    {
+        self.cleanup = Some(Box::new(move || Box::pin(cleanup())));
+        self
+    }
+
+    async fn settle(&mut self) {
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup().await;
         }
     }
 
@@ -136,6 +159,7 @@ impl ModelRuntimeService {
                 request.model
             ));
         }
+        let start = Arc::clone(&self.start);
         if context
             .deadline
             .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
@@ -159,9 +183,8 @@ impl ModelRuntimeService {
             },
         };
         runtime.spawn(run_inference(
-            request,
-            context,
-            Arc::clone(&self.start),
+            context.clone(),
+            async move { start(request, context).await },
             events,
             finished,
         ));
@@ -172,15 +195,28 @@ impl ModelRuntimeService {
 pub(crate) type ModelInference = Operation<ModelStreamEvent, ModelOutcome>;
 
 async fn run_inference(
-    request: ModelRequest,
     context: ModelCallContext,
-    start: Arc<StartInference>,
+    start: impl Future<Output = Result<ModelEventStream, ProviderFailure>> + Send,
     events: mpsc::Sender<ModelStreamEvent>,
     finished: watch::Sender<Option<ModelOutcome>>,
 ) {
     let mut usage = None;
+    let mut stream = None;
     let terminal = async {
-        let mut stream = select_with_context(&context, start(request, context.clone())).await??;
+        tokio::pin!(start);
+        match select_with_context(&context, &mut start).await {
+            Ok(result) => stream = Some(result?),
+            Err(outcome) => {
+                // Acquisition may own provider resources already. Signal it, then
+                // join rather than dropping its future at an arbitrary await.
+                context.cancellation.cancel();
+                if let Ok(acquired) = start.await {
+                    stream = Some(acquired);
+                }
+                return Err(outcome);
+            }
+        }
+        let stream = stream.as_mut().expect("stream just initialized");
         let mut stop_reason = StopReason::EndTurn;
         loop {
             let Some(event) = (match select_with_context(&context, stream.next()).await? {
@@ -214,6 +250,12 @@ async fn run_inference(
         Err(ContextOutcome::Deadline) => ModelTerminal::Deadline,
         Err(ContextOutcome::Failed(failure)) => ModelTerminal::Failed(failure),
     };
+    if !matches!(terminal, ModelTerminal::End(_)) {
+        context.cancellation.cancel();
+    }
+    if let Some(mut stream) = stream {
+        stream.settle().await;
+    }
     finished.send_replace(Some(ModelOutcome {
         terminal: sanitize_terminal(terminal),
         usage,
@@ -370,6 +412,110 @@ mod tests {
             .await
             .unwrap()
             .terminal
+    }
+
+    #[tokio::test]
+    async fn cancellation_joins_acquisition_and_cleans_up_returned_stream() {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let observed = cleaned.clone();
+        let start = Mutex::new(Some((started_tx, cancelled_tx, release_rx, cleaned)));
+        let service = ModelRuntimeService::new(vec![descriptor("p/m")], move |_, call| {
+            let (started_tx, cancelled_tx, release_rx, cleaned) =
+                start.lock().unwrap().take().unwrap();
+            async move {
+                started_tx.send(()).unwrap();
+                call.cancellation.cancelled().await;
+                cancelled_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(
+                    ModelEventStream::new(std::future::pending).with_cleanup(move || async move {
+                        cleaned.store(true, Ordering::SeqCst);
+                    }),
+                )
+            }
+        });
+        let inference = service
+            .infer(
+                request("p/m"),
+                context(None),
+                &tokio::runtime::Handle::current(),
+            )
+            .unwrap();
+        started_rx.await.unwrap();
+        inference.cancel();
+        cancelled_rx.await.unwrap();
+        assert!(!inference.is_finished());
+        assert!(!observed.load(Ordering::SeqCst));
+        release_tx.send(()).unwrap();
+        assert!(matches!(
+            terminal(&inference).await,
+            ModelTerminal::Cancelled
+        ));
+        assert!(observed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn completion_waits_for_source_cleanup_after_cancellation_and_deadline() {
+        for mode in ["cancel", "deadline"] {
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (cleanup_tx, cleanup_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let settled = Arc::new(AtomicBool::new(false));
+            let observed = settled.clone();
+            let call = context(
+                (mode == "deadline")
+                    .then(|| tokio::time::Instant::now() + std::time::Duration::from_millis(100)),
+            );
+            let start = Mutex::new(Some((started_tx, cleanup_tx, release_rx, settled)));
+            let service = ModelRuntimeService::new(vec![descriptor("p/m")], move |_, _| {
+                let (started_tx, cleanup_tx, release_rx, settled) =
+                    start.lock().unwrap().take().unwrap();
+                async move {
+                    let mut started_tx = Some(started_tx);
+                    Ok(ModelEventStream::new(move || {
+                        if let Some(started) = started_tx.take() {
+                            let _ = started.send(());
+                        }
+                        std::future::pending()
+                    })
+                    .with_cleanup(move || async move {
+                        cleanup_tx.send(()).unwrap();
+                        release_rx.await.unwrap();
+                        settled.store(true, Ordering::SeqCst);
+                    }))
+                }
+            });
+            let inference = service
+                .infer(request("p/m"), call, &tokio::runtime::Handle::current())
+                .unwrap();
+            started_rx.await.unwrap();
+            if mode == "cancel" {
+                inference.cancel();
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(2), cleanup_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!inference.is_finished());
+            // Activation recovery uses shutdown, not merely the cancellation signal.
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(10), inference.shutdown(),)
+                    .await
+                    .is_err()
+            );
+            assert!(!observed.load(Ordering::SeqCst));
+            release_tx.send(()).unwrap();
+            let terminal = terminal(&inference).await;
+            assert!(observed.load(Ordering::SeqCst));
+            if mode == "deadline" {
+                assert!(matches!(terminal, ModelTerminal::Deadline));
+            } else {
+                assert!(matches!(terminal, ModelTerminal::Cancelled));
+            }
+        }
     }
 
     #[tokio::test]

@@ -218,6 +218,9 @@ const RESPONSES_RESERVED_BODY_PARAMS: &[&str] = &[
     "tools",
     "tool_choice",
     "prompt_cache_key",
+    // Continuation is host-owned, never an endpoint configuration default.
+    "previous_response_id",
+    "conversation",
 ];
 
 fn reasoning_effort(
