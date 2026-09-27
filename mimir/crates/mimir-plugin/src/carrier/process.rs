@@ -75,7 +75,7 @@ impl OwnedProcess {
             } else {
                 cancelled.cancel();
                 #[cfg(unix)]
-                let group_result = stop_group(&task_group);
+                let group_result = terminate_group(&mut child, &task_group).await;
                 #[cfg(not(unix))]
                 let group_result: ProcessResult<()> = Ok(());
                 let reaped = child.kill().await.map_err(failed);
@@ -101,9 +101,19 @@ impl OwnedProcess {
         &self,
     ) -> impl Future<Output = ProcessResult<wit::ExitStatus>> + Send + 'static + use<> {
         let mut completion = self.completion.clone();
+        #[cfg(unix)]
+        let cancel = self.cancel.clone();
+        #[cfg(unix)]
+        let group = self.group.clone();
         async move {
             loop {
                 if let Some(outcome) = completion.borrow_and_update().clone() {
+                    // Cancellation can race with natural exit. Even then, settle the
+                    // original group before an awaiting caller observes completion.
+                    #[cfg(unix)]
+                    if cancel.is_cancelled() {
+                        stop_group(&group)?;
+                    }
                     return outcome;
                 }
                 if completion.changed().await.is_err() {
@@ -116,7 +126,9 @@ impl OwnedProcess {
     pub(super) fn cancel(&self) -> ProcessResult<()> {
         self.cancel.cancel();
         #[cfg(unix)]
-        stop_group(&self.group)?;
+        if self.completion.borrow().is_some() {
+            stop_group(&self.group)?;
+        }
         Ok(())
     }
 
@@ -136,6 +148,31 @@ impl Drop for OwnedProcess {
 }
 
 impl wit::Host for GuestStore {}
+
+/// Give a managed program time to reap children it placed in other sessions.
+/// The force-kill boundary remains the original process group, not arbitrary
+/// detached descendants: their cleanup requires cooperation from the program.
+#[cfg(unix)]
+async fn terminate_group(
+    child: &mut tokio::process::Child,
+    group: &std::sync::Mutex<Option<nix::unistd::Pid>>,
+) -> ProcessResult<()> {
+    let pid = *group.lock().map_err(failed)?;
+    let graceful = match pid {
+        Some(pid) => match nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGTERM) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+            Err(error) => Err(failed(error)),
+        },
+        None => Ok(()),
+    };
+    if graceful.is_ok() {
+        // Waiting for the leader allows its signal handler to settle detached
+        // work. A non-cooperating leader cannot postpone recovery indefinitely.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+    }
+    let forced = stop_group(group);
+    graceful.and(forced)
+}
 
 #[cfg(unix)]
 fn stop_group(group: &std::sync::Mutex<Option<nix::unistd::Pid>>) -> ProcessResult<()> {
@@ -441,5 +478,106 @@ impl super::bindings::mimir::host::host_paths::Host for GuestStore {
     }
     fn to_host(&mut self, path: String) -> Result<String, String> {
         self.host_system.to_host(&path)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    #[tokio::test]
+    async fn cancellation_force_kills_uncooperative_leader() {
+        let (store, _runtime) = super::super::contract_tests::store().await;
+        let context = store.activation.as_ref().unwrap().context.clone();
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' TERM; echo ready; exec sleep 60"])
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = nix::unistd::Pid::from_raw(child.id().unwrap().try_into().unwrap());
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stdout.read_line(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(line.trim(), "ready");
+        let process = OwnedProcess::new(child, context);
+        let started = tokio::time::Instant::now();
+        process.cancel().unwrap();
+        process.cancel().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), process.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_secs(2));
+        assert_eq!(
+            nix::sys::signal::kill(pid, None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+        process.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_allows_owner_to_reap_detached_child() {
+        let (store, _runtime) = super::super::contract_tests::store().await;
+        let context = store.activation.as_ref().unwrap().context.clone();
+        let mut command = Command::new("python3");
+        command
+            .args([
+                "-u",
+                "-c",
+                r#"
+import signal, subprocess, sys
+child = subprocess.Popen(['sleep', '60'], start_new_session=True)
+def cleanup(*args):
+    child.terminate()
+    child.wait()
+    print('reaped', flush=True)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, cleanup)
+print(child.pid, flush=True)
+while True:
+    signal.pause()
+"#,
+            ])
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        command.process_group(0);
+        let mut child = command.spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stdout.read_line(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let detached = nix::unistd::Pid::from_raw(line.trim().parse().unwrap());
+        assert_eq!(nix::unistd::getsid(Some(detached)).unwrap(), detached);
+        let process = OwnedProcess::new(child, context);
+        tokio::time::timeout(std::time::Duration::from_secs(5), process.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        let alive = nix::sys::signal::kill(detached, None).is_ok();
+        // Clean up the deliberately leaked child even when testing the broken implementation.
+        if alive {
+            let _ = nix::sys::signal::kill(detached, nix::sys::signal::Signal::SIGKILL);
+        }
+        assert!(
+            !alive,
+            "awaited cancellation left the detached child running"
+        );
+        let mut output = String::new();
+        stdout.read_to_string(&mut output).await.unwrap();
+        assert_eq!(output.trim(), "reaped");
     }
 }

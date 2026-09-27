@@ -1282,7 +1282,9 @@ impl App {
         self.refresh_agents_overlay();
         self.tick_streaming_status();
         self.tick_selection_autoscroll();
-        if self.state.view.pending_tool_animation_visible {
+        if self.state.view.pending_tool_animation_visible
+            || self.tui_broker().has_visible_progress()
+        {
             self.state.request_redraw();
         }
     }
