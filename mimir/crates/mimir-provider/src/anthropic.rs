@@ -1,7 +1,7 @@
 //! AnthropicMessages provider: Claude API client with streaming SSE support.
 
 use crate::body_params::apply_body_params;
-use crate::registry::{HeaderSpec, ResolvedModel};
+use crate::registry::{HeaderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap};
 use crate::sse::{SseByteStream, drive_sse};
 use crate::tool_names::ProviderToolNameMapper;
 use crate::*;
@@ -21,7 +21,9 @@ pub(crate) struct AnthropicMessages {
     default_model: String,
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
-    thinking_budget: Option<u32>,
+    thinking: bool,
+    thinking_level_map: Option<ThinkingLevelMap>,
+    thinking_toggle: bool,
     body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
 }
@@ -34,7 +36,9 @@ impl AnthropicMessages {
             default_model: resolved.api_model_id().to_string(),
             headers: resolved.headers.clone(),
             cache_hints: resolved.cache_hints,
-            thinking_budget: None,
+            thinking: resolved.capabilities().thinking,
+            thinking_level_map: resolved.model.thinking_level_map.clone(),
+            thinking_toggle: resolved.model.thinking_toggle,
             body_params: resolved.model.body_params.clone(),
             client: reqwest::Client::new(),
         }
@@ -66,7 +70,7 @@ impl Provider for AnthropicMessages {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: true,
+            thinking: self.thinking,
             system_prompt: true,
             caching: self.cache_hints.enabled,
         }
@@ -142,7 +146,12 @@ impl Provider for AnthropicMessages {
             body["stop_sequences"] = serde_json::json!(request.stop_sequences);
         }
 
-        apply_anthropic_thinking(&mut body, &request, self.thinking_budget);
+        apply_anthropic_thinking(
+            &mut body,
+            &request,
+            self.thinking_level_map.as_ref(),
+            self.thinking_toggle,
+        );
         apply_body_params(&mut body, &self.body_params, ANTHROPIC_RESERVED_BODY_PARAMS);
 
         // Build HTTP request
@@ -623,13 +632,28 @@ fn anthropic_provider_usage(
 fn apply_anthropic_thinking(
     body: &mut serde_json::Value,
     request: &CompletionRequest,
-    default_budget: Option<u32>,
+    level_map: Option<&ThinkingLevelMap>,
+    toggle: bool,
 ) {
-    if let Some(budget) = request.options.thinking_budget.or(default_budget) {
-        body["thinking"] = serde_json::json!({
-            "type": "enabled",
-            "budget_tokens": budget,
-        });
+    let effort = request.options.reasoning_effort;
+    let budget = effort
+        .and_then(|effort| level_map?.budget(effort))
+        .or(request.options.thinking_budget);
+    if effort == Some(ReasoningEffort::Off) {
+        if toggle || level_map.is_some_and(|map| map.supports_effort(ReasoningEffort::Off)) {
+            body["thinking"] = serde_json::json!({"type": "disabled"});
+        }
+    } else if let Some(level) = effort.and_then(|effort| level_map?.map(effort)) {
+        body["thinking"] = serde_json::json!({"type": "adaptive"});
+        body["output_config"]["effort"] = level;
+    } else if let Some(budget) = budget {
+        body["thinking"] = if budget == 0 {
+            serde_json::json!({"type": "disabled"})
+        } else {
+            serde_json::json!({"type": "enabled", "budget_tokens": budget})
+        };
+    } else if toggle && effort.is_some() {
+        body["thinking"] = serde_json::json!({"type": "adaptive"});
     }
 }
 
@@ -647,6 +671,35 @@ const ANTHROPIC_RESERVED_BODY_PARAMS: &[&str] = &[
 mod tests {
     use super::*;
     use futures::StreamExt;
+
+    #[test]
+    fn reasoning_controls_use_only_native_declared_encodings() {
+        use crate::registry::ThinkingLevelValue;
+        let mut request = CompletionRequest::new("routed/model");
+        request.options.reasoning_effort = Some(ReasoningEffort::High);
+        let mut body = serde_json::json!({});
+        apply_anthropic_thinking(&mut body, &request, None, false);
+        assert_eq!(body, serde_json::json!({}));
+        let mut map = ThinkingLevelMap::from_effort_values(["high"]);
+        apply_anthropic_thinking(&mut body, &request, Some(&map), false);
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(body["output_config"]["effort"], "high");
+        map.high = Some(ThinkingLevelValue::Budget(1234));
+        body = serde_json::json!({});
+        apply_anthropic_thinking(&mut body, &request, Some(&map), false);
+        assert_eq!(body["thinking"]["budget_tokens"], 1234);
+        assert!(body.get("output_config").is_none());
+        request.options.reasoning_effort = Some(ReasoningEffort::Off);
+        body = serde_json::json!({});
+        apply_anthropic_thinking(&mut body, &request, Some(&map), false);
+        assert!(body.get("thinking").is_none());
+        apply_anthropic_thinking(&mut body, &request, Some(&map), true);
+        assert_eq!(body["thinking"]["type"], "disabled");
+        request.options.reasoning_effort = None;
+        request.options.thinking_budget = Some(2048);
+        apply_anthropic_thinking(&mut body, &request, None, false);
+        assert_eq!(body["thinking"]["budget_tokens"], 2048);
+    }
 
     #[test]
     fn retained_system_context_preserves_the_chronological_prefix() {

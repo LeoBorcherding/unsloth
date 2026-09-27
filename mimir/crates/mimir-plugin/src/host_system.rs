@@ -97,8 +97,14 @@ impl HostSystemService {
             .allow_tcp(true)
             .allow_udp(true);
 
+        #[cfg(windows)]
+        let mut frontend_workers = None;
         if let Some(stdio) = stdio {
             builder.stdin(stdio.input).stdout(stdio.output);
+            #[cfg(windows)]
+            {
+                frontend_workers = Some(stdio.workers);
+            }
         }
 
         Ok(HostSystemState {
@@ -108,6 +114,8 @@ impl HostSystemService {
             table: resource_table(),
             http: WasiHttpCtx::new(),
             http_hooks: [],
+            #[cfg(windows)]
+            frontend_workers,
         })
     }
 }
@@ -249,11 +257,13 @@ pub(crate) struct HostSystemState {
     table: ResourceTable,
     http: WasiHttpCtx,
     http_hooks: [(); 0],
+    #[cfg(windows)]
+    frontend_workers: Option<stdio::Workers>,
 }
 
 impl HostSystemState {
     /// Move P2 adapter workers out before dropping the store so recovery can
-    /// cancel and join them. P3 I/O is directly owned by `run_concurrent`.
+    /// cancel and join them. P3 adapters are owned by `run_concurrent`.
     pub(crate) fn take_io(
         &mut self,
     ) -> (
@@ -276,6 +286,13 @@ impl HostSystemState {
         (inputs, outputs)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn take_frontend_workers(&mut self) -> Option<stdio::Workers> {
+        let workers = self.frontend_workers.take()?;
+        workers.request_stop();
+        Some(workers)
+    }
+
     pub(crate) fn unavailable() -> Self {
         Self {
             paths: paths::Paths::default(),
@@ -284,6 +301,8 @@ impl HostSystemState {
             table: resource_table(),
             http: WasiHttpCtx::new(),
             http_hooks: [],
+            #[cfg(windows)]
+            frontend_workers: None,
         }
     }
 

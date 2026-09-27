@@ -6,7 +6,9 @@ use crate::openai_responses::{
 };
 #[cfg(test)]
 use crate::openai_responses_request::message_item;
-use crate::registry::{HeaderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap};
+#[cfg(test)]
+use crate::registry::ReasoningEffort;
+use crate::registry::{HeaderSpec, ResolvedModel, ThinkingLevelMap};
 use futures::{SinkExt, StreamExt};
 
 use crate::*;
@@ -216,6 +218,7 @@ pub(crate) struct ChatGptResponses {
     default_model: String,
     headers: Vec<HeaderSpec>,
     cache_hints: ProviderCacheHintPolicy,
+    thinking: bool,
     thinking_level_map: Option<ThinkingLevelMap>,
     body_params: serde_json::Map<String, serde_json::Value>,
     client: reqwest::Client,
@@ -231,6 +234,7 @@ impl ChatGptResponses {
             default_model: resolved.api_model_id().to_string(),
             headers: resolved.headers.clone(),
             cache_hints: resolved.cache_hints,
+            thinking: resolved.capabilities().thinking,
             thinking_level_map: resolved.model.thinking_level_map.clone(),
             body_params: resolved.model.body_params.clone(),
             client: reqwest::Client::new(),
@@ -258,7 +262,7 @@ impl Provider for ChatGptResponses {
             streaming: true,
             tool_use: true,
             vision: true,
-            thinking: self.thinking_level_map.is_some(),
+            thinking: self.thinking,
             system_prompt: true,
             caching: self.cache_hints.enabled,
         }
@@ -534,13 +538,8 @@ fn input_items(request: &CompletionRequest, model: &str) -> Vec<serde_json::Valu
 fn reasoning_effort(
     request: &CompletionRequest,
     thinking_level_map: Option<&ThinkingLevelMap>,
-) -> Option<String> {
-    let effort = request.options.reasoning_effort.or_else(|| {
-        request
-            .options
-            .thinking_budget
-            .map(ReasoningEffort::from_budget_tokens)
-    })?;
+) -> Option<serde_json::Value> {
+    let effort = request.options.reasoning_effort?;
     thinking_level_map?.map(effort)
 }
 
@@ -1467,7 +1466,8 @@ mod tests {
         });
 
         request.temperature = Some(0.0);
-        let map = ThinkingLevelMap::provider_default();
+        let map = ThinkingLevelMap::canonical();
+        request.options.reasoning_effort = Some(ReasoningEffort::Low);
 
         let body = build_body(&request, "gpt-5.5", Some(&map), &serde_json::Map::new());
 
@@ -1596,7 +1596,7 @@ mod tests {
         let body = build_body(
             &request,
             "gpt-5.6",
-            Some(&ThinkingLevelMap::provider_default()),
+            Some(&ThinkingLevelMap::canonical()),
             &serde_json::Map::new(),
         );
         let input = body["input"].as_array().expect("input should be an array");
@@ -2317,6 +2317,7 @@ mod tests {
             default_model: String::new(),
             headers: Vec::new(),
             cache_hints: ProviderCacheHintPolicy::chatgpt_responses(),
+            thinking: false,
             thinking_level_map: None,
             body_params: serde_json::Map::new(),
             client: reqwest::Client::new(),

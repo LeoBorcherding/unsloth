@@ -71,7 +71,16 @@ fn configured_builder(
         crate::mcp::McpRuntime::empty(),
         mimir_tools::prompt_context::PromptContextRegistry::new(),
     )
-    .with_test_provider(model.provider, model.model, provider);
+    .with_test_provider(
+        model.provider,
+        model.model,
+        Some(
+            mimir_provider::registry::ThinkingLevelMap::from_effort_values([
+                "low", "medium", "high", "max",
+            ]),
+        ),
+        provider,
+    );
     let connection =
         connection_for_saved_model(model.provider, model.model, session, &HashMap::new())
             .expect("resolve registered native provider");
@@ -243,6 +252,11 @@ async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecyc
     .with_test_provider(
         DEEPSEEK.provider,
         DEEPSEEK.model,
+        Some(
+            mimir_provider::registry::ThinkingLevelMap::from_effort_values([
+                "low", "medium", "high", "max",
+            ]),
+        ),
         native_vcr::provider(&endpoint, record, DEEPSEEK),
     );
     let connection =
@@ -263,7 +277,6 @@ async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecyc
     );
     host.session.attach_agent(agent);
     host.connected_provider = Some(connection.clone());
-    host.connected_model_supports_thinking = true;
     let runtime = RuntimeHost::new(
         crate::config::ConfigStore::from_agent_dir(&session.agent_dir),
         SessionFrontend::Headless,

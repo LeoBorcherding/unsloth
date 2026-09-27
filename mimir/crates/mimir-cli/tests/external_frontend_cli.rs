@@ -1,5 +1,5 @@
 //! The only wire format here belongs to an independently packaged SDK consumer.
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 #[path = "support/process.rs"]
 mod process;
 #[path = "support/provider.rs"]
@@ -8,10 +8,9 @@ mod provider;
 use process::{FrontendProcess, ProcessSandbox};
 use provider::ProviderServer;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::{fs, path::Path};
 
 fn agent_request(provider: &ProviderServer) -> provider::ProviderRequest {
     loop {
@@ -307,6 +306,7 @@ fn missing_frontend_wrong_lifetime_and_unknown_route_fail_without_provider() {
     assert!(no_export.stdout.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn eof_and_interrupt_await_native_process_cleanup() {
     let provider = ProviderServer::start();
@@ -365,6 +365,7 @@ fn malformed_input_and_traps_end_the_frontend_without_restart_or_stdout_diagnost
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn broken_output_and_backpressure_do_not_prevent_shutdown() {
     use std::io::{BufRead, Write};

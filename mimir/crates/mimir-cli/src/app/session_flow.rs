@@ -342,14 +342,9 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(super) fn set_connected_provider(
-        &mut self,
-        connection: Connection,
-        supports_thinking: bool,
-    ) {
+    pub(super) fn set_connected_provider(&mut self, connection: Connection) {
         self.state.stats.context_window = connection.context_window();
         self.session.connection = Some(connection);
-        self.session.supports_thinking = supports_thinking;
     }
 
     pub(super) fn reload_saved_connection_settings(&mut self) {

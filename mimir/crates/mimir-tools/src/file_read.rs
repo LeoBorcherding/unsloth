@@ -63,7 +63,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files; directory paths are invalid. Large results are returned in bounded pages; use start_line and end_line for the next page. Use include_anchors=true to obtain exact edit_file anchors.",
+            "Read regular text files; directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page. Use include_anchors=true to obtain exact edit_file anchors.",
         )
     }
 
@@ -95,24 +95,37 @@ impl Tool for ReadFileTool {
         let mut sections = Vec::with_capacity(input.paths.len());
         let mut remaining_chars = anchored_document::MAX_PREVIEW_CHARS;
         let mut entries = Vec::with_capacity(input.paths.len());
+        let mut failed = false;
         for (index, requested_path) in input.paths.iter().enumerate() {
             if remaining_chars < 512 {
-                sections.push(format!("Output budget reached after {index} of {} paths; read the remaining paths separately.", input.paths.len()));
+                sections.push(format!("Output budget reached: {} paths not attempted, starting at paths[{}]. Read those paths separately.", input.paths.len() - index, index));
                 break;
             }
-            let read = match read_one_file(requested_path, &input, ctx, &mut remaining_chars).await
-            {
-                Ok(read) => read,
-                Err(result) => return *result,
-            };
-            sections.push(read.section);
-            if let Some(entry) = read.entry {
-                entries.push(entry);
+            match read_one_file(requested_path, &input, ctx, &mut remaining_chars).await {
+                Ok(read) => {
+                    sections.push(read.section);
+                    entries.push(read.entry);
+                }
+                Err(error) => {
+                    failed = true;
+                    let mut section = format!("Failed path: {requested_path}\n{error}");
+                    if section.len() > remaining_chars {
+                        let end = section.floor_char_boundary(remaining_chars.saturating_sub(64));
+                        section.truncate(end);
+                        section.push_str("\n[Diagnostic truncated by output budget]");
+                    }
+                    remaining_chars = remaining_chars.saturating_sub(section.len() + 2);
+                    sections.push(section);
+                }
             }
         }
 
         let content = sections.join("\n\n");
-        let result = ToolResult::success(content);
+        let result = if failed {
+            ToolResult::error(content)
+        } else {
+            ToolResult::success(content)
+        };
         if entries.is_empty() {
             result
         } else {
@@ -137,7 +150,7 @@ struct ReadFileInput {
 
 struct ReadFileOutput {
     section: String,
-    entry: Option<FileReadEntry>,
+    entry: FileReadEntry,
 }
 
 async fn read_one_file(
@@ -145,19 +158,19 @@ async fn read_one_file(
     input: &ReadFileInput,
     ctx: &ToolContext,
     remaining_chars: &mut usize,
-) -> Result<ReadFileOutput, Box<ToolResult>> {
+) -> Result<ReadFileOutput, String> {
     let path = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
     validate_regular_file(requested_path, &path, ctx).await?;
 
     let raw = tokio::fs::read_to_string(&path).await.map_err(|error| {
-        Box::new(ToolResult::error(crate::path_guidance::path_io_error(
+        crate::path_guidance::path_io_error(
             "Failed to read file",
             &error,
             "paths",
             requested_path,
             &path,
             &ctx.working_dir,
-        )))
+        )
     })?;
     let file_hash = line_anchors::content_hash_hex(&raw);
     let split = line_anchors::split_file_text(&raw);
@@ -169,10 +182,7 @@ async fn read_one_file(
     let (start_index, requested_end_index) =
         selected_bounds(total_lines, input.start_line, input.end_line);
     let anchors = if input.include_anchors {
-        Some(
-            reconcile_read_anchors(ctx, &path, &split.lines)
-                .map_err(|error| Box::new(ToolResult::error(error)))?,
-        )
+        Some(reconcile_read_anchors(ctx, &path, &split.lines)?)
     } else {
         None
     };
@@ -225,44 +235,30 @@ async fn read_one_file(
         content_fingerprint: sha256_hex(section.as_bytes()),
     };
 
-    Ok(ReadFileOutput {
-        section,
-        entry: Some(entry),
-    })
+    Ok(ReadFileOutput { section, entry })
 }
 
 async fn validate_regular_file(
     requested_path: &str,
     path: &Path,
     ctx: &ToolContext,
-) -> Result<(), Box<ToolResult>> {
-    if !path.exists() {
-        return Err(Box::new(ToolResult::error(
-            crate::path_guidance::missing_path_error(
-                "File",
-                "paths",
-                requested_path,
-                path,
-                &ctx.working_dir,
-            ),
-        )));
-    }
+) -> Result<(), String> {
     let metadata = tokio::fs::metadata(path).await.map_err(|error| {
-        Box::new(ToolResult::error(crate::path_guidance::path_io_error(
+        crate::path_guidance::path_io_error(
             "Failed to inspect file",
             &error,
             "paths",
             requested_path,
             path,
             &ctx.working_dir,
-        )))
+        )
     })?;
     if !metadata.is_file() {
-        return Err(Box::new(ToolResult::error(format!(
+        return Err(format!(
             "read_file reads regular text files only; directory paths are not valid.\nRequested path: {requested_path}\nResolved path: {}\nWorking directory: {}",
             path.display(),
             ctx.working_dir.display()
-        ))));
+        ));
     }
     Ok(())
 }
@@ -354,6 +350,156 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn path_regression_partial_batch_preserves_successes_and_context() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("first.txt"), "first contents").unwrap();
+        std::fs::write(temp.path().join("last.txt"), "last contents").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({
+                    "paths": ["first.txt", "missing.txt", "last.txt"], "include_anchors": true
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("§first contents"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.contains("§last contents"));
+        assert!(result.content.contains("Failed path: missing.txt"));
+        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
+            panic!("successful reads must retain their profile");
+        };
+        assert_eq!(profile.files.len(), 2);
+        assert_eq!(
+            profile.content_fingerprint,
+            sha256_hex(result.content.as_bytes())
+        );
+        let records = ctx.tool_runtime.drain_file_context_records();
+        assert_eq!(records.len(), 2);
+        for name in ["first.txt", "last.txt"] {
+            assert!(
+                ctx.tool_runtime
+                    .has_line_anchor_state(&temp.path().join(name))
+            );
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record.path == temp.path().join(name))
+            );
+        }
+        assert!(
+            !ctx.tool_runtime
+                .has_line_anchor_state(&temp.path().join("missing.txt"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn path_regression_metadata_error_is_not_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("loop", temp.path().join("loop")).unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = ReadFileTool
+            .execute(serde_json::json!({"paths":["loop"]}), &ctx)
+            .await;
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("Failed to inspect file"),
+            "{}",
+            result.content
+        );
+        assert!(!result.content.contains("not found"));
+    }
+
+    #[tokio::test]
+    async fn path_regression_error_budget_does_not_claim_unread_files() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("last.txt"), "must not be read").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let mut paths = vec!["missing.txt"; 200];
+        paths.push("last.txt");
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({"paths":paths, "include_anchors":true}),
+                &ctx,
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("not attempted"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.len() < anchored_document::MAX_PREVIEW_CHARS + 1024);
+        assert!(!result.content.contains("must not be read"));
+        assert!(ctx.tool_runtime.drain_file_context_records().is_empty());
+        assert!(
+            !ctx.tool_runtime
+                .has_line_anchor_state(&temp.path().join("last.txt"))
+        );
+    }
+
+    #[tokio::test]
+    async fn path_regression_success_budget_records_only_attempted_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let large = std::iter::repeat_n("x".repeat(200), 200)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(temp.path().join("large.txt"), large).unwrap();
+        std::fs::write(temp.path().join("last.txt"), "unread contents").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({
+                    "paths":["large.txt", "last.txt"], "include_anchors":true
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(
+            result
+                .content
+                .contains("1 paths not attempted, starting at paths[1]")
+        );
+        assert!(result.content.contains("Next read:"));
+        assert!(!result.content.contains("unread contents"));
+        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
+            panic!("file profile");
+        };
+        assert_eq!(profile.files.len(), 1);
+        assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
+        assert!(
+            !ctx.tool_runtime
+                .has_line_anchor_state(&temp.path().join("last.txt"))
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_continues_after_non_text_and_directory_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("binary"), [0xff, 0xfe]).unwrap();
+        std::fs::write(temp.path().join("good.txt"), "good contents").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = ReadFileTool
+            .execute(
+                serde_json::json!({"paths":["binary", ".", "good.txt"]}),
+                &ctx,
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(result.content.contains("Failed path: binary"));
+        assert!(result.content.contains("Failed path: ."));
+        assert!(result.content.contains("good contents"));
+        assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
+    }
 
     #[test]
     fn schema_requires_non_empty_paths() {

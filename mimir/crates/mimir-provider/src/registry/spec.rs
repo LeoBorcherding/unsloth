@@ -193,38 +193,17 @@ impl ReasoningEffort {
         Self::XHigh,
         Self::Max,
     ];
-
-    /// Converts a legacy token budget into a canonical effort.
-    #[must_use]
-    pub const fn from_budget_tokens(tokens: u32) -> Self {
-        match tokens {
-            0..=1_024 => Self::Minimal,
-            1_025..=4_096 => Self::Low,
-            4_097..=8_192 => Self::Medium,
-            8_193..=16_384 => Self::High,
-            _ => Self::XHigh,
-        }
-    }
-
-    fn clamp_candidates(self) -> impl Iterator<Item = Self> {
-        let index = Self::VALUES
-            .iter()
-            .position(|effort| *effort == self)
-            .unwrap_or_default();
-        Self::VALUES[index..]
-            .iter()
-            .chain(Self::VALUES[..index].iter().rev())
-            .copied()
-    }
 }
 
-/// Provider label override for a reasoning level.
+/// Explicit provider value for a reasoning level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThinkingLevelValue {
     /// Use this provider label.
     Label(String),
-    /// This reasoning level is intentionally unavailable.
-    Disabled,
+    /// A numeric effort value; serialized as a JSON number, never a string.
+    Number(serde_json::Number),
+    /// A token budget for an endpoint with a native budget encoding.
+    Budget(u32),
 }
 
 impl ThinkingLevelValue {
@@ -291,12 +270,6 @@ impl ThinkingLevelMap {
         )
     }
 
-    /// Creates a map that follows the original default reasoning-level semantics.
-    #[must_use]
-    pub fn provider_default() -> Self {
-        Self::new(None, None, None, None, None, None, None)
-    }
-
     /// Creates a map from provider effort labels.
     #[must_use]
     pub fn from_effort_values<'value>(values: impl IntoIterator<Item = &'value str>) -> Self {
@@ -306,36 +279,45 @@ impl ThinkingLevelMap {
             .filter(|value| !value.is_empty())
             .collect::<Vec<_>>();
         Self::new(
-            first_effort_label(&values, &["none", "off"]).map(ThinkingLevelValue::label),
-            Some(effort_value(&values, &["minimal"])),
-            Some(effort_value(&values, &["low"])),
-            Some(effort_value(&values, &["medium"])),
-            Some(effort_value(&values, &["high"])),
-            Some(effort_value(&values, &["xhigh"])),
-            Some(effort_value(&values, &["max"])),
+            effort_value(&values, &["none", "off"]),
+            effort_value(&values, &["minimal"]),
+            effort_value(&values, &["low"]),
+            effort_value(&values, &["medium"]),
+            effort_value(&values, &["high"]),
+            effort_value(&values, &["xhigh"]),
+            effort_value(&values, &["max"]),
         )
     }
 
-    /// Maps a Mimir effort to the nearest supported provider label.
+    /// Returns the exact declared effort value. Token budgets are separate controls.
     #[must_use]
-    pub fn map(&self, effort: ReasoningEffort) -> Option<String> {
-        if effort == ReasoningEffort::Off {
-            return self.provider_label(ReasoningEffort::Off);
+    pub fn map(&self, effort: ReasoningEffort) -> Option<serde_json::Value> {
+        match self.configured_value(effort)? {
+            ThinkingLevelValue::Label(label) => Some(serde_json::Value::String(label.clone())),
+            ThinkingLevelValue::Number(number) => Some(serde_json::Value::Number(number.clone())),
+            ThinkingLevelValue::Budget(_) => None,
         }
-        effort
-            .clamp_candidates()
-            .filter(|candidate| *candidate != ReasoningEffort::Off)
-            .find_map(|candidate| self.provider_label(candidate))
     }
 
-    /// Returns whether the model exposes this effort level.
+    /// Returns the exact declared token budget, without converting it to an effort label.
+    #[must_use]
+    pub fn budget(&self, effort: ReasoningEffort) -> Option<u32> {
+        match self.configured_value(effort)? {
+            ThinkingLevelValue::Budget(tokens) => Some(*tokens),
+            _ => None,
+        }
+    }
+
+    /// Returns whether this effort exposes a distinct, explicitly declared control.
     #[must_use]
     pub fn supports_effort(&self, effort: ReasoningEffort) -> bool {
-        match self.configured_value(effort) {
-            Some(ThinkingLevelValue::Label(_)) => true,
-            Some(ThinkingLevelValue::Disabled) => false,
-            None => !matches!(effort, ReasoningEffort::XHigh | ReasoningEffort::Max),
-        }
+        let Some(value) = self.configured_value(effort) else {
+            return false;
+        };
+        !ReasoningEffort::VALUES
+            .into_iter()
+            .take_while(|candidate| *candidate != effort)
+            .any(|candidate| self.configured_value(candidate) == Some(value))
     }
 
     fn configured_value(&self, effort: ReasoningEffort) -> Option<&ThinkingLevelValue> {
@@ -349,17 +331,9 @@ impl ThinkingLevelMap {
             ReasoningEffort::Max => self.max.as_ref(),
         }
     }
-
-    fn provider_label(&self, effort: ReasoningEffort) -> Option<String> {
-        match self.configured_value(effort) {
-            Some(ThinkingLevelValue::Label(label)) => Some(label.clone()),
-            Some(ThinkingLevelValue::Disabled) => None,
-            None => default_reasoning_label(effort).map(str::to_string),
-        }
-    }
 }
 
-fn first_effort_label(values: &[&str], candidates: &[&str]) -> Option<String> {
+fn effort_value(values: &[&str], candidates: &[&str]) -> Option<ThinkingLevelValue> {
     candidates
         .iter()
         .find(|candidate| {
@@ -367,22 +341,7 @@ fn first_effort_label(values: &[&str], candidates: &[&str]) -> Option<String> {
                 .iter()
                 .any(|value| value.eq_ignore_ascii_case(candidate))
         })
-        .map(|candidate| (*candidate).to_string())
-}
-
-fn effort_value(values: &[&str], candidates: &[&str]) -> ThinkingLevelValue {
-    first_effort_label(values, candidates)
-        .map_or(ThinkingLevelValue::Disabled, ThinkingLevelValue::label)
-}
-
-fn default_reasoning_label(effort: ReasoningEffort) -> Option<&'static str> {
-    match effort {
-        ReasoningEffort::Off | ReasoningEffort::XHigh | ReasoningEffort::Max => None,
-        ReasoningEffort::Minimal => Some("minimal"),
-        ReasoningEffort::Low => Some("low"),
-        ReasoningEffort::Medium => Some("medium"),
-        ReasoningEffort::High => Some("high"),
-    }
+        .map(|candidate| ThinkingLevelValue::label(*candidate))
 }
 
 /// A model supported by a provider.

@@ -804,9 +804,6 @@ impl App {
         let api_key = login.custom_api_key();
         let auth = draft.provider().auth;
         let mut models = login.models.clone();
-        if !models.iter().any(|candidate| candidate == model) {
-            models.push(model.to_string());
-        }
         models.sort();
         models.dedup();
 
@@ -823,6 +820,7 @@ impl App {
             &name,
             &base_url,
             auth,
+            model,
             &models,
         )?;
         if let Some(api_key) = saved_api_key {

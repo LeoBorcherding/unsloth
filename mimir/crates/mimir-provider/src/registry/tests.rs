@@ -1,5 +1,20 @@
 use super::*;
 
+#[test]
+fn undeclared_reasoning_levels_are_not_controls() {
+    let map = ThinkingLevelMap::new(None, None, None, None, None, None, None);
+    assert!(!map.supports_effort(ReasoningEffort::High));
+    assert!(!map.supports_effort(ReasoningEffort::Off));
+    assert_eq!(map.map(ReasoningEffort::High), None);
+}
+
+#[test]
+fn reasoning_map_does_not_clamp_or_invent_off() {
+    let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
+    assert!(!map.supports_effort(ReasoningEffort::Off));
+    assert_eq!(map.map(ReasoningEffort::Low), None);
+}
+
 fn catalog_provider(provider_id: &str, model_id: &str) -> ProviderSpec {
     ProviderSpec {
         id: provider_id.to_string(),
@@ -46,7 +61,7 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
             .thinking_level_map
             .as_ref()
             .and_then(|map| map.map(ReasoningEffort::Max)),
-        Some("max".to_string())
+        Some(serde_json::json!("max"))
     );
 
     for (id, name) in [("gpt-6-luna", "GPT-6 Luna"), ("gpt-6-sol", "GPT-6 Sol")] {
@@ -64,7 +79,7 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
                 .thinking_level_map
                 .as_ref()
                 .and_then(|map| map.map(ReasoningEffort::Max)),
-            Some("max".to_string())
+            Some(serde_json::json!("max"))
         );
     }
 }
@@ -93,16 +108,17 @@ fn builtin_cache_hint_policies_are_conservative() {
 fn thinking_level_map_reports_selectable_efforts() {
     let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
 
-    assert!(map.supports_effort(ReasoningEffort::Off));
+    assert!(!map.supports_effort(ReasoningEffort::Off));
     assert!(!map.supports_effort(ReasoningEffort::Low));
     assert!(map.supports_effort(ReasoningEffort::High));
     assert!(!map.supports_effort(ReasoningEffort::XHigh));
     assert!(map.supports_effort(ReasoningEffort::Max));
 
-    let default_map = ThinkingLevelMap::provider_default();
-    assert!(default_map.supports_effort(ReasoningEffort::High));
-    assert!(!default_map.supports_effort(ReasoningEffort::XHigh));
-    assert!(!default_map.supports_effort(ReasoningEffort::Max));
+    let explicit_map = ThinkingLevelMap::from_effort_values(["none", "high"]);
+    assert!(explicit_map.supports_effort(ReasoningEffort::Off));
+    assert!(explicit_map.supports_effort(ReasoningEffort::High));
+    assert!(!explicit_map.supports_effort(ReasoningEffort::XHigh));
+    assert!(!explicit_map.supports_effort(ReasoningEffort::Max));
 }
 #[test]
 fn explicit_cache_hints_are_not_replaced_by_model_api_default() {

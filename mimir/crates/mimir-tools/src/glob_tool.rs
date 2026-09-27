@@ -88,14 +88,24 @@ impl Tool for GlobTool {
             || ctx.working_dir.clone(),
             |path| crate::tool_primitives::fs::resolve_path(path, &ctx.working_dir),
         );
-        if !base_dir.exists() {
-            return ToolResult::error(crate::path_guidance::missing_path_error(
-                "Search directory",
-                "path",
-                requested_path,
-                &base_dir,
-                &ctx.working_dir,
-            ));
+        match tokio::fs::metadata(&base_dir).await {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return ToolResult::error(format!(
+                    "search_paths_by_glob requires a directory in path, not a file. Use its parent directory as path and its name as pattern.\nRequested path: {requested_path}\nResolved path: {}",
+                    base_dir.display()
+                ));
+            }
+            Err(error) => {
+                return ToolResult::error(crate::path_guidance::path_io_error(
+                    "Failed to inspect search directory",
+                    &error,
+                    "path",
+                    requested_path,
+                    &base_dir,
+                    &ctx.working_dir,
+                ));
+            }
         }
 
         let opts = psearch::GlobOptions { case_sensitive };
@@ -245,6 +255,24 @@ fn display_path_hint(path: &std::path::Path, working_dir: &std::path::Path) -> S
 mod tests {
     use super::*;
     use crate::ToolResultState;
+
+    #[tokio::test]
+    async fn path_regression_requires_directory_and_guides_wildcards() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("lib.rs"), "contents").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = GlobTool
+            .execute(serde_json::json!({"pattern":"*", "path":"lib.rs"}), &ctx)
+            .await;
+        assert!(result.is_error, "{}", result.content);
+        assert!(result.content.contains("requires a directory"));
+        let result = GlobTool
+            .execute(serde_json::json!({"pattern":"*", "path":"*.rs"}), &ctx)
+            .await;
+        assert!(result.is_error);
+        assert!(result.content.contains("literal"));
+        assert!(result.content.contains("pattern"));
+    }
 
     #[tokio::test]
     async fn relative_search_path_resolves_from_working_dir() {

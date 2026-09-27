@@ -136,13 +136,7 @@ pub(crate) fn build_body_with_params(
         body["service_tier"] = serde_json::json!(service_tier.as_str());
     }
 
-    apply_thinking_options(
-        &mut body,
-        request,
-        model,
-        thinking_level_map,
-        thinking_toggle,
-    );
+    apply_thinking_options(&mut body, request, thinking_level_map, thinking_toggle);
 
     apply_cache_hints(&mut body, request);
 
@@ -200,15 +194,18 @@ const CHAT_COMPLETIONS_RESERVED_BODY_PARAMS: &[&str] = &[
 fn apply_thinking_options(
     body: &mut serde_json::Value,
     request: &CompletionRequest,
-    model: &str,
     thinking_level_map: Option<&ThinkingLevelMap>,
     thinking_toggle: bool,
 ) {
-    if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
+    if let Some(effort) = request
+        .options
+        .reasoning_effort
+        .and_then(|effort| thinking_level_map?.map(effort))
+    {
         body["reasoning_effort"] = serde_json::json!(effort);
     }
-    if thinking_toggle && let Some(enabled) = thinking_toggle_enabled(request) {
-        body["enable_thinking"] = serde_json::json!(enabled);
+    if thinking_toggle && let Some(effort) = request.options.reasoning_effort {
+        body["enable_thinking"] = serde_json::json!(effort != ReasoningEffort::Off);
     }
 }
 
@@ -273,28 +270,6 @@ fn image_content(block: &ContentBlock) -> Option<serde_json::Value> {
         "type": "image_url",
         "image_url": image_url,
     }))
-}
-
-fn reasoning_effort(
-    request: &CompletionRequest,
-    _model: &str,
-    thinking_level_map: Option<&ThinkingLevelMap>,
-) -> Option<String> {
-    let effort = requested_reasoning_effort(request)?;
-    thinking_level_map?.map(effort)
-}
-
-fn requested_reasoning_effort(request: &CompletionRequest) -> Option<ReasoningEffort> {
-    request.options.reasoning_effort.or_else(|| {
-        request
-            .options
-            .thinking_budget
-            .map(ReasoningEffort::from_budget_tokens)
-    })
-}
-
-fn thinking_toggle_enabled(request: &CompletionRequest) -> Option<bool> {
-    requested_reasoning_effort(request).map(|effort| effort != ReasoningEffort::Off)
 }
 
 pub(crate) fn auth_header(auth: &Auth) -> Option<String> {
@@ -593,180 +568,43 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
-    )]
-    fn reasoning_controls_emit_expected_chat_completion_fields_matrix() {
-        #[derive(Clone, Copy)]
-        enum MapKind {
-            ProviderDefault,
-            Canonical,
-            Glm,
-            Override,
-            None,
-        }
-
-        struct Case {
-            label: &'static str,
-            request_model: &'static str,
-            target_model: &'static str,
-            budget: Option<u32>,
-            effort: Option<ReasoningEffort>,
-            map: MapKind,
-            thinking_toggle: bool,
-            expected_effort: Option<&'static str>,
-            expected_enable_thinking: Option<bool>,
-        }
-
-        let cases = [
-            Case {
-                label: "reasoning_budget_sets_openai_reasoning_effort_for_supported_models",
-                request_model: "gpt-5.5",
-                target_model: "gpt-5.5",
-                budget: Some(8_192),
-                effort: None,
-                map: MapKind::ProviderDefault,
-                thinking_toggle: false,
-                expected_effort: Some("medium"),
-                expected_enable_thinking: None,
-            },
-            Case {
-                label: "glm52_reasoning_budget_uses_high_and_max_efforts::1024",
-                request_model: "glm-5.2-urg",
-                target_model: "glm-5.2-urg",
-                budget: Some(1_024),
-                effort: None,
-                map: MapKind::Glm,
-                thinking_toggle: false,
-                expected_effort: Some("high"),
-                expected_enable_thinking: None,
-            },
-            Case {
-                label: "glm52_reasoning_budget_uses_high_and_max_efforts::4096",
-                request_model: "glm-5.2-urg",
-                target_model: "glm-5.2-urg",
-                budget: Some(4_096),
-                effort: None,
-                map: MapKind::Glm,
-                thinking_toggle: false,
-                expected_effort: Some("high"),
-                expected_enable_thinking: None,
-            },
-            Case {
-                label: "glm52_reasoning_budget_uses_high_and_max_efforts::8192",
-                request_model: "glm-5.2-urg",
-                target_model: "glm-5.2-urg",
-                budget: Some(8_192),
-                effort: None,
-                map: MapKind::Glm,
-                thinking_toggle: false,
-                expected_effort: Some("high"),
-                expected_enable_thinking: None,
-            },
-            Case {
-                label: "glm52_reasoning_budget_uses_high_and_max_efforts::32768",
-                request_model: "glm-5.2-urg",
-                target_model: "glm-5.2-urg",
-                budget: Some(32_768),
-                effort: None,
-                map: MapKind::Glm,
-                thinking_toggle: false,
-                expected_effort: Some("max"),
-                expected_enable_thinking: None,
-            },
-            Case {
-                label: "max_reasoning_budget_sets_xhigh_effort_for_supported_models",
-                request_model: "gpt-5.5",
-                target_model: "gpt-5.5",
-                budget: Some(32_768),
-                effort: None,
-                map: MapKind::Canonical,
-                thinking_toggle: false,
-                expected_effort: Some("xhigh"),
-                expected_enable_thinking: None,
-            },
-            Case {
-                label: "thinking_level_map_overrides_chat_completion_effort_labels",
-                request_model: "openrouter/openai/gpt-5.5",
-                target_model: "openrouter/openai/gpt-5.5",
-                budget: Some(32_768),
-                effort: None,
-                map: MapKind::Override,
-                thinking_toggle: false,
-                expected_effort: Some("max"),
-                expected_enable_thinking: None,
-            },
-            Case {
-                label: "thinking_toggle_emits_enable_thinking_without_reasoning_effort::high",
-                request_model: "qwen3.7-max",
-                target_model: "qwen3.7-max",
-                budget: None,
-                effort: Some(ReasoningEffort::High),
-                map: MapKind::None,
-                thinking_toggle: true,
-                expected_effort: None,
-                expected_enable_thinking: Some(true),
-            },
-            Case {
-                label: "thinking_toggle_emits_enable_thinking_without_reasoning_effort::off",
-                request_model: "qwen3.7-max",
-                target_model: "qwen3.7-max",
-                budget: None,
-                effort: Some(ReasoningEffort::Off),
-                map: MapKind::None,
-                thinking_toggle: true,
-                expected_effort: None,
-                expected_enable_thinking: Some(false),
-            },
-            Case {
-                label: "reasoning_budget_is_omitted_for_non_reasoning_models",
-                request_model: "gpt-4o",
-                target_model: "gpt-4o",
-                budget: Some(8_192),
-                effort: None,
-                map: MapKind::None,
-                thinking_toggle: false,
-                expected_effort: None,
-                expected_enable_thinking: None,
-            },
-        ];
-
-        for case in cases {
-            let mut request = CompletionRequest::new(case.request_model);
-            request.options.thinking_budget = case.budget;
-            request.options.reasoning_effort = case.effort;
-            let map = match case.map {
-                MapKind::ProviderDefault => Some(ThinkingLevelMap::provider_default()),
-                MapKind::Canonical => Some(ThinkingLevelMap::canonical()),
-                MapKind::Glm => Some(ThinkingLevelMap::from_effort_values(["high", "max"])),
-                MapKind::Override => Some(ThinkingLevelMap::from_effort_values([
-                    "low", "medium", "high", "max",
-                ])),
-                MapKind::None => None,
-            };
-
-            let body = build_body(
-                &request,
-                case.target_model,
-                false,
-                map.as_ref(),
-                case.thinking_toggle,
-            );
-            assert_eq!(
-                body.get("reasoning_effort")
-                    .and_then(serde_json::Value::as_str),
-                case.expected_effort,
-                "{}",
-                case.label
-            );
-            assert_eq!(
-                body.get("enable_thinking")
-                    .and_then(serde_json::Value::as_bool),
-                case.expected_enable_thinking,
-                "{}",
-                case.label
-            );
+    fn reasoning_controls_emit_only_declared_chat_completion_fields() {
+        use crate::registry::ThinkingLevelValue;
+        let mut map = ThinkingLevelMap::from_effort_values(["high", "max"]);
+        map.medium = Some(ThinkingLevelValue::Number(100.into()));
+        for model in [
+            "gpt-5.5",
+            "glm-5.2-urg",
+            "openrouter/anthropic/claude",
+            "deepseek-v4",
+            "qwen3.7-max",
+        ] {
+            let mut request = CompletionRequest::new(model);
+            for (effort, expected) in [
+                (ReasoningEffort::Off, None),
+                (ReasoningEffort::Low, None),
+                (ReasoningEffort::Medium, Some(serde_json::json!(100))),
+                (ReasoningEffort::High, Some(serde_json::json!("high"))),
+                (ReasoningEffort::Max, Some(serde_json::json!("max"))),
+            ] {
+                request.options.reasoning_effort = Some(effort);
+                let body = build_body(&request, model, false, Some(&map), false);
+                assert_eq!(body.get("reasoning_effort"), expected.as_ref(), "{model}");
+                assert!(body.get("enable_thinking").is_none());
+                let unknown = build_body(&request, model, false, None, false);
+                assert!(unknown.get("reasoning_effort").is_none());
+                assert!(unknown.get("enable_thinking").is_none());
+                let toggle = build_body(&request, model, false, None, true);
+                assert_eq!(toggle["enable_thinking"], effort != ReasoningEffort::Off);
+                assert!(toggle.get("reasoning_effort").is_none());
+            }
+            request.options.reasoning_effort = None;
+            for budget in [1024, 4096, 8192, 32768] {
+                request.options.thinking_budget = Some(budget);
+                let body = build_body(&request, model, false, Some(&map), true);
+                assert!(body.get("reasoning_effort").is_none());
+                assert!(body.get("enable_thinking").is_none());
+            }
         }
     }
 

@@ -56,7 +56,7 @@ impl ModelsDevCatalog {
         warnings: &mut Vec<String>,
         label: &str,
     ) {
-        apply_models_dev_providers(self.providers(), label, settings, warnings);
+        apply_models_dev_providers(self.providers(), self.models(), label, settings, warnings);
     }
 }
 

@@ -26,7 +26,6 @@ use mimir_agent::{
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
 use mimir_memory::{JsonlSessionStore, UsageJournal};
-use mimir_provider::ProviderCapabilities;
 use std::{path::Path, sync::Arc};
 
 #[cfg(test)]
@@ -154,13 +153,14 @@ impl MimirAgentBuilder {
         mut self,
         provider_id: impl Into<String>,
         model_id: &str,
+        thinking_level_map: Option<mimir_provider::registry::ThinkingLevelMap>,
         provider: Arc<dyn mimir_provider::Provider>,
     ) -> Self {
         let models = vec![(
             mimir_provider::catalog::ModelDescriptor {
                 context_window: Some(provider.context_window(model_id)),
                 capabilities: provider.capabilities(model_id),
-                thinking_level_map: None,
+                thinking_level_map,
                 thinking_toggle: false,
                 cache_hints: provider.cache_hint_policy(),
                 id: model_id.to_string(),
@@ -375,7 +375,6 @@ impl MimirAgentBuilder {
             .unwrap_or(connection);
         let summary_options = reasoning_options_for_connection(
             summary_connection,
-            summary_connection.capabilities(),
             self.explicit_summary_connection.as_ref().and_then(|_| {
                 session
                     .summary_model
@@ -387,7 +386,6 @@ impl MimirAgentBuilder {
         let classifier_router = classifier_connection.map(|connection| {
             let options = reasoning_options_for_connection(
                 connection,
-                connection.capabilities(),
                 session
                     .classifier
                     .as_ref()
@@ -489,8 +487,7 @@ impl MimirAgentBuilder {
             );
         }
 
-        builder =
-            with_reasoning_limits(builder, session, connection, capabilities, thinking_effort);
+        builder = with_reasoning_limits(builder, session, connection, thinking_effort);
 
         builder = with_trace(
             builder,
@@ -546,12 +543,10 @@ fn with_reasoning_limits(
     mut builder: mimir_agent::AgentBuilder,
     session: &SessionConfig,
     connection: &Connection,
-    capabilities: ProviderCapabilities,
     requested_effort: Option<crate::session::ThinkingEffort>,
 ) -> mimir_agent::AgentBuilder {
     let options = reasoning_options_for_connection(
         connection,
-        capabilities,
         Some(requested_effort.unwrap_or(session.thinking_effort)),
     );
     if let Some(effort) = options.reasoning_effort {
@@ -565,19 +560,24 @@ fn with_reasoning_limits(
 
 pub(crate) fn reasoning_options_for_connection(
     connection: &Connection,
-    capabilities: ProviderCapabilities,
     requested_effort: Option<crate::session::ThinkingEffort>,
 ) -> mimir_provider::ProviderOptions {
     let Some(requested_effort) = requested_effort else {
         return mimir_provider::ProviderOptions::default();
     };
-    let thinking_effort =
-        requested_effort.clamp_for_model(capabilities.thinking, connection.thinking_level_map());
+    let Some(thinking_effort) =
+        requested_effort.clamp_to(&crate::session::ThinkingEffort::supported_for_model(
+            connection.thinking_toggle(),
+            connection.thinking_level_map(),
+        ))
+    else {
+        return mimir_provider::ProviderOptions::default();
+    };
     mimir_provider::ProviderOptions {
-        thinking_budget: thinking_effort.thinking_budget_tokens(),
-        reasoning_effort: capabilities
-            .thinking
-            .then_some(thinking_effort.reasoning_effort()),
+        thinking_budget: connection
+            .thinking_level_map()
+            .and_then(|map| map.budget(thinking_effort.reasoning_effort())),
+        reasoning_effort: Some(thinking_effort.reasoning_effort()),
         ..mimir_provider::ProviderOptions::default()
     }
 }

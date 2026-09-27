@@ -7,7 +7,7 @@ use crate::session::ThinkingEffort;
 async fn connected_provider_initializes_context_window_before_first_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.set_connected_provider(text_only_connection(), false);
+    app.set_connected_provider(text_only_connection());
 
     assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 0);
     assert_eq!(app.state.stats.context_window, 128_000);
@@ -159,7 +159,6 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
     app.session.connection = Some(reasoning_connection(Some(
         mimir_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]),
     )));
-    app.session.supports_thinking = true;
 
     app.submit_prompt(prompt_submission("/effort low")).await;
     finish_loading(&mut app).await;
@@ -172,6 +171,34 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
         turn.text_content()
             .contains("Thinking effort switched to high (mapped from low)")
     }));
+}
+#[tokio::test]
+async fn unknown_reasoning_controls_are_default_and_not_selectable() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let session_config = SessionConfig::with_id(tempdir.path(), "unknown-controls");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    app.session.connection = Some(reasoning_connection(None));
+    assert_eq!(app.footer_thinking_effort_label(), "default");
+    app.submit_prompt(prompt_submission("/effort off")).await;
+    assert_eq!(
+        app.session.config.thinking_effort,
+        crate::session::ThinkingEffort::High
+    );
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("no declared reasoning controls")
+    }));
+    for (width, height) in [(80, 24), (120, 40)] {
+        let area = ratatui::layout::Rect::new(0, 0, width, height);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        crate::ui::render_app_for_test(&mut app, area, &mut buffer);
+        let rendered: String = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("default"), "{width}x{height}: {rendered}");
+    }
 }
 
 #[tokio::test]

@@ -564,7 +564,7 @@ fn models_json_provider_credential_kind_defaults_and_overrides() {
 }
 
 #[test]
-fn models_json_reasoning_toggle_accepts_budget_metadata() {
+fn models_json_reasoning_toggle_rejects_unencoded_budget_metadata() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
@@ -579,15 +579,17 @@ fn models_json_reasoning_toggle_accepts_budget_metadata() {
 
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
-    assert!(warnings.is_empty());
-    let model = &settings.custom_providers["alibaba-cn"].models[0];
-    assert!(model.capabilities.thinking);
-    assert!(model.thinking_toggle);
-    assert!(model.thinking_level_map.is_none());
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("budget_tokens requires")),
+        "{warnings:?}"
+    );
+    assert!(!settings.custom_providers.contains_key("alibaba-cn"));
 }
 
 #[test]
-fn models_json_budget_only_reasoning_omits_request_effort_map() {
+fn models_json_budget_only_reasoning_rejects_unknown_endpoint_encoding() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
@@ -602,13 +604,16 @@ fn models_json_budget_only_reasoning_omits_request_effort_map() {
 
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
-    assert!(warnings.is_empty());
-    let model = &settings.custom_providers["vllm"].models[0];
-    assert!(model.capabilities.thinking);
-    assert!(!model.thinking_toggle);
-    assert!(model.thinking_level_map.is_none());
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("budget_tokens requires")),
+        "{warnings:?}"
+    );
+    assert!(!settings.custom_providers.contains_key("vllm"));
 }
 
+#[test]
 fn models_dev_empty_reasoning_options_do_not_invent_request_controls() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
@@ -682,10 +687,11 @@ fn models_dev_reasoning_effort_values_ignore_null_entries() {
         .thinking_level_map
         .as_ref()
         .expect("effort values should produce a thinking map");
-    assert!(map.supports_effort(mimir_provider::registry::ReasoningEffort::Off));
+    assert!(!map.supports_effort(mimir_provider::registry::ReasoningEffort::Off));
     assert_eq!(
         map.map(mimir_provider::registry::ReasoningEffort::Low)
-            .as_deref(),
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
         Some("low")
     );
     assert!(!map.supports_effort(mimir_provider::registry::ReasoningEffort::Minimal));
@@ -825,12 +831,14 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
         .expect("glm effort map should be derived from catalog values");
     assert_eq!(
         map.map(mimir_provider::registry::ReasoningEffort::Low)
-            .as_deref(),
-        Some("high")
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
+        None
     );
     assert_eq!(
         map.map(mimir_provider::registry::ReasoningEffort::Max)
-            .as_deref(),
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
         Some("max")
     );
 }
@@ -1057,7 +1065,8 @@ fn local_models_json_overrides_catalog_model_metadata() {
             .thinking_level_map
             .as_ref()
             .and_then(|map| map.map(mimir_provider::registry::ReasoningEffort::XHigh))
-            .as_deref(),
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
         Some("xhigh")
     );
 }
@@ -1130,12 +1139,14 @@ fn local_models_json_reasoning_override_preserves_catalog_effort_map() {
         .expect("catalog effort values should be inherited");
     assert_eq!(
         map.map(mimir_provider::registry::ReasoningEffort::Off)
-            .as_deref(),
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
         Some("none")
     );
     assert_eq!(
         map.map(mimir_provider::registry::ReasoningEffort::XHigh)
-            .as_deref(),
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
         Some("xhigh")
     );
 }
@@ -1172,7 +1183,7 @@ fn local_models_json_limit_override_preserves_unspecified_catalog_fields() {
 }
 
 #[test]
-fn local_thinking_level_map_matches_null_and_label_semantics() {
+fn local_thinking_level_map_uses_exact_declared_values() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
@@ -1197,12 +1208,14 @@ fn local_thinking_level_map_matches_null_and_label_semantics() {
     );
     assert_eq!(
         map.map(mimir_provider::registry::ReasoningEffort::Minimal)
-            .as_deref(),
-        Some("high")
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
+        None
     );
     assert_eq!(
         map.map(mimir_provider::registry::ReasoningEffort::Max)
-            .as_deref(),
+            .as_ref()
+            .and_then(serde_json::Value::as_str),
         Some("max")
     );
 }
@@ -1665,6 +1678,7 @@ fn save_custom_provider_writes_models_without_api_key() {
             "Local",
             "http://localhost:11434/v1",
             AuthRequirement::Required,
+            "model-a",
             &["model-a".to_string()],
         )
         .expect("custom provider should save");
@@ -1697,9 +1711,12 @@ fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models
             "modalities": { "input": ["text"], "output": ["embedding"] }
         }
     });
-    let models = models.as_object().expect("fixture must be an object");
+    let models = super::provider_models::CanonicalModels::new(
+        models.as_object().expect("fixture must be an object"),
+    );
 
-    let model = super::provider_models::portable_model_from_canonical(models, "deepseek-v4-pro")
+    let model = models
+        .model("deepseek-v4-pro")
         .expect("unique suffix should match");
 
     assert_eq!(model.id, "deepseek-v4-pro");
@@ -1715,7 +1732,8 @@ fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models
         "proxy/deepseek/deepseek-v4-pro",
         "dashscope/DeepSeek-V4-Pro",
     ] {
-        let matched = super::provider_models::portable_model_from_canonical(models, id)
+        let matched = models
+            .model(id)
             .expect("unique model name should match through proxy namespaces");
         assert_eq!(matched.id, id, "preserve the proxy's API model ID");
         assert_eq!(matched.context_window, model.context_window);
@@ -1727,10 +1745,10 @@ fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models
         "dashscope/deepseek-v4-pro:free",
         "dashscope/",
     ] {
-        assert!(super::provider_models::portable_model_from_canonical(models, id).is_none());
+        assert!(models.model(id).is_none());
     }
     assert!(
-        super::provider_models::portable_model_from_canonical(models, "embed").is_none(),
+        models.model("embed").is_none(),
         "non-text/tool models must not be materialized"
     );
 
@@ -1744,28 +1762,13 @@ fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models
             "modalities": { "output": ["text"] }
         }
     });
+    let ambiguous = super::provider_models::CanonicalModels::new(ambiguous.as_object().unwrap());
+    assert!(ambiguous.model("proxy/shared").is_none());
     assert!(
-        super::provider_models::portable_model_from_canonical(
-            ambiguous.as_object().unwrap(),
-            "proxy/shared"
-        )
-        .is_none()
-    );
-    assert!(
-        super::provider_models::portable_model_from_canonical(
-            ambiguous.as_object().unwrap(),
-            "one/shared"
-        )
-        .is_some(),
+        ambiguous.model("one/shared").is_some(),
         "exact identity takes precedence over ambiguous names"
     );
-    assert!(
-        super::provider_models::portable_model_from_canonical(
-            ambiguous.as_object().unwrap(),
-            "shared"
-        )
-        .is_none()
-    );
+    assert!(ambiguous.model("shared").is_none());
 }
 
 #[test]
@@ -1892,6 +1895,7 @@ fn malformed_models_warns_without_rewriting_file() {
             "Local",
             "http://localhost:11434/v1",
             AuthRequirement::None,
+            "manual",
             &[],
         )
         .unwrap_err();

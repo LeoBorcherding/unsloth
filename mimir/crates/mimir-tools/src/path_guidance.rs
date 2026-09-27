@@ -1,20 +1,12 @@
-use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const MAX_NEAR_MISS_SCAN_ENTRIES: usize = 20_000;
-const SKIPPED_NEAR_MISS_DIRS: &[&str] = &[
-    ".git",
-    "target",
-    "node_modules",
-    ".direnv",
-    ".cache",
-    ".codebase-memory",
-];
+// Recovery inspects one local directory, never a recursive workspace scan.
+const MAX_LOCAL_ENTRIES: usize = 64;
 
 pub(crate) const FILE_PATH_DESCRIPTION: &str = "Workspace-relative file path preferred, for example crates/foo/src/lib.rs. Absolute paths are also accepted. If search_paths_by_glob or search_contents_by_grep returned the target, copy that exact path.";
 pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "Literal workspace-relative file or directory path preferred; use glob for wildcard filters. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
-pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str = "Workspace-relative directory path preferred. Absolute paths are also accepted. If another tool returned the directory, copy that exact path.";
+pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str = "Literal workspace-relative directory path preferred; files are invalid and wildcard filters belong in pattern. Absolute paths are also accepted. If another tool returned the directory, copy that exact path.";
 
 pub(crate) fn missing_path_error(
     label: &str,
@@ -24,27 +16,37 @@ pub(crate) fn missing_path_error(
     working_dir: &Path,
 ) -> String {
     let mut message = format!(
-        "{label} not found: {}\nRequested {field_name}: {requested}\nResolved path: {}\nWorking directory: {}\nHint: Prefer workspace-relative paths such as crates/foo/src/lib.rs. If search_paths_by_glob or search_contents_by_grep returned a matching file, copy the exact returned path instead of reconstructing it.",
+        "{label} not found: {}\nRequested {field_name}: {requested}\nResolved path: {}\nWorking directory: {}\nHint: If a search returned the target, copy the exact returned path. Suggestions below are advisory; no alternate path was read. If this is a generated artifact, verify its producer has created it before retrying.",
         resolved.display(),
         resolved.display(),
         working_dir.display()
     );
-    if let Some(suggestion) = near_miss_path_suggestion(requested, working_dir) {
-        let _ = write!(message, "\nDid you mean: {suggestion}");
+    if requested.contains(['*', '?', '[', ']']) {
+        let _ = write!(
+            message,
+            "\n{field_name} is a literal path, not a wildcard filter. Use search_paths_by_glob with a directory in path and wildcards in pattern; for search_contents_by_grep put file filters in glob, not path."
+        );
     }
+    append_local_recovery(&mut message, resolved, working_dir);
     message
 }
 
 pub(crate) fn path_io_error(
     action: &str,
-    error: &dyn std::fmt::Display,
+    error: &std::io::Error,
     field_name: &str,
     requested: &str,
     resolved: &Path,
     working_dir: &Path,
 ) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return format!(
+            "{action}: {error}\n{}",
+            missing_path_error("Path", field_name, requested, resolved, working_dir)
+        );
+    }
     format!(
-        "{action}: {error}\nRequested {field_name}: {requested}\nResolved path: {}\nWorking directory: {}\nHint: Re-check the path with search_paths_by_glob or search_contents_by_grep and copy the exact returned path.",
+        "{action}: {error}\nRequested {field_name}: {requested}\nResolved path: {}\nWorking directory: {}",
         resolved.display(),
         working_dir.display()
     )
@@ -58,107 +60,96 @@ pub(crate) fn workspace_display(path: &Path, working_dir: &Path) -> String {
         .map_or_else(|_| slash_path(path), slash_path)
 }
 
-fn near_miss_path_suggestion(requested: &str, working_dir: &Path) -> Option<String> {
-    let requested_path = Path::new(requested);
-    let requested_name = requested_path.file_name()?.to_string_lossy();
-    if requested_name.is_empty() {
-        return None;
-    }
-
-    let requested_display = slash_path(requested_path);
-    let requested_components = path_components(requested_path);
-    let mut queue = VecDeque::from([working_dir.to_path_buf()]);
-    let mut visited = 0usize;
-    let mut best: Option<NearMissCandidate> = None;
-
-    while let Some(dir) = queue.pop_front() {
-        if visited >= MAX_NEAR_MISS_SCAN_ENTRIES {
-            break;
+fn append_local_recovery(message: &mut String, resolved: &Path, working_dir: &Path) {
+    let Some(parent) = resolved
+        .ancestors()
+        .skip(1)
+        .find(|path| std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()))
+    else {
+        return;
+    };
+    let display_parent = workspace_display(parent, working_dir);
+    let _ = write!(
+        message,
+        "\nNearest existing directory: {}",
+        if display_parent.is_empty() {
+            "."
+        } else {
+            &display_parent
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+    );
+    if let Some(alternate) = module_layout_alternative(resolved)
+        && std::fs::metadata(&alternate).is_ok_and(|metadata| metadata.is_file())
+    {
+        let _ = write!(
+            message,
+            "\nDid you mean: {}",
+            workspace_display(&alternate, working_dir)
+        );
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let mut entries = entries
+        .take(MAX_LOCAL_ENTRIES)
+        .filter_map(Result::ok)
+        .collect::<Vec<_>>();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    let Ok(missing) = resolved.strip_prefix(parent) else {
+        return;
+    };
+    let mut components = missing.components();
+    let Some(first) = components.next() else {
+        return;
+    };
+    let tail = components.as_path();
+    let mut candidates = Vec::new();
+    for entry in &entries {
+        let distance = levenshtein(
+            &first.as_os_str().to_string_lossy(),
+            &entry.file_name().to_string_lossy(),
+        );
+        // A matching remaining suffix is stronger evidence than name similarity.
+        if tail.as_os_str().is_empty() && distance > 2 {
             continue;
-        };
-        let mut entries = entries.filter_map(Result::ok).collect::<Vec<_>>();
-        entries.sort_by_key(std::fs::DirEntry::path);
-
-        for entry in entries {
-            visited = visited.saturating_add(1);
-            if visited > MAX_NEAR_MISS_SCAN_ENTRIES {
-                break;
-            }
-
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() && !skip_near_miss_dir(&path) {
-                queue.push_back(path.clone());
-            }
-
-            if entry.file_name().to_string_lossy() != requested_name {
-                continue;
-            }
-
-            let display_path = workspace_display(&path, working_dir);
-            let suffix = common_suffix_len(&requested_components, &path_components(&path));
-            let distance = levenshtein(&requested_display, &slash_path(&path))
-                .min(levenshtein(&requested_display, &display_path));
-
-            if suffix < 2 && distance > 8 {
-                continue;
-            }
-
-            let candidate = NearMissCandidate {
-                suffix,
-                distance,
-                display_path,
-            };
-            if best
-                .as_ref()
-                .is_none_or(|best| candidate.is_better_than(best))
-            {
-                best = Some(candidate);
-            }
+        }
+        let candidate = entry.path().join(tail);
+        if std::fs::metadata(&candidate)
+            .is_ok_and(|metadata| metadata.is_file() || metadata.is_dir())
+        {
+            candidates.push((distance, candidate));
         }
     }
-
-    best.map(|candidate| candidate.display_path)
-}
-
-struct NearMissCandidate {
-    suffix: usize,
-    distance: usize,
-    display_path: String,
-}
-
-impl NearMissCandidate {
-    fn is_better_than(&self, other: &Self) -> bool {
-        self.suffix
-            .cmp(&other.suffix)
-            .then_with(|| other.distance.cmp(&self.distance))
-            .then_with(|| other.display_path.cmp(&self.display_path))
-            .is_gt()
+    candidates.sort();
+    if let Some((_, candidate)) = candidates.first() {
+        let _ = write!(
+            message,
+            "\nDid you mean: {}",
+            workspace_display(candidate, working_dir)
+        );
+    } else if !entries.is_empty() {
+        let nearby = entries
+            .iter()
+            .take(5)
+            .map(|entry| workspace_display(&entry.path(), working_dir))
+            .collect::<Vec<_>>();
+        let _ = write!(
+            message,
+            "\nNearby entries (not replacements): {}",
+            nearby.join(", ")
+        );
     }
 }
 
-fn skip_near_miss_dir(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| SKIPPED_NEAR_MISS_DIRS.contains(&name))
-}
-
-fn path_components(path: &Path) -> Vec<String> {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect()
-}
-
-fn common_suffix_len(left: &[String], right: &[String]) -> usize {
-    left.iter()
-        .rev()
-        .zip(right.iter().rev())
-        .take_while(|(left, right)| left == right)
-        .count()
+fn module_layout_alternative(path: &Path) -> Option<PathBuf> {
+    if path.file_name()? == "mod.rs" {
+        Some(path.parent()?.with_extension("rs"))
+    } else if path.extension()? == "rs" {
+        Some(path.with_extension("").join("mod.rs"))
+    } else {
+        None
+    }
 }
 
 fn slash_path(path: &Path) -> String {
@@ -187,6 +178,49 @@ fn levenshtein(left: &str, right: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_regression_local_recovery_and_module_layout() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("src/foo")).unwrap();
+        std::fs::write(temp.path().join("src/foo/mod.rs"), "").unwrap();
+        std::fs::write(temp.path().join("src/bar.rs"), "").unwrap();
+        for (requested, suggestion) in [
+            ("src/foo.rs", "src/foo/mod.rs"),
+            ("src/bar/mod.rs", "src/bar.rs"),
+            ("scr/bar.rs", "src/bar.rs"),
+        ] {
+            let message = missing_path_error(
+                "File",
+                "paths",
+                requested,
+                &temp.path().join(requested),
+                temp.path(),
+            );
+            assert!(
+                message.contains(&format!("Did you mean: {suggestion}")),
+                "{message}"
+            );
+            assert!(message.contains("Nearest existing directory:"), "{message}");
+        }
+    }
+
+    #[test]
+    fn recovery_does_not_recurse_for_distant_matches() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("nested/src")).unwrap();
+        std::fs::write(temp.path().join("nested/src/lib.rs"), "").unwrap();
+        let message = missing_path_error(
+            "File",
+            "paths",
+            "src/lib.rs",
+            &temp.path().join("src/lib.rs"),
+            temp.path(),
+        );
+        assert!(!message.contains("Did you mean:"), "{message}");
+        assert!(message.contains("Nearest existing directory: ."));
+        assert!(message.contains("Nearby entries (not replacements): nested"));
+    }
 
     #[test]
     fn missing_path_error_suggests_workspace_near_miss() {

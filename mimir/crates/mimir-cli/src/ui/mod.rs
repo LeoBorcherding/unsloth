@@ -819,7 +819,7 @@ mod tests {
     #[tokio::test]
     async fn render_app_shows_startup_model_without_provider_prefix() {
         let mut app = App::new();
-        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"));
         let mut cache = TranscriptRenderCache::default();
         let area = Rect::new(0, 0, 180, 26);
         let mut buffer = Buffer::empty(area);

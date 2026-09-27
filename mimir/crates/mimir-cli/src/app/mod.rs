@@ -617,11 +617,18 @@ impl App {
     }
 
     pub(crate) fn footer_thinking_effort_label(&self) -> &'static str {
-        if self.session.supports_thinking {
-            self.session.config.thinking_effort.as_str()
-        } else {
-            "off"
-        }
+        self.session
+            .connection
+            .as_ref()
+            .and_then(|connection| {
+                self.session.config.thinking_effort.clamp_to(
+                    &crate::session::ThinkingEffort::supported_for_model(
+                        connection.thinking_toggle(),
+                        connection.thinking_level_map(),
+                    ),
+                )
+            })
+            .map_or("default", |effort| effort.as_str())
     }
 
     pub(crate) fn footer_git_branch(&self) -> Option<&str> {
@@ -633,12 +640,8 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_footer_model_for_test(
-        &mut self,
-        connection: Connection,
-        supports_thinking: bool,
-    ) {
-        self.set_connected_provider(connection, supports_thinking);
+    pub(crate) fn set_footer_model_for_test(&mut self, connection: Connection) {
+        self.set_connected_provider(connection);
     }
 
     #[cfg(test)]

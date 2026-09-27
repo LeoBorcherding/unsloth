@@ -2,20 +2,27 @@
 
 use std::io;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::Workers;
+
 /// A once-only grant to the selected runtime activation, never ambient guest I/O.
 pub struct FrontendStdio {
     pub(super) input: Box<dyn wasmtime_wasi::cli::StdinStream + Sync>,
     pub(super) output: Box<dyn wasmtime_wasi::cli::StdoutStream + Sync>,
+    #[cfg(windows)]
+    pub(super) workers: Workers,
 }
 
 impl FrontendStdio {
-    /// Acquire nonblocking native stdin/stdout for a protocol frontend.
-    /// Regular-file redirection and non-Unix hosts are not supported: never
-    /// silently substitute a blocking reader or a competing global stdin task.
+    /// Acquire native stdin/stdout for a protocol frontend.
+    /// Unix supports pollable pipes/terminals; Windows supports synchronous byte
+    /// pipes with activation-owned, cancellable workers. Regular files are rejected.
     ///
     /// # Errors
-    /// Returns an error on non-Unix hosts or if stdin/stdout cannot be duplicated,
-    /// registered for asynchronous I/O, or made nonblocking.
+    /// Returns an error for unsupported handles/platforms, or if descriptors cannot
+    /// be duplicated, registered, or their workers started.
     pub fn acquire() -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -27,10 +34,21 @@ impl FrontendStdio {
                 output: Box::new(output),
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsHandle;
+            let (input, output, workers) =
+                windows::Stream::pair(std::io::stdin().as_handle(), std::io::stdout().as_handle())?;
+            Ok(Self {
+                input: Box::new(input),
+                output: Box::new(output),
+                workers,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "frontend stdio requires Unix pipes or terminals",
+            "frontend stdio requires Unix pollable handles or Windows synchronous byte pipes",
         ))
     }
 }

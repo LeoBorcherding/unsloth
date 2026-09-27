@@ -93,31 +93,27 @@ fn thinking_config(
     thinking_level_map: Option<&ThinkingLevelMap>,
     thinking_toggle: bool,
 ) -> Option<serde_json::Value> {
-    let requested = request.options.reasoning_effort.or_else(|| {
-        request
-            .options
-            .thinking_budget
-            .map(ReasoningEffort::from_budget_tokens)
-    });
-    let enabled = requested != Some(ReasoningEffort::Off);
-    if !enabled {
-        return None;
-    }
-
+    let requested = request.options.reasoning_effort;
+    let mapped_budget = requested.and_then(|effort| thinking_level_map?.budget(effort));
+    let budget = mapped_budget.or(request.options.thinking_budget);
+    let level = requested.and_then(|effort| thinking_level_map?.map(effort));
     let mut config = serde_json::Map::new();
-    if thinking_toggle || thinking_level_map.is_some() || request.options.thinking_budget.is_some()
-    {
-        config.insert("includeThoughts".to_string(), serde_json::Value::Bool(true));
-    }
-    if let Some(effort) = requested
-        && let Some(level) = thinking_level_map.and_then(|map| map.map(effort))
-    {
-        config.insert(
-            "thinkingLevel".to_string(),
-            serde_json::Value::String(level),
-        );
-    } else if let Some(budget) = request.options.thinking_budget {
-        config.insert("thinkingBudget".to_string(), serde_json::json!(budget));
+    if requested == Some(ReasoningEffort::Off) {
+        // Omission leaves Google's default thinking active; zero actually disables it.
+        if thinking_toggle || mapped_budget == Some(0) {
+            config.insert("thinkingBudget".into(), serde_json::json!(0));
+        } else if let Some(level) = level {
+            config.insert("thinkingLevel".into(), level);
+        }
+    } else if let Some(level) = level {
+        config.insert("thinkingLevel".into(), level);
+        config.insert("includeThoughts".into(), serde_json::json!(true));
+    } else if let Some(budget) = budget {
+        config.insert("thinkingBudget".into(), serde_json::json!(budget));
+        config.insert("includeThoughts".into(), serde_json::json!(budget != 0));
+    } else if thinking_toggle && requested.is_some() {
+        config.insert("thinkingBudget".into(), serde_json::json!(-1));
+        config.insert("includeThoughts".into(), serde_json::json!(true));
     }
 
     (!config.is_empty()).then_some(serde_json::Value::Object(config))
@@ -379,6 +375,41 @@ fn function_call_part(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_controls_do_not_confuse_omission_with_disabled() {
+        use crate::registry::ThinkingLevelValue;
+        let mut request = CompletionRequest::new("gemini");
+        request.options.reasoning_effort = Some(ReasoningEffort::High);
+        assert_eq!(thinking_config(&request, None, false), None);
+        assert_eq!(
+            thinking_config(&request, None, true).unwrap()["thinkingBudget"],
+            -1
+        );
+        request.options.reasoning_effort = Some(ReasoningEffort::Off);
+        assert_eq!(thinking_config(&request, None, false), None);
+        assert_eq!(
+            thinking_config(&request, None, true).unwrap()["thinkingBudget"],
+            0
+        );
+        let mut map = ThinkingLevelMap::new(
+            None,
+            None,
+            None,
+            None,
+            Some(ThinkingLevelValue::Budget(1234)),
+            None,
+            None,
+        );
+        request.options.reasoning_effort = Some(ReasoningEffort::High);
+        let config = thinking_config(&request, Some(&map), false).unwrap();
+        assert_eq!(config["thinkingBudget"], 1234);
+        assert!(config.get("thinkingLevel").is_none());
+        map.high = Some(ThinkingLevelValue::label("high"));
+        let config = thinking_config(&request, Some(&map), false).unwrap();
+        assert_eq!(config["thinkingLevel"], "high");
+        assert!(config.get("thinkingBudget").is_none());
+    }
 
     use mimir_types::ProviderMetadata;
 

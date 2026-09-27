@@ -30,6 +30,7 @@ pub struct GlobOptions {
 pub enum SearchError {
     InvalidPattern(String),
     IoError(std::io::Error),
+    Traversal(walkdir::Error),
     CommandFailed(String),
 }
 
@@ -38,6 +39,7 @@ impl std::fmt::Display for SearchError {
         match self {
             Self::InvalidPattern(p) => write!(f, "invalid pattern: {p}"),
             Self::IoError(e) => write!(f, "I/O error: {e}"),
+            Self::Traversal(e) => write!(f, "traversal error: {e}"),
             Self::CommandFailed(msg) => write!(f, "command failed: {msg}"),
         }
     }
@@ -175,12 +177,11 @@ pub async fn glob_with_options(
             require_literal_leading_dot: false,
         };
         let mut results = Vec::new();
-        for entry in walkdir::WalkDir::new(&base_dir)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_file())
-        {
+        for entry in walkdir::WalkDir::new(&base_dir).follow_links(false) {
+            let entry = entry.map_err(SearchError::Traversal)?;
+            if !entry.file_type().is_file() {
+                continue;
+            }
             let path = entry.path();
             let rel = path.strip_prefix(&base_dir).unwrap_or(path);
             let name_matches = path
@@ -200,6 +201,23 @@ pub async fn glob_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn path_regression_glob_preserves_traversal_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let error = glob("*", &missing)
+            .await
+            .expect_err("missing traversal root must not become no matches");
+        let SearchError::Traversal(error) = error else {
+            panic!("must retain traversal error");
+        };
+        assert_eq!(error.path(), Some(missing.as_path()));
+        assert_eq!(
+            error.io_error().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
 
     #[tokio::test]
     async fn test_glob_basic() {

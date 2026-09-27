@@ -6,7 +6,7 @@ use std::{
 };
 
 use mimir_plugin::session_control::SessionControl;
-use mimir_provider::registry::ProviderCredential;
+use mimir_provider::registry::{ProviderCredential, ThinkingLevelMap};
 use serde_json::{Value, json};
 
 use crate::{
@@ -43,6 +43,7 @@ fn contributed_model(
     id: &str,
     name: &str,
     thinking: bool,
+    reasoning: ThinkingLevelMap,
 ) -> mimir_provider::catalog::ModelDescriptor {
     mimir_provider::catalog::ModelDescriptor {
         id: id.into(),
@@ -53,7 +54,7 @@ fn contributed_model(
             thinking,
             ..Default::default()
         },
-        thinking_level_map: None,
+        thinking_level_map: Some(reasoning),
         thinking_toggle: false,
         cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
     }
@@ -108,6 +109,7 @@ async fn exercise() {
         "guest-old",
         "Guest old",
         true,
+        ThinkingLevelMap::from_effort_values(["high"]),
     )]));
     let registration = runtime
         .model_catalog()
@@ -171,7 +173,13 @@ async fn exercise() {
     );
     configured.release().await.unwrap();
 
-    *contributed_models.write().unwrap() = vec![contributed_model("guest-new", "Guest new", false)];
+    // The refreshed fixture explicitly accepts a disabling value, not omission.
+    *contributed_models.write().unwrap() = vec![contributed_model(
+        "guest-new",
+        "Guest new",
+        false,
+        ThinkingLevelMap::from_effort_values(["none"]),
+    )];
     registration.refresh().await.unwrap();
     let refreshed = runtime
         .catalog()

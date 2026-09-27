@@ -1523,6 +1523,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
         .with_test_provider(
             connection.provider_id(),
             connection.model(),
+            connection.thinking_level_map().cloned(),
             Arc::new(provider.clone()),
         );
     let parent = builder
@@ -3230,9 +3231,14 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
     config.agent_dir = temp.path().join("agent");
     let mut provider = test_provider("model-a");
     provider.models[0].context_window = Some(32_768);
+    provider.models[0].capabilities.thinking = true;
+    provider.models[0].thinking_level_map =
+        Some(mimir_provider::registry::ThinkingLevelMap::from_effort_values(["none", "high"]));
     let mut model_b = mimir_provider::registry::ModelSpec::new("model-b");
     model_b.context_window = Some(65_536);
     model_b.capabilities.thinking = true;
+    model_b.thinking_level_map =
+        Some(mimir_provider::registry::ThinkingLevelMap::from_effort_values(["low", "high"]));
     provider.models.push(model_b);
     config
         .custom_providers

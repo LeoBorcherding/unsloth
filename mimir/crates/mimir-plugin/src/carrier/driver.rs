@@ -139,6 +139,8 @@ impl Driver {
             }
         }
         let (inputs, outputs) = store.host_system.take_io();
+        #[cfg(windows)]
+        let frontend_workers = store.host_system.take_frontend_workers();
         // Drop guest tasks and their gate leases before awaiting recovery.
         drop(instance);
         drop(receiver);
@@ -152,6 +154,12 @@ impl Driver {
         }
         for mut output in outputs {
             output.cancel().await;
+        }
+        #[cfg(windows)]
+        if let Some(workers) = frontend_workers
+            && let Err(error) = workers.shutdown().await
+        {
+            errors.push(format!("frontend stdio cleanup failed: {error}"));
         }
         for service in services {
             service.shutdown().await;

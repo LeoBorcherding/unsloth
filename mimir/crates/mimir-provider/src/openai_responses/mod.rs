@@ -1,7 +1,7 @@
 //! OpenAI Responses API adapter.
 
 use crate::body_params::apply_body_params;
-use crate::registry::{HeaderSpec, ReasoningEffort, ResolvedModel, ThinkingLevelMap};
+use crate::registry::{HeaderSpec, ResolvedModel, ThinkingLevelMap};
 use crate::sse::{SseByteStream, drive_sse};
 use crate::*;
 use mimir_types::*;
@@ -170,7 +170,7 @@ pub(crate) fn build_body(
         body["service_tier"] = serde_json::json!(service_tier.as_str());
     }
 
-    if let Some(effort) = reasoning_effort(request, model, thinking_level_map) {
+    if let Some(effort) = reasoning_effort(request, thinking_level_map) {
         body["reasoning"] = serde_json::json!({
             "effort": effort,
             "summary": request
@@ -222,15 +222,9 @@ const RESPONSES_RESERVED_BODY_PARAMS: &[&str] = &[
 
 fn reasoning_effort(
     request: &CompletionRequest,
-    _model: &str,
     thinking_level_map: Option<&ThinkingLevelMap>,
-) -> Option<String> {
-    let effort = request.options.reasoning_effort.or_else(|| {
-        request
-            .options
-            .thinking_budget
-            .map(ReasoningEffort::from_budget_tokens)
-    })?;
+) -> Option<serde_json::Value> {
+    let effort = request.options.reasoning_effort?;
     thinking_level_map?.map(effort)
 }
 

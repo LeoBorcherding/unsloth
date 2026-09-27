@@ -933,8 +933,12 @@ fn production_ownership_fixture(
         &HashMap::new(),
     );
     assert!(warning.is_none(), "unexpected summary warning: {warning:?}");
-    let builder =
-        builder.with_test_provider(connection.provider_id(), connection.model(), provider);
+    let builder = builder.with_test_provider(
+        connection.provider_id(),
+        connection.model(),
+        connection.thinking_level_map().cloned(),
+        provider,
+    );
     crate::subagents::runtime::configure(&runs, &connection, &builder, &HashMap::new(), false);
     (temp, session, connection, runs, builder)
 }
@@ -1300,6 +1304,7 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
     .with_test_provider(
         connection.provider_id(),
         connection.model(),
+        connection.thinking_level_map().cloned(),
         Arc::new(provider.clone()),
     );
     let _parent = builder
@@ -1399,6 +1404,7 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
     .with_test_provider(
         connection.provider_id(),
         connection.model(),
+        connection.thinking_level_map().cloned(),
         Arc::new(provider.clone()),
     );
     let _parent = builder

@@ -86,10 +86,6 @@ fn custom_provider_with_cap(
     }
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
-)]
 fn tool_view_for_test(
     session: &SessionConfig,
     interactive: bool,
@@ -181,29 +177,22 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
     )
     .expect("reasoning model should resolve");
 
-    let options = reasoning_options_for_connection(
-        &connection,
-        connection.capabilities(),
-        Some(ThinkingEffort::Medium),
-    );
+    let options = reasoning_options_for_connection(&connection, Some(ThinkingEffort::Medium));
 
     assert_eq!(
         options.reasoning_effort,
         Some(mimir_provider::registry::ReasoningEffort::High)
     );
-    assert_eq!(
-        options.thinking_budget,
-        ThinkingEffort::High.thinking_budget_tokens()
-    );
+    assert_eq!(options.thinking_budget, None);
 }
 
 #[tokio::test]
 async fn session_catalog_roundtrip_preserves_native_max_reasoning_metadata() {
-    let mut session = SessionConfig::with_id(".", "reasoning-roundtrip");
     const MODELS: [(&str, u64, bool); 2] = [
         ("glm-5.3-flash", 372_000, false),
         ("deepseek-v4.1-flash", 256_000, true),
     ];
+    let mut session = SessionConfig::with_id(".", "reasoning-roundtrip");
     let mut provider = custom_provider(
         "ollama-cloud",
         "Ollama Cloud",
@@ -265,11 +254,7 @@ async fn session_catalog_roundtrip_preserves_native_max_reasoning_metadata() {
         assert!(connection.thinking_level_map().is_some_and(|map| {
             map.supports_effort(mimir_provider::registry::ReasoningEffort::Max)
         }));
-        let options = reasoning_options_for_connection(
-            &connection,
-            connection.capabilities(),
-            Some(ThinkingEffort::Max),
-        );
+        let options = reasoning_options_for_connection(&connection, Some(ThinkingEffort::Max));
         assert_eq!(
             options.reasoning_effort,
             Some(mimir_provider::registry::ReasoningEffort::Max),
@@ -309,6 +294,7 @@ async fn rebuilt_agent_trace_follows_queued_session_observations() {
     .with_test_provider(
         "custom-local",
         "test-model",
+        None,
         Arc::new(SummaryCaptureProvider::default()),
     );
     let broker = builder.observation_broker.clone();
@@ -657,11 +643,13 @@ async fn absent_summary_model_uses_each_built_agents_active_connection() {
         .with_test_provider(
             "parent-provider",
             "parent-model",
+            None,
             Arc::new(parent_provider.clone()),
         )
         .with_test_provider(
             "child-provider",
             "child-model",
+            None,
             Arc::new(child_provider.clone()),
         );
     let (parent, child) =
@@ -695,11 +683,13 @@ async fn invalid_summary_model_warns_once_and_uses_each_active_connection() {
         .with_test_provider(
             "parent-provider",
             "parent-model",
+            None,
             Arc::new(parent_provider.clone()),
         )
         .with_test_provider(
             "child-provider",
             "child-model",
+            None,
             Arc::new(child_provider.clone()),
         );
     let (parent, child) =
@@ -729,16 +719,23 @@ async fn explicit_summary_model_does_not_replace_active_turn_providers() {
         .with_test_provider(
             "parent-provider",
             "parent-model",
+            None,
             Arc::new(parent_provider.clone()),
         )
         .with_test_provider(
             "child-provider",
             "child-model",
+            None,
             Arc::new(child_provider.clone()),
         )
         .with_test_provider(
             "summary-provider",
             "summary-model",
+            Some(
+                mimir_provider::registry::ThinkingLevelMap::from_effort_values([
+                    "low", "medium", "high",
+                ]),
+            ),
             Arc::new(summary_provider.clone()),
         );
     let (parent, child) =

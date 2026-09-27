@@ -91,7 +91,8 @@ impl ProcessSandbox {
                     "api": api, "auth": "none",
                     "models": {model: {
                         "name": model, "limit": {"context": 128_000},
-                        "input": ["text"], "reasoning": true
+                        "input": ["text"], "reasoning": true,
+                        "thinkingLevelMap": {effort: effort}
                     }}
                 }}
             })
@@ -166,6 +167,18 @@ impl ProcessSandbox {
             .env("MIMIR_MOUSE_CAPTURE", "0")
             .env("NO_COLOR", "1")
             .env("TERM", "xterm-256color");
+        #[cfg(windows)]
+        {
+            command
+                .env("USERPROFILE", &self.home)
+                .env("APPDATA", self.home.join("AppData/Roaming"))
+                .env("LOCALAPPDATA", self.home.join("AppData/Local"));
+            for name in ["SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
+                if let Some(value) = std::env::var_os(name) {
+                    command.env(name, value);
+                }
+            }
+        }
         copy_inherited_tool_environment(command);
     }
 

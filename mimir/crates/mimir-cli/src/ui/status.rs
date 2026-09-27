@@ -560,7 +560,7 @@ mod tests {
     #[tokio::test]
     async fn idle_composer_status_keeps_metadata_without_lifecycle_or_duplicate_context() {
         let mut app = App::new();
-        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"));
         app.state.stats.context_usage.used_prompt_tokens = 2_800;
         app.state.stats.context_usage.provider_confirmed = true;
         app.state.stats.context_window = 32_000;
@@ -576,14 +576,14 @@ mod tests {
         assert!(!row.contains('%'), "{row:?}");
         assert!(row.contains("claude-sonnet-4.5"), "{row:?}");
         assert!(!row.contains("openrouter/"), "{row:?}");
-        assert!(row.contains("high"), "{row:?}");
+        assert!(row.contains("default"), "{row:?}");
         assert!(row.contains(" main"), "{row:?}");
     }
 
     #[tokio::test]
     async fn header_shows_empty_track_before_first_request() {
         let mut app = App::new();
-        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"), true);
+        app.set_footer_model_for_test(model_connection("anthropic/claude-sonnet-4.5"));
         let meter = active_context_meter(&app);
         assert_eq!(meter.label, "0.0%");
         assert_eq!(meter.tenths, 0);
@@ -603,7 +603,10 @@ mod tests {
         let mut wide_buffer = Buffer::empty(wide);
         render_composer_status(&app, wide, &mut wide_buffer);
         let wide_text = row_text(&wide_buffer, wide);
-        assert!(wide_text.contains("no model • off • "), "{wide_text:?}");
+        assert!(
+            wide_text.contains("no model • default • "),
+            "{wide_text:?}"
+        );
         assert!(
             wide_text.contains('特') && wide_text.contains('性'),
             "{wide_text:?}"
@@ -613,7 +616,10 @@ mod tests {
         render_composer_status(&app, narrow, &mut narrow_buffer);
         let narrow_text = row_text(&narrow_buffer, narrow);
         assert!(narrow_text.starts_with(' '), "{narrow_text:?}");
-        assert!(narrow_text.ends_with("no model • off"), "{narrow_text:?}");
+        assert!(
+            narrow_text.ends_with("no model • default"),
+            "{narrow_text:?}"
+        );
         assert!(!narrow_text.contains("ready"), "{narrow_text:?}");
         assert!(
             !narrow_text.contains('特') && !narrow_text.contains('性'),

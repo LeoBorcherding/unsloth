@@ -112,14 +112,24 @@ impl Tool for GrepTool {
             || ctx.working_dir.clone(),
             |path| crate::tool_primitives::fs::resolve_path(path, &ctx.working_dir),
         );
-        if !search_path.exists() {
-            return ToolResult::error(crate::path_guidance::missing_path_error(
-                "Search path",
-                "path",
-                requested_path,
-                &search_path,
-                &ctx.working_dir,
-            ));
+        match tokio::fs::metadata(&search_path).await {
+            Ok(metadata) if metadata.is_file() || metadata.is_dir() => {}
+            Ok(_) => {
+                return ToolResult::error(format!(
+                    "search_contents_by_grep requires a regular file or directory.\nRequested path: {requested_path}\nResolved path: {}",
+                    search_path.display()
+                ));
+            }
+            Err(error) => {
+                return ToolResult::error(crate::path_guidance::path_io_error(
+                    "Failed to inspect search path",
+                    &error,
+                    "path",
+                    requested_path,
+                    &search_path,
+                    &ctx.working_dir,
+                ));
+            }
         }
 
         let limit = input.limit.unwrap_or(250);
@@ -317,7 +327,7 @@ async fn grep_output(
         if remaining_chars == 0 {
             break;
         }
-        let resolved = resolve_match_path(&search_match.file, &ctx.working_dir);
+        let resolved = ctx.working_dir.join(&search_match.file);
         let file_context = match files.entry(resolved.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -504,18 +514,6 @@ fn render_context_range(
     }
 }
 
-fn resolve_match_path(path: &Path, working_dir: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
-    }
-    let candidate = working_dir.join(path);
-    if candidate.exists() {
-        candidate
-    } else {
-        path.to_path_buf()
-    }
-}
-
 fn grep_output_profile(
     pattern: &str,
     requested_path: &str,
@@ -560,6 +558,60 @@ fn display_path_hint(path: &std::path::Path, working_dir: &std::path::Path) -> S
 mod tests {
     use super::*;
     use crate::ToolResultState;
+
+    #[tokio::test]
+    async fn path_regression_missing_match_keeps_workspace_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        // Cargo's process directory has this file; the tool workspace does not.
+        assert!(Path::new("Cargo.toml").is_file());
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let matches = [psearch::SearchMatch {
+            file: PathBuf::from("Cargo.toml"),
+            line_number: 1,
+            line_content: "stale search match".to_string(),
+        }];
+        let rendered = grep_output(&matches, &ctx, 0, true).await;
+        assert!(
+            rendered.body.contains("stale search match"),
+            "{}",
+            rendered.body
+        );
+        assert!(ctx.tool_runtime.drain_file_context_records().is_empty());
+        assert!(
+            !ctx.tool_runtime
+                .has_line_anchor_state(Path::new("Cargo.toml"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn path_regression_metadata_error_and_literal_wildcard() {
+        let temp = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("loop", temp.path().join("loop")).unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = GrepTool
+            .execute(serde_json::json!({"pattern":"needle", "path":"loop"}), &ctx)
+            .await;
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("Failed to inspect search path"),
+            "{}",
+            result.content
+        );
+        assert!(!result.content.contains("not found"));
+        let result = GrepTool
+            .execute(serde_json::json!({"pattern":"needle", "path":"*.rs"}), &ctx)
+            .await;
+        assert!(result.is_error);
+        assert!(result.content.contains("literal"));
+        assert!(result.content.contains("glob"));
+        std::fs::write(temp.path().join("*.rs"), "needle").unwrap();
+        let result = GrepTool
+            .execute(serde_json::json!({"pattern":"needle", "path":"*.rs"}), &ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("needle"));
+    }
 
     #[tokio::test]
     async fn relative_search_path_resolves_from_working_dir() {

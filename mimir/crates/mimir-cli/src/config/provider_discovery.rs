@@ -36,10 +36,11 @@ pub(super) fn apply_cached_provider_discovery(
     catalog: Option<&ModelsDevCatalog>,
     warnings: &mut Vec<String>,
 ) {
-    let Some(cache) = read_cache(path, warnings) else {
-        return;
-    };
+    let cache = read_cache(path, warnings).unwrap_or_default();
     let builtin = ProviderRegistry::builtin();
+    let metadata = catalog.map(|catalog| {
+        provider_models::MetadataCatalog::new(catalog.providers(), catalog.models())
+    });
     for entry in cache.providers {
         let Some(mut provider) = settings
             .custom_providers
@@ -58,12 +59,27 @@ pub(super) fn apply_cached_provider_discovery(
             if provider.model(&model_id).is_some() {
                 continue;
             }
-            let model = if provider.id.starts_with("custom-") {
-                Some(ModelSpec::new(&model_id))
-            } else {
-                catalog.and_then(|catalog| {
-                    provider_models::portable_model_from_canonical(catalog.models(), &model_id)
+            let resolved = metadata
+                .as_ref()
+                .map(|catalog| {
+                    catalog.resolve(&provider, &model_id, &serde_json::Value::Null, true, None)
                 })
+                .transpose();
+            let model = match resolved {
+                Ok(model) => model.flatten().or_else(|| {
+                    let catalog_provider = metadata
+                        .as_ref()
+                        .is_some_and(|catalog| catalog.contains_provider(&provider.id));
+                    (!catalog_provider && builtin.provider(&provider.id).is_none())
+                        .then(|| ModelSpec::new(&model_id))
+                }),
+                Err(error) => {
+                    warnings.push(format!(
+                        "provider '{}' model '{model_id}': {error}",
+                        provider.id
+                    ));
+                    None
+                }
             };
             if let Some(model) = model {
                 provider.models.push(model);
@@ -74,6 +90,14 @@ pub(super) fn apply_cached_provider_discovery(
             settings
                 .custom_providers
                 .insert(entry.provider_id, provider);
+        }
+    }
+    // Validate defaults only after every source has contributed its model rows.
+    for provider in settings.custom_providers.values_mut() {
+        if provider.model(&provider.default_model).is_none()
+            && let Some(model) = provider.models.first()
+        {
+            provider.default_model.clone_from(&model.id);
         }
     }
 }

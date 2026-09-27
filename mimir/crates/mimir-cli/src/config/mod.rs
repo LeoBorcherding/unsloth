@@ -238,12 +238,7 @@ impl ConfigStore {
             }
             cached_catalog.as_ref()
         };
-        apply_models_file(
-            &self.models_path(),
-            &mut settings,
-            &mut warnings,
-            catalog.map(models_dev::ModelsDevCatalog::models),
-        );
+        apply_models_file(&self.models_path(), &mut settings, &mut warnings, catalog);
 
         provider_discovery::apply_cached_provider_discovery(
             &self.provider_discovery_cache_path(),
@@ -427,8 +422,18 @@ impl ConfigStore {
         name: &str,
         base_url: &str,
         auth: AuthRequirement,
-        models: &[String],
+        selected_model: &str,
+        discovered_models: &[String],
     ) -> io::Result<()> {
+        if selected_model.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "selected model must not be empty",
+            ));
+        }
+        let mut endpoint = provider_models::empty_provider(provider_id);
+        endpoint.base_url = base_url.to_string();
+        self.replace_discovered_provider_models(&endpoint, discovered_models.iter().cloned())?;
         DocumentSnapshot::modify(&self.models_path(), |root| {
             let providers = object_field(root, "providers");
             let provider = object_field(providers, provider_id);
@@ -439,19 +444,17 @@ impl ConfigStore {
                 Value::String(ApiFormat::OpenAiChatCompletions.as_str().to_string()),
             );
             provider.insert("auth".to_string(), Value::String(auth.as_str().to_string()));
-            if let Some(default_model) = models.first().filter(|model| !model.trim().is_empty()) {
-                provider.insert(
-                    "defaultModel".to_string(),
-                    Value::String(default_model.clone()),
-                );
+            provider.insert(
+                "defaultModel".to_string(),
+                Value::String(selected_model.to_string()),
+            );
+            // Listings are replaceable discovery state, not user-owned model patches.
+            // A manually entered model remains explicit even if /models omits it.
+            if !discovered_models.iter().any(|id| id == selected_model) {
+                object_field(provider, "models")
+                    .entry(selected_model.to_string())
+                    .or_insert_with(|| Value::Object(Map::new()));
             }
-            let mut model_specs = Map::new();
-            for model in models.iter().map(String::as_str).map(str::trim) {
-                if !model.is_empty() {
-                    model_specs.insert(model.to_string(), Value::Object(Map::new()));
-                }
-            }
-            provider.insert("models".to_string(), Value::Object(model_specs));
             provider.remove("apiKey");
             Ok(())
         })
@@ -476,6 +479,9 @@ impl ConfigStore {
 fn project_settings_path(cwd: &Path) -> PathBuf {
     ProjectResource::Settings.path(cwd)
 }
+
+#[cfg(test)]
+mod model_metadata_tests;
 
 #[cfg(test)]
 mod tests;

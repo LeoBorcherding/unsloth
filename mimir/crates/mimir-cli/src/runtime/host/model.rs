@@ -636,11 +636,7 @@ fn native_model_from_wit(
             mimir_plugin::provider_catalog::ReasoningEffort::XHigh => 5,
             mimir_plugin::provider_catalog::ReasoningEffort::Max => 6,
         };
-        levels[index] = Some(
-            level
-                .value
-                .map_or(ThinkingLevelValue::Disabled, ThinkingLevelValue::label),
-        );
+        levels[index] = level.value.map(ThinkingLevelValue::label);
     }
     let body_params = crate::agent::guest_interception_codec::json_from_wit(model.body_params)?;
     let serde_json::Value::Object(body_params) = body_params else {

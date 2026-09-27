@@ -69,10 +69,10 @@ fn fallback_models(provider_id: &str) -> Vec<ModelSpec> {
                 .then(|| ThinkingLevelValue::label("max"));
             model.thinking_level_map = Some(ThinkingLevelMap::new(
                 None,
+                None,
                 Some(ThinkingLevelValue::label("low")),
-                None,
-                None,
-                None,
+                Some(ThinkingLevelValue::label("medium")),
+                Some(ThinkingLevelValue::label("high")),
                 Some(ThinkingLevelValue::label("xhigh")),
                 max,
             ));

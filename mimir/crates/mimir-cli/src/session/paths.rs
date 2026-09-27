@@ -93,40 +93,30 @@ impl ThinkingEffort {
         }
     }
 
-    pub fn thinking_budget_tokens(self) -> Option<u32> {
-        match self {
-            Self::Off => None,
-            Self::Minimal | Self::Low => Some(1024),
-            Self::Medium => Some(4096),
-            Self::High => Some(8192),
-            Self::XHigh | Self::Max => Some(32768),
-        }
-    }
-
     pub fn supported_for_model(
-        reasoning: bool,
+        thinking_toggle: bool,
         thinking_level_map: Option<&ThinkingLevelMap>,
     ) -> Vec<Self> {
-        if !reasoning {
-            return vec![Self::Off];
-        }
-        Self::VALUES
+        let mut available = Self::VALUES
             .into_iter()
             .filter(|effort| {
                 thinking_level_map.is_some_and(|map| map.supports_effort(effort.reasoning_effort()))
-                    || (thinking_level_map.is_none() && !matches!(effort, Self::XHigh | Self::Max))
             })
-            .collect()
+            .collect::<Vec<_>>();
+        if thinking_toggle {
+            if !available.contains(&Self::Off) {
+                available.insert(0, Self::Off);
+            }
+            if !available.iter().any(|effort| *effort != Self::Off) {
+                available.push(Self::High);
+            }
+        }
+        available
     }
 
-    pub fn clamp_for_model(
-        self,
-        reasoning: bool,
-        thinking_level_map: Option<&ThinkingLevelMap>,
-    ) -> Self {
-        let available = Self::supported_for_model(reasoning, thinking_level_map);
+    pub fn clamp_to(self, available: &[Self]) -> Option<Self> {
         if available.contains(&self) {
-            return self;
+            return Some(self);
         }
 
         let index = Self::VALUES
@@ -138,26 +128,22 @@ impl ThinkingEffort {
             .chain(Self::VALUES[..index].iter().rev())
             .copied()
             .find(|candidate| available.contains(candidate))
-            .unwrap_or(Self::Off)
     }
 
     pub fn next_for_model(
         self,
-        reasoning: bool,
+        thinking_toggle: bool,
         thinking_level_map: Option<&ThinkingLevelMap>,
-    ) -> Self {
-        let available = Self::supported_for_model(reasoning, thinking_level_map);
+    ) -> Option<Self> {
+        let available = Self::supported_for_model(thinking_toggle, thinking_level_map);
         if available.is_empty() {
-            return Self::Off;
+            return None;
         }
         let index = available
             .iter()
             .position(|effort| *effort == self)
             .map_or(0, |index| index + 1);
-        available
-            .get(index % available.len())
-            .copied()
-            .unwrap_or(Self::Off)
+        available.get(index % available.len()).copied()
     }
 
     pub const fn reasoning_effort(self) -> mimir_provider::registry::ReasoningEffort {
@@ -478,17 +464,25 @@ mod tests {
         assert_eq!(ThinkingEffort::XHigh.as_str(), "xhigh");
         assert_eq!(ThinkingEffort::Max.as_str(), "max");
         assert_eq!(ThinkingEffort::parse("HIGH"), Some(ThinkingEffort::High));
-        for (effort, budget) in [
-            (ThinkingEffort::Off, None),
-            (ThinkingEffort::Minimal, Some(1024)),
-            (ThinkingEffort::Low, Some(1024)),
-            (ThinkingEffort::Medium, Some(4096)),
-            (ThinkingEffort::High, Some(8192)),
-            (ThinkingEffort::XHigh, Some(32768)),
-            (ThinkingEffort::Max, Some(32768)),
-        ] {
-            assert_eq!(effort.thinking_budget_tokens(), budget);
-        }
+    }
+
+    #[test]
+    fn unknown_and_toggle_controls_have_no_fake_effort_levels() {
+        assert!(ThinkingEffort::supported_for_model(false, None).is_empty());
+        assert_eq!(
+            ThinkingEffort::supported_for_model(true, None),
+            vec![ThinkingEffort::Off, ThinkingEffort::High]
+        );
+        assert_eq!(ThinkingEffort::High.next_for_model(false, None), None);
+        assert_eq!(
+            ThinkingEffort::High.next_for_model(true, None),
+            Some(ThinkingEffort::Off)
+        );
+        let map = ThinkingLevelMap::from_effort_values(["low", "high"]);
+        assert_eq!(
+            ThinkingEffort::supported_for_model(false, Some(&map)),
+            vec![ThinkingEffort::Low, ThinkingEffort::High]
+        );
     }
 
     #[test]
@@ -496,21 +490,18 @@ mod tests {
         let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
 
         assert_eq!(
-            ThinkingEffort::Low.clamp_for_model(true, Some(&map)),
-            ThinkingEffort::High
+            ThinkingEffort::Low.clamp_to(&ThinkingEffort::supported_for_model(false, Some(&map))),
+            Some(ThinkingEffort::High)
         );
         assert_eq!(
-            ThinkingEffort::Max.clamp_for_model(true, Some(&map)),
-            ThinkingEffort::Max
+            ThinkingEffort::Max.clamp_to(&ThinkingEffort::supported_for_model(false, Some(&map))),
+            Some(ThinkingEffort::Max)
         );
         assert_eq!(
-            ThinkingEffort::Max.clamp_for_model(true, None),
-            ThinkingEffort::High
+            ThinkingEffort::Max.clamp_to(&ThinkingEffort::supported_for_model(true, None)),
+            Some(ThinkingEffort::High)
         );
-        assert_eq!(
-            ThinkingEffort::High.clamp_for_model(false, Some(&map)),
-            ThinkingEffort::Off
-        );
+        assert_eq!(ThinkingEffort::High.clamp_to(&[]), None);
     }
 
     #[test]
@@ -523,10 +514,8 @@ mod tests {
             .expect("GPT-5.6 Terra should define thinking levels");
 
         assert_eq!(
-            ThinkingEffort::supported_for_model(true, Some(map)),
+            ThinkingEffort::supported_for_model(false, Some(map)),
             vec![
-                ThinkingEffort::Off,
-                ThinkingEffort::Minimal,
                 ThinkingEffort::Low,
                 ThinkingEffort::Medium,
                 ThinkingEffort::High,
@@ -535,11 +524,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            map.map(ThinkingEffort::XHigh.reasoning_effort()).as_deref(),
+            map.map(ThinkingEffort::XHigh.reasoning_effort())
+                .as_ref()
+                .and_then(serde_json::Value::as_str),
             Some("xhigh")
         );
         assert_eq!(
-            map.map(ThinkingEffort::Max.reasoning_effort()).as_deref(),
+            map.map(ThinkingEffort::Max.reasoning_effort())
+                .as_ref()
+                .and_then(serde_json::Value::as_str),
             Some("max")
         );
     }

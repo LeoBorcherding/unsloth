@@ -31,11 +31,8 @@ impl SessionHost {
         {
             return Ok(true);
         }
-        let options = crate::agent::reasoning_options_for_connection(
-            connection,
-            connection.capabilities(),
-            Some(effective.reasoning),
-        );
+        let options =
+            crate::agent::reasoning_options_for_connection(connection, Some(effective.reasoning));
         if persist {
             self.memory()
                 .append_entries(
@@ -157,7 +154,6 @@ impl SessionHost {
 
         self.model_provider_registrations = next_model_provider_registrations;
         self.mode = effective.mode;
-        self.connected_model_supports_thinking = connection.model_supports_thinking();
         self.connected_provider = Some(connection);
         self.session.attach_agent(Arc::new(agent));
         self.session.set_mode(effective.mode);

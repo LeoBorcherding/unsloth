@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::registry::ReasoningEffort;
 use crate::tool_names::ProviderToolNameMapper;
 use mimir_types::ImageSource;
 
@@ -19,7 +20,7 @@ fn builds_responses_request_body() {
     request.messages.push(Message::user("Hello"));
     request.max_tokens = 2048;
     request.temperature = Some(0.2);
-    request.options.thinking_budget = Some(32_768);
+    request.options.reasoning_effort = Some(ReasoningEffort::XHigh);
     request.options.openai.reasoning_summary = Some(OpenAiReasoningSummary::Concise);
     request.options.openai.service_tier = Some(OpenAiServiceTier::Flex);
     request.tools.push(ToolDefinition {
@@ -141,7 +142,7 @@ fn responses_user_image_blocks_are_sent_as_input_images() {
 #[test]
 fn explicit_thinking_map_can_override_xhigh() {
     let mut request = CompletionRequest::new("openrouter/openai/gpt-5.4");
-    request.options.thinking_budget = Some(32_768);
+    request.options.reasoning_effort = Some(ReasoningEffort::XHigh);
     let map = ThinkingLevelMap::canonical();
 
     let body = build_body(
@@ -371,7 +372,7 @@ fn cross_model_replay_omits_paired_function_call_item_id() {
 }
 
 #[test]
-fn glm52_responses_reasoning_budget_uses_high_and_max_efforts() {
+fn responses_effort_is_explicit_and_budget_does_not_guess_labels() {
     let mut request = CompletionRequest::new("glm-5.2");
     request.options.thinking_budget = Some(8_192);
     let map = ThinkingLevelMap::from_effort_values(["high", "max"]);
@@ -383,9 +384,18 @@ fn glm52_responses_reasoning_budget_uses_high_and_max_efforts() {
         Some(&map),
         &serde_json::Map::new(),
     );
+    assert!(body.get("reasoning").is_none());
+    request.options.reasoning_effort = Some(ReasoningEffort::High);
+    let body = build_body(
+        &request,
+        "glm-5.2",
+        true,
+        Some(&map),
+        &serde_json::Map::new(),
+    );
     assert_eq!(body["reasoning"]["effort"], "high");
 
-    request.options.thinking_budget = Some(32_768);
+    request.options.reasoning_effort = Some(ReasoningEffort::Max);
     let body = build_body(
         &request,
         "glm-5.2",

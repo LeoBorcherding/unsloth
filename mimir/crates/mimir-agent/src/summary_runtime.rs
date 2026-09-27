@@ -136,9 +136,8 @@ impl SummaryRuntime {
 
     /// Bounds a summary request by the model's known nonzero output capability.
     pub(crate) fn bounded_max_tokens(&self, target: u32) -> u32 {
-        let reasoning = self
-            .summary_effort()
-            .is_some_and(|effort| effort != mimir_provider::registry::ReasoningEffort::Off);
+        let reasoning = self.selection.model.capabilities.thinking
+            && self.summary_effort() != Some(mimir_provider::registry::ReasoningEffort::Off);
         let requested = if reasoning {
             4096.max(
                 self.options
@@ -167,7 +166,7 @@ impl SummaryRuntime {
     }
 
     fn summary_effort(&self) -> Option<mimir_provider::registry::ReasoningEffort> {
-        use mimir_provider::registry::{ReasoningEffort, ThinkingLevelValue};
+        use mimir_provider::registry::ReasoningEffort;
         if self.options.reasoning_effort.is_some() {
             return self.options.reasoning_effort;
         }
@@ -179,18 +178,17 @@ impl SummaryRuntime {
             || model
                 .thinking_level_map
                 .as_ref()
-                .is_some_and(|map| matches!(map.off, Some(ThinkingLevelValue::Label(_))))
+                .is_some_and(|map| map.supports_effort(ReasoningEffort::Off))
         {
             return Some(ReasoningEffort::Off);
         }
-        Some(ReasoningEffort::Low)
+        None
     }
 
     fn budget_failure(&self, target: u32) -> Option<crate::CompletionFailure> {
         let allowance = self.bounded_max_tokens(target);
-        let thinking = self
-            .summary_effort()
-            .is_some_and(|effort| effort != mimir_provider::registry::ReasoningEffort::Off);
+        let thinking = self.selection.model.capabilities.thinking
+            && self.summary_effort() != Some(mimir_provider::registry::ReasoningEffort::Off);
         (allowance == 0 || (thinking && self.options.thinking_budget.is_some_and(|budget| budget >= allowance))).then(|| crate::CompletionFailure {
             error: MimirError::Config("summary skipped: configured thinking budget does not fit model output/context allowance".into()),
             usage: None,
@@ -367,10 +365,12 @@ impl SummaryRuntime {
         request.model.clone_from(&self.selection.id);
         request.max_tokens = self.bounded_max_tokens(request.max_tokens);
         request.options.reasoning_effort = self.summary_effort();
-        request.options.thinking_budget = self
-            .summary_effort()
-            .filter(|effort| *effort != mimir_provider::registry::ReasoningEffort::Off)
-            .and(self.options.thinking_budget);
+        request.options.thinking_budget =
+            if self.summary_effort() == Some(mimir_provider::registry::ReasoningEffort::Off) {
+                None
+            } else {
+                self.options.thinking_budget
+            };
         let stable_hash = crate::cache_affinity::shape_hash(
             request.instructions.stable.as_deref().unwrap_or_default(),
         );
@@ -563,7 +563,7 @@ mod tests {
         let mut runtime = runtime(None);
         runtime.selection.model.context_window = Some(16_384);
         runtime.selection.model.capabilities.thinking = true;
-        assert_eq!(runtime.summary_effort(), Some(ReasoningEffort::Low));
+        assert_eq!(runtime.summary_effort(), None);
         assert_eq!(runtime.bounded_max_tokens(512), 4096);
         assert_eq!(runtime.input_char_budget(512), 24_000);
         runtime.options.thinking_budget = Some(8192);

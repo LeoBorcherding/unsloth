@@ -1,6 +1,6 @@
 use mimir_provider::{
     ProviderCacheHintPolicy,
-    registry::{ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec},
+    registry::{ApiFormat, AuthRequirement, CredentialKind, ProviderSpec},
 };
 use serde_json::{Map, Value};
 
@@ -8,7 +8,7 @@ use super::model::{
     ModelParseContext, api_format_from_models_dev_npm, optional_string, parse_cache_hints,
     parse_headers, parse_models, parse_string_array, reject_unknown_fields,
 };
-use super::{CatalogSource, empty_provider};
+use super::{CatalogSource, empty_provider, metadata::MetadataCatalog};
 
 const API_FORMATS: &str = "anthropic-messages, openai-chat-completions, openai-responses, chatgpt-responses, google-generative-ai";
 const CREDENTIAL_KINDS: &str = "api_key, oauth";
@@ -18,7 +18,7 @@ pub(super) fn parse_provider_spec(
     value: &Value,
     source: CatalogSource,
     base: Option<&ProviderSpec>,
-    catalog_fallbacks: &[ModelSpec],
+    catalog: Option<&MetadataCatalog<'_>>,
 ) -> Result<ProviderSpec, String> {
     let provider = value
         .as_object()
@@ -57,11 +57,12 @@ pub(super) fn parse_provider_spec(
             provider: &spec,
             preserve_native_transport: source == CatalogSource::ModelsDev && base.is_some(),
         },
-        catalog_fallbacks,
+        base,
+        catalog,
     )? {
         spec.models = models;
     }
-    if spec.models.is_empty() {
+    if spec.models.is_empty() && source == CatalogSource::ModelsDev {
         return Err("models must contain at least one model".to_string());
     }
 
@@ -87,7 +88,8 @@ fn normalize_default_model(provider: &Map<String, Value>, spec: &mut ProviderSpe
     if let Some(default_model) = optional_string(provider.get("defaultModel")) {
         spec.default_model = default_model;
     }
-    if spec.default_model.trim().is_empty() || spec.model(&spec.default_model).is_none() {
+    // Discovery is composed later; a selected discovered model need not exist yet.
+    if spec.default_model.trim().is_empty() && !spec.models.is_empty() {
         spec.default_model = spec
             .models
             .first()
@@ -234,6 +236,7 @@ fn default_credential_kind(api_format: ApiFormat) -> CredentialKind {
 
 #[cfg(test)]
 mod tests {
+    use mimir_provider::registry::ModelSpec;
     use serde_json::json;
 
     use super::*;
@@ -273,7 +276,7 @@ mod tests {
             }),
             CatalogSource::LocalModelsJson,
             Some(&base),
-            &[],
+            None,
         )
         .expect("inherited provider should parse");
 
@@ -301,7 +304,7 @@ mod tests {
             &json!({ "api": false, "models": { "base-model": {} } }),
             CatalogSource::LocalModelsJson,
             Some(&base),
-            &[],
+            None,
         )
         .expect_err("invalid explicit API must not silently inherit");
         assert_eq!(
@@ -319,7 +322,7 @@ mod tests {
             }),
             CatalogSource::LocalModelsJson,
             None,
-            &[],
+            None,
         )
         .expect_err("invalid local model limit should fail");
         assert_eq!(local_error, "limit.context must be an unsigned integer");
@@ -339,19 +342,11 @@ mod tests {
                 }),
                 format!("api must be one of: {API_FORMATS}"),
             ),
-            (
-                json!({
-                    "baseUrl": "https://acme.example/v1",
-                    "api": "openai-chat-completions",
-                    "auth": "none"
-                }),
-                "models must contain at least one model".to_string(),
-            ),
         ];
 
         for (value, expected) in cases {
             let error =
-                parse_provider_spec("acme", &value, CatalogSource::LocalModelsJson, None, &[])
+                parse_provider_spec("acme", &value, CatalogSource::LocalModelsJson, None, None)
                     .expect_err("missing required provider value should fail");
             assert_eq!(error, expected);
         }

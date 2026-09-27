@@ -157,7 +157,7 @@ def main() -> int:
             name[len(wit_prefix):] for name in wit_files if name.startswith(wit_prefix)
         )
         checkout_wit = sorted(
-            str(path.relative_to(ROOT / "crates/mimir-plugin-sdk/wit"))
+            path.relative_to(ROOT / "crates/mimir-plugin-sdk/wit").as_posix()
             for path in (ROOT / "crates/mimir-plugin-sdk/wit").rglob("*.wit")
         )
         if packaged_wit != checkout_wit:
@@ -178,9 +178,9 @@ def main() -> int:
         )
     text = text.replace(
         f'mimir-plugin-sdk = "{SDK_VERSION}"',
-        f'mimir-plugin-sdk = {{ path = "{sdk}" }}',
+        f'mimir-plugin-sdk = {{ path = {json.dumps(sdk.as_posix())} }}',
     )
-    if str(ROOT / "crates/mimir-plugin-sdk") in text:
+    if (ROOT / "crates/mimir-plugin-sdk").as_posix() in text:
         raise RuntimeError("external fixture references the SDK source checkout")
     manifest.write_text(text)
 
@@ -203,7 +203,7 @@ def main() -> int:
     run(["wasm-tools", "validate", artifact])
     shutil.copy2(artifact, fixture / "plugin.wasm")
 
-    checkout = str(ROOT / "crates/mimir-plugin-sdk")
+    checkout = (ROOT / "crates/mimir-plugin-sdk").as_posix()
     for path in fixture.rglob("*"):
         if path.is_file() and path.suffix in {".toml", ".lock", ".rs"}:
             if checkout in path.read_text(errors="ignore"):
@@ -213,7 +213,8 @@ def main() -> int:
     shutil.copytree(ROOT / "tools/quality/fixtures/external-frontend", frontend)
     frontend_manifest = frontend / "Cargo.toml"
     frontend_manifest.write_text(frontend_manifest.read_text().replace(
-        f'mimir-plugin-sdk = "{SDK_VERSION}"', f'mimir-plugin-sdk = {{ path = "{sdk}" }}',
+        f'mimir-plugin-sdk = "{SDK_VERSION}"',
+        f'mimir-plugin-sdk = {{ path = {json.dumps(sdk.as_posix())} }}',
     ))
     run(["cargo", "generate-lockfile"], cwd=frontend, env=env)
     frontend_metadata = json.loads(run(
@@ -240,6 +241,12 @@ def main() -> int:
         RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(tool_home / ".rustup")),
         MIMIR_CODING_AGENT_DIR=str(WORK / "agent"),
     )
+    if os.name == "nt":
+        cli_env.update(
+            USERPROFILE=cli_env["HOME"],
+            APPDATA=str(WORK / "home/AppData/Roaming"),
+            LOCALAPPDATA=str(WORK / "home/AppData/Local"),
+        )
     Path(cli_env["HOME"]).mkdir()
     Path(cli_env["MIMIR_CODING_AGENT_DIR"]).mkdir()
     checked = run([cli, "plugin", "check", fixture], env=cli_env, capture=True)
@@ -259,6 +266,10 @@ def main() -> int:
         "MIMIR_HYPERLINKS": "0",
         "NO_COLOR": "1",
     }
+    if os.name == "nt":
+        for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "TEMP", "TMP"]:
+            if name in cli_env:
+                frontend_env[name] = cli_env[name]
     try:
         frontend_counter_smoke(cli, fixture, frontend_env)
     finally:

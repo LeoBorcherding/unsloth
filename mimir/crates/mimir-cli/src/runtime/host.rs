@@ -152,7 +152,6 @@ pub(crate) struct SessionHost {
 
     interactive: bool,
     pub(crate) connected_provider: Option<Connection>,
-    pub(crate) connected_model_supports_thinking: bool,
     pub(crate) trace_recorder: Option<AgentTraceRecorder>,
     pub(crate) memory: Arc<mimir_memory::JsonlSessionStore>,
     pub(crate) session: MimirSession,
@@ -941,9 +940,6 @@ impl SessionHost {
             session.attach_agent(Arc::new(agent));
             session.set_mode(request.mode);
         }
-        let connected_model_supports_thinking = connection
-            .as_ref()
-            .is_some_and(Connection::model_supports_thinking);
         mcp.start_connecting();
 
         Ok((
@@ -956,7 +952,6 @@ impl SessionHost {
                 connected_provider: connection,
 
                 model_provider_registrations,
-                connected_model_supports_thinking,
                 trace_recorder,
                 memory,
                 session,
@@ -1100,7 +1095,6 @@ impl SessionHost {
             connected_provider: None,
 
             model_provider_registrations: Vec::new(),
-            connected_model_supports_thinking: false,
             trace_recorder: None,
             session: MimirSession::new(),
             event_persistence,

@@ -67,6 +67,7 @@ async fn parent_observes_completion_before_next_request_without_ending_run() {
     .with_test_provider(
         connection.provider_id(),
         connection.model(),
+        connection.thinking_level_map().cloned(),
         Arc::new(provider),
     );
     let agent = builder
@@ -229,6 +230,7 @@ async fn wait_for_updates_returns_on_steering() {
     .with_test_provider(
         connection.provider_id(),
         connection.model(),
+        connection.thinking_level_map().cloned(),
         Arc::new(WaitThenAnswer {
             requests: requests.clone(),
         }),
@@ -377,6 +379,7 @@ async fn running_session_receives_notice_at_next_boundary() {
     .with_test_provider(
         connection.provider_id(),
         connection.model(),
+        connection.thinking_level_map().cloned(),
         Arc::new(NoticeDuringRequest {
             runs: runs.clone(),
             notices: notices.clone(),

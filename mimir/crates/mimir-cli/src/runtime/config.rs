@@ -123,8 +123,11 @@ impl SessionConfiguration {
             providers,
         };
         if state.selected.model.is_some() {
-            state.selected.reasoning =
-                closest_supported_reasoning(state.selected.reasoning, state.current_reasoning());
+            state.selected.reasoning = state
+                .selected
+                .reasoning
+                .clamp_to(state.current_reasoning())
+                .unwrap_or(state.selected.reasoning);
         }
         state
     }
@@ -142,23 +145,22 @@ impl SessionConfiguration {
         &mut self,
         projection: &mimir_memory::SessionProjectionSnapshot,
     ) -> Result<(), String> {
-        let mut selected = self.selected.clone();
+        let mut restored = self.clone();
         if let Some(mode) = projection.selected_mode {
-            selected.mode = mode.session_mode();
+            restored.selected.mode = mode.session_mode();
         }
         if let Some(branch) = &projection.branch_state {
-            selected.provider = Some(branch.provider.clone());
-            selected.model = Some(branch.model.clone());
-            selected.reasoning =
-                branch
-                    .reasoning
-                    .as_deref()
-                    .map_or(Ok(ThinkingEffort::Off), |value| {
-                        ThinkingEffort::parse(value)
-                            .ok_or_else(|| "saved reasoning level is invalid".to_string())
-                    })?;
+            restored.select_model(&branch.provider, Some(&branch.model))?;
+            if let Some(value) = branch.reasoning.as_deref() {
+                let requested = ThinkingEffort::parse(value)
+                    .ok_or_else(|| "saved reasoning level is invalid".to_string())?;
+                restored.selected.reasoning = requested
+                    .clamp_to(restored.current_reasoning())
+                    .unwrap_or(requested);
+            }
         }
-        self.set(selected)
+        *self = restored;
+        Ok(())
     }
 
     pub(crate) fn apply(&mut self, change: &SessionConfigChange) -> Result<(), String> {
@@ -180,6 +182,9 @@ impl SessionConfiguration {
             selected.mode = mode;
         }
         if let Some(reasoning) = change.reasoning {
+            if next.selected.model.is_some() && next.current_reasoning().is_empty() {
+                return Err("selected model has no declared reasoning controls".into());
+            }
             selected.reasoning = reasoning;
         }
         next.set(selected)?;
@@ -205,9 +210,7 @@ impl SessionConfiguration {
             .iter()
             .find(|model| &model.id == model_id)
             .ok_or("selected model is unavailable")?;
-        if selected.reasoning != ThinkingEffort::Off
-            && !model.reasoning.contains(&selected.reasoning)
-        {
+        if !model.reasoning.is_empty() && !model.reasoning.contains(&selected.reasoning) {
             return Err("selected reasoning level is unavailable for this model".into());
         }
         self.selected = selected;
@@ -233,8 +236,11 @@ impl SessionConfiguration {
             .ok_or("selected model is unavailable")?;
         self.selected.provider = Some(provider.id.clone());
         self.selected.model = Some(model.id.clone());
-        self.selected.reasoning =
-            closest_supported_reasoning(self.selected.reasoning, &model.reasoning);
+        self.selected.reasoning = self
+            .selected
+            .reasoning
+            .clamp_to(&model.reasoning)
+            .unwrap_or(self.selected.reasoning);
         Ok(())
     }
 
@@ -249,32 +255,7 @@ impl SessionConfiguration {
         self.current_models()
             .iter()
             .find(|model| Some(model.id.as_str()) == self.selected.model.as_deref())
-            .map_or(&[ThinkingEffort::Off], |model| model.reasoning.as_slice())
-    }
-}
-
-fn closest_supported_reasoning(
-    requested: ThinkingEffort,
-    supported: &[ThinkingEffort],
-) -> ThinkingEffort {
-    let requested_rank = reasoning_rank(requested);
-    supported
-        .iter()
-        .copied()
-        .find(|effort| reasoning_rank(*effort) >= requested_rank)
-        .or_else(|| supported.iter().rev().copied().next())
-        .unwrap_or(ThinkingEffort::Off)
-}
-
-const fn reasoning_rank(effort: ThinkingEffort) -> u8 {
-    match effort {
-        ThinkingEffort::Off => 0,
-        ThinkingEffort::Minimal => 1,
-        ThinkingEffort::Low => 2,
-        ThinkingEffort::Medium => 3,
-        ThinkingEffort::High => 4,
-        ThinkingEffort::XHigh => 5,
-        ThinkingEffort::Max => 6,
+            .map_or(&[], |model| model.reasoning.as_slice())
     }
 }
 
@@ -300,7 +281,7 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
                     name: model.name.unwrap_or_else(|| model.id.clone()),
                     id: model.id,
                     reasoning: ThinkingEffort::supported_for_model(
-                        model.capabilities.thinking,
+                        model.thinking_toggle,
                         model.thinking_level_map.as_ref(),
                     ),
                 })
@@ -342,7 +323,10 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
         provider.models.push(ModelChoice {
             name: model.name.unwrap_or_else(|| model.id.clone()),
             id: model.id,
-            reasoning: ThinkingEffort::supported_for_model(model.capabilities.thinking, None),
+            reasoning: ThinkingEffort::supported_for_model(
+                model.thinking_toggle,
+                model.thinking_level_map.as_ref(),
+            ),
         });
     }
 
@@ -515,22 +499,16 @@ mod tests {
     #[test]
     fn unsupported_reasoning_clamps_up_then_down() {
         assert_eq!(
-            closest_supported_reasoning(
-                ThinkingEffort::Low,
-                &[
-                    ThinkingEffort::Off,
-                    ThinkingEffort::High,
-                    ThinkingEffort::Max
-                ]
-            ),
-            ThinkingEffort::High
+            ThinkingEffort::Low.clamp_to(&[
+                ThinkingEffort::Off,
+                ThinkingEffort::High,
+                ThinkingEffort::Max
+            ]),
+            Some(ThinkingEffort::High)
         );
         assert_eq!(
-            closest_supported_reasoning(
-                ThinkingEffort::Max,
-                &[ThinkingEffort::Off, ThinkingEffort::High]
-            ),
-            ThinkingEffort::High
+            ThinkingEffort::Max.clamp_to(&[ThinkingEffort::Off, ThinkingEffort::High]),
+            Some(ThinkingEffort::High)
         );
     }
 
@@ -564,5 +542,32 @@ mod tests {
         assert_eq!(state.effective(), selected);
         assert!(state.select_model("provider-a", Some("missing")).is_err());
         assert_eq!(state.effective(), selected);
+
+        // Saved preferences must remain loadable when today's endpoint cannot disable thinking.
+        state.providers[0].models[0].reasoning = vec![ThinkingEffort::High];
+        assert!(
+            state
+                .set(EffectiveConfig {
+                    reasoning: ThinkingEffort::Off,
+                    ..selected.clone()
+                })
+                .is_err()
+        );
+        let mut projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
+            "configuration",
+            0,
+            &mimir_memory::SessionTranscript::default(),
+            &mimir_memory::SessionLeafTarget::default(),
+        )
+        .unwrap();
+        for saved in [None, Some("off"), Some("low")] {
+            projection.branch_state = Some(mimir_types::SessionBranchState {
+                provider: "provider-a".into(),
+                model: "model-a".into(),
+                reasoning: saved.map(str::to_owned),
+            });
+            state.restore_projection(&projection).unwrap();
+            assert_eq!(state.effective().reasoning, ThinkingEffort::High);
+        }
     }
 }

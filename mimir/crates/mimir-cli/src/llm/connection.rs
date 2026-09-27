@@ -161,7 +161,6 @@ impl Connection {
         }
     }
 
-    #[cfg(test)]
     pub fn thinking_toggle(&self) -> bool {
         match &self.model {
             ConnectionModel::Native { resolved, .. } => resolved.model.thinking_toggle,
@@ -253,10 +252,6 @@ impl Connection {
             )
             .await
             .map(Some)
-    }
-
-    pub fn model_supports_thinking(&self) -> bool {
-        self.capabilities().thinking
     }
 
     pub fn model_supports_image_input(&self) -> bool {
@@ -1116,7 +1111,7 @@ mod tests {
         assert_eq!(connection.model(), "deepseek-v4-pro");
         assert_eq!(connection.context_window(), 1_000_000);
         assert_eq!(connection.max_output_tokens(), Some(384_000));
-        assert!(connection.model_supports_thinking());
+        assert!(connection.capabilities().thinking);
         assert!(!store.models_path().exists());
         let discovery = fs::read_to_string(store.provider_discovery_cache_path()).unwrap();
         assert!(discovery.contains("deepseek-v4-pro"));
@@ -1473,7 +1468,7 @@ mod tests {
         );
         assert_eq!(after.context_window(), 32_768);
         assert_eq!(after.max_output_tokens(), Some(1_024));
-        assert!(after.model_supports_thinking());
+        assert!(after.capabilities().thinking);
         assert!(after.model_supports_image_input());
         assert_eq!(
             before.cache_hint_policy(),

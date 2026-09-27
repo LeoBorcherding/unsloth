@@ -6,7 +6,7 @@ use mimir_provider::{
 };
 use serde_json::{Map, Value};
 
-use super::CatalogSource;
+use super::{CatalogSource, metadata::MetadataCatalog};
 
 const API_FORMATS: &str = "anthropic-messages, openai-chat-completions, openai-responses, chatgpt-responses, google-generative-ai";
 
@@ -20,23 +20,62 @@ pub(super) struct ModelParseContext<'provider> {
 pub(super) fn parse_models(
     value: Option<&Value>,
     context: ModelParseContext,
-    catalog_fallbacks: &[ModelSpec],
+    base_provider: Option<&ProviderSpec>,
+    catalog: Option<&MetadataCatalog<'_>>,
 ) -> Result<Option<Vec<ModelSpec>>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
     let models = value
-        .as_object()
-        .ok_or_else(|| "models must be an object keyed by model id".to_string())?;
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or_else(|| "models must be an object keyed by model id".to_string())
+        })
+        .transpose()?;
+    if models.is_none() && context.source == CatalogSource::ModelsDev {
+        return Ok(None);
+    }
     let mut merged = context.provider.models.clone();
-    for (model_id, model_value) in models {
+    if context.source == CatalogSource::LocalModelsJson
+        && base_provider.is_some_and(|base| {
+            base.base_url != context.provider.base_url
+                || base.api_format != context.provider.api_format
+        })
+    {
+        // Revalidate every inherited row, including when `models` is absent.
+        // Provider URL/API changes invalidate endpoint metadata before patches.
+        for model in &mut merged {
+            *model = super::metadata::local_model_base(
+                context.provider,
+                Some((base_provider.unwrap_or(context.provider), model)),
+                &model.id,
+                &Value::Null,
+                catalog,
+            )?
+            .unwrap_or_else(|| ModelSpec::new(&model.id));
+        }
+    }
+    for (model_id, model_value) in models.into_iter().flatten() {
         let model_id = model_id.trim();
         if model_id.is_empty() {
             return Err("models must not contain an empty model id".to_string());
         }
-        let base = find_model(&merged, model_id)
-            .or_else(|| find_model(catalog_fallbacks, model_id))
-            .cloned();
+        let base = if context.source == CatalogSource::LocalModelsJson {
+            let previous = find_model(&context.provider.models, model_id)
+                .map(|model| (base_provider.unwrap_or(context.provider), model));
+            super::metadata::local_model_base(
+                context.provider,
+                previous,
+                model_id,
+                model_value,
+                catalog,
+            )?
+        } else {
+            find_model(&merged, model_id).cloned().or(catalog
+                .map(|catalog| {
+                    catalog.resolve(context.provider, model_id, model_value, false, None)
+                })
+                .transpose()?
+                .flatten())
+        };
         let parsed = parse_model_spec(model_id, model_value, context, base.as_ref())?;
         upsert_model(&mut merged, parsed.clone());
         if context.source == CatalogSource::ModelsDev {
@@ -60,16 +99,18 @@ fn upsert_model(models: &mut Vec<ModelSpec>, model: ModelSpec) {
     }
 }
 
-fn parse_model_spec(
+pub(super) fn parse_model_spec(
     model_id: &str,
     value: &Value,
     context: ModelParseContext,
     base: Option<&ModelSpec>,
 ) -> Result<ModelSpec, String> {
     let model = validated_model_object(model_id, value, context.source)?;
-    let mut spec = base
-        .cloned()
-        .unwrap_or_else(|| default_catalog_model(model_id));
+    let mut spec = base.cloned().unwrap_or_else(|| {
+        let mut spec = ModelSpec::new(model_id);
+        spec.capabilities.tool_use = context.source == CatalogSource::LocalModelsJson;
+        spec
+    });
     spec.id = model_id.to_string();
 
     apply_model_identity(&mut spec, model);
@@ -90,7 +131,13 @@ fn parse_model_spec(
 
     let effective_api_format = spec.api_format.unwrap_or(context.provider.api_format);
     let cache_hints = context.provider.effective_cache_hints(effective_api_format);
-    apply_model_capabilities(&mut spec, model, context.source, cache_hints, base)?;
+    apply_model_capabilities(
+        &mut spec,
+        model,
+        context.source,
+        cache_hints,
+        effective_api_format,
+    )?;
     Ok(spec)
 }
 
@@ -108,6 +155,7 @@ fn validated_model_object<'value>(
             &[
                 "name",
                 "apiModel",
+                "catalogModel",
                 "api",
                 "limit",
                 "input",
@@ -208,17 +256,28 @@ fn apply_model_capabilities(
     model: &Map<String, Value>,
     source: CatalogSource,
     cache_hints: ProviderCacheHintPolicy,
-    base: Option<&ModelSpec>,
+    api_format: ApiFormat,
 ) -> Result<(), String> {
     let reasoning_field = model.get("reasoning").and_then(Value::as_bool);
     let reasoning = reasoning_field.unwrap_or(spec.capabilities.thinking);
     let tool_call = model_tool_call(model, source).unwrap_or(spec.capabilities.tool_use);
     let reasoning_options_value = model_reasoning_options(model, source);
-    let parsed_reasoning = parse_reasoning_options(reasoning_options_value, source)?;
+    let parsed_reasoning = parse_reasoning_options(reasoning_options_value, source, api_format)?;
     let explicit_map_present =
         source == CatalogSource::LocalModelsJson && model.contains_key("thinkingLevelMap");
     let explicit_map = if explicit_map_present {
-        parse_thinking_level_map(model.get("thinkingLevelMap"))?
+        let map = parse_thinking_level_map(model.get("thinkingLevelMap"))?;
+        if !matches!(
+            api_format,
+            ApiFormat::AnthropicMessages | ApiFormat::GoogleGenerativeAi
+        ) && map.as_ref().is_some_and(map_has_budgets)
+        {
+            return Err(
+                "thinkingLevelMap budgetTokens requires anthropic-messages or google-generative-ai"
+                    .into(),
+            );
+        }
+        map
     } else {
         None
     };
@@ -235,11 +294,6 @@ fn apply_model_capabilities(
             parsed_reasoning.level_map
         } else if reasoning_options_value.is_some() {
             None
-        } else if source == CatalogSource::LocalModelsJson
-            && spec.thinking_level_map.is_none()
-            && (reasoning_field == Some(true) || (base.is_none() && reasoning))
-        {
-            Some(ThinkingLevelMap::provider_default())
         } else {
             spec.thinking_level_map.clone()
         }
@@ -275,79 +329,6 @@ pub(super) fn api_format_from_models_dev_npm(npm: &str) -> Option<ApiFormat> {
         | "@llmgateway/ai-sdk-provider" => Some(ApiFormat::OpenAiChatCompletions),
         _ => None,
     }
-}
-
-fn default_catalog_model(model_id: &str) -> ModelSpec {
-    let mut model = ModelSpec::new(model_id);
-    model.capabilities.tool_use = false;
-    model
-}
-
-pub(crate) fn portable_model_from_canonical(
-    canonical_models: &Map<String, Value>,
-    model_id: &str,
-) -> Option<ModelSpec> {
-    let model_id = model_id.trim();
-    if model_id.is_empty() {
-        return None;
-    }
-    let value = canonical_models.get(model_id).or_else(|| {
-        // Proxies can replace or prepend a provider namespace. Match only a unique
-        // model name, retaining version/variant suffixes and the original API ID.
-        let name = model_id.rsplit('/').next()?;
-        if name.is_empty() {
-            return None;
-        }
-        let mut matches = canonical_models.iter().filter(|(canonical_id, _)| {
-            canonical_id
-                .rsplit('/')
-                .next()
-                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
-        });
-        let (_, value) = matches.next()?;
-        matches.next().is_none().then_some(value)
-    })?;
-    let model = value.as_object()?;
-    let outputs_text = model
-        .get("modalities")
-        .and_then(Value::as_object)
-        .and_then(|modalities| modalities.get("output"))
-        .and_then(Value::as_array)
-        .is_some_and(|modalities| {
-            modalities
-                .iter()
-                .any(|value| value.as_str() == Some("text"))
-        });
-    if !outputs_text || model.get("tool_call").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-
-    let mut spec = default_catalog_model(model_id);
-    spec.name = optional_string(model.get("name"));
-    apply_model_limits(&mut spec, model).ok()?;
-    let vision = model
-        .get("modalities")
-        .and_then(Value::as_object)
-        .and_then(|modalities| modalities.get("input"))
-        .map(|input| input_supports_images(input, CatalogSource::ModelsDev))
-        .transpose()
-        .ok()?
-        .unwrap_or(false);
-    spec.capabilities = ProviderCapabilities {
-        streaming: true,
-        tool_use: true,
-        vision,
-        thinking: model
-            .get("reasoning")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        system_prompt: true,
-        caching: false,
-    };
-    // Canonical metadata is portable; provider-specific request controls are not.
-    spec.thinking_level_map = None;
-    spec.thinking_toggle = false;
-    Some(spec)
 }
 
 fn parse_models_dev_modes(
@@ -426,7 +407,7 @@ fn merge_headers(target: &mut Vec<HeaderSpec>, incoming: Vec<HeaderSpec>) {
     }
 }
 
-fn parse_model_api(
+pub(super) fn parse_model_api(
     value: Option<&Value>,
     source: CatalogSource,
 ) -> Result<Option<ApiFormat>, String> {
@@ -656,6 +637,7 @@ struct ParsedReasoningOptions {
 fn parse_reasoning_options(
     value: Option<&Value>,
     source: CatalogSource,
+    api_format: ApiFormat,
 ) -> Result<ParsedReasoningOptions, String> {
     let Some(value) = value else {
         return Ok(ParsedReasoningOptions::default());
@@ -664,12 +646,17 @@ fn parse_reasoning_options(
         .as_array()
         .ok_or_else(|| "reasoningOptions must be an array".to_string())?;
     let mut parsed = ParsedReasoningOptions::default();
+    let mut budget_map = None;
     for (index, option) in options.iter().enumerate() {
         let option = option
             .as_object()
             .ok_or_else(|| format!("reasoningOptions[{index}] must be an object"))?;
         if source == CatalogSource::LocalModelsJson {
-            reject_unknown_fields(option, &["type", "values", "max"], "reasoningOptions entry")?;
+            reject_unknown_fields(
+                option,
+                &["type", "values", "min", "max"],
+                "reasoningOptions entry",
+            )?;
         }
         let option_type = option
             .get("type")
@@ -691,9 +678,47 @@ fn parse_reasoning_options(
                     values.iter().map(String::as_str),
                 ));
             }
-            "toggle" => parsed.toggle = true,
+            "toggle" => {
+                if matches!(
+                    api_format,
+                    ApiFormat::OpenAiChatCompletions
+                        | ApiFormat::AnthropicMessages
+                        | ApiFormat::GoogleGenerativeAi
+                ) {
+                    parsed.toggle = true;
+                } else if source == CatalogSource::LocalModelsJson {
+                    return Err(
+                        "toggle is not supported by Responses APIs; declare effort values instead"
+                            .into(),
+                    );
+                }
+            }
+            "budget_tokens" => {
+                if matches!(
+                    api_format,
+                    ApiFormat::AnthropicMessages | ApiFormat::GoogleGenerativeAi
+                ) {
+                    let min = optional_u64_field(option, "min", "reasoningOptions.min")?
+                        .map(u32::try_from)
+                        .transpose()
+                        .map_err(|_| "reasoningOptions.min must fit in u32".to_string())?;
+                    let max = optional_u64_field(option, "max", "reasoningOptions.max")?
+                        .map(u32::try_from)
+                        .transpose()
+                        .map_err(|_| "reasoningOptions.max must fit in u32".to_string())?;
+                    if min.zip(max).is_some_and(|(min, max)| min > max) {
+                        return Err("reasoningOptions.min must not exceed max".into());
+                    }
+                    budget_map = Some(native_budget_map(min, max, api_format));
+                } else if source == CatalogSource::LocalModelsJson {
+                    return Err("budget_tokens requires anthropic-messages or google-generative-ai; other endpoint encodings must use bodyParams".into());
+                }
+            }
             _ => {}
         }
+    }
+    if parsed.level_map.is_none() {
+        parsed.level_map = budget_map;
     }
     Ok(parsed)
 }
@@ -746,11 +771,64 @@ fn parse_thinking_level_value(
     label: &str,
 ) -> Result<Option<ThinkingLevelValue>, String> {
     match value {
-        None => Ok(None),
-        Some(Value::Null) => Ok(Some(ThinkingLevelValue::Disabled)),
+        None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) if !value.trim().is_empty() => {
             Ok(Some(ThinkingLevelValue::label(value.trim())))
         }
-        Some(_) => Err(format!("{label} must be a string or null")),
+        Some(Value::Number(value)) => Ok(Some(ThinkingLevelValue::Number(value.clone()))),
+        Some(Value::Object(value)) => {
+            reject_unknown_fields(value, &["budgetTokens"], label)?;
+            let tokens = value
+                .get("budgetTokens")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| format!("{label}.budgetTokens must fit in u32"))?;
+            Ok(Some(ThinkingLevelValue::Budget(tokens)))
+        }
+        Some(_) => Err(format!(
+            "{label} must be a string, number, budgetTokens object, or null"
+        )),
     }
 }
+
+fn native_budget_map(min: Option<u32>, max: Option<u32>, api: ApiFormat) -> ThinkingLevelMap {
+    let floor = min
+        .unwrap_or(1)
+        .max(if api == ApiFormat::AnthropicMessages {
+            1024
+        } else {
+            1
+        });
+    let budget = |tokens: u32| {
+        let tokens = tokens.max(floor);
+        let tokens = max.map_or(tokens, |max| tokens.min(max));
+        (tokens >= floor).then_some(ThinkingLevelValue::Budget(tokens))
+    };
+    ThinkingLevelMap::new(
+        (min == Some(0)).then_some(ThinkingLevelValue::Budget(0)),
+        None,
+        budget(1024),
+        budget(4096),
+        budget(8192),
+        budget(32768),
+        None,
+    )
+}
+
+fn map_has_budgets(map: &ThinkingLevelMap) -> bool {
+    [
+        &map.off,
+        &map.minimal,
+        &map.low,
+        &map.medium,
+        &map.high,
+        &map.xhigh,
+        &map.max,
+    ]
+    .into_iter()
+    .any(|value| matches!(value, Some(ThinkingLevelValue::Budget(_))))
+}
+
+#[cfg(test)]
+#[path = "reasoning_tests.rs"]
+mod reasoning_tests;

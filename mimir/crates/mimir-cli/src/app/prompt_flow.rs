@@ -513,35 +513,46 @@ impl App {
     }
 
     fn cycle_thinking_effort_from_command(&mut self) {
-        let effort = self.next_thinking_effort_for_current_model();
+        let Some(effort) = self.next_thinking_effort_for_current_model() else {
+            self.state
+                .push_system("This model has no declared reasoning controls.");
+            return;
+        };
         self.set_thinking_effort_from_command(effort);
     }
 
     fn set_thinking_effort_from_command(&mut self, requested: ThinkingEffort) {
-        let effort = self.clamp_thinking_effort_for_current_model(requested);
+        let Some(effort) = self.clamp_thinking_effort_for_current_model(requested) else {
+            self.state
+                .push_system("This model has no declared reasoning controls.");
+            return;
+        };
         let message = thinking_effort_command_message(requested, effort);
         self.set_thinking_effort(effort, Some(message));
     }
 
-    fn next_thinking_effort_for_current_model(&self) -> ThinkingEffort {
+    fn next_thinking_effort_for_current_model(&self) -> Option<ThinkingEffort> {
         let current = self.session.config.thinking_effort;
         let Some(connection) = self.session.connection.as_ref() else {
-            return current.next();
+            return Some(current.next());
         };
         current.next_for_model(
-            connection.model_supports_thinking(),
+            connection.thinking_toggle(),
             connection.thinking_level_map(),
         )
     }
 
-    fn clamp_thinking_effort_for_current_model(&self, effort: ThinkingEffort) -> ThinkingEffort {
+    fn clamp_thinking_effort_for_current_model(
+        &self,
+        effort: ThinkingEffort,
+    ) -> Option<ThinkingEffort> {
         let Some(connection) = self.session.connection.as_ref() else {
-            return effort;
+            return Some(effort);
         };
-        effort.clamp_for_model(
-            connection.model_supports_thinking(),
+        effort.clamp_to(&ThinkingEffort::supported_for_model(
+            connection.thinking_toggle(),
             connection.thinking_level_map(),
-        )
+        ))
     }
 
     pub(super) fn toggle_plan_mode(&mut self) {
