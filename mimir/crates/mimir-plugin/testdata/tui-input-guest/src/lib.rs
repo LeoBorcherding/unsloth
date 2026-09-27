@@ -3,7 +3,7 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({ path: "../../../mimir-plugin-sdk/wit", inline: r#"package mimir:fixture;
-    world fixture { include mimir:plugin/component@2.0.0; export mimir:tui/tui-input-handler@5.0.0; }"#, world: "fixture", generate_all });
+    world fixture { include mimir:plugin/component@2.0.0; export mimir:tui/tui-input-handler@6.0.0; }"#, world: "fixture", generate_all });
 
 use exports::mimir::tui::tui_input_handler;
 use mimir::tui::tui_broker as tui;
@@ -50,7 +50,7 @@ fn scene<'a>(
                         min_width: 1,
                         preferred_width: 40,
                         min_height: 2,
-                        max_height: 2,
+                        max_height: 3,
                     },
                     callbacks: [first, second]
                         .into_iter()
@@ -63,6 +63,7 @@ fn scene<'a>(
                     blocks: vec![
                         line(format!("calls:{calls} fired:{fired}"), first),
                         line("second".into(), second),
+                        tui::Block::Markdown("**Guest Markdown** and `code`".into()),
                     ],
                 },
                 narrow: None,

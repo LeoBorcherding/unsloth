@@ -20,7 +20,7 @@ pub(super) mod callback {
         world: "tui-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/tui-broker@5.0.0": super::wit,
+            "mimir:tui/tui-broker@6.0.0": super::wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -178,7 +178,7 @@ pub(super) mod completion_callback {
         world: "completion-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/composer@5.0.0": super::composer_wit,
+            "mimir:tui/composer@6.0.0": super::composer_wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -779,6 +779,7 @@ fn guest_input(input: TuiInput) -> wit::InputEvent {
 
 fn host_tui_span(span: wit::Span) -> SceneSpan {
     SceneSpan {
+        style: None,
         text: span.text,
         tone: match span.tone {
             wit::Tone::Normal => Tone::Normal,
@@ -855,6 +856,7 @@ fn host_tui_block(block: wit::Block) -> SceneBlock {
         },
         wit::Block::Line(line) => SceneBlock::Line(host_tui_line(line)),
         wit::Block::Paragraph(spans) => SceneBlock::Paragraph(host_tui_spans(spans)),
+        wit::Block::Markdown(source) => SceneBlock::Markdown(source),
         wit::Block::ItemList(lines) => {
             SceneBlock::List(lines.into_iter().map(host_tui_line).collect())
         }

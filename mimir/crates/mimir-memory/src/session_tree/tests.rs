@@ -166,6 +166,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
             },
             lines: vec![PluginSnapshotLine {
                 spans: vec![PluginSnapshotSpan {
+                    style: None,
                     text: "content".into(),
                     tone: PluginSnapshotTone::Accent,
                     emphasis: PluginSnapshotEmphasis::Bold,

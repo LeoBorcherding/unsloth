@@ -48,7 +48,7 @@ impl TuiBrokerService {
         host: HostFrame,
     ) -> PreparedScene {
         let class = LayoutClass::for_width(width);
-        let (source_revision, selected_view, snapshot) = {
+        let (source_revision, selected_view, snapshot, markdown) = {
             let Ok(mut state) = self.inner.state.lock() else {
                 return PreparedScene {
                     class,
@@ -130,7 +130,12 @@ impl TuiBrokerService {
                     }
                 }
             }
-            (state.revision, selected_view, visible)
+            (
+                state.revision,
+                selected_view,
+                visible,
+                state.markdown_renderer,
+            )
         };
         let extent = snapshot
             .iter()
@@ -290,7 +295,7 @@ impl TuiBrokerService {
                     ..SceneRect::default()
                 })
                 .width;
-            let content = scene_height(&surface.scene, columns)
+            let content = scene_height(&surface.scene, columns, markdown)
                 .max(surface.scene.bounds.min_height)
                 .min(surface.scene.bounds.max_height);
             surface.desired = content.saturating_add(surface.kind.vertical_chrome(content));
@@ -589,13 +594,20 @@ fn allocate_docked(selected: &mut [Selected], rows: u16, min_transcript: u16) ->
     slots
 }
 
-fn scene_height(scene: &SceneSnapshot, columns: u16) -> u16 {
+fn scene_height(
+    scene: &SceneSnapshot,
+    columns: u16,
+    markdown: Option<super::MarkdownRenderer>,
+) -> u16 {
     let height = scene
         .header
         .iter()
         .chain(&scene.blocks)
         .chain(&scene.footer)
         .map(|block| match block {
+            SceneBlock::Markdown(source) => {
+                super::controls::markdown_height(source, columns, markdown)
+            }
             SceneBlock::Paragraph(spans) => {
                 super::controls::layout_paragraph(spans, columns, |_, _, _| {})
             }
@@ -761,9 +773,9 @@ mod tests {
         broker.select_view(Some(broker.snapshot()[0].1)).unwrap();
         let loading = broker.prepare(80, 24, 0, host);
         assert_eq!(loading.selected_view, Some(ViewExtent::Composer));
-        assert_eq!(loading.surfaces[0].area.height, 1);
-        assert_eq!(loading.surfaces[0].area.y, 23);
-        assert_eq!(loading.frame.messages.height, 21);
+        assert_eq!(loading.surfaces[0].area.height, 4);
+        assert_eq!(loading.surfaces[0].area.y, 20);
+        assert_eq!(loading.frame.messages.height, 18);
         for region in [HostRegion::ComposerStatus, HostRegion::Footer] {
             assert!(!loading.native_region_visible(region));
         }
@@ -776,8 +788,8 @@ mod tests {
             .sync_owner(owner.clone(), vec![make_view("One\nTwo\nThree\nFour")])
             .unwrap();
         let answer = broker.prepare(80, 24, 0, host);
-        assert_eq!(answer.surfaces[0].area.height, 4);
-        assert_eq!(answer.frame.messages.height, 18);
+        assert_eq!(answer.surfaces[0].area.height, 7);
+        assert_eq!(answer.frame.messages.height, 15);
         broker
             .sync_owner(owner.clone(), vec![make_view(&"Answer\n".repeat(40))])
             .unwrap();

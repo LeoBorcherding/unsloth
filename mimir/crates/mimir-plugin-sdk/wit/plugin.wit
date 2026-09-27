@@ -1,11 +1,11 @@
 package mimir:plugin@2.0.0;
 
 world tui-callback {
-    export mimir:tui/tui-input-handler@5.0.0;
+    export mimir:tui/tui-input-handler@6.0.0;
 }
 
 world completion-callback {
-    export mimir:tui/completion-handler@5.0.0;
+    export mimir:tui/completion-handler@6.0.0;
 }
 
 /// Executable imports declare required host Services. Only activation is
@@ -31,9 +31,9 @@ world component {
     import mimir:mcp/mcp-runtime@2.0.0;
     import mimir:host/process@2.0.0;
     import mimir:host/host-paths@2.0.0;
-    import mimir:tui/tui-broker@5.0.0;
+    import mimir:tui/tui-broker@6.0.0;
 
-    import mimir:tui/composer@5.0.0;
+    import mimir:tui/composer@6.0.0;
 
     import mimir:usage/aggregate-usage@1.0.0;
     import mimir:bus/bus@1.0.0;
@@ -54,9 +54,9 @@ world component-full {
     export mimir:frontend/frontend@1.0.0;
     export mimir:services/service-handler@2.0.0;
     export mimir:bus/bus-provider@1.0.0;
-    export mimir:tui/tui-input-handler@5.0.0;
+    export mimir:tui/tui-input-handler@6.0.0;
 
-    export mimir:tui/completion-handler@5.0.0;
+    export mimir:tui/completion-handler@6.0.0;
     export mimir:observations/session-observer@3.0.0;
     export mimir:commands/human-command-handler@3.0.0;
     export mimir:prompt/lazy-skill-handler@2.0.0;

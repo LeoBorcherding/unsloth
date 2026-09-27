@@ -68,6 +68,7 @@ struct BrokerState {
     questions: BTreeMap<ContributionGeneration, question::QuestionState>,
     saved_snapshots: HashSet<ContributionGeneration>,
     next_inline_sequence: u64,
+    markdown_renderer: Option<MarkdownRenderer>,
 
     pending_inline_boundaries: Vec<InlineAnchor>,
 }
@@ -88,10 +89,40 @@ impl Default for TuiBrokerService {
     }
 }
 
+/// Host text-layout boundary. Rows must fit the supplied display-cell width.
+pub type MarkdownRenderer = fn(&str, u16) -> Vec<Vec<SceneSpan>>;
+
 impl TuiBrokerService {
     #[must_use]
     pub fn new() -> Self {
         Self::from_snapshot_saver(None)
+    }
+
+    /// Configure the host's Markdown renderer before publishing surfaces.
+    /// Its rows are authoritative for measurement, scrolling and saved projections.
+    ///
+    /// # Panics
+    /// Panics if the broker state lock was poisoned.
+    #[must_use]
+    pub fn with_markdown_renderer(self, render: MarkdownRenderer) -> Self {
+        self.inner
+            .state
+            .lock()
+            .expect("new broker state")
+            .markdown_renderer = Some(render);
+        self
+    }
+
+    /// Whether a visible prepared row needs the host's ordinary animation timer.
+    #[must_use]
+    pub fn has_visible_progress(&self) -> bool {
+        self.inner.state.lock().is_ok_and(|state| {
+            state
+                .input
+                .prepared
+                .iter()
+                .any(|surface| surface.content.rows.iter().any(|row| row.indeterminate))
+        })
     }
 
     #[must_use]

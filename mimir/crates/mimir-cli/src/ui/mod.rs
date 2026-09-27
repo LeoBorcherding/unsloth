@@ -1388,10 +1388,10 @@ mod tests {
         let mut prompt_cache = PromptRenderCache::default();
         let area = Rect::new(0, 0, 80, 20);
         for (text, height) in [
-            ("Loading answer…", 1),
+            ("Loading answer…", 4),
             (
                 "First answer line\nSecond answer line\nThird answer line",
-                3,
+                6,
             ),
         ] {
             app.tui_broker()

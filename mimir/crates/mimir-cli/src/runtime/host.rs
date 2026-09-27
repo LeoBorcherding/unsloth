@@ -241,7 +241,8 @@ fn session_tui_broker(
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-    });
+    })
+    .with_markdown_renderer(crate::ui::scenes::markdown_rows);
     broker.sync_composer(
         mimir_plugin::ComposerDraft {
             session_id: composer_session_id,

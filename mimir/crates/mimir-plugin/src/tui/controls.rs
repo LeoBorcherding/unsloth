@@ -24,6 +24,8 @@ pub struct PreparedContent {
 pub struct PreparedRow {
     pub area: SceneRect,
     pub spans: Vec<SceneSpan>,
+    /// The first cell is an activity glyph animated by the host's visual timer.
+    pub indeterminate: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,6 +163,7 @@ fn boundary(text: &str, mut index: usize) -> usize {
 #[derive(Default)]
 struct Row {
     spans: Vec<SceneSpan>,
+    indeterminate: bool,
     hits: Vec<Hit>,
     cursor: Option<u16>,
     /// Columns `(start, width)` of the selected tab or list item in this row.
@@ -269,6 +272,7 @@ fn truncate(spans: &[SceneSpan], limit: usize) -> (Vec<SceneSpan>, bool) {
         }
         if !text.is_empty() {
             kept.push(SceneSpan {
+                style: span.style,
                 text,
                 tone: span.tone,
                 emphasis: span.emphasis,
@@ -297,6 +301,7 @@ fn prepare_rows(
     columns: u16,
     state: &mut SurfaceState,
     focused: Option<&str>,
+    markdown: Option<super::MarkdownRenderer>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for block in blocks {
@@ -359,6 +364,7 @@ fn prepare_rows(
                 rows.push(Row::text(line.spans.clone()).callback(line.callback, columns));
             }
             SceneBlock::Paragraph(spans) => rows.extend(paragraph_rows(spans, columns)),
+            SceneBlock::Markdown(source) => rows.extend(markdown_rows(source, columns, markdown)),
             SceneBlock::List(lines) => {
                 for line in lines {
                     let mut row = Row::text(vec![SceneSpan::plain("• ")]);
@@ -377,7 +383,9 @@ fn prepare_rows(
                 current,
                 total,
             } => {
-                rows.push(Row::text(progress_spans(label, *current, *total, columns)));
+                let mut row = Row::text(progress_spans(label, *current, *total, columns));
+                row.indeterminate = total.is_none() && columns > 0;
+                rows.push(row);
             }
             SceneBlock::ActivityCalendar { days } => {
                 rows.extend(activity_calendar_rows(days, columns));
@@ -391,6 +399,24 @@ fn prepare_rows(
     }
     rows
 }
+fn markdown_rows(source: &str, columns: u16, render: Option<super::MarkdownRenderer>) -> Vec<Row> {
+    if columns == 0 {
+        return Vec::new();
+    }
+    match render {
+        Some(render) => render(source, columns).into_iter().map(Row::text).collect(),
+        None => paragraph_rows(&[SceneSpan::plain(source)], columns),
+    }
+}
+
+pub(super) fn markdown_height(
+    source: &str,
+    columns: u16,
+    render: Option<super::MarkdownRenderer>,
+) -> usize {
+    markdown_rows(source, columns, render).len()
+}
+
 fn progress_spans(
     label: &[SceneSpan],
     current: u64,
@@ -402,7 +428,11 @@ fn progress_spans(
         return Vec::new();
     }
     let Some(total) = total.filter(|total| *total > 0) else {
-        let mut spans = vec![SceneSpan::plain(format!("⋯ {current} "))];
+        let mut spans = vec![SceneSpan::plain(if current == 0 {
+            "⠋ ".into()
+        } else {
+            format!("⠋ {current} ")
+        })];
         spans.extend_from_slice(label);
         return clip(&spans, columns);
     };
@@ -419,11 +449,13 @@ fn progress_spans(
         usize::try_from(u128::from(current.min(total)) * bar_width as u128 / u128::from(total))
             .expect("filled columns cannot exceed the u16 viewport width");
     spans.push(SceneSpan {
+        style: None,
         text: "━".repeat(filled),
         tone: Tone::Accent,
         emphasis: Emphasis::Plain,
     });
     spans.push(SceneSpan {
+        style: None,
         text: "─".repeat(bar_width - filled),
         tone: Tone::Muted,
         emphasis: Emphasis::Plain,
@@ -439,13 +471,13 @@ fn paragraph_rows(spans: &[SceneSpan], columns: u16) -> Vec<Row> {
     let height = layout_paragraph(spans, columns, |index, text, span| {
         rows.resize_with(index + 1, Row::default);
         let row = &mut rows[index].spans;
-        if let Some(last) = row
-            .last_mut()
-            .filter(|last| last.tone == span.tone && last.emphasis == span.emphasis)
-        {
+        if let Some(last) = row.last_mut().filter(|last| {
+            last.tone == span.tone && last.emphasis == span.emphasis && last.style == span.style
+        }) {
             last.text.push_str(text);
         } else {
             row.push(SceneSpan {
+                style: span.style,
                 text: text.into(),
                 tone: span.tone,
                 emphasis: span.emphasis,
@@ -647,6 +679,7 @@ fn field_row(
     }
     let shown = if field.value.is_empty() {
         vec![SceneSpan {
+            style: None,
             text: placeholder.into(),
             tone: Tone::Muted,
             emphasis: Emphasis::Plain,
@@ -747,7 +780,7 @@ impl BrokerState {
                 .controls
                 .entry((surface.owner.clone(), surface.stable_id.clone()))
                 .or_default();
-            surface.content = prepare(surface, state, focus.as_ref());
+            surface.content = prepare(surface, state, focus.as_ref(), self.markdown_renderer);
         }
         self.input.prepared = surfaces.to_vec();
         self.reconcile_input();
@@ -764,7 +797,7 @@ impl BrokerState {
                         .controls
                         .get_mut(&(surface.owner.clone(), surface.stable_id.clone()))
                 {
-                    surface.content = prepare(surface, state, Some(&focus));
+                    surface.content = prepare(surface, state, Some(&focus), self.markdown_renderer);
                 }
             }
             self.input.prepared = surfaces.to_vec();
@@ -801,6 +834,7 @@ fn prepare(
     surface: &PreparedSurface,
     state: &mut SurfaceState,
     focus: Option<&SurfaceFocus>,
+    markdown: Option<super::MarkdownRenderer>,
 ) -> PreparedContent {
     let focused_control = match focus {
         Some(SurfaceFocus::Control(control)) => Some(control.as_str()),
@@ -814,9 +848,27 @@ fn prepare(
             matches!(block, SceneBlock::TextField { control, .. } if &control.id == id)
         }));
     }
-    let header = prepare_rows(&surface.scene.header, area.width, state, focused_control);
-    let body = prepare_rows(&surface.scene.blocks, area.width, state, focused_control);
-    let footer = prepare_rows(&surface.scene.footer, area.width, state, focused_control);
+    let header = prepare_rows(
+        &surface.scene.header,
+        area.width,
+        state,
+        focused_control,
+        markdown,
+    );
+    let body = prepare_rows(
+        &surface.scene.blocks,
+        area.width,
+        state,
+        focused_control,
+        markdown,
+    );
+    let footer = prepare_rows(
+        &surface.scene.footer,
+        area.width,
+        state,
+        focused_control,
+        markdown,
+    );
     let [header_area, body_area, footer_area] = split_viewport(
         area,
         u16::try_from(header.len()).unwrap_or(u16::MAX),
@@ -868,45 +920,50 @@ fn prepare(
                 .enumerate()
                 .map(|(index, row)| (usize::from(area.height) - footer_height + index, row)),
         );
-    for (index, mut row) in visible {
-        let y = area.y + u16::try_from(index).unwrap_or(0);
-        let row_area = SceneRect {
-            y,
-            height: 1,
-            ..area
-        };
-        content.rows.push(PreparedRow {
-            area: row_area,
-            spans: clip(&row.spans, usize::from(area.width)),
-        });
-        let focused_row = matches!(focus, Some(SurfaceFocus::Handler(_)))
-            && focus.is_some_and(|focus| row.hits.iter().any(|hit| hit.addresses(focus)));
-        for hit in &mut row.hits {
-            hit.area.x += area.x;
-            hit.area.y = y;
-        }
-        content.hits.extend(row.hits);
-        if let Some(x) = row.cursor {
-            content.cursor = Some(SceneRect {
-                x: area.x + x,
-                y,
-                width: 1,
+    for (index, row) in visible {
+        content.place_row(
+            row,
+            SceneRect {
+                y: area.y + u16::try_from(index).unwrap_or(0),
                 height: 1,
-            });
-        }
-        if let Some((x, width)) = row.selection.or(focused_row.then_some((0, area.width))) {
-            content.selections.push(SceneRect {
-                x: area.x + x,
-                y,
-                width,
-                height: 1,
-            });
-        }
+                ..area
+            },
+            focus,
+        );
     }
     content
 }
 
 impl PreparedContent {
+    fn place_row(&mut self, mut row: Row, area: SceneRect, focus: Option<&SurfaceFocus>) {
+        self.rows.push(PreparedRow {
+            area,
+            spans: clip(&row.spans, usize::from(area.width)),
+            indeterminate: row.indeterminate,
+        });
+        let focused_row = matches!(focus, Some(SurfaceFocus::Handler(_)))
+            && focus.is_some_and(|focus| row.hits.iter().any(|hit| hit.addresses(focus)));
+        for hit in &mut row.hits {
+            hit.area.x += area.x;
+            hit.area.y = area.y;
+        }
+        self.hits.extend(row.hits);
+        if let Some(x) = row.cursor {
+            self.cursor = Some(SceneRect {
+                x: area.x + x,
+                width: 1,
+                ..area
+            });
+        }
+        if let Some((x, width)) = row.selection.or(focused_row.then_some((0, area.width))) {
+            self.selections.push(SceneRect {
+                x: area.x + x,
+                width,
+                ..area
+            });
+        }
+    }
+
     fn index_body_targets(&mut self, body: &[Row]) {
         for (index, row) in body.iter().enumerate() {
             for hit in &row.hits {
@@ -1272,6 +1329,7 @@ mod presentation_tests {
         let spans = [
             SceneSpan::plain(""),
             SceneSpan {
+                style: None,
                 text: "e".into(),
                 tone: Tone::Accent,
                 emphasis: Emphasis::Bold,
@@ -1373,7 +1431,7 @@ mod presentation_tests {
         assert!(half.contains('━') && half.contains('─'));
         assert!(half.ends_with(" 5/10"));
         let unknown = text(&progress_spans(&label, 42, None, 40));
-        assert!(unknown.starts_with("⋯ 42 "));
+        assert!(unknown.starts_with("⠋ 42 "));
         assert!(!unknown.contains('%'));
         assert!(progress_spans(&label, 0, None, 0).is_empty());
     }
@@ -1381,6 +1439,7 @@ mod presentation_tests {
     #[test]
     fn paragraphs_wrap_graphemes_and_keep_style() {
         let spans = [SceneSpan {
+            style: None,
             text: "ab鳥e\u{301}👩‍💻\nnext".into(),
             tone: Tone::Accent,
             emphasis: Emphasis::Bold,
@@ -1416,6 +1475,7 @@ mod presentation_tests {
         assert!(clip(&plain("hello"), 0).is_empty());
         let styled = [
             SceneSpan {
+                style: None,
                 text: "ab".into(),
                 tone: Tone::Accent,
                 emphasis: Emphasis::Bold,

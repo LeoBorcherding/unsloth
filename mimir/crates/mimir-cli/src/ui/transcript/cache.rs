@@ -9,7 +9,6 @@ use std::{
 
 use ratatui::{
     layout::{Alignment, Rect},
-    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -303,7 +302,7 @@ impl TranscriptAssembly {
         for row in &surface.content.rows {
             let index = usize::from(row.area.y.saturating_sub(origin));
             if let Some(line) = lines.get_mut(index) {
-                *line = Line::from(row.spans.iter().map(inline_span).collect::<Vec<_>>());
+                *line = crate::ui::scenes::scene_row(row);
             }
         }
         let start = self
@@ -1126,26 +1125,6 @@ fn render_live_slice(
         &mut cache,
     )
     .0
-}
-
-fn inline_span(span: &mimir_plugin::SceneSpan) -> Span<'static> {
-    let color = match span.tone {
-        mimir_plugin::Tone::Normal => theme::text_color(),
-        mimir_plugin::Tone::Muted => theme::muted_color(),
-        mimir_plugin::Tone::Accent => theme::accent_color(),
-        mimir_plugin::Tone::Success => theme::success_color(),
-        mimir_plugin::Tone::Warning => theme::warning_color(),
-        mimir_plugin::Tone::Error => theme::error_color(),
-    };
-    let modifier = match span.emphasis {
-        mimir_plugin::Emphasis::Plain => Modifier::empty(),
-        mimir_plugin::Emphasis::Bold => Modifier::BOLD,
-        mimir_plugin::Emphasis::Dim => Modifier::DIM,
-    };
-    Span::styled(
-        span.text.clone(),
-        Style::default().fg(color).add_modifier(modifier),
-    )
 }
 
 impl ChainedTranscriptLayout {

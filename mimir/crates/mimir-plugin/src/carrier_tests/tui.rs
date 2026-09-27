@@ -52,6 +52,10 @@ async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generatio
     broker.prepare(80, 24, 0, HostFrame::default());
     assert_eq!(runtime.live_instance_count(), 1);
     let old = broker.snapshot()[0].1;
+    assert!(matches!(
+        &broker.snapshot()[0].2.scenes.as_ref().unwrap().wide.blocks[2],
+        crate::SceneBlock::Markdown(source) if source == "**Guest Markdown** and `code`"
+    ));
     assert_eq!(
         broker.route_input(key('a')).await.unwrap(),
         InputOutcome::Consumed

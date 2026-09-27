@@ -256,6 +256,7 @@ fn wrapped(
         .filter(|character| *character == '\n' || !character.is_control())
         .collect::<String>();
     let span = SceneSpan {
+        style: None,
         text,
         tone: if selected { Tone::Accent } else { Tone::Normal },
         emphasis: if selected {

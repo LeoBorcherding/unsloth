@@ -907,6 +907,7 @@ impl App {
             .is_some()
             || self.state.active_thinking_animation_tick().is_some()
             || self.subagent_animation_active
+            || self.tui_broker().has_visible_progress()
             || self.state.view.pending_tool_animation_visible
         {
             schedule.request(now + VISUAL_FRAME_INTERVAL);

@@ -53,6 +53,8 @@ interface tui-broker {
         action(action),
         line(line),
         paragraph(list<span>),
+        /// Host-rendered Markdown, wrapped at the actual content width.
+        markdown(string),
         item-list(list<line>),
         key-value(key-value),
         progress(progress),

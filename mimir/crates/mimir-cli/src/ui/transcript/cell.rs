@@ -149,7 +149,10 @@ fn plugin_snapshot_lines(
                         mimir_memory::PluginSnapshotEmphasis::Bold => Modifier::BOLD,
                         mimir_memory::PluginSnapshotEmphasis::Dim => Modifier::DIM,
                     };
-                    Span::styled(span.text.clone(), style.add_modifier(modifier))
+                    Span::styled(
+                        span.text.clone(),
+                        span.style.unwrap_or_else(|| style.add_modifier(modifier)),
+                    )
                 })
                 .collect::<Vec<_>>(),
         );
@@ -651,6 +654,49 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn saved_markdown_styles_survive_reload_and_narrow_wrapping() {
+        let style = theme::inline_code_style().add_modifier(Modifier::BOLD | Modifier::ITALIC);
+        let snapshot = mimir_memory::PluginDisplaySnapshot {
+            plugin_id: "markdown".into(),
+            title: "Answer".into(),
+            revision: 1,
+            anchor: mimir_memory::PluginSnapshotAnchor {
+                turn: 0,
+                part: 0,
+                sequence: 0,
+            },
+            fallback: "code words".into(),
+            lines: vec![mimir_memory::PluginSnapshotLine {
+                spans: vec![mimir_memory::PluginSnapshotSpan {
+                    text: "code words".into(),
+                    tone: mimir_memory::PluginSnapshotTone::Normal,
+                    emphasis: mimir_memory::PluginSnapshotEmphasis::Plain,
+                    style: Some(style),
+                }],
+            }],
+        };
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let restored = serde_json::from_str(&json).unwrap();
+        for width in [8, 80] {
+            let rows = plugin_snapshot_lines(&restored, width);
+            let content = rows
+                .iter()
+                .skip(1)
+                .flat_map(|row| &row.line.spans)
+                .collect::<Vec<_>>();
+            assert!(!content.is_empty());
+            assert!(content.iter().all(|span| span.style == style));
+            assert!(
+                content
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+                    .contains("code")
+            );
+        }
+    }
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans

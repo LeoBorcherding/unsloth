@@ -9,6 +9,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+ratatui-core = { version = "0.1.2", default-features = false }
 async-trait.workspace = true
 
 chrono.workspace = true

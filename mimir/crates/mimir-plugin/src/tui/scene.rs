@@ -54,6 +54,8 @@ pub struct SceneSpan {
     pub text: String,
     pub tone: Tone,
     pub emphasis: Emphasis,
+    /// Exact host-rendered styling; guest spans use semantic tone and emphasis.
+    pub style: Option<ratatui_core::style::Style>,
 }
 
 impl SceneSpan {
@@ -62,6 +64,7 @@ impl SceneSpan {
             text: text.into(),
             tone: Tone::Normal,
             emphasis: Emphasis::Plain,
+            style: None,
         }
     }
 }
@@ -113,6 +116,8 @@ pub enum SceneBlock {
     },
     Line(SceneLine),
     Paragraph(Vec<SceneSpan>),
+    /// Markdown source rendered and wrapped by the host's text renderer.
+    Markdown(String),
     List(Vec<SceneLine>),
     KeyValue {
         key: Vec<SceneSpan>,
@@ -230,6 +235,19 @@ impl SurfaceKind {
     #[must_use]
     pub fn content_area(&self, area: SceneRect) -> SceneRect {
         let (horizontal, top, bottom) = match self {
+            Self::View {
+                extent: ViewExtent::Composer,
+                ..
+            } => {
+                let (top, bottom) = match area.height {
+                    0..=2 => (0, 0),
+                    // Preserve body rows in short composer viewports before
+                    // spending space on top/bottom breathing room.
+                    3..=6 => (1, 0),
+                    _ => (2, 1),
+                };
+                (if area.width >= 8 { 2 } else { 0 }, top, bottom)
+            }
             Self::Overlay { .. } if area.width >= 8 && area.height >= 7 => (3, 2, 2),
             Self::Overlay { .. } if area.width >= 8 && area.height >= 5 => (3, 1, 1),
             Self::Panel { .. } => {
@@ -248,8 +266,12 @@ impl SurfaceKind {
 
     pub(super) fn horizontal_chrome(&self) -> u16 {
         match self {
+            Self::View {
+                extent: ViewExtent::Composer,
+                ..
+            }
+            | Self::Panel { .. } => 4,
             Self::Overlay { .. } => 6,
-            Self::Panel { .. } => 4,
             _ => 0,
         }
     }
@@ -257,6 +279,10 @@ impl SurfaceKind {
     /// Rows added around `content` rows; a short panel keeps every row for content.
     pub(super) fn vertical_chrome(&self, content: u16) -> u16 {
         match self {
+            Self::View {
+                extent: ViewExtent::Composer,
+                ..
+            } => 3,
             Self::Overlay { .. } => 4,
             Self::Panel { .. } if content.saturating_add(2) >= PANEL_PADDED_MIN_HEIGHT => 2,
             _ => 0,
@@ -266,6 +292,7 @@ impl SurfaceKind {
     pub(super) fn snapshot_span(span: SceneSpan) -> mimir_memory::PluginSnapshotSpan {
         mimir_memory::PluginSnapshotSpan {
             text: span.text,
+            style: span.style,
             tone: match span.tone {
                 Tone::Normal => mimir_memory::PluginSnapshotTone::Normal,
                 Tone::Muted => mimir_memory::PluginSnapshotTone::Muted,

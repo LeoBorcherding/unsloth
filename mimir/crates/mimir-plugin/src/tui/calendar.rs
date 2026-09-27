@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 fn text(value: impl Into<String>) -> SceneSpan {
     SceneSpan {
+        style: None,
         text: value.into(),
         tone: Tone::Muted,
         emphasis: Emphasis::Plain,
@@ -12,6 +13,7 @@ fn text(value: impl Into<String>) -> SceneSpan {
 }
 fn cell(level: u8) -> SceneSpan {
     SceneSpan {
+        style: None,
         text: match level {
             0 => "· ",
             1 => "░ ",

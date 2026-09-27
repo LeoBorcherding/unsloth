@@ -15,6 +15,9 @@ use crate::app::App;
 
 use super::{status_band, subagents, theme};
 
+#[cfg(test)]
+mod markdown_tests;
+
 const NATIVE_STATUS_OWNER: &str = "mimir.status";
 const NATIVE_SUBAGENTS_OWNER: &str = "mimir.subagents";
 
@@ -213,6 +216,7 @@ fn semantic_line(line: Line<'static>) -> SceneLine {
             .spans
             .into_iter()
             .map(|span| SceneSpan {
+                style: None,
                 text: span.content.into_owned(),
                 tone: style_tone(span.style),
                 emphasis: if span.style.add_modifier.contains(Modifier::BOLD) {
@@ -293,6 +297,20 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
     if matches!(surface.kind, SurfaceKind::Overlay { .. }) && area.width >= 8 && area.height >= 5 {
         super::overlays::render_modal_frame(area, buffer);
     }
+    if matches!(
+        surface.kind,
+        SurfaceKind::View {
+            extent: mimir_plugin::ViewExtent::Composer,
+            ..
+        }
+    ) && surface.content_area().y > surface.area.y
+    {
+        Paragraph::new(Line::styled(
+            "─".repeat(usize::from(area.width)),
+            theme::muted_style(),
+        ))
+        .render(Rect { height: 1, ..area }, buffer);
+    }
     for selection in &surface.content.selections {
         buffer.set_style(
             absolute_rect(*selection, origin),
@@ -300,13 +318,51 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
         );
     }
     for row in &surface.content.rows {
-        Paragraph::new(Line::from(scene_spans(&row.spans)))
-            .render(absolute_rect(row.area, origin), buffer);
+        Paragraph::new(scene_row(row)).render(absolute_rect(row.area, origin), buffer);
     }
     if let Some(cursor) = surface.content.cursor {
         let cursor = absolute_rect(cursor, origin);
         buffer.set_style(cursor, Style::default().add_modifier(Modifier::REVERSED));
     }
+}
+
+/// Use the transcript renderer for scene layout, retaining every native style.
+pub(crate) fn markdown_rows(source: &str, columns: u16) -> Vec<Vec<SceneSpan>> {
+    if columns == 0 {
+        return Vec::new();
+    }
+    super::markdown::render_markdown(&super::terminal_text(source), columns)
+        .into_iter()
+        .map(|linked| {
+            let line = linked.line;
+            line.spans
+                .into_iter()
+                .filter(|span| !span.content.is_empty())
+                .map(|span| SceneSpan {
+                    text: span.content.into_owned(),
+                    tone: Tone::Normal,
+                    emphasis: Emphasis::Plain,
+                    style: Some(line.style.patch(span.style)),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+pub(super) fn scene_row(row: &mimir_plugin::PreparedRow) -> Line<'static> {
+    let mut spans = scene_spans(&row.spans);
+    if row.indeterminate
+        && let Some(first) = spans.first_mut()
+    {
+        static START: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let frame = usize::try_from((START.elapsed().as_millis() / 80) % 10).unwrap_or(0);
+        let suffix = first.content.chars().skip(1).collect::<String>();
+        first.content = format!("{}{suffix}", FRAMES[frame]).into();
+        first.style = theme::tool_name_style();
+    }
+    Line::from(spans)
 }
 
 pub(super) fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
@@ -328,7 +384,8 @@ pub(super) fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
             };
             Span::styled(
                 span.text.clone(),
-                Style::default().fg(color).add_modifier(modifier),
+                span.style
+                    .unwrap_or_else(|| Style::default().fg(color).add_modifier(modifier)),
             )
         })
         .collect()

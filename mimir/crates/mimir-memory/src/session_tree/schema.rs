@@ -76,6 +76,9 @@ pub struct PluginSnapshotSpan {
     pub text: String,
     pub tone: PluginSnapshotTone,
     pub emphasis: PluginSnapshotEmphasis,
+    /// Frozen host-rendered Markdown style, when semantic styling is insufficient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<ratatui_core::style::Style>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
