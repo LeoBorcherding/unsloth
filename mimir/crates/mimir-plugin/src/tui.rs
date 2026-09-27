@@ -245,6 +245,20 @@ impl TuiBrokerService {
         Ok(())
     }
 
+    /// The live selected view, including while native questions temporarily suspend it.
+    #[must_use]
+    pub fn selected_view_extent(&self) -> Option<ViewExtent> {
+        let state = self.inner.state.lock().ok()?;
+        let stored = state.contributions.get(&state.selected_view?)?;
+        if !state.live(stored) {
+            return None;
+        }
+        match stored.contribution.kind {
+            SurfaceKind::View { extent, .. } => Some(extent),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> Vec<(TuiOwner, ContributionGeneration, SurfaceContribution)> {
         let Ok(state) = self.inner.state.lock() else {

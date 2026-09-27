@@ -444,6 +444,92 @@ async fn prompt_input_mode_render_matrix() {
 }
 
 #[tokio::test]
+async fn argument_placeholders_render_gray_without_editing_input() {
+    for inline in [false, true] {
+        for text in [
+            "/effort",
+            "/effort ",
+            "/effort high",
+            "/eff",
+            "/model",
+            "/plan",
+        ] {
+            let mut app = App::new();
+            if inline {
+                let mut commands = CommandPalette::inline(crate::commands::test_command_snapshot());
+                commands.filter.insert_str(&text[1..]);
+                app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
+            } else {
+                app.state.insert_str(text);
+            }
+            let area = Rect::new(0, 0, 90, 3);
+            let mut buffer = Buffer::empty(area);
+            let mut cache = PromptRenderCache::default();
+            render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+            let row = row_text(&buffer, area, 1);
+            let hint = match text {
+                "/effort" | "/effort " => Some("[off|minimal|low|medium|high|xhigh|max]"),
+                "/plan" => Some("[task]"),
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                let x = cell_x_for_text(&buffer, area, 1, hint);
+                assert_eq!(buffer[(x, 1)].fg, super::super::theme::subtle_color());
+                assert!(row_has_cursor_background(&buffer, area, 1));
+            } else {
+                assert!(!row.contains('['), "{row}");
+            }
+            let actual = if let Overlay::CommandMenu(commands) = &app.state.view.overlay {
+                commands.filter.text()
+            } else {
+                app.state.prompt.text()
+            };
+            assert_eq!(actual, text);
+        }
+    }
+}
+
+#[tokio::test]
+async fn plugin_argument_placeholder_clips_inside_composer_border() {
+    use crate::commands::{
+        CommandArgument, CommandDescriptor, CommandOutcome, CommandOwner, HumanCommandRegistry,
+    };
+    let registry = HumanCommandRegistry::new();
+    registry
+        .add(
+            CommandOwner::guest("example.questions", "activation"),
+            CommandDescriptor::new(
+                "ask",
+                "Ask a question",
+                CommandArgument::optional("question"),
+                0,
+            ),
+            |_| async { Ok(CommandOutcome::Handled) },
+        )
+        .unwrap();
+    for width in [10, 14, 40] {
+        let mut app = App::new();
+        let mut commands = CommandPalette::inline(registry.snapshot());
+        commands.filter.insert_str("ask");
+        app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
+        let area = Rect::new(0, 0, width, 3);
+        let mut buffer = Buffer::empty(area);
+        render_prompt_area_cached(&app, area, &mut PromptRenderCache::default(), &mut buffer);
+        let row = row_text(&buffer, area, 1);
+        if width == 40 {
+            assert!(row.contains("/ask [question]"), "{row}");
+        } else if width == 14 {
+            assert!(row.contains("/ask [que│"), "{row}");
+        } else {
+            assert!(!row.contains('['), "{row}");
+        }
+        assert_eq!(buffer[(width - 1, 0)].symbol(), "╮");
+        assert_eq!(buffer[(width - 1, 1)].symbol(), "│");
+        assert_eq!(buffer[(width - 1, 2)].symbol(), "╯");
+    }
+}
+
+#[tokio::test]
 async fn inline_command_menu_filter_renders_in_prompt_area() {
     let mut app = App::new();
     app.state.insert_str("draft");

@@ -156,12 +156,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "mcp_runtime",
     ),
     entry(
-        "mimir:tui/tui-broker@4.1.0",
+        "mimir:tui/tui-broker@5.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@4.1.0",
+        "mimir:tui/composer@5.0.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -573,7 +573,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["4.1.1", "4.2.0"] {
+        for version in ["5.0.1", "5.1.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -667,33 +667,29 @@ mod tests {
     }
 
     #[test]
-    fn tui_4_0_guest_links_against_4_1_host() {
+    fn tui_current_guest_links_and_previous_major_is_rejected() {
         let mut config = wasmtime::Config::new();
         config
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        // A component built against the 4.0 contract, whose handler resource
-        // has no `id`, without rebuilding it; 4.1 guests may import `id`.
-        for (version, id) in [
-            ("4.0.0", ""),
-            (
-                "4.1.0",
-                r#"(export "[method]input-handler.id"
-                    (func (param "self" (borrow $handler)) (result u64)))"#,
-            ),
-        ] {
+        for version in ["4.0.0", "4.1.0", "5.0.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
                         (export "input-handler" (type $handler (sub resource)))
                         (type $owned (own $handler))
                         (export "[constructor]input-handler" (func (result $owned)))
-                        {id}))
+                        (export "[method]input-handler.id"
+                            (func (param "self" (borrow $handler)) (result u64)))))
                     (import "mimir:tui/tui-broker@{version}" (instance (type $service))))"#,
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
+            if version != "5.0.0" {
+                assert!(inspect_imports(&engine, &component).is_err(), "{version}");
+                continue;
+            }
             let imports = inspect_imports(&engine, &component).unwrap();
             assert_eq!(imports, [HostImport::TuiBroker], "{version}");
             let mut linker = component::Linker::<GuestStore>::new(&engine);

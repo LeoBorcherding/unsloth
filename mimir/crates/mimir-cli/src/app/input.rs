@@ -19,6 +19,24 @@ use super::ui_action::{GlobalAction, UiAction};
 use super::{App, MOUSE_SCROLL_ROWS};
 
 impl App {
+    pub(crate) fn prompt_argument_hint(&self) -> Option<String> {
+        if self.state.view.overlay.is_open()
+            || !self.state.transcript.active_requests().is_empty()
+            || self.state.input_mode() != InputMode::Chat
+        {
+            return None;
+        }
+        let text = self.state.prompt.text();
+        if !text.starts_with('/') {
+            return None;
+        }
+        self.controller()
+            .command_snapshot()
+            .ok()?
+            .argument_hint(&text)
+            .map(str::to_owned)
+    }
+
     #[cfg(test)]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
         self.handle_key_events_at(key_event, std::time::Instant::now())

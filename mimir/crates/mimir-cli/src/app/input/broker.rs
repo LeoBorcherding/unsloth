@@ -12,6 +12,15 @@ impl App {
             .view
             .host_input_state(&self.state.plan, &self.state.transcript);
         host.goal = self.goal_view().is_some() && !self.state.view.is_streaming;
+        // The inline command menu belongs to the suspended native composer;
+        // real host overlays and questions still retain their input priority.
+        if matches!(
+            self.state.view.overlay,
+            crate::state::Overlay::CommandMenu(_)
+        ) && self.tui_broker().selected_view_extent() == Some(mimir_plugin::ViewExtent::Composer)
+        {
+            host.overlay = false;
+        }
         self.tui_broker().set_host_input(host);
         if let Some(area) = self.state.view.root_area {
             crate::ui::scenes::sync_overlay(self, area);

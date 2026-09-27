@@ -206,7 +206,7 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
         ),
         native_command(
             "effort",
-            "[off|minimal|low|medium|high|xhigh|max] Set effort",
+            "Set effort",
             CommandArgument::optional("off|minimal|low|medium|high|xhigh|max"),
             12,
             [],
@@ -351,6 +351,10 @@ impl CommandPalette {
                     )
             })
             .then_some((text, cursor))
+    }
+
+    pub(crate) fn argument_hint(&self) -> Option<&str> {
+        self.snapshot.argument_hint(&self.filter.text())
     }
 
     pub fn accept_filter(&self) -> Option<Result<AcceptedCommand, CommandRegistryError>> {

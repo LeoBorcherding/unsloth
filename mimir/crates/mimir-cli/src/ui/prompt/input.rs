@@ -1,4 +1,11 @@
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::{
+    buffer::{Buffer, CellWidth},
+    layout::Rect,
+    text::Span,
+    widgets::{Paragraph, Widget},
+};
+
+use crate::ui::theme::{prompt_style, subtle_color};
 
 use crate::{
     app::App,
@@ -147,6 +154,12 @@ fn render_prompt_input(
     let answering_user_request = !app.state.transcript.active_requests().is_empty();
     if let Overlay::CommandMenu(commands) = &app.state.view.overlay {
         render_text_editor(&commands.filter, editor_area, cursor_enabled, buf);
+        render_argument_hint(
+            &commands.filter.text(),
+            commands.argument_hint(),
+            editor_area,
+            buf,
+        );
     } else if app.state.prompt.is_empty() {
         let cursor_visible = cursor_enabled && !app.state.view.overlay.is_open();
         render_empty_prompt(
@@ -157,9 +170,31 @@ fn render_prompt_input(
         );
     } else if let Some(projection) = prepared.projection {
         render_prompt_projection(&projection, editor_area, buf);
+        render_argument_hint(
+            &app.state.prompt.text(),
+            app.prompt_argument_hint().as_deref(),
+            editor_area,
+            buf,
+        );
     }
 
     if frame == PromptFrame::FullBorder {
         normalize_prompt_editor_background(area, buf);
     }
+}
+
+/// Ghost text is clipped to the current row, never changes wrapping or submitted input,
+/// and leaves the trailing cursor cell untouched.
+fn render_argument_hint(text: &str, hint: Option<&str>, area: Rect, buf: &mut Buffer) {
+    let Some(hint) = hint else { return };
+    let offset = text.cell_width().saturating_add(1);
+    if area.is_empty() || offset >= area.width {
+        return;
+    }
+    let area = Rect::new(area.x + offset, area.y, area.width - offset, 1);
+    Paragraph::new(Span::styled(
+        format!("[{hint}]"),
+        prompt_style().fg(subtle_color()),
+    ))
+    .render(area, buf);
 }

@@ -185,6 +185,8 @@ pub enum HostRegion {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ViewExtent {
+    /// Content-sized temporary view in place of the native composer chrome.
+    Composer,
     #[default]
     Content,
     Terminal,
@@ -438,7 +440,10 @@ pub struct PreparedScene {
 impl PreparedScene {
     #[must_use]
     pub fn native_region_visible(&self, region: HostRegion) -> bool {
-        self.selected_view != Some(ViewExtent::Terminal) && !self.replaced_regions.contains(&region)
+        self.selected_view != Some(ViewExtent::Terminal)
+            && !(self.selected_view == Some(ViewExtent::Composer)
+                && matches!(region, HostRegion::ComposerStatus | HostRegion::Footer))
+            && !self.replaced_regions.contains(&region)
     }
 }
 

@@ -20,7 +20,7 @@ pub(super) mod callback {
         world: "tui-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/tui-broker@4.1.0": super::wit,
+            "mimir:tui/tui-broker@5.0.0": super::wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -178,7 +178,7 @@ pub(super) mod completion_callback {
         world: "completion-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/composer@4.1.0": super::composer_wit,
+            "mimir:tui/composer@5.0.0": super::composer_wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -924,6 +924,7 @@ fn host_tui_contribution(contribution: wit::Contribution) -> SurfaceContribution
                 extent: match view.extent {
                     wit::ViewExtent::Content => crate::ViewExtent::Content,
                     wit::ViewExtent::Terminal => crate::ViewExtent::Terminal,
+                    wit::ViewExtent::Composer => crate::ViewExtent::Composer,
                 },
             },
             Some(view.scenes),

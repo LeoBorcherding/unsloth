@@ -140,6 +140,7 @@ impl TuiBrokerService {
                 _ => None,
             });
         let terminal = extent == Some(ViewExtent::Terminal);
+        let composer = extent == Some(ViewExtent::Composer);
         // Which owner class claims each region: guests take precedence over
         // native fallbacks. Every replacement of the winning class is shown,
         // stacked in contribution order.
@@ -187,6 +188,16 @@ impl TuiBrokerService {
         for stored in snapshot {
             let kind = stored.contribution.kind;
             if terminal && !matches!(kind, SurfaceKind::View { .. } | SurfaceKind::Overlay { .. }) {
+                continue;
+            }
+            if composer
+                && matches!(
+                    kind,
+                    SurfaceKind::Replacement {
+                        region: HostRegion::ComposerStatus | HostRegion::Footer
+                    }
+                )
+            {
                 continue;
             }
             let placement = match kind {
@@ -287,7 +298,9 @@ impl TuiBrokerService {
         }
 
         let region_height = |region, native| {
-            if terminal {
+            if terminal
+                || composer && matches!(region, HostRegion::ComposerStatus | HostRegion::Footer)
+            {
                 0
             } else if claims.contains_key(&region) {
                 selected
@@ -299,7 +312,7 @@ impl TuiBrokerService {
             }
         };
         // Keep the input available on tiny terminals; bars use only its remaining space.
-        let input_height = if terminal {
+        let input_height = if terminal || composer {
             0
         } else {
             host.input_height.min(height)
@@ -319,12 +332,23 @@ impl TuiBrokerService {
             region_height(HostRegion::ComposerStatus, host.composer_status_height).min(spare);
         spare -= status_height;
         let mut remaining = (spare + reserve).min(height.saturating_sub(input_height));
-        let menu_height = if terminal {
+        let menu_height = if terminal || composer {
             0
         } else {
             host.inline_menu_height.min(remaining)
         };
         remaining -= menu_height;
+        // A temporary composer grows with its scene up to half the available
+        // rows (rounded up), leaving the rest for transcript, docks, and gap.
+        let composer_height = if composer {
+            selected
+                .iter()
+                .find(|s| matches!(s.placement, Placement::View))
+                .map_or(0, |s| s.desired.min(remaining.div_ceil(2)))
+        } else {
+            0
+        };
+        remaining -= composer_height;
         let gap = if terminal {
             0
         } else {
@@ -356,6 +380,8 @@ impl TuiBrokerService {
         y += menu_height;
         frame.composer_status = rect(y, status_height);
         y += status_height;
+        let composer_area = rect(y, composer_height);
+        y += composer_height;
         frame.input = rect(y, input_height);
         y += input_height;
         frame.footer = rect(y, footer_height);
@@ -396,6 +422,8 @@ impl TuiBrokerService {
                             height,
                             ..SceneRect::default()
                         }
+                    } else if composer {
+                        composer_area
                     } else {
                         frame.messages
                     }
@@ -471,7 +499,10 @@ impl TuiBrokerService {
                     }
                 }
             };
-            if area.width == 0 || area.height == 0 {
+            // Even without drawable cells, a selected view owns input and Escape.
+            if (area.width == 0 || area.height == 0)
+                && !matches!(surface.placement, Placement::View)
+            {
                 continue;
             }
             surfaces.push(PreparedSurface {
@@ -704,6 +735,114 @@ mod tests {
         let restored = broker.prepare(80, 24, 0, frame());
         assert!(restored.native_region_visible(HostRegion::Header));
         assert_eq!(restored.frame, before.frame);
+    }
+
+    #[test]
+    fn composer_view_grows_with_content_and_reserves_transcript_space() {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("temporary", "1");
+        let make_view = |text: &str| {
+            contribution(
+                "temporary",
+                SurfaceKind::View {
+                    title: "Temporary".into(),
+                    extent: ViewExtent::Composer,
+                },
+                text,
+            )
+        };
+        let host = HostFrame {
+            inline_menu_height: 5,
+            ..frame()
+        };
+        broker
+            .sync_owner(owner.clone(), vec![make_view("Loading…")])
+            .unwrap();
+        broker.select_view(Some(broker.snapshot()[0].1)).unwrap();
+        let loading = broker.prepare(80, 24, 0, host);
+        assert_eq!(loading.selected_view, Some(ViewExtent::Composer));
+        assert_eq!(loading.surfaces[0].area.height, 1);
+        assert_eq!(loading.surfaces[0].area.y, 23);
+        assert_eq!(loading.frame.messages.height, 21);
+        for region in [HostRegion::ComposerStatus, HostRegion::Footer] {
+            assert!(!loading.native_region_visible(region));
+        }
+        assert_eq!(loading.frame.input.height, 0);
+        assert_eq!(loading.frame.inline_menu.height, 0);
+        assert_eq!(loading.frame.footer.height, 0);
+        assert_eq!(loading.frame.composer_status.height, 0);
+
+        broker
+            .sync_owner(owner.clone(), vec![make_view("One\nTwo\nThree\nFour")])
+            .unwrap();
+        let answer = broker.prepare(80, 24, 0, host);
+        assert_eq!(answer.surfaces[0].area.height, 4);
+        assert_eq!(answer.frame.messages.height, 18);
+        broker
+            .sync_owner(owner.clone(), vec![make_view(&"Answer\n".repeat(40))])
+            .unwrap();
+        let long = broker.prepare(80, 24, 0, host);
+        assert_eq!(long.surfaces[0].area.height, 12);
+        assert_eq!(long.frame.messages.height, 10);
+        assert_eq!(long.surfaces[0].area.y + long.surfaces[0].area.height, 24);
+
+        let question = broker.prepare(
+            80,
+            24,
+            0,
+            HostFrame {
+                host_input: true,
+                ..host
+            },
+        );
+        assert_eq!(question.selected_view, None);
+        assert_eq!(question.frame.input.height, 3);
+        assert!(question.surfaces.is_empty());
+        assert_eq!(
+            broker.prepare(80, 24, 0, host).selected_view,
+            Some(ViewExtent::Composer)
+        );
+        broker.retire_owner(&owner).unwrap();
+        let restored = broker.prepare(80, 24, 0, host);
+        assert_eq!(restored.selected_view, None);
+        assert_eq!(restored.frame.input.height, 3);
+        assert!(restored.native_region_visible(HostRegion::Footer));
+    }
+
+    #[test]
+    fn composer_view_is_bounded_at_tiny_sizes_and_wraps_at_actual_width() {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("temporary", "1");
+        broker
+            .sync_owner(
+                owner,
+                vec![contribution(
+                    "temporary",
+                    SurfaceKind::View {
+                        title: "Temporary".into(),
+                        extent: ViewExtent::Composer,
+                    },
+                    "A long answer that wraps across several terminal lines",
+                )],
+            )
+            .unwrap();
+        broker.select_view(Some(broker.snapshot()[0].1)).unwrap();
+        for width in [0, 1, 8, 20, 80] {
+            for height in 0..30 {
+                let prepared = broker.prepare(width, height, 0, frame());
+                assert_eq!(prepared.frame.input.height, 0);
+                assert!(prepared.frame.messages.y + prepared.frame.messages.height <= height);
+                for surface in &prepared.surfaces {
+                    assert!(surface.area.y + surface.area.height <= height);
+                    assert!(surface.area.x + surface.area.width <= width);
+                    assert!(surface.area.height <= height.saturating_sub(1).div_ceil(2));
+                }
+            }
+        }
+        assert!(
+            broker.prepare(20, 24, 0, frame()).surfaces[0].area.height
+                > broker.prepare(80, 24, 0, frame()).surfaces[0].area.height
+        );
     }
 
     #[test]

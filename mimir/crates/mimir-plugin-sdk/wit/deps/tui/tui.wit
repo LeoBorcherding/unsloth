@@ -81,7 +81,11 @@ interface tui-broker {
     }
     enum panel-role { navigation, inspection, activity }
     enum host-slot { above-transcript, below-transcript, above-composer }
-    enum view-extent { content, terminal }
+    /// Composer replaces the native input/status/footer/menu, not the transcript.
+    /// It is content-sized up to half the available rows; overflow scrolls.
+    /// Native questions temporarily suspend the view without changing its selection
+    /// or the native draft. Present/dismiss and activation recovery apply as usual.
+    enum view-extent { content, terminal, composer }
     enum host-region { header, composer-status, footer, work-status, subagents }
     record view { title: string, extent: view-extent, scenes: responsive-scenes }
     // Wide fill panels share remaining column height; compact scenes stay content-sized.

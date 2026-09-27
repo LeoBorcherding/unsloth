@@ -690,6 +690,22 @@ impl CommandSnapshot {
         }
     }
 
+    /// Resolve an exact, unambiguous command with no argument text yet.
+    /// Use the invocation name index so aliases, namespaces and native priority agree.
+    pub(crate) fn argument_hint(&self, text: &str) -> Option<&str> {
+        if text.contains(['\n', '\r', '\t']) {
+            return None;
+        }
+        let name = text.strip_prefix('/')?.trim_end_matches(' ');
+        let [entry] = self.names.get(name)?.as_slice() else {
+            return None;
+        };
+        match &entry.descriptor.argument {
+            CommandArgument::Optional { hint, .. } if !hint.trim().is_empty() => Some(hint),
+            _ => None,
+        }
+    }
+
     pub(crate) fn descriptors(&self) -> impl Iterator<Item = &CommandDescriptor> {
         self.entries.iter().map(|(_, descriptor)| descriptor)
     }
@@ -922,6 +938,48 @@ mod tests {
 
     fn descriptor(name: &str) -> CommandDescriptor {
         CommandDescriptor::new(name, "Test command", CommandArgument::None, 0)
+    }
+
+    #[test]
+    fn argument_hints_follow_invocation_resolution() {
+        let registry = HumanCommandRegistry::new();
+        for (owner, name, hint) in [
+            (CommandOwner::native("native"), "effort", "level"),
+            (CommandOwner::guest("example.one", "a"), "ask", "question"),
+            (CommandOwner::guest("example.two", "a"), "ask", "topic"),
+            (
+                CommandOwner::guest("example.one", "a"),
+                "effort",
+                "plugin-level",
+            ),
+        ] {
+            registry
+                .add(
+                    owner,
+                    CommandDescriptor::new(name, "Test", CommandArgument::optional(hint), 0)
+                        .aliases([format!("{name}-alias")]),
+                    |_| async { Ok(CommandOutcome::Handled) },
+                )
+                .unwrap();
+        }
+        let snapshot = registry.snapshot();
+        for (text, expected) in [
+            ("/effort", Some("level")),
+            ("/effort   ", Some("level")),
+            ("/effort-alias", Some("level")),
+            ("/example.one:effort", Some("plugin-level")),
+            ("/example.one:ask", Some("question")),
+            ("/example.two:ask-alias", Some("topic")),
+            ("/ask", None),
+            ("/ask-alias", None),
+            ("/eff", None),
+            ("/EFFORT", None),
+            ("/effort high", None),
+            ("/effort\n", None),
+            ("hello /effort", None),
+        ] {
+            assert_eq!(snapshot.argument_hint(text), expected, "{text:?}");
+        }
     }
 
     #[tokio::test]

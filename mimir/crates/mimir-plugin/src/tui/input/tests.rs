@@ -1254,7 +1254,125 @@ async fn pinned_controls_share_hit_geometry_and_focus_scrolls_the_body() {
 }
 
 #[tokio::test]
+async fn composer_at_zero_size_keeps_input_and_escape_away_from_native_draft() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("temporary", "1");
+    let (_context, _mount, _handler) = source(&broker, &owner).await;
+    let view = add(
+        &broker,
+        &owner,
+        contribution(
+            "temporary",
+            SurfaceKind::View {
+                title: "Temporary".into(),
+                extent: crate::tui::ViewExtent::Composer,
+            },
+        ),
+    );
+    broker.present(&owner, view).unwrap();
+    for (width, height) in [(0, 0), (1, 1), (80, 1)] {
+        broker.prepare(
+            width,
+            height,
+            0,
+            HostFrame {
+                header_height: 1,
+                ..Default::default()
+            },
+        );
+        for input in [
+            key(InputKey::Character('x')),
+            TuiInput::Paste("not native".into()),
+            key(InputKey::Tab),
+        ] {
+            assert_eq!(
+                broker.route_input(input).await.unwrap(),
+                InputOutcome::Consumed
+            );
+        }
+    }
+    assert_eq!(
+        broker.route_input(key(InputKey::Escape)).await.unwrap(),
+        InputOutcome::Consumed
+    );
+    assert_eq!(broker.selected_view_extent(), None);
+}
+
+#[tokio::test]
+async fn composer_raw_dismissal_clears_selection_before_awaiting_handler() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("temporary", "1");
+    let (_context, mount, handler) = source(&broker, &owner).await;
+    let mut view = contribution(
+        "temporary",
+        SurfaceKind::View {
+            title: "Temporary".into(),
+            extent: crate::tui::ViewExtent::Composer,
+        },
+    );
+    let scene = &mut view.scenes.as_mut().unwrap().wide;
+    scene.callbacks.truncate(1);
+    scene.callbacks[0].focusable = false;
+    scene.blocks = vec![SceneBlock::Paragraph(vec![SceneSpan::plain("Loading…")])];
+    let generation = add(&broker, &owner, view);
+    broker.present(&owner, generation).unwrap();
+    prepare(&broker);
+    for _ in 0..4 {
+        assert_eq!(
+            broker.route_input(key(InputKey::Tab)).await.unwrap(),
+            InputOutcome::Consumed
+        );
+        assert!(
+            matches!(broker.focus_target(), Some(FocusTarget::Surface { generation: current, .. }) if current == generation)
+        );
+    }
+    handler.block.store(true, Ordering::Release);
+    let dispatch_broker = broker.clone();
+    let dispatch =
+        tokio::spawn(async move { dispatch_broker.route_input(key(InputKey::Escape)).await });
+    handler.entered.notified().await;
+    assert_eq!(broker.selected_view_extent(), None);
+    let target = broker
+        .inner
+        .state
+        .lock()
+        .unwrap()
+        .input_target(generation)
+        .unwrap();
+    assert_eq!(
+        broker
+            .resolve_input(&owner, &target, InputHandlerId(1), &TuiInput::Dismiss)
+            .unwrap(),
+        Some(generation)
+    );
+    assert!(
+        !dispatch.is_finished(),
+        "dismissal awaits the owner's callback"
+    );
+    assert_eq!(
+        *handler.events.lock().unwrap(),
+        vec![(generation, InputHandlerId(1), TuiInput::Dismiss)]
+    );
+    handler.release.notify_one();
+    assert_eq!(dispatch.await.unwrap().unwrap(), InputOutcome::Consumed);
+    assert_eq!(
+        broker.focus_target(),
+        Some(FocusTarget::Host(HostFocus::Composer))
+    );
+    broker.present(&owner, generation).unwrap();
+    mount.retire().await;
+    broker.retire_owner(&owner).unwrap();
+    assert_eq!(broker.selected_view_extent(), None);
+    assert!(prepare(&broker).surfaces.is_empty());
+}
+
+#[tokio::test]
 async fn escape_closes_overlay_then_view_and_preserves_native_focus() {
+    assert_view_input_priority(crate::tui::ViewExtent::Terminal).await;
+    assert_view_input_priority(crate::tui::ViewExtent::Composer).await;
+}
+
+async fn assert_view_input_priority(extent: crate::tui::ViewExtent) {
     let broker = TuiBrokerService::new();
     let owner = TuiOwner::guest("catalog", "1");
     let (_context, _mount, handler) = source(&broker, &owner).await;
@@ -1265,7 +1383,7 @@ async fn escape_closes_overlay_then_view_and_preserves_native_focus() {
     let mut catalog = controls_view();
     catalog.kind = SurfaceKind::View {
         title: "Catalog".into(),
-        extent: crate::tui::ViewExtent::Terminal,
+        extent,
     };
     let view = add(&broker, &owner, catalog);
     broker.select_view(Some(view)).unwrap();

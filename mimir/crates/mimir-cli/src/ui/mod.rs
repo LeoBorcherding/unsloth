@@ -151,7 +151,10 @@ pub(crate) fn prepare_app_view(
     let navigation_width = prompt::prompt_navigation_width(app, areas.input.width);
     app.state.prompt.set_visual_width(navigation_width);
 
-    let content = if scene.selected_view.is_some() {
+    let content = if matches!(
+        scene.selected_view,
+        Some(mimir_plugin::ViewExtent::Content | mimir_plugin::ViewExtent::Terminal)
+    ) {
         PreparedContent::Plugin
     } else if app.goal_view().is_some() {
         PreparedContent::Goal(prepare_goal_view(app, areas.messages))
@@ -424,8 +427,11 @@ fn app_areas(root: Rect, scene: &mimir_plugin::PreparedScene, full_width: bool) 
     let absolute = |rect| scenes::absolute_rect(rect, root);
     let inset = |rect| inset_x(absolute(rect), 1);
     let optional = |rect: mimir_plugin::SceneRect| (rect.height > 0).then(|| inset(rect));
-    let terminal = scene.selected_view == Some(mimir_plugin::ViewExtent::Terminal);
-    let input = if terminal {
+    let composer_hidden = matches!(
+        scene.selected_view,
+        Some(mimir_plugin::ViewExtent::Terminal | mimir_plugin::ViewExtent::Composer)
+    );
+    let input = if composer_hidden {
         Rect::default()
     } else if full_width {
         absolute(frame.input)
@@ -439,7 +445,7 @@ fn app_areas(root: Rect, scene: &mimir_plugin::PreparedScene, full_width: bool) 
         inline_menu: optional(frame.inline_menu),
         #[cfg(test)]
         above_composer: optional(frame.above_composer),
-        composer_panel: (!full_width && !terminal).then(|| {
+        composer_panel: (!full_width && !composer_hidden).then(|| {
             let top = if frame.composer_status.height > 0 {
                 frame.composer_status.y
             } else {
@@ -1339,6 +1345,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn composer_view_renders_below_transcript_and_restores_draft_after_escape() {
+        use mimir_plugin::{
+            ResponsiveScenes, SceneBlock, SceneBounds, SceneSnapshot, SceneSpan,
+            SurfaceContribution, SurfaceKind, TuiOwner, ViewExtent,
+        };
+        let mut app = App::new();
+        app.state.push_user("Main conversation remains visible");
+        app.state.insert_str("untouched draft");
+        let draft = app.state.prompt.draft_snapshot().unwrap();
+        let owner = TuiOwner::guest("temporary", "test");
+        let view = |text: &str| SurfaceContribution {
+            stable_id: "temporary".into(),
+            author_order: 0,
+            kind: SurfaceKind::View {
+                title: "Temporary".into(),
+                extent: ViewExtent::Composer,
+            },
+            scenes: Some(ResponsiveScenes {
+                wide: SceneSnapshot {
+                    bounds: SceneBounds {
+                        min_width: 1,
+                        preferred_width: 40,
+                        min_height: 1,
+                        max_height: 100,
+                    },
+                    callbacks: vec![],
+                    header: vec![],
+                    footer: vec![],
+                    blocks: vec![SceneBlock::Paragraph(vec![SceneSpan::plain(text)])],
+                },
+                narrow: None,
+                tiny: None,
+            }),
+        };
+        app.tui_broker()
+            .sync_owner(owner.clone(), vec![view("Loading answer…")])
+            .unwrap();
+        let generation = app.tui_broker().snapshot()[0].1;
+        app.tui_broker().present(&owner, generation).unwrap();
+        let mut cache = TranscriptRenderCache::default();
+        let mut prompt_cache = PromptRenderCache::default();
+        let area = Rect::new(0, 0, 80, 20);
+        for (text, height) in [
+            ("Loading answer…", 1),
+            (
+                "First answer line\nSecond answer line\nThird answer line",
+                3,
+            ),
+        ] {
+            app.tui_broker()
+                .sync_owner(owner.clone(), vec![view(text)])
+                .unwrap();
+            let prepared = prepare_app_view(&mut app, area, &mut cache, &mut prompt_cache);
+            assert!(matches!(prepared.content, PreparedContent::Transcript(_)));
+            assert_eq!(prepared.areas.input, Rect::default());
+            assert!(prepared.areas.composer_panel.is_none());
+            assert!(prepared.areas.composer_status.is_none());
+            assert!(prepared.areas.composer_help.is_none());
+            assert!(prepared.areas.inline_menu.is_none());
+            let surface = prepared
+                .scene
+                .surfaces
+                .iter()
+                .find(|surface| surface.owner == owner)
+                .unwrap();
+            assert_eq!(surface.area.height, height);
+            assert!(surface.area.y >= prepared.areas.messages.bottom());
+            let mut buffer = Buffer::empty(area);
+            render_app(&app, &prepared, &mut prompt_cache, &mut buffer);
+            assert!(buffer_text(&buffer).contains("Main conversation remains visible"));
+            assert!(buffer_text(&buffer).contains(text.lines().next().unwrap()));
+            assert!(!buffer_text(&buffer).contains("untouched draft"));
+        }
+        assert_eq!(
+            app.tui_broker()
+                .route_input(mimir_plugin::TuiInput::Paste("not native".into()))
+                .await
+                .unwrap(),
+            mimir_plugin::InputOutcome::Consumed
+        );
+        assert_eq!(
+            app.tui_broker()
+                .route_input(mimir_plugin::TuiInput::Key {
+                    key: mimir_plugin::InputKey::Escape,
+                    modifiers: mimir_plugin::InputModifiers::default(),
+                })
+                .await
+                .unwrap(),
+            mimir_plugin::InputOutcome::Consumed
+        );
+        let after = app.state.prompt.draft_snapshot().unwrap();
+        assert_eq!(
+            (after.text, after.cursor, after.revision),
+            (draft.text, draft.cursor, draft.revision)
+        );
+        let mut buffer = Buffer::empty(area);
+        render_app_for_test(&mut app, area, &mut buffer, &mut cache);
+        assert!(buffer_text(&buffer).contains("untouched draft"));
+        assert!(!buffer_text(&buffer).contains("First answer line"));
+    }
+
+    #[tokio::test]
     async fn plugin_view_opens_over_saved_plan_and_restores_native_view_and_draft() {
         use mimir_plugin::{
             ResponsiveScenes, SceneBlock, SceneBounds, SceneSnapshot, SceneSpan,
@@ -1356,7 +1464,11 @@ mod tests {
         app.state.plan.open_view();
         let area = Rect::new(0, 0, 80, 20);
         let mut cache = TranscriptRenderCache::default();
-        for extent in [ViewExtent::Content, ViewExtent::Terminal] {
+        for extent in [
+            ViewExtent::Content,
+            ViewExtent::Terminal,
+            ViewExtent::Composer,
+        ] {
             let owner = TuiOwner::guest("catalog", "test");
             let registrations = app
                 .tui_broker()
@@ -1396,16 +1508,32 @@ mod tests {
             let mut buffer = Buffer::empty(area);
             render_app_for_test(&mut app, area, &mut buffer, &mut cache);
             assert!(buffer_text(&buffer).contains("Plugin catalog body"));
-            assert!(!buffer_text(&buffer).contains("Keep the native plan"));
+            assert_eq!(
+                buffer_text(&buffer).contains("Keep the native plan"),
+                extent == ViewExtent::Composer
+            );
+            if extent == ViewExtent::Composer {
+                assert!(!buffer_text(&buffer).contains("keep my draft"));
+            }
 
-            app.tui_broker()
-                .withdraw_surface(&owner, generation)
-                .unwrap();
+            assert_eq!(
+                app.tui_broker()
+                    .route_input(mimir_plugin::TuiInput::Key {
+                        key: mimir_plugin::InputKey::Escape,
+                        modifiers: mimir_plugin::InputModifiers::default(),
+                    })
+                    .await
+                    .unwrap(),
+                mimir_plugin::InputOutcome::Consumed
+            );
             let mut buffer = Buffer::empty(area);
             render_app_for_test(&mut app, area, &mut buffer, &mut cache);
             assert!(buffer_text(&buffer).contains("Keep the native plan"));
             assert!(!buffer_text(&buffer).contains("Plugin catalog body"));
             assert_eq!(app.state.prompt.text(), "keep my draft");
+            app.tui_broker()
+                .withdraw_surface(&owner, generation)
+                .unwrap();
         }
     }
 

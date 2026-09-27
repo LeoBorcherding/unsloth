@@ -371,7 +371,7 @@ impl BrokerState {
                 && matches!(
                     surface.kind,
                     SurfaceKind::View {
-                        extent: super::ViewExtent::Terminal,
+                        extent: super::ViewExtent::Terminal | super::ViewExtent::Composer,
                         ..
                     }
                 )
