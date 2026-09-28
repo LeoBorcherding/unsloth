@@ -6,7 +6,7 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            import mimir:model/model-runtime@2.0.0;
+            import mimir:model/model-runtime@3.0.0;
             export run: interface {
                 use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
                 run: async func(context: borrow<call-context>) -> result<string, string>;
@@ -56,7 +56,15 @@ impl exports::run::Guest for ModelRuntimeGuest {
                 },
             },
         };
-        let mut response = model_runtime::infer(context, &request)?;
+        let mut unknown = request.clone();
+        unknown.model = "missing".into();
+        assert!(matches!(
+            model_runtime::infer(context, &unknown),
+            Err(model_runtime::InferError::UnknownModel)
+        ));
+        let infer =
+            |request| model_runtime::infer(context, request).map_err(|error| format!("{error:?}"));
+        let mut response = infer(&request)?;
         let mut text = String::new();
         while let Some(event) = response.events.next().await {
             if let ai::ModelStreamEvent::TextDelta(delta) = event {
@@ -72,7 +80,7 @@ impl exports::run::Guest for ModelRuntimeGuest {
         assert_eq!(text, "complete");
         drop(response.inference);
 
-        let mut cancelled = model_runtime::infer(context, &request)?;
+        let mut cancelled = infer(&request)?;
         assert!(cancelled.events.next().await.is_some());
         cancelled.inference.cancel();
         drop(cancelled.events);
@@ -82,7 +90,7 @@ impl exports::run::Guest for ModelRuntimeGuest {
         ));
         drop(cancelled.inference);
 
-        let mut dropped = model_runtime::infer(context, &request)?;
+        let mut dropped = infer(&request)?;
         assert!(dropped.events.next().await.is_some());
         drop(dropped.inference);
         drop(dropped.events);

@@ -194,7 +194,8 @@ async fn assert_rejected_admissions(
             .attach_mcp(declarations, CancellationToken::default())
             .await
             .err()
-            .expect("invalid/conflicting attachment");
+            .expect("invalid/conflicting attachment")
+            .message();
         assert_redacted(&error, &fixture.url);
         assert_names(&first_controller.mcp, &["configured", "alpha", "beta"]);
     }
@@ -215,7 +216,8 @@ async fn assert_rejected_admissions(
         )
         .await
         .err()
-        .expect("connection failure");
+        .expect("connection failure")
+        .message();
     assert_redacted(&error, &unavailable_url);
     assert_names(&first_controller.mcp, &["configured", "alpha", "beta"]);
     let snapshot = format!("{:?}", first.snapshot().await.unwrap());

@@ -65,8 +65,6 @@ pub enum StateError {
         operation: u32,
         current: Option<u64>,
     },
-    #[error("plugin state cursor is stale; namespace revision is {current}")]
-    StaleCursor { current: u64 },
     #[error("plugin state is unavailable: {0}")]
     Unavailable(String),
 }
@@ -228,6 +226,8 @@ impl PluginStateService {
         })
     }
 
+    /// Snapshots the entries under `prefix`; later writes never change what
+    /// the cursor returns.
     ///
     /// # Errors
     ///
@@ -236,16 +236,25 @@ impl PluginStateService {
         &self,
         plugin_id: &str,
         scope: StateScope,
-        prefix: Vec<u8>,
+        prefix: &[u8],
     ) -> Result<StateCursor, StateError> {
-        let revision = self.with_namespace(plugin_id, scope, |namespace| Ok(namespace.revision))?;
+        let entries = self.with_namespace(plugin_id, scope, |namespace| {
+            Ok(namespace
+                .entries
+                .range::<[u8], _>((
+                    std::ops::Bound::Included(prefix),
+                    std::ops::Bound::Unbounded,
+                ))
+                .take_while(|(key, _)| key.starts_with(prefix))
+                .map(|(key, entry)| StateEntry {
+                    key: key.clone(),
+                    revision: entry.revision,
+                    value: entry.value.clone(),
+                })
+                .collect::<Vec<_>>())
+        })?;
         Ok(StateCursor {
-            service: self.clone(),
-            plugin_id: plugin_id.to_string(),
-            scope,
-            prefix,
-            revision,
-            after: None,
+            entries: entries.into_iter(),
         })
     }
 
@@ -270,39 +279,6 @@ impl PluginStateService {
                 },
                 (),
             ))
-        })
-    }
-
-    fn page(
-        &self,
-        plugin_id: &str,
-        scope: StateScope,
-        prefix: &[u8],
-        revision: u64,
-        after: Option<&[u8]>,
-        limit: u32,
-    ) -> Result<Vec<StateEntry>, StateError> {
-        self.with_namespace(plugin_id, scope, |namespace| {
-            if namespace.revision != revision {
-                return Err(StateError::StaleCursor {
-                    current: namespace.revision,
-                });
-            }
-            let entries = namespace
-                .entries
-                .range::<[u8], _>((
-                    after.map_or(std::ops::Bound::Included(prefix), std::ops::Bound::Excluded),
-                    std::ops::Bound::Unbounded,
-                ))
-                .take_while(|(key, _)| key.starts_with(prefix))
-                .take(limit as usize)
-                .map(|(key, entry)| StateEntry {
-                    key: key.clone(),
-                    revision: entry.revision,
-                    value: entry.value.clone(),
-                })
-                .collect();
-            Ok(entries)
         })
     }
 
@@ -358,33 +334,16 @@ impl PluginStateService {
     }
 }
 
+/// A consistent snapshot of one prefix, taken when the scan starts: writes
+/// made after that, by this plugin or another, are not visible to it.
 pub struct StateCursor {
-    service: PluginStateService,
-    plugin_id: String,
-    scope: StateScope,
-    prefix: Vec<u8>,
-    revision: u64,
-    after: Option<Vec<u8>>,
+    entries: std::vec::IntoIter<StateEntry>,
 }
 
 impl StateCursor {
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the cursor is stale or its backing storage cannot be read.
-    pub fn next(&mut self, limit: u32) -> Result<Vec<StateEntry>, StateError> {
-        let entries = self.service.page(
-            &self.plugin_id,
-            self.scope,
-            &self.prefix,
-            self.revision,
-            self.after.as_deref(),
-            limit,
-        )?;
-        if let Some(last) = entries.last() {
-            self.after = Some(last.key.clone());
-        }
-        Ok(entries)
+    /// The next page of at most `limit` entries; empty once the scan is exhausted.
+    pub fn next(&mut self, limit: u32) -> Vec<StateEntry> {
+        self.entries.by_ref().take(limit as usize).collect()
     }
 }
 
@@ -485,11 +444,7 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::similar_names,
-        reason = "these names distinguish established domain concepts whose spelling is naturally similar"
-    )]
-    fn prefix_cursor_is_ordered_paginated_and_revision_bound() {
+    fn prefix_cursor_is_ordered_paginated_and_reads_one_snapshot() {
         let temp = tempfile::tempdir().unwrap();
         let state = service(temp.path(), "project");
         let plugin = "com.example.plugin";
@@ -508,26 +463,30 @@ mod tests {
             )
             .unwrap();
 
-        let mut cursor = state
-            .cursor(plugin, StateScope::Memory, b"a/".to_vec())
-            .unwrap();
-        assert_eq!(cursor.next(1).unwrap()[0].key, b"a/1");
-        assert_eq!(cursor.next(8).unwrap()[0].key, b"a/2");
-        assert!(cursor.next(8).unwrap().is_empty());
+        let mut cursor = state.cursor(plugin, StateScope::Memory, b"a/").unwrap();
+        assert_eq!(cursor.next(1)[0].key, b"a/1");
+        assert_eq!(cursor.next(8)[0].key, b"a/2");
+        assert!(cursor.next(8).is_empty());
 
-        let mut stale = state
-            .cursor(plugin, StateScope::Memory, Vec::new())
-            .unwrap();
+        // Writes after the scan starts, even mid-page, stay invisible to it.
+        let mut snapshot = state.cursor(plugin, StateScope::Memory, &[]).unwrap();
+        assert_eq!(snapshot.next(1)[0].key, b"a/1");
         state
             .put(
                 plugin,
                 StateScope::Memory,
-                b"new".to_vec(),
+                b"a/3".to_vec(),
                 None,
                 Vec::new(),
             )
             .unwrap();
-        assert_eq!(stale.next(1), Err(StateError::StaleCursor { current: 2 }));
+        let rest = snapshot.next(8);
+        assert_eq!(
+            rest.iter()
+                .map(|entry| entry.key.as_slice())
+                .collect::<Vec<_>>(),
+            [b"a/2".as_slice(), b"b/1"]
+        );
     }
 
     #[test]
@@ -645,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn purge_keeps_old_cursors_and_cas_revisions_stale() {
+    fn purge_leaves_old_cursors_on_their_snapshot_and_cas_revisions_stale() {
         let temp = tempfile::tempdir().unwrap();
         let state = service(temp.path(), "project");
         let plugin = "com.example.plugin";
@@ -658,7 +617,7 @@ mod tests {
             let old_revision = state
                 .put(plugin, scope, b"key".to_vec(), None, b"old".to_vec())
                 .unwrap();
-            let mut old_cursor = state.cursor(plugin, scope, Vec::new()).unwrap();
+            let mut old_cursor = state.cursor(plugin, scope, &[]).unwrap();
 
             state.purge(plugin, scope).unwrap();
             let new_revision = state
@@ -666,10 +625,7 @@ mod tests {
                 .unwrap();
 
             assert_ne!(new_revision, old_revision);
-            assert!(matches!(
-                old_cursor.next(1),
-                Err(StateError::StaleCursor { .. })
-            ));
+            assert_eq!(old_cursor.next(8)[0].value, b"old");
             assert!(matches!(
                 state.put(
                     plugin,

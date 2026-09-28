@@ -124,18 +124,20 @@ impl Drop for SessionOpening {
 
 impl LiveSessions {
     /// Borrow the published incarnation without acquiring attachment ownership.
-    pub(crate) fn current(&self, id: &str) -> Result<Weak<SessionController>, String> {
+    pub(crate) fn current(
+        &self,
+        id: &str,
+    ) -> Result<Weak<SessionController>, mimir_plugin::session_control::SessionError> {
+        use mimir_plugin::session_control::SessionError;
         let state = self.state.lock().expect("session registry mutex poisoned");
-        if state.closed {
-            return Err("session runtime is closing".into());
+        if state.opening.contains(id) && !state.closed {
+            return Err(SessionError::NotReady);
         }
-        if state.opening.contains(id) {
-            return Err("current session is not ready during activation".into());
-        }
-        let entry = state.actor(id).ok_or("current session is no longer live")?;
-        if entry.attachment.strong_count() == 0 {
-            return Err("current session is retiring".into());
-        }
+        // Closing runtime, no live incarnation, or a retiring one: all closed.
+        let entry = state
+            .actor(id)
+            .filter(|entry| !state.closed && entry.attachment.strong_count() > 0)
+            .ok_or(SessionError::Closed)?;
         Ok(Arc::downgrade(&entry.controller))
     }
 

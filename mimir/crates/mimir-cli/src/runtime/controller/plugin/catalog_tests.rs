@@ -128,7 +128,11 @@ async fn exercise() {
         .find(|provider| provider.id == "fixture-guest")
         .expect("Session Control catalog must include contributed providers");
     assert_eq!(guest.models[0].id, "guest-old");
-    assert!(guest.models[0].reasoning_levels.contains(&"high".into()));
+    assert!(matches!(
+        &guest.models[0].reasoning,
+        mimir_plugin::session_control::ReasoningControl::Levels(levels)
+            if levels.contains(&"high".into())
+    ));
 
     let mut guest_settings = SessionConfig::with_id(&root, "guest-configuration");
     guest_settings.model_catalog.0 = runtime.model_catalog().clone();
@@ -174,12 +178,20 @@ async fn exercise() {
     configured.release().await.unwrap();
 
     // The refreshed fixture explicitly accepts a disabling value, not omission.
-    *contributed_models.write().unwrap() = vec![contributed_model(
-        "guest-new",
-        "Guest new",
-        false,
-        ThinkingLevelMap::from_effort_values(["none"]),
-    )];
+    *contributed_models.write().unwrap() = vec![
+        contributed_model(
+            "guest-new",
+            "Guest new",
+            false,
+            ThinkingLevelMap::from_effort_values(["none"]),
+        ),
+        contributed_model(
+            "guest-plain",
+            "Guest plain",
+            false,
+            ThinkingLevelMap::from_effort_values(Vec::<&str>::new()),
+        ),
+    ];
     registration.refresh().await.unwrap();
     let refreshed = runtime
         .catalog()
@@ -187,7 +199,20 @@ async fn exercise() {
         .find(|provider| provider.id == "fixture-guest")
         .unwrap();
     assert_eq!(refreshed.models[0].id, "guest-new");
-    assert_eq!(refreshed.models[0].reasoning_levels, ["off"]);
+    assert!(matches!(
+        &refreshed.models[0].reasoning,
+        mimir_plugin::session_control::ReasoningControl::Levels(levels) if levels == &["off"]
+    ));
+    // A model without reasoning control says so; it never reports an empty list.
+    let plain = refreshed
+        .models
+        .iter()
+        .find(|model| model.id == "guest-plain")
+        .expect("model without reasoning control is still selectable");
+    assert!(matches!(
+        plain.reasoning,
+        mimir_plugin::session_control::ReasoningControl::Unsupported
+    ));
     registration.retire().await.unwrap();
     assert!(
         runtime

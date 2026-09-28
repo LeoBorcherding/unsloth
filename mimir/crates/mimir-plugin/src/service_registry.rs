@@ -91,7 +91,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "sdk_lifecycle",
     ),
     entry(
-        "mimir:state/plugin-state@2.0.0",
+        "mimir:state/plugin-state@3.0.0",
         HostImport::PluginState,
         "issue_31_policy",
     ),
@@ -106,7 +106,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@3.0.0",
+        "mimir:sessions/session-control@4.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
@@ -136,7 +136,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "tool_catalog",
     ),
     entry(
-        "mimir:model/model-runtime@2.0.0",
+        "mimir:model/model-runtime@3.0.0",
         HostImport::ModelRuntime,
         "model_runtime",
     ),
@@ -516,7 +516,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@3.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@4.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -595,23 +595,28 @@ mod tests {
     }
 
     #[test]
-    fn sessions_2_0_guest_links_against_2_1_host() {
+    fn session_control_guest_importing_a_subset_links() {
         let mut config = wasmtime::Config::new();
         config
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        // A component built against the 2.0 contract, without rebuilding it.
+        // A component that imports only part of the contract, with its typed error.
         let bytes = wat::parse_str(
             r#"(component
                 (type $service (instance
                     (export "session" (type $session (sub resource)))
+                    (type $error (variant
+                        (case "closed") (case "not-ready") (case "not-found" string)
+                        (case "busy" string) (case "invalid" string) (case "cancelled")
+                        (case "failed" string)))
+                    (export "session-error" (type $session-error (eq $error)))
                     (export "[method]session.steer"
                         (func (param "self" (borrow $session)) (param "text" string)
-                            (result (result (error string)))))
+                            (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@3.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@4.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();

@@ -15,7 +15,8 @@ pub const MODEL_RUNTIME_STREAM_CAPACITY: usize = 64;
 
 pub(crate) use crate::carrier::bindings::mimir::model::model_runtime::Outcome as ModelOutcome;
 pub use crate::carrier::bindings::mimir::model::model_runtime::{
-    Capabilities as ModelCapabilities, Model as ModelDescriptor, Terminal as ModelTerminal,
+    Capabilities as ModelCapabilities, InferError, Model as ModelDescriptor,
+    Terminal as ModelTerminal,
 };
 
 #[derive(Clone)]
@@ -149,26 +150,23 @@ impl ModelRuntimeService {
         request: ModelRequest,
         context: ModelCallContext,
         runtime: &tokio::runtime::Handle,
-    ) -> Result<ModelInference, String> {
+    ) -> Result<ModelInference, InferError> {
         if !(self.catalog)()
             .iter()
             .any(|model| model.id == request.model)
         {
-            return Err(format!(
-                "model `{}` is not in the sanitized catalog",
-                request.model
-            ));
+            return Err(InferError::UnknownModel);
         }
         let start = Arc::clone(&self.start);
         if context
             .deadline
             .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
         {
-            return Err("model inference deadline has expired".to_string());
+            return Err(InferError::Deadline);
         }
 
         if context.is_cancelled() {
-            return Err("model inference is already cancelled".to_string());
+            return Err(InferError::Cancelled);
         }
         let (events, receiver) = mpsc::channel(MODEL_RUNTIME_STREAM_CAPACITY);
         let (finished, completion) = watch::channel(None);
@@ -571,7 +569,7 @@ mod tests {
         ) else {
             panic!("unknown model should be rejected")
         };
-        assert!(error.contains("sanitized catalog"));
+        assert!(matches!(error, InferError::UnknownModel));
     }
 
     #[tokio::test]

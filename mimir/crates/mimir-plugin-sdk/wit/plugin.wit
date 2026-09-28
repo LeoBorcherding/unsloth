@@ -13,7 +13,7 @@ world completion-callback {
 world component {
     import mimir:plugin-core/plugin-runtime@3.0.0;
     import mimir:services/plugin-services@2.0.0;
-    import mimir:state/plugin-state@2.0.0;
+    import mimir:state/plugin-state@3.0.0;
     import mimir:commands/command-handlers@3.0.0;
     import mimir:commands/human-commands@3.0.0;
     import mimir:prompt/skill-handlers@2.0.0;
@@ -23,9 +23,9 @@ world component {
     import mimir:agents/agent-runtime@2.0.0;
     import mimir:tool-catalog/tool-catalog@3.0.0;
     import mimir:tools/tool-invocation@2.1.0;
-    import mimir:sessions/session-control@3.0.0;
+    import mimir:sessions/session-control@4.0.0;
     import mimir:observations/session-observation@3.0.0;
-    import mimir:model/model-runtime@2.0.0;
+    import mimir:model/model-runtime@3.0.0;
     import mimir:model-provider/provider-handlers@2.0.0;
     import mimir:model-provider/provider-catalog@2.0.0;
     import mimir:mcp/mcp-runtime@2.0.0;

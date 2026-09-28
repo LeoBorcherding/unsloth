@@ -16,7 +16,7 @@ use std::{path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use mimir_agent::{RunSkill, SessionMode};
 use mimir_memory::JsonlSessionStore;
-use mimir_plugin::session_control::{self as api, PluginSession, SessionControl};
+use mimir_plugin::session_control::{self as api, PluginSession, SessionControl, SessionError};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::{
@@ -84,20 +84,22 @@ pub(crate) enum SessionAccess {
 }
 
 impl SessionAccess {
-    fn controller(&self) -> Result<Arc<super::SessionController>, String> {
+    /// Only a retired or retiring session fails here, so every failure is `Closed`.
+    fn controller(&self) -> Result<Arc<super::SessionController>, SessionError> {
         let controller = match self {
             Self::Owned(attachment) => attachment.controller.clone(),
-            Self::Ambient(controller) => controller.upgrade().ok_or("session has retired")?,
+            Self::Ambient(controller) => controller.upgrade().ok_or(SessionError::Closed)?,
         };
         controller
             .lifecycle
             .lock()
             .expect("session lifecycle mutex poisoned")
-            .ensure_active()?;
+            .ensure_active()
+            .map_err(|_| SessionError::Closed)?;
         Ok(controller)
     }
 
-    fn owner(&self) -> Result<Arc<SessionAttachment>, String> {
+    fn owner(&self) -> Result<Arc<SessionAttachment>, SessionError> {
         match self {
             Self::Owned(owner) => Ok(owner.clone()),
             Self::Ambient(_) => {
@@ -107,7 +109,7 @@ impl SessionAccess {
                     .sessions
                     .get(&controller.session_id)
                     .filter(|owner| Arc::ptr_eq(&owner.controller, &controller))
-                    .ok_or_else(|| "session has retired".into())
+                    .ok_or(SessionError::Closed)
             }
         }
     }
@@ -115,7 +117,7 @@ impl SessionAccess {
 
 #[async_trait]
 impl PluginSession for SessionAccess {
-    fn commands(&self) -> Result<Vec<mimir_plugin::human_commands::Descriptor>, String> {
+    fn commands(&self) -> Result<Vec<mimir_plugin::human_commands::Descriptor>, SessionError> {
         use crate::commands::{CommandArgument, CommandAvailability};
         use mimir_plugin::human_commands::{Argument, Availability, Descriptor};
         Ok(self
@@ -144,10 +146,11 @@ impl PluginSession for SessionAccess {
         name: String,
         tail: String,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<api::CommandResult, String> {
-        self.controller()?
+    ) -> Result<api::CommandResult, SessionError> {
+        Ok(self
+            .controller()?
             .invoke_command(&name, &tail, &cancel)
-            .await
+            .await?)
     }
 
     async fn tools(
@@ -235,7 +238,7 @@ impl PluginSession for SessionAccess {
         self: Arc<Self>,
         servers: Vec<api::McpServer>,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<Option<Arc<dyn api::PluginMcpAttachment>>, String> {
+    ) -> Result<Option<Arc<dyn api::PluginMcpAttachment>>, SessionError> {
         let owner = self.owner()?;
         let controller = self.controller()?;
         let servers = crate::mcp::SessionMcpServer::validate(servers.into_iter().map(|server| {
@@ -257,7 +260,7 @@ impl PluginSession for SessionAccess {
             };
             (server.name, transport)
         }))
-        .map_err(|_| "invalid session MCP declarations".to_string())?;
+        .map_err(|_| SessionError::Invalid("invalid session MCP declarations".into()))?;
         let _cancel_on_drop = cancel.clone().drop_guard();
         // Keep the admission transaction owned through rollback, even when a
         // guest callback is cancelled. Cancellation stops connection attempts;
@@ -275,20 +278,20 @@ impl PluginSession for SessionAccess {
                 }
                 result => {
                     grant.close().await?;
-                    result.map(|_| None)
+                    Ok(result.map(|_| None)?)
                 }
             }
         })
         .await
-        .map_err(|_| "MCP attachment task failed".to_string())?
+        .map_err(|_| SessionError::Failed("MCP attachment task failed".into()))?
     }
 
     async fn decide_plan(
         &self,
         plan_id: String,
         decision: api::PlanDecision,
-    ) -> Result<Option<String>, String> {
-        self.controller()?.decide_plan(&plan_id, decision).await
+    ) -> Result<Option<String>, SessionError> {
+        Ok(self.controller()?.decide_plan(&plan_id, decision).await?)
     }
     async fn release(self: Arc<Self>) -> Result<(), String> {
         if let Some(Self::Owned(owner)) = Arc::into_inner(self) {
@@ -300,12 +303,12 @@ impl PluginSession for SessionAccess {
     async fn context_snapshot(
         &self,
         selection: api::ContextSelection,
-    ) -> Result<api::ContextSnapshot, String> {
+    ) -> Result<api::ContextSnapshot, SessionError> {
         let controller = self.controller()?;
-        context::snapshot(&controller, selection).await
+        Ok(context::snapshot(&controller, selection).await?)
     }
 
-    async fn snapshot(&self) -> Result<api::Snapshot, String> {
+    async fn snapshot(&self) -> Result<api::Snapshot, SessionError> {
         let controller = self.controller()?;
         let projection = controller.projection().await?;
         let plan = snapshot_plan(
@@ -342,13 +345,16 @@ impl PluginSession for SessionAccess {
         })
     }
 
-    async fn status(&self) -> Result<api::SessionStatus, String> {
+    async fn status(&self) -> Result<api::SessionStatus, SessionError> {
         let controller = self.controller()?;
         let projection = controller.projection().await?;
         Ok(session_status(&controller, &projection))
     }
 
-    fn subscribe(&self, detail: api::EventDetail) -> Result<mpsc::Receiver<api::Event>, String> {
+    fn subscribe(
+        &self,
+        detail: api::EventDetail,
+    ) -> Result<mpsc::Receiver<api::Event>, SessionError> {
         let controller = self.controller()?;
         let mut updates = controller.api_updates.subscribe();
         let (sender, receiver) = mpsc::channel(64);
@@ -374,13 +380,19 @@ impl PluginSession for SessionAccess {
         Ok(receiver)
     }
 
-    async fn prompt(&self, input: api::Input, delivery: api::Delivery) -> Result<String, String> {
+    async fn prompt(
+        &self,
+        input: api::Input,
+        delivery: api::Delivery,
+    ) -> Result<String, SessionError> {
         let controller = self.controller()?;
         let (_, supports_images) = controller.input_context()?;
         if !supports_images && !input.images.is_empty() {
-            return Err("selected model does not accept image input".into());
+            return Err(SessionError::Invalid(
+                "selected model does not accept image input".into(),
+            ));
         }
-        let input = super::plugin_input(input)?;
+        let input = super::plugin_input(input).map_err(SessionError::Invalid)?;
         controller
             .submit(
                 input,
@@ -393,23 +405,32 @@ impl PluginSession for SessionAccess {
             .map(|receipt| receipt.id)
     }
 
-    fn notify(&self, plugin: &str, plugin_name: &str, notice: api::Notice) -> Result<(), String> {
-        self.controller()?.notify(
-            plugin,
-            crate::runtime::notices::PluginNotice {
-                name: plugin_name.to_string(),
-                key: notice.key,
-                title: notice.title,
-                body: notice.body,
-                wake: notice.wake,
-            },
-        )
+    fn notify(
+        &self,
+        plugin: &str,
+        plugin_name: &str,
+        notice: api::Notice,
+    ) -> Result<(), SessionError> {
+        // After `controller()`, only the notice itself (its fields or its
+        // plugin's undelivered-key limit) can be rejected.
+        self.controller()?
+            .notify(
+                plugin,
+                crate::runtime::notices::PluginNotice {
+                    name: plugin_name.to_string(),
+                    key: notice.key,
+                    title: notice.title,
+                    body: notice.body,
+                    wake: notice.wake,
+                },
+            )
+            .map_err(SessionError::Invalid)
     }
 
-    fn steer(&self, text: String) -> Result<(), String> {
+    fn steer(&self, text: String) -> Result<(), SessionError> {
         let controller = self.controller()?;
         if text.trim().is_empty() {
-            return Err("steering text is empty".into());
+            return Err(SessionError::Invalid("steering text is empty".into()));
         }
         controller
             .stream_control
@@ -418,21 +439,31 @@ impl PluginSession for SessionAccess {
             .as_ref()
             .is_some_and(|control| control.steer(mimir_agent::RunInput::new(text)))
             .then_some(())
-            .ok_or_else(|| "session has no run accepting steering".into())
+            .ok_or_else(|| SessionError::Busy("session has no run accepting steering".into()))
     }
 
     async fn configure(
         &self,
         change: api::ConfigurationChange,
-    ) -> Result<api::Configuration, String> {
+    ) -> Result<api::Configuration, SessionError> {
         let selected = self
             .controller()?
-            .configure(configuration_change(change)?)
-            .await?;
+            .configure(configuration_change(change).map_err(SessionError::Invalid)?)
+            .await
+            .map_err(|error| {
+                use crate::runtime::config::ConfigurationError as Error;
+                // A retired session already failed `controller()` as Closed, so
+                // an invalid state here is a run that blocks the change.
+                match error {
+                    Error::InvalidSelection(message) => SessionError::Invalid(message),
+                    Error::InvalidState(message) => SessionError::Busy(message),
+                    Error::Setup(report) => SessionError::Failed(report.to_string()),
+                }
+            })?;
         Ok(configuration(&selected))
     }
 
-    fn answer(&self, request_id: &str, answers: Vec<api::Answer>) -> Result<(), String> {
+    fn answer(&self, request_id: &str, answers: Vec<api::Answer>) -> Result<(), SessionError> {
         let controller = self.controller()?;
         let response = mimir_tools::ask_user::AskUserResponse {
             answers: answers
@@ -448,11 +479,11 @@ impl PluginSession for SessionAccess {
         controller
             .answer_user_request(request_id, response)
             .then_some(())
-            .ok_or_else(|| "question request is no longer pending".into())
+            .ok_or_else(|| SessionError::NotFound("question request is no longer pending".into()))
     }
 
-    async fn cancel_request(&self, id: &str) -> Result<bool, String> {
-        self.controller()?.cancel_request(id).await
+    async fn cancel_request(&self, id: &str) -> Result<bool, SessionError> {
+        Ok(self.controller()?.cancel_request(id).await?)
     }
 
     fn cancel_all(&self) {
@@ -581,7 +612,7 @@ pub(super) fn snapshot_plan(
 
 #[async_trait]
 impl SessionControl for RuntimeHost {
-    fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, String> {
+    fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, SessionError> {
         Ok(Arc::new(SessionAccess::Ambient(self.sessions.current(id)?)))
     }
 
@@ -618,11 +649,17 @@ impl SessionControl for RuntimeHost {
                     .map(|model| api::ModelChoice {
                         id: model.id,
                         name: model.name,
-                        reasoning_levels: model
-                            .reasoning
-                            .iter()
-                            .map(|reasoning| reasoning.as_str().to_string())
-                            .collect(),
+                        reasoning: if model.reasoning.is_empty() {
+                            api::ReasoningControl::Unsupported
+                        } else {
+                            api::ReasoningControl::Levels(
+                                model
+                                    .reasoning
+                                    .iter()
+                                    .map(|reasoning| reasoning.as_str().to_string())
+                                    .collect(),
+                            )
+                        },
                     })
                     .collect(),
             })
@@ -633,7 +670,7 @@ impl SessionControl for RuntimeHost {
         &self,
         cwd: Option<String>,
         cursor: Option<String>,
-    ) -> Result<api::SessionPage, String> {
+    ) -> Result<api::SessionPage, SessionError> {
         let cwd = match cwd {
             Some(cwd) => {
                 // Match session creation while retaining listings for removed workspaces.
@@ -679,22 +716,23 @@ impl SessionControl for RuntimeHost {
         &self,
         cwd: String,
         change: api::ConfigurationChange,
-    ) -> Result<Arc<dyn PluginSession>, String> {
-        self.plugin_session(None, cwd.into(), configuration_change(change)?)
-            .await
+    ) -> Result<Arc<dyn PluginSession>, SessionError> {
+        let change = configuration_change(change).map_err(SessionError::Invalid)?;
+        Ok(self.plugin_session(None, cwd.into(), change).await?)
     }
 
-    async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, String> {
+    async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, SessionError> {
         if let Some(attachment) = self.sessions.get(&id) {
             return Ok(Arc::new(SessionAccess::Owned(attachment)));
         }
         let info = JsonlSessionStore::discover_session(mimir_memory::sessions_root(), &id, None)
             .await
             .map_err(|error| error.to_string())?
-            .ok_or("saved session does not exist")?;
+            .ok_or_else(|| SessionError::NotFound("saved session does not exist".into()))?;
         let cwd = info.cwd.ok_or("saved session has no working directory")?;
-        self.plugin_session(Some(id), cwd, SessionConfigChange::default())
-            .await
+        Ok(self
+            .plugin_session(Some(id), cwd, SessionConfigChange::default())
+            .await?)
     }
 }
 
@@ -804,11 +842,12 @@ impl RuntimeHost {
 }
 
 pub(super) fn configuration(selected: &SessionConfiguration) -> api::Configuration {
+    let controllable = !selected.current_reasoning().is_empty();
     let selected = selected.effective();
     api::Configuration {
         provider: selected.provider,
         model: selected.model,
-        reasoning: selected.reasoning.as_str().into(),
+        reasoning: controllable.then(|| selected.reasoning.as_str().into()),
         mode: match selected.mode {
             SessionMode::Build => api::Mode::Build,
             SessionMode::Plan => api::Mode::Plan,

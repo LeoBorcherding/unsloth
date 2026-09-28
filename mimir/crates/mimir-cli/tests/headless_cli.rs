@@ -433,7 +433,7 @@ fn plugin_notices_and_status_reach_the_current_session() {
 
     let (_, stdout, stderr) = probe(notice("t".repeat(121)));
     assert!(
-        format!("{stdout}{stderr}").contains("notice title must be 1–120 characters"),
+        format!("{stdout}{stderr}").contains("invalid: notice title must be 1–120 characters"),
         "stdout={stdout}\nstderr={stderr}"
     );
 
@@ -448,6 +448,8 @@ fn plugin_notices_and_status_reach_the_current_session() {
         serde_json::from_str(display["message"].as_str().unwrap()).unwrap();
     assert!(status.get("requests").is_some(), "{status:#}");
     assert!(status.get("messages").is_none(), "{status:#}");
+    // The offline model has no reasoning control, so it reports no level.
+    assert!(status["configuration"]["reasoning"].is_null(), "{status:#}");
 }
 
 #[test]

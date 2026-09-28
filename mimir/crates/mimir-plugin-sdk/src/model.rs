@@ -5,6 +5,26 @@
 
 use crate::raw::{agent_types as types, model_runtime};
 
+impl model_runtime::InferError {
+    /// A person-readable explanation of this error.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::UnknownModel => "model is not in the Model Runtime catalog".into(),
+            Self::Cancelled => "inference cancelled before it started".into(),
+            Self::Deadline => "inference deadline passed before it started".into(),
+            Self::Invalid(message) | Self::Failed(message) => message.clone(),
+        }
+    }
+}
+
+/// Lets `?` carry an inference start error into a plugin's text error.
+impl From<model_runtime::InferError> for String {
+    fn from(error: model_runtime::InferError) -> Self {
+        error.message()
+    }
+}
+
 /// Construct a plain user message without unrelated metadata.
 #[must_use]
 pub fn user_message(text: impl Into<String>) -> types::Message {

@@ -1,4 +1,4 @@
-package mimir:state@2.0.0;
+package mimir:state@3.0.0;
 
 /// Private transactional state isolated by durable plugin identity and explicit scope.
 interface plugin-state {
@@ -21,7 +21,6 @@ interface plugin-state {
     variant state-error {
         invalid-key,
         revision-conflict(revision-conflict),
-        stale-cursor(u64),
         unavailable(string),
     }
     record put-mutation {
@@ -41,8 +40,11 @@ interface plugin-state {
         put(u64),
         deleted,
     }
+    /// A consistent snapshot of one prefix, taken when `scan` starts: later
+    /// writes, by this plugin or another, are not visible to it.
     resource cursor {
-        next: func(limit: u32) -> result<list<entry>, state-error>;
+        /// At most `limit` entries in key order; empty once the scan is exhausted.
+        next: func(limit: u32) -> list<entry>;
     }
     get: func(scope: state-scope, key: list<u8>) -> result<option<entry>, state-error>;
     put: func(scope: state-scope, key: list<u8>, expected-revision: option<u64>, value: list<u8>) -> result<u64, state-error>;

@@ -18,7 +18,8 @@ interface session-control {
         /// Both are absent while a native session has no connected model.
         provider: option<string>,
         model: option<string>,
-        reasoning: string,
+        /// Absent when the model has no reasoning control.
+        reasoning: option<string>,
         mode: mode,
     }
     record configuration-change {
@@ -27,10 +28,16 @@ interface session-control {
         reasoning: option<string>,
         mode: option<mode>,
     }
+    /// Whether a model's reasoning effort can be chosen, and from which levels.
+    variant reasoning-control {
+        unsupported,
+        /// Never empty.
+        levels(list<string>),
+    }
     record model-choice {
         id: string,
         name: string,
-        reasoning-levels: list<string>,
+        reasoning: reasoning-control,
     }
     record provider-choice {
         id: string,
@@ -163,61 +170,79 @@ interface session-control {
     variant mcp-transport { stdio(mcp-stdio), http(mcp-remote), sse(mcp-remote) }
     record mcp-server { name: string, transport: mcp-transport }
 
+    /// Why a session operation failed. Branch on the kind; the text explains it.
+    variant session-error {
+        /// The session closed or retired; open or create another.
+        closed,
+        /// The session is still starting; retry after activation completes.
+        not-ready,
+        /// No session, request, plan or command has that identity.
+        not-found(string),
+        /// Work in the session is in the way: a run is active or none can take this.
+        busy(string),
+        /// The input or change is not acceptable as given.
+        invalid(string),
+        /// The caller cancelled the operation.
+        cancelled,
+        /// The host could not complete the operation.
+        failed(string),
+    }
+
     /// Owns transient servers and retains the session independently of Session.
     /// Nothing is persisted or included in snapshots. Drop starts cleanup;
     /// close awaits it and is idempotent. Other owners' servers are untouched.
     resource mcp-attachment {
-        close: async func() -> result<_, string>;
+        close: async func() -> result<_, session-error>;
     }
 
 
     resource session {
         /// Effective session registry, including resolved names and availability.
-        commands: func() -> result<list<descriptor>, string>;
+        commands: func() -> result<list<descriptor>, session-error>;
         /// Unknown commands and unavailable native UI actions are errors, never
         /// model prompts. Acceptance pins the contribution generation.
-        command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, string>;
+        command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, session-error>;
         /// Connect all declarations before publishing any. Names must be unique
         /// across configured servers and all live attachments, even if identical.
         /// Failure leaves existing capabilities unchanged. Changes refresh tools
         /// at the next prompt boundary; an in-flight request may be cancelled on release.
-        attach-mcp: async func(context: borrow<call-context>, servers: list<mcp-server>) -> result<mcp-attachment, string>;
-        snapshot: async func(context: borrow<call-context>) -> result<snapshot, string>;
+        attach-mcp: async func(context: borrow<call-context>, servers: list<mcp-server>) -> result<mcp-attachment, session-error>;
+        snapshot: async func(context: borrow<call-context>) -> result<snapshot, session-error>;
         /// Bounded committed model conversation. Zero selects no messages;
         /// limits may not exceed 4096 messages or 4 MiB.
-        context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, string>;
+        context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, session-error>;
         /// Equivalent to `subscribe-detail(full)`.
-        subscribe: func() -> result<stream<event>, string>;
-        subscribe-detail: func(detail: event-detail) -> result<stream<event>, string>;
+        subscribe: func() -> result<stream<event>, session-error>;
+        subscribe-detail: func(detail: event-detail) -> result<stream<event>, session-error>;
         /// Session info, configuration, and request state without messages.
-        status: async func(context: borrow<call-context>) -> result<session-status, string>;
+        status: async func(context: borrow<call-context>) -> result<session-status, session-error>;
         /// Queue a notice from this plugin for this session's model.
-        notify: func(notice: notice) -> result<_, string>;
+        notify: func(notice: notice) -> result<_, session-error>;
         /// Returns after acceptance. Completion arrives in the event stream.
         /// start rejects a busy session; follow-up queues behind its active work.
-        prompt: async func(context: borrow<call-context>, input: input, delivery: delivery) -> result<string, string>;
+        prompt: async func(context: borrow<call-context>, input: input, delivery: delivery) -> result<string, session-error>;
         /// Guidance reaches the next model boundary without cancelling work.
-        steer: func(text: string) -> result<_, string>;
+        steer: func(text: string) -> result<_, session-error>;
         /// Changes made while running apply to the next prompt.
-        configure: async func(context: borrow<call-context>, change: configuration-change) -> result<configuration, string>;
+        configure: async func(context: borrow<call-context>, change: configuration-change) -> result<configuration, session-error>;
         /// Act on the named current plan while idle. Implement returns an
         /// accepted request id; save-and-stop returns none. Both select Build.
-        decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, string>;
+        decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, session-error>;
         /// Only the named pending request can be answered.
-        answer: func(request-id: string, answers: list<answer>) -> result<_, string>;
+        answer: func(request-id: string, answers: list<answer>) -> result<_, session-error>;
         /// True only when this call newly cancels the named admitted request.
         /// Completion is published after persistence and active child drain.
-        cancel-request: async func(context: borrow<call-context>, id: string) -> result<bool, string>;
+        cancel-request: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;
         cancel-all: func();
     }
 
     /// Non-owning access to this callback's live session. Never restores or
     /// retargets a reopened ID; initial activation returns a not-ready error.
-    current: func(context: borrow<call-context>) -> result<option<session>, string>;
+    current: func(context: borrow<call-context>) -> result<option<session>, session-error>;
 
     catalog: func() -> list<provider-choice>;
-    %list: async func(context: borrow<call-context>, cwd: option<string>, cursor: option<string>) -> result<session-page, string>;
-    create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change) -> result<session, string>;
+    %list: async func(context: borrow<call-context>, cwd: option<string>, cursor: option<string>) -> result<session-page, session-error>;
+    create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change) -> result<session, session-error>;
     /// Reuses the live owner when the session is already open.
-    open: async func(context: borrow<call-context>, id: string) -> result<session, string>;
+    open: async func(context: borrow<call-context>, id: string) -> result<session, session-error>;
 }

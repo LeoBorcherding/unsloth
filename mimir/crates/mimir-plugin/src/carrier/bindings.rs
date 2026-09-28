@@ -38,6 +38,8 @@ wasmtime::component::bindgen!({
         "mimir:host/process.start": store,
         "mimir:host/process.[method]child.cancel": store,
         "mimir:tui/tui-broker.ask": store,
+        // An unknown cursor handle is a host bug, not a guest-visible error.
+        "mimir:state/plugin-state.[method]cursor.next": trappable,
 
         "mimir:usage/aggregate-usage.query": store,
         "mimir:bus/bus.call": store,

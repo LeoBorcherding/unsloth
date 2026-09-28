@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use mimir_agent::RunInput;
 use mimir_memory::{PromptCommandStatus, SessionAppendItem, SessionAppendParent};
-use mimir_plugin::session_control::{Completion, Event};
+use mimir_plugin::session_control::{Completion, Event, SessionError};
 use tokio_util::sync::CancellationToken;
 
 use super::{PromptError, PromptOutcome, SessionController, SessionUpdate};
@@ -65,7 +65,7 @@ impl SessionController {
         self: &Arc<Self>,
         input: RunInput,
         delivery: InputDelivery,
-    ) -> Result<InputReceipt, String> {
+    ) -> Result<InputReceipt, SessionError> {
         let id = format!("prompt-{}", mimir_memory::new_session_id());
         let completion = self.observe_request_completion(&id);
         let mut input = input.with_prompt_command_id(&id);
@@ -81,10 +81,15 @@ impl SessionController {
                 .lifecycle
                 .lock()
                 .expect("session lifecycle mutex poisoned");
-            lifecycle.ensure_active()?;
+            lifecycle
+                .ensure_active()
+                .map_err(|_| SessionError::Closed)?;
             if lifecycle.active_request.is_some() || self.follow_ups.has_pending() {
                 if matches!(delivery, InputDelivery::Start) {
-                    return Err("a prompt is already active for this session; queue a follow-up or steer it".into());
+                    return Err(SessionError::Busy(
+                        "a prompt is already active for this session; queue a follow-up or steer it"
+                            .into(),
+                    ));
                 }
                 if delivery == InputDelivery::Realtime {
                     if let Some(host) = realtime_host.as_ref().and_then(|host| host.as_ref())
@@ -128,7 +133,7 @@ impl SessionController {
             .await
         {
             self.follow_ups.remove(&id);
-            return Err(error);
+            return Err(error.into());
         }
         if delivery == InputDelivery::Realtime {
             self.publish_update(SessionUpdate::FollowUpAccepted {

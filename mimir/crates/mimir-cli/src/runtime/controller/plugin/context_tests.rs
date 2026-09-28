@@ -61,6 +61,7 @@ impl Fixture {
                 max_bytes,
             })
             .await
+            .map_err(String::from)
     }
 
     async fn compacted_branch(&self) -> (String, Vec<Message>) {

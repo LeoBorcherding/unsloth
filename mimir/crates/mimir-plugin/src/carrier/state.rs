@@ -10,7 +10,6 @@ fn wit_state_error(error: StateError) -> wit::StateError {
         StateError::RevisionConflict { operation, current } => {
             wit::StateError::RevisionConflict(wit::RevisionConflict { operation, current })
         }
-        StateError::StaleCursor { current } => wit::StateError::StaleCursor(current),
         StateError::Unavailable(message) => wit::StateError::Unavailable(message),
     }
 }
@@ -34,12 +33,12 @@ impl wit::HostCursor for GuestStore {
         &mut self,
         cursor: Resource<wit::Cursor>,
         limit: u32,
-    ) -> Result<Vec<wit::Entry>, wit::StateError> {
-        self.state_cursors
+    ) -> wasmtime::Result<Vec<wit::Entry>> {
+        Ok(self
+            .state_cursors
             .get_mut(&cursor.rep())
-            .ok_or_else(|| wit::StateError::Unavailable("unknown Plugin State cursor".to_string()))?
-            .next(limit)
-            .map_err(wit_state_error)
+            .ok_or_else(|| wasmtime::Error::msg("unknown Plugin State cursor"))?
+            .next(limit))
     }
 
     fn drop(&mut self, cursor: Resource<wit::Cursor>) -> wasmtime::Result<()> {
@@ -120,7 +119,7 @@ impl wit::Host for GuestStore {
             .plugin_state
             .as_ref()
             .expect("declared Plugin State service is available")
-            .cursor(&self.plugin_id, scope, prefix)
+            .cursor(&self.plugin_id, scope, &prefix)
             .map_err(wit_state_error)?;
         let rep = self.next_state_cursor_rep;
         self.next_state_cursor_rep =

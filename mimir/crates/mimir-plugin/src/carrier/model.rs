@@ -17,27 +17,35 @@ impl host_model_runtime::HostWithStore<GuestStore> for wasmtime::component::HasS
         mut access: wasmtime::component::Access<GuestStore>,
         call_context: super::CallContext,
         request: agent_types::ModelRequest,
-    ) -> Result<host_model_runtime::Response, String> {
+    ) -> Result<host_model_runtime::Response, host_model_runtime::InferError> {
+        use host_model_runtime::InferError;
         let store = access.get();
         store
             .dropped_model_inferences
             .retain(|inference| !inference.is_finished());
 
-        let operation = store.call_context(&call_context)?.operation.clone();
+        let operation = store
+            .call_context(&call_context)
+            .map_err(InferError::Invalid)?
+            .operation
+            .clone();
         let activation = store.activation().clone();
         let service = activation
             .model_runtime
             .as_ref()
-            .ok_or("Model Runtime is unavailable")?;
+            .ok_or_else(|| InferError::Failed("Model Runtime is unavailable".into()))?;
         let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
         let cancellation = tokio_util::sync::CancellationToken::default();
         let context = operation.model_call(&activation.activation_id, sequence, cancellation);
         let mut inference = service.infer(request, context, &activation.runtime)?;
         let rep = store.next_model_inference_rep;
-        store.next_model_inference_rep = store
-            .next_model_inference_rep
-            .checked_add(1)
-            .ok_or_else(|| "Model Runtime inference identity exhausted".to_string())?;
+        store.next_model_inference_rep =
+            store
+                .next_model_inference_rep
+                .checked_add(1)
+                .ok_or_else(|| {
+                    InferError::Failed("Model Runtime inference identity exhausted".into())
+                })?;
         let events = inference.take_events();
         let completion = inference.completion();
         store.model_inferences.insert(rep, inference);
@@ -45,11 +53,11 @@ impl host_model_runtime::HostWithStore<GuestStore> for wasmtime::component::HasS
             &mut access,
             super::stream::Events(events, &mimir_types::metrics::PLUGIN_MODEL_EVENTS),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| InferError::Failed(error.to_string()))?;
         let completion = wasmtime::component::FutureReader::new(&mut access, async move {
             Ok::<_, wasmtime::Error>(completion.await)
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| InferError::Failed(error.to_string()))?;
         Ok(host_model_runtime::Response {
             inference: Resource::new_own(rep),
             events,

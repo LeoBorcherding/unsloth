@@ -43,7 +43,7 @@ async fn session_command_cancellation_settles_callback_and_preserves_caller_scop
             _ => unreachable!(),
         }
         assert!(
-            matches!(futures::poll!(&mut invocation), Poll::Ready(Err(error)) if error == "command cancelled"),
+            matches!(futures::poll!(&mut invocation), Poll::Ready(Err(error)) if error.message() == "command cancelled"),
             "{source} cancellation must settle the waiting command"
         );
         assert!(

@@ -6,11 +6,12 @@ use wasmtime::component::{Access, Accessor, HasSelf, Resource, StreamReader};
 
 use super::{CallContext, GuestStore, bindings::mimir::sessions::session_control as wit};
 use crate::{foundation::OperationContext, session_control::PluginSession};
+use wit::SessionError;
 
-fn operation(store: &GuestStore, context: &CallContext) -> Result<OperationContext, String> {
+fn operation(store: &GuestStore, context: &CallContext) -> Result<OperationContext, SessionError> {
     let operation = store.call_context(context)?.operation.clone();
     if operation.is_cancelled() {
-        return Err("session operation cancelled".into());
+        return Err(SessionError::Cancelled);
     }
     Ok(operation)
 }
@@ -18,18 +19,18 @@ fn operation(store: &GuestStore, context: &CallContext) -> Result<OperationConte
 fn session(
     store: &GuestStore,
     handle: &Resource<wit::Session>,
-) -> Result<Arc<dyn PluginSession>, String> {
+) -> Result<Arc<dyn PluginSession>, SessionError> {
     store
         .session_handles
         .get(&handle.rep())
         .cloned()
-        .ok_or_else(|| "session attachment has been released".into())
+        .ok_or(SessionError::Closed)
 }
 
 fn attach(
     store: &mut GuestStore,
     session: Arc<dyn PluginSession>,
-) -> Result<Resource<wit::Session>, String> {
+) -> Result<Resource<wit::Session>, SessionError> {
     let rep = store.next_session_rep;
     store.next_session_rep = rep
         .checked_add(1)
@@ -42,14 +43,17 @@ fn subscribe(
     mut access: Access<GuestStore>,
     handle: &Resource<wit::Session>,
     detail: wit::EventDetail,
-) -> Result<StreamReader<wit::Event>, String> {
+) -> Result<StreamReader<wit::Event>, SessionError> {
     let events = session(access.get(), handle)?.subscribe(detail)?;
     let events = super::stream::Events(events, &mimir_types::metrics::PLUGIN_SESSION_EVENTS);
-    StreamReader::new(&mut access, events).map_err(|error| error.to_string())
+    StreamReader::new(&mut access, events).map_err(|error| SessionError::Failed(error.to_string()))
 }
 
 impl wit::Host for GuestStore {
-    fn current(&mut self, context: CallContext) -> Result<Option<Resource<wit::Session>>, String> {
+    fn current(
+        &mut self,
+        context: CallContext,
+    ) -> Result<Option<Resource<wit::Session>>, SessionError> {
         let operation = operation(self, &context)?;
         let Some(id) = operation.snapshot().session_id else {
             return Ok(None);
@@ -80,11 +84,11 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         context: CallContext,
         cwd: Option<String>,
         cursor: Option<String>,
-    ) -> Result<wit::SessionPage, String> {
+    ) -> Result<wit::SessionPage, SessionError> {
         let service = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
-            Ok::<_, String>(
+            Ok::<_, SessionError>(
                 store
                     .activation()
                     .session_control
@@ -101,11 +105,11 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         context: CallContext,
         cwd: String,
         configuration: wit::ConfigurationChange,
-    ) -> Result<Resource<wit::Session>, String> {
+    ) -> Result<Resource<wit::Session>, SessionError> {
         let (service, operation) = accessor.with(|mut access| {
             let store = access.get();
             let operation = operation(store, &context)?;
-            Ok::<_, String>((
+            Ok::<_, SessionError>((
                 store
                     .activation()
                     .session_control
@@ -117,7 +121,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         })?;
         let session = service.0.create(cwd, configuration).await?;
         if operation.is_cancelled() {
-            return Err("session creation cancelled".into());
+            return Err(SessionError::Cancelled);
         }
         accessor.with(|mut access| attach(access.get(), session))
     }
@@ -126,11 +130,11 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         accessor: &Accessor<GuestStore>,
         context: CallContext,
         id: String,
-    ) -> Result<Resource<wit::Session>, String> {
+    ) -> Result<Resource<wit::Session>, SessionError> {
         let (service, operation) = accessor.with(|mut access| {
             let store = access.get();
             let operation = operation(store, &context)?;
-            Ok::<_, String>((
+            Ok::<_, SessionError>((
                 store
                     .activation()
                     .session_control
@@ -142,7 +146,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
         })?;
         let session = service.0.open(id).await?;
         if operation.is_cancelled() {
-            return Err("session opening cancelled".into());
+            return Err(SessionError::Cancelled);
         }
         accessor.with(|mut access| attach(access.get(), session))
     }
@@ -152,18 +156,18 @@ impl wit::HostSession for GuestStore {
     fn commands(
         &mut self,
         handle: Resource<wit::Session>,
-    ) -> Result<Vec<super::human_commands::Descriptor>, String> {
+    ) -> Result<Vec<super::human_commands::Descriptor>, SessionError> {
         session(self, &handle)?.commands()
     }
 
-    fn steer(&mut self, handle: Resource<wit::Session>, text: String) -> Result<(), String> {
+    fn steer(&mut self, handle: Resource<wit::Session>, text: String) -> Result<(), SessionError> {
         session(self, &handle)?.steer(text)
     }
     fn notify(
         &mut self,
         handle: Resource<wit::Session>,
         notice: wit::Notice,
-    ) -> Result<(), String> {
+    ) -> Result<(), SessionError> {
         session(self, &handle)?.notify(&self.plugin_id, &self.plugin_name, notice)
     }
     fn answer(
@@ -171,7 +175,7 @@ impl wit::HostSession for GuestStore {
         handle: Resource<wit::Session>,
         request_id: String,
         answers: Vec<wit::Answer>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SessionError> {
         session(self, &handle)?.answer(&request_id, answers)
     }
     fn cancel_all(&mut self, handle: Resource<wit::Session>) {
@@ -196,10 +200,10 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         context: CallContext,
         name: String,
         tail: String,
-    ) -> Result<wit::CommandResult, String> {
+    ) -> Result<wit::CommandResult, SessionError> {
         let (session, operation) = accessor.with(|mut access| {
             let store = access.get();
-            Ok::<_, String>((session(store, &handle)?, operation(store, &context)?))
+            Ok::<_, SessionError>((session(store, &handle)?, operation(store, &context)?))
         })?;
         let cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
@@ -216,7 +220,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
         id: String,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, SessionError> {
         let session = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -230,7 +234,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
         selection: wit::ContextSelection,
-    ) -> Result<wit::ContextSnapshot, String> {
+    ) -> Result<wit::ContextSnapshot, SessionError> {
         let session = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -244,7 +248,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
         servers: Vec<wit::McpServer>,
-    ) -> Result<Resource<wit::McpAttachment>, String> {
+    ) -> Result<Resource<wit::McpAttachment>, SessionError> {
         let cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
         let (reply, claimed) = accessor.with(|mut access| {
@@ -270,16 +274,16 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
                     return Ok(());
                 }
                 match result {
-                    Ok(Some(attachment)) => attachment.close().await,
+                    Ok(Some(attachment)) => attachment.close().await.map_err(String::from),
                     Ok(None) => Ok(()),
-                    Err(error) => Err(error),
+                    Err(error) => Err(error.message()),
                 }
             });
-            Ok::<_, String>((reply, claimed))
+            Ok::<_, SessionError>((reply, claimed))
         })?;
         let result = reply
             .await
-            .map_err(|_| "MCP admission completion was lost".to_string())?;
+            .map_err(|_| SessionError::Failed("MCP admission completion was lost".into()))?;
         accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -287,9 +291,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
                 Ok(Some(attachment)) => attachment,
                 other => {
                     let _ = claimed.send(());
-                    return Err(other
-                        .err()
-                        .unwrap_or_else(|| "MCP attachment cancelled".into()));
+                    return Err(other.err().unwrap_or(SessionError::Cancelled));
                 }
             };
             let rep = store.next_session_rep;
@@ -308,7 +310,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         context: CallContext,
         plan_id: String,
         decision: wit::PlanDecision,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, SessionError> {
         let session = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -320,7 +322,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
         context: CallContext,
-    ) -> Result<wit::Snapshot, String> {
+    ) -> Result<wit::Snapshot, SessionError> {
         let session = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -335,7 +337,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
         context: CallContext,
-    ) -> Result<wit::SessionStatus, String> {
+    ) -> Result<wit::SessionStatus, SessionError> {
         let session = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -346,14 +348,14 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
     fn subscribe(
         access: Access<GuestStore>,
         handle: Resource<wit::Session>,
-    ) -> Result<StreamReader<wit::Event>, String> {
+    ) -> Result<StreamReader<wit::Event>, SessionError> {
         subscribe(access, &handle, wit::EventDetail::Full)
     }
     fn subscribe_detail(
         access: Access<GuestStore>,
         handle: Resource<wit::Session>,
         detail: wit::EventDetail,
-    ) -> Result<StreamReader<wit::Event>, String> {
+    ) -> Result<StreamReader<wit::Event>, SessionError> {
         subscribe(access, &handle, detail)
     }
     async fn prompt(
@@ -362,7 +364,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         context: CallContext,
         input: wit::Input,
         delivery: wit::Delivery,
-    ) -> Result<String, String> {
+    ) -> Result<String, SessionError> {
         let session = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -375,7 +377,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
         change: wit::ConfigurationChange,
-    ) -> Result<wit::Configuration, String> {
+    ) -> Result<wit::Configuration, SessionError> {
         let session = accessor.with(|mut access| {
             let store = access.get();
             operation(store, &context)?;
@@ -392,7 +394,7 @@ impl wit::HostMcpAttachment for GuestStore {
             .remove(&handle.rep())
             .ok_or_else(|| wasmtime::Error::msg("MCP attachment has been released"))?;
         self.retirements
-            .spawn(async move { attachment.close().await });
+            .spawn(async move { attachment.close().await.map_err(String::from) });
         Ok(())
     }
 }
@@ -401,14 +403,14 @@ impl wit::HostMcpAttachmentWithStore<GuestStore> for HasSelf<GuestStore> {
     async fn close(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::McpAttachment>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SessionError> {
         let attachment = accessor.with(|mut access| {
             access
                 .get()
                 .mcp_attachments
                 .get(&handle.rep())
                 .cloned()
-                .ok_or("MCP attachment has been released")
+                .ok_or(SessionError::Closed)
         })?;
         attachment.close().await
     }

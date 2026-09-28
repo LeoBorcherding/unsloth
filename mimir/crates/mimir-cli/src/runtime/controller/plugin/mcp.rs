@@ -6,7 +6,7 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use mimir_plugin::session_control::PluginMcpAttachment;
+use mimir_plugin::session_control::{PluginMcpAttachment, SessionError};
 use tokio::sync::watch;
 
 use crate::runtime::session_registry::SessionAttachment;
@@ -51,16 +51,17 @@ impl McpGrant {
 
 #[async_trait]
 impl PluginMcpAttachment for McpGrant {
-    async fn close(&self) -> Result<(), String> {
+    async fn close(&self) -> Result<(), SessionError> {
         self.start_cleanup();
-        self.completed
+        Ok(self
+            .completed
             .clone()
             .wait_for(Option::is_some)
             .await
             .map_err(|_| "MCP attachment cleanup completion was lost".to_string())?
             .as_ref()
             .expect("completed MCP cleanup")
-            .clone()
+            .clone()?)
     }
 }
 

@@ -259,7 +259,11 @@ fn tool_callback_context() -> mimir_tools::ToolContext {
 struct InheritedToolsOnly;
 #[async_trait]
 impl crate::session_control::SessionControl for InheritedToolsOnly {
-    fn current(&self, _: &str) -> Result<Arc<dyn crate::session_control::PluginSession>, String> {
+    fn current(
+        &self,
+        _: &str,
+    ) -> Result<Arc<dyn crate::session_control::PluginSession>, crate::session_control::SessionError>
+    {
         unreachable!("inherited tool callback")
     }
     fn catalog(&self) -> Vec<crate::session_control::ProviderChoice> {
@@ -269,20 +273,22 @@ impl crate::session_control::SessionControl for InheritedToolsOnly {
         &self,
         _: Option<String>,
         _: Option<String>,
-    ) -> Result<crate::session_control::SessionPage, String> {
+    ) -> Result<crate::session_control::SessionPage, crate::session_control::SessionError> {
         unreachable!("inherited tool callback")
     }
     async fn create(
         &self,
         _: String,
         _: crate::session_control::ConfigurationChange,
-    ) -> Result<Arc<dyn crate::session_control::PluginSession>, String> {
+    ) -> Result<Arc<dyn crate::session_control::PluginSession>, crate::session_control::SessionError>
+    {
         unreachable!("inherited tool callback")
     }
     async fn open(
         &self,
         _: String,
-    ) -> Result<Arc<dyn crate::session_control::PluginSession>, String> {
+    ) -> Result<Arc<dyn crate::session_control::PluginSession>, crate::session_control::SessionError>
+    {
         unreachable!("inherited tool callback")
     }
 }

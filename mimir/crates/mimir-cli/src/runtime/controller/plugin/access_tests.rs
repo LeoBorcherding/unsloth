@@ -24,13 +24,10 @@ async fn ambient_handles_subscriptions_and_tools_do_not_own_the_session() {
         SessionFrontend::Headless,
     );
     let opening = runtime.sessions.reserve(&config.id).unwrap();
-    assert!(
-        runtime
-            .current(&config.id)
-            .err()
-            .unwrap()
-            .contains("not ready")
-    );
+    assert!(matches!(
+        runtime.current(&config.id).err(),
+        Some(mimir_plugin::session_control::SessionError::NotReady)
+    ));
     let first_controller = controller(&runtime, config.clone());
     let owner = opening.attach(first_controller.clone());
     let another_owner = runtime.open(config.id.clone()).await.unwrap();

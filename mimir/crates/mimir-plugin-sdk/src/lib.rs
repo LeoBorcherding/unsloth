@@ -50,10 +50,13 @@ pub mod bus;
 pub mod json;
 mod macros;
 pub mod model;
+mod session;
+pub use session::notify_current;
 pub mod tool;
 pub use tool::Tool;
 
 pub mod tool_updates;
+pub mod ui;
 
 /// Initialize Rust's per-instance working directory before plugin activation.
 /// wasi-libc defaults to `/` instead of reading the WASI initial directory.

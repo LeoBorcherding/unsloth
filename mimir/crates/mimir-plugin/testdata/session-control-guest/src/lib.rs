@@ -190,10 +190,14 @@ impl Commands for Probe {
                 json!({"notified": true})
             }
             Action::Notify { name: None, notice } => {
-                let session =
-                    api::current(context)?.ok_or("this call has no associated session")?;
-                session.notify(&notice)?;
-                json!({"notified": true})
+                // Report the typed kind so hosts can assert it crossed the boundary.
+                match mimir_plugin_sdk::notify_current(context, &notice) {
+                    Ok(notified) => json!({"notified": notified}),
+                    Err(api::SessionError::Invalid(message)) => {
+                        return Err(format!("invalid: {message}"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
             Action::Configure {
                 name,
