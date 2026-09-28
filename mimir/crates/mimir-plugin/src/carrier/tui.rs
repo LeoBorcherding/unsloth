@@ -20,7 +20,7 @@ pub(super) mod callback {
         world: "tui-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/tui-broker@6.0.0": super::wit,
+            "mimir:tui/tui-broker@7.0.0": super::wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -178,7 +178,7 @@ pub(super) mod completion_callback {
         world: "completion-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/composer@6.0.0": super::composer_wit,
+            "mimir:tui/composer@7.0.0": super::composer_wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -541,7 +541,7 @@ impl wit::Host for GuestStore {
         let contributions = contributions
             .into_iter()
             .map(host_tui_contribution)
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         self.validate_tui_callbacks(&contributions)?;
         self.bind_tui()?;
         let registrations = self
@@ -564,7 +564,7 @@ impl wit::Host for GuestStore {
             .map(|refresh| {
                 Ok(SurfaceRefresh {
                     expected: self.tui_surface(&refresh.surface)?,
-                    contribution: host_tui_contribution(refresh.contribution),
+                    contribution: host_tui_contribution(refresh.contribution)?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -918,76 +918,155 @@ fn host_tui_region(region: wit::HostRegion) -> crate::HostRegion {
     }
 }
 
-fn host_tui_contribution(contribution: wit::Contribution) -> SurfaceContribution {
-    let (kind, scenes) = match contribution.surface {
-        wit::Surface::View(view) => (
-            SurfaceKind::View {
-                title: view.title,
-                extent: match view.extent {
-                    wit::ViewExtent::Content => crate::ViewExtent::Content,
-                    wit::ViewExtent::Terminal => crate::ViewExtent::Terminal,
-                    wit::ViewExtent::Composer => crate::ViewExtent::Composer,
-                },
+fn host_tui_contribution(contribution: wit::Contribution) -> Result<SurfaceContribution, String> {
+    let kind = match contribution.surface {
+        wit::Surface::View(view) => SurfaceKind::View {
+            title: view.title,
+            extent: match view.extent {
+                wit::ViewExtent::Content => crate::ViewExtent::Content,
+                wit::ViewExtent::Terminal => crate::ViewExtent::Terminal,
+                wit::ViewExtent::Composer => crate::ViewExtent::Composer,
             },
-            Some(view.scenes),
-        ),
-        wit::Surface::Panel(panel) => (
-            SurfaceKind::Panel {
-                fill_height: panel.fill_height,
-                role: match panel.role {
-                    wit::PanelRole::Navigation => PanelRole::Navigation,
-                    wit::PanelRole::Inspection => PanelRole::Inspection,
-                    wit::PanelRole::Activity => PanelRole::Activity,
-                },
+        },
+        wit::Surface::Panel(panel) => SurfaceKind::Panel {
+            fill_height: panel.fill_height,
+            role: match panel.role {
+                wit::PanelRole::Navigation => PanelRole::Navigation,
+                wit::PanelRole::Inspection => PanelRole::Inspection,
+                wit::PanelRole::Activity => PanelRole::Activity,
             },
-            Some(panel.scenes),
-        ),
-        wit::Surface::HostSlot(child) => (
-            SurfaceKind::HostSlot {
-                slot: match child.slot {
-                    wit::HostSlot::AboveTranscript => HostSlot::AboveTranscript,
-                    wit::HostSlot::BelowTranscript => HostSlot::BelowTranscript,
-                    wit::HostSlot::AboveComposer => HostSlot::AboveComposer,
-                },
+        },
+        wit::Surface::HostSlot(slot) => SurfaceKind::HostSlot {
+            slot: match slot {
+                wit::HostSlot::AboveTranscript => HostSlot::AboveTranscript,
+                wit::HostSlot::BelowTranscript => HostSlot::BelowTranscript,
+                wit::HostSlot::AboveComposer => HostSlot::AboveComposer,
             },
-            Some(child.scenes),
-        ),
-        wit::Surface::Inline(inline) => (
-            SurfaceKind::Inline {
-                title: inline.title,
-                fallback: inline.fallback,
-                saveable: inline.saveable,
-            },
-            Some(inline.scenes),
-        ),
-
-        wit::Surface::Overlay(overlay) => (
-            SurfaceKind::Overlay {
-                modal: overlay.modal,
-            },
-            Some(overlay.scenes),
-        ),
-        wit::Surface::Replacement(replacement) => (
-            SurfaceKind::Replacement {
-                region: host_tui_region(replacement.region),
-            },
-            Some(replacement.scenes),
-        ),
-        wit::Surface::Hidden(region) => (
-            SurfaceKind::Hidden {
-                region: host_tui_region(region),
-            },
-            None,
-        ),
+        },
+        wit::Surface::Inline(inline) => SurfaceKind::Inline {
+            title: inline.title,
+            fallback: inline.fallback,
+            saveable: inline.saveable,
+        },
+        wit::Surface::Overlay(overlay) => SurfaceKind::Overlay {
+            modal: overlay.modal,
+        },
+        wit::Surface::Replacement(region) => SurfaceKind::Replacement {
+            region: host_tui_region(region),
+        },
+        wit::Surface::Hidden(region) => SurfaceKind::Hidden {
+            region: host_tui_region(region),
+        },
     };
-    SurfaceContribution {
+    let scenes = host_tui_scenes(
+        &contribution.stable_id,
+        matches!(kind, SurfaceKind::Hidden { .. }),
+        contribution.scenes,
+    )?;
+    Ok(SurfaceContribution {
         stable_id: contribution.stable_id,
         author_order: contribution.author_order,
         kind,
-        scenes: scenes.map(|scenes| ResponsiveScenes {
-            wide: host_tui_scene(scenes.wide),
-            narrow: scenes.narrow.map(host_tui_scene),
-            tiny: scenes.tiny.map(host_tui_scene),
-        }),
+        scenes,
+    })
+}
+
+/// A visible surface needs a `wide` scene and at most one scene per layout
+/// class; a hidden one carries none.
+fn host_tui_scenes(
+    stable_id: &str,
+    hidden: bool,
+    scenes: Vec<wit::SizedScene>,
+) -> Result<Option<ResponsiveScenes>, String> {
+    if hidden {
+        return if scenes.is_empty() {
+            Ok(None)
+        } else {
+            Err(format!(
+                "TUI surface `{stable_id}` is hidden and cannot carry scenes"
+            ))
+        };
+    }
+    let (mut wide, mut narrow, mut tiny) = (None, None, None);
+    for sized in scenes {
+        let (slot, name) = match sized.layout {
+            wit::LayoutClass::Wide => (&mut wide, "wide"),
+            wit::LayoutClass::Narrow => (&mut narrow, "narrow"),
+            wit::LayoutClass::Tiny => (&mut tiny, "tiny"),
+        };
+        if slot.replace(host_tui_scene(sized.scene)).is_some() {
+            return Err(format!(
+                "TUI surface `{stable_id}` repeats its {name} scene"
+            ));
+        }
+    }
+    let wide = wide.ok_or_else(|| format!("TUI surface `{stable_id}` needs a wide scene"))?;
+    Ok(Some(ResponsiveScenes { wide, narrow, tiny }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{host_tui_scenes, wit};
+
+    fn sized(layout: wit::LayoutClass, width: u16) -> wit::SizedScene {
+        wit::SizedScene {
+            layout,
+            scene: wit::Scene {
+                bounds: wit::Bounds {
+                    min_width: 1,
+                    preferred_width: width,
+                    min_height: 1,
+                    max_height: 1,
+                },
+                callbacks: Vec::new(),
+                header: Vec::new(),
+                blocks: Vec::new(),
+                footer: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn visible_surfaces_need_one_wide_scene_and_distinct_classes() {
+        let scenes = host_tui_scenes(
+            "panel",
+            false,
+            vec![
+                sized(wit::LayoutClass::Tiny, 10),
+                sized(wit::LayoutClass::Wide, 40),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(scenes.wide.bounds.preferred_width, 40);
+        assert!(scenes.narrow.is_none());
+        assert_eq!(scenes.tiny.unwrap().bounds.preferred_width, 10);
+
+        let missing = host_tui_scenes("panel", false, vec![sized(wit::LayoutClass::Narrow, 20)]);
+        assert_eq!(
+            missing.unwrap_err(),
+            "TUI surface `panel` needs a wide scene"
+        );
+        let repeated = host_tui_scenes(
+            "panel",
+            false,
+            vec![
+                sized(wit::LayoutClass::Wide, 40),
+                sized(wit::LayoutClass::Wide, 30),
+            ],
+        );
+        assert_eq!(
+            repeated.unwrap_err(),
+            "TUI surface `panel` repeats its wide scene"
+        );
+    }
+
+    #[test]
+    fn hidden_surfaces_carry_no_scenes() {
+        assert!(host_tui_scenes("gone", true, Vec::new()).unwrap().is_none());
+        assert_eq!(
+            host_tui_scenes("gone", true, vec![sized(wit::LayoutClass::Wide, 40)]).unwrap_err(),
+            "TUI surface `gone` is hidden and cannot carry scenes"
+        );
     }
 }

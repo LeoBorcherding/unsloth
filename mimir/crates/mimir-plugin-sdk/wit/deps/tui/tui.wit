@@ -76,11 +76,11 @@ interface tui-broker {
         blocks: list<block>,
         footer: list<block>,
     }
-    record responsive-scenes {
-        wide: scene,
-        narrow: option<scene>,
-        tiny: option<scene>,
-    }
+    enum layout-class { wide, narrow, tiny }
+    /// The scene for one layout class. A visible surface supplies `wide` and at
+    /// most one scene per class; the host falls back to `wide` for a missing
+    /// class. A hidden surface supplies none.
+    record sized-scene { layout: layout-class, scene: scene }
     enum panel-role { navigation, inspection, activity }
     enum host-slot { above-transcript, below-transcript, above-composer }
     /// Composer replaces the native input/status/footer/menu, not the transcript.
@@ -89,19 +89,19 @@ interface tui-broker {
     /// or the native draft. Present/dismiss and activation recovery apply as usual.
     enum view-extent { content, terminal, composer }
     enum host-region { header, composer-status, footer, work-status, subagents }
-    record view { title: string, extent: view-extent, scenes: responsive-scenes }
+    record view { title: string, extent: view-extent }
     // Wide fill panels share remaining column height; compact scenes stay content-sized.
-    record panel { role: panel-role, fill-height: bool, scenes: responsive-scenes }
-    record slot-child { slot: host-slot, scenes: responsive-scenes }
+    record panel { role: panel-role, fill-height: bool }
     /// Temporary interactive transcript content. Save is always explicit.
-    record inline { title: string, fallback: string, saveable: bool, scenes: responsive-scenes }
-    record overlay { modal: bool, scenes: responsive-scenes }
-    record replacement { region: host-region, scenes: responsive-scenes }
-    variant surface { view(view), panel(panel), host-slot(slot-child), inline(inline), overlay(overlay), replacement(replacement), hidden(host-region) }
+    record inline { title: string, fallback: string, saveable: bool }
+    record overlay { modal: bool }
+    /// Where a contribution appears; its scenes travel beside it.
+    variant surface { view(view), panel(panel), host-slot(host-slot), inline(inline), overlay(overlay), replacement(host-region), hidden(host-region) }
     record contribution {
         stable-id: string,
         author-order: s32,
         surface: surface,
+        scenes: list<sized-scene>,
     }
 
     record scene-refresh {

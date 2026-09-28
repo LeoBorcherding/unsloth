@@ -3,7 +3,7 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({ path: "../../../mimir-plugin-sdk/wit", inline: r#"package mimir:fixture;
-    world fixture { include mimir:plugin/component@2.0.0; export mimir:tui/tui-input-handler@6.0.0; }"#, world: "fixture", generate_all });
+    world fixture { include mimir:plugin/component@2.0.0; export mimir:tui/tui-input-handler@7.0.0; }"#, world: "fixture", generate_all });
 
 use exports::mimir::tui::tui_input_handler;
 use mimir::tui::tui_broker as tui;
@@ -40,36 +40,33 @@ fn scene<'a>(
     tui::Contribution {
         stable_id: "fixture".into(),
         author_order: 0,
-        surface: tui::Surface::Overlay(tui::Overlay {
-            modal: true,
-            scenes: tui::ResponsiveScenes {
-                wide: tui::Scene {
-                    header: Vec::new(),
-                    footer: Vec::new(),
-                    bounds: tui::Bounds {
-                        min_width: 1,
-                        preferred_width: 40,
-                        min_height: 2,
-                        max_height: 3,
-                    },
-                    callbacks: [first, second]
-                        .into_iter()
-                        .map(|handler| tui::Callback {
-                            handler,
-                            enabled: true,
-                            focusable: true,
-                        })
-                        .collect(),
-                    blocks: vec![
-                        line(format!("calls:{calls} fired:{fired}"), first),
-                        line("second".into(), second),
-                        tui::Block::Markdown("**Guest Markdown** and `code`".into()),
-                    ],
+        surface: tui::Surface::Overlay(tui::Overlay { modal: true }),
+        scenes: vec![tui::SizedScene {
+            layout: tui::LayoutClass::Wide,
+            scene: tui::Scene {
+                header: Vec::new(),
+                footer: Vec::new(),
+                bounds: tui::Bounds {
+                    min_width: 1,
+                    preferred_width: 40,
+                    min_height: 2,
+                    max_height: 3,
                 },
-                narrow: None,
-                tiny: None,
+                callbacks: [first, second]
+                    .into_iter()
+                    .map(|handler| tui::Callback {
+                        handler,
+                        enabled: true,
+                        focusable: true,
+                    })
+                    .collect(),
+                blocks: vec![
+                    line(format!("calls:{calls} fired:{fired}"), first),
+                    line("second".into(), second),
+                    tui::Block::Markdown("**Guest Markdown** and `code`".into()),
+                ],
             },
-        }),
+        }],
     }
 }
 

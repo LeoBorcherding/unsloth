@@ -156,12 +156,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "mcp_runtime",
     ),
     entry(
-        "mimir:tui/tui-broker@6.0.0",
+        "mimir:tui/tui-broker@7.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@6.0.0",
+        "mimir:tui/composer@7.0.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -573,7 +573,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["6.0.1", "6.1.0"] {
+        for version in ["7.0.1", "7.1.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -673,7 +673,7 @@ mod tests {
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        for version in ["4.0.0", "4.1.0", "5.0.0", "5.1.0", "6.0.0"] {
+        for version in ["5.0.0", "5.1.0", "6.0.0", "6.1.0", "7.0.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -686,7 +686,7 @@ mod tests {
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
-            if version != "6.0.0" {
+            if version != "7.0.0" {
                 assert!(inspect_imports(&engine, &component).is_err(), "{version}");
                 continue;
             }
