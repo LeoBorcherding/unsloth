@@ -19,6 +19,7 @@ mod stats_flow;
 #[cfg(test)]
 mod tests;
 mod ui_action;
+mod wheel;
 
 use crate::app::events::{AppEvent, Event, EventHandler};
 use crate::app::plan_watcher::PlanArtifactWatcher;
@@ -45,8 +46,6 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
-// Mouse wheels tend to emit many events; six rows keeps scrolling responsive without jumping.
-const MOUSE_SCROLL_ROWS: u16 = 6;
 // Visual redraws are capped at 60 FPS.
 pub(crate) const VISUAL_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
@@ -234,6 +233,7 @@ pub(crate) struct App {
     goal_view: Option<crate::goal::GoalViewState>,
 
     resize_redraw: frame_schedule::ResizeRedraw,
+    wheel: wheel::WheelScroll,
 
     stream_control: StreamControl,
     rewind_escape_at: Option<Instant>,
@@ -486,6 +486,7 @@ impl App {
             subagent_animation_active: false,
             goal_view: None,
             resize_redraw: frame_schedule::ResizeRedraw::default(),
+            wheel: wheel::WheelScroll::default(),
             stream_control: StreamControl::Idle,
             rewind_escape_at: None,
             events,
@@ -953,7 +954,7 @@ impl App {
                         mouse_event.kind,
                         ratatui::termina::event::MouseEventKind::Moved
                     );
-                    self.handle_mouse_event(mouse_event).await;
+                    self.handle_mouse_event(mouse_event, received_at).await;
                     if !moved {
                         self.state.request_redraw();
                     }

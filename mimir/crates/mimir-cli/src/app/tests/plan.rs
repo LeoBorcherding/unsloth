@@ -2015,12 +2015,15 @@ async fn mouse_click_selects_visible_plan_tab() {
     app.state.plan.toggle_view();
     app.state.view.messages_area = Some(ratatui::layout::Rect::new(1, 0, 80, 12));
 
-    app.handle_mouse_event(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: 16,
-        row: 1,
-        modifiers: KeyModifiers::NONE,
-    })
+    app.handle_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 16,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        },
+        Instant::now(),
+    )
     .await;
 
     assert_eq!(app.state.plan.selected_tab(), 1);

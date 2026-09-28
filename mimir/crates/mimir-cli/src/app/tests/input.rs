@@ -1336,16 +1336,20 @@ async fn mouse_wheel_scrolls_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.update_transcript_scroll_dimensions(20, 5);
 
-    app.handle_mouse_event(MouseEvent {
-        kind: MouseEventKind::ScrollUp,
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::NONE,
-    })
+    app.handle_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        Instant::now(),
+    )
     .await;
 
+    // A single notch moves one row; only a fast fling accelerates.
     assert!(!app.state.is_sticky_bottom());
-    assert_eq!(app.state.transcript.transcript_scroll_offset(), 9);
+    assert_eq!(app.state.transcript.transcript_scroll_offset(), 14);
 }
 
 #[tokio::test]
@@ -1354,12 +1358,15 @@ async fn mouse_wheel_does_not_scroll_behind_overlay() {
     app.state.update_transcript_scroll_dimensions(20, 5);
     app.open_commands();
 
-    app.handle_mouse_event(MouseEvent {
-        kind: MouseEventKind::ScrollUp,
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::NONE,
-    })
+    app.handle_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        Instant::now(),
+    )
     .await;
 
     assert!(app.state.is_sticky_bottom());
@@ -1737,12 +1744,15 @@ async fn f2_and_the_footer_notice_open_the_warnings_viewer() {
         .view
         .warnings_notice_area
         .expect("the footer draws the notice");
-    app.handle_mouse_event(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: notice.x,
-        row: notice.y,
-        modifiers: KeyModifiers::NONE,
-    })
+    app.handle_mouse_event(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: notice.x,
+            row: notice.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        Instant::now(),
+    )
     .await;
     assert!(matches!(app.state.view.overlay, Overlay::Warnings(_)));
 }

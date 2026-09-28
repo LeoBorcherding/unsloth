@@ -16,7 +16,8 @@ use ratatui::termina::event::{
 };
 
 use super::ui_action::{GlobalAction, UiAction};
-use super::{App, MOUSE_SCROLL_ROWS};
+use super::{App, wheel::Direction};
+use std::time::Instant;
 
 impl App {
     pub(crate) fn prompt_argument_hint(&self) -> Option<String> {
@@ -164,11 +165,11 @@ impl App {
             KeyCode::PageUp => self
                 .goal_view_mut()
                 .expect("goal view is open")
-                .scroll_up(usize::from(MOUSE_SCROLL_ROWS)),
+                .scroll_up(10),
             KeyCode::PageDown => self
                 .goal_view_mut()
                 .expect("goal view is open")
-                .scroll_down(usize::from(MOUSE_SCROLL_ROWS)),
+                .scroll_down(10),
             KeyCode::Enter if key_event.modifiers.is_empty() => {
                 activate = self
                     .goal_view()
@@ -250,7 +251,11 @@ impl App {
         Ok(())
     }
 
-    pub(super) async fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+    pub(super) async fn handle_mouse_event(
+        &mut self,
+        mouse_event: MouseEvent,
+        received_at: Instant,
+    ) {
         if matches!(
             mouse_event.kind,
             MouseEventKind::Down(_)
@@ -267,7 +272,7 @@ impl App {
         {
             return;
         }
-        if self.handle_selection_mouse_event(mouse_event) {
+        if self.handle_selection_mouse_event(mouse_event, received_at) {
             return;
         }
 
@@ -292,21 +297,17 @@ impl App {
                     self.state.request_redraw();
                 }
             }
-            MouseEventKind::ScrollUp if self.state.plan.is_view_open() => {
-                self.state.plan.scroll_up(MOUSE_SCROLL_ROWS);
-                self.state.request_redraw();
-            }
-            MouseEventKind::ScrollDown if self.state.plan.is_view_open() => {
-                self.state.plan.scroll_down(MOUSE_SCROLL_ROWS);
-                self.state.request_redraw();
-            }
-            MouseEventKind::ScrollUp => self.state.scroll_up(MOUSE_SCROLL_ROWS),
-            MouseEventKind::ScrollDown => self.state.scroll_down(MOUSE_SCROLL_ROWS),
+            MouseEventKind::ScrollUp => self.scroll_wheel(Direction::Up, received_at),
+            MouseEventKind::ScrollDown => self.scroll_wheel(Direction::Down, received_at),
             _ => {}
         }
     }
 
-    fn handle_selection_mouse_event(&mut self, mouse_event: MouseEvent) -> bool {
+    fn handle_selection_mouse_event(
+        &mut self,
+        mouse_event: MouseEvent,
+        received_at: Instant,
+    ) -> bool {
         let point = SelectionPoint::new(mouse_event.column, mouse_event.row);
         let overlay_is_open = self.state.view.overlay.is_open();
         match mouse_event.kind {
@@ -391,11 +392,11 @@ impl App {
                 true
             }
             MouseEventKind::ScrollUp if self.state.view.text_selection.is_active() => {
-                self.scroll_active_view_up();
+                self.scroll_wheel(Direction::Up, received_at);
                 true
             }
             MouseEventKind::ScrollDown if self.state.view.text_selection.is_active() => {
-                self.scroll_active_view_down();
+                self.scroll_wheel(Direction::Down, received_at);
                 true
             }
             _ => false,
@@ -461,11 +462,18 @@ impl App {
         }
     }
 
+    /// Edge autoscroll ticks every frame, so one row per tick scrolls smoothly.
     fn scroll_selection(&mut self, direction: SelectionScrollDirection) {
-        match direction {
-            SelectionScrollDirection::Up => self.scroll_active_view_up(),
-            SelectionScrollDirection::Down => self.scroll_active_view_down(),
-        }
+        let direction = match direction {
+            SelectionScrollDirection::Up => Direction::Up,
+            SelectionScrollDirection::Down => Direction::Down,
+        };
+        self.scroll_active_view(direction, 1);
+    }
+
+    fn scroll_wheel(&mut self, direction: Direction, received_at: Instant) {
+        let rows = self.wheel.rows(direction, received_at);
+        self.scroll_active_view(direction, rows);
     }
 
     fn transcript_point_for_selection(&self, point: SelectionPoint) -> Option<TranscriptPoint> {
@@ -485,21 +493,13 @@ impl App {
         ))
     }
 
-    fn scroll_active_view_up(&mut self) {
-        if self.state.plan.is_view_open() {
-            self.state.plan.scroll_up(MOUSE_SCROLL_ROWS);
-            self.state.request_redraw();
-        } else {
-            self.state.scroll_up(MOUSE_SCROLL_ROWS);
-        }
-    }
-
-    fn scroll_active_view_down(&mut self) {
-        if self.state.plan.is_view_open() {
-            self.state.plan.scroll_down(MOUSE_SCROLL_ROWS);
-            self.state.request_redraw();
-        } else {
-            self.state.scroll_down(MOUSE_SCROLL_ROWS);
+    /// Scroll the plan view when it is open, otherwise the transcript.
+    fn scroll_active_view(&mut self, direction: Direction, rows: u16) {
+        match (self.state.plan.is_view_open(), direction) {
+            (true, Direction::Up) => self.state.plan.scroll_up(rows),
+            (true, Direction::Down) => self.state.plan.scroll_down(rows),
+            (false, Direction::Up) => self.state.scroll_up(rows),
+            (false, Direction::Down) => self.state.scroll_down(rows),
         }
     }
 
