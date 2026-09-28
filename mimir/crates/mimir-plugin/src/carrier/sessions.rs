@@ -9,7 +9,11 @@ use crate::{foundation::OperationContext, session_control::PluginSession};
 use wit::SessionError;
 
 fn operation(store: &GuestStore, context: &CallContext) -> Result<OperationContext, SessionError> {
-    let operation = store.call_context(context)?.operation.clone();
+    let operation = store
+        .call_context(context)
+        .map_err(SessionError::Invalid)?
+        .operation
+        .clone();
     if operation.is_cancelled() {
         return Err(SessionError::Cancelled);
     }
@@ -34,7 +38,7 @@ fn attach(
     let rep = store.next_session_rep;
     store.next_session_rep = rep
         .checked_add(1)
-        .ok_or("session attachment identity exhausted")?;
+        .ok_or_else(|| SessionError::Failed("session attachment identity exhausted".into()))?;
     store.session_handles.insert(rep, session);
     Ok(Resource::new_own(rep))
 }
@@ -274,7 +278,9 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
                     return Ok(());
                 }
                 match result {
-                    Ok(Some(attachment)) => attachment.close().await.map_err(String::from),
+                    Ok(Some(attachment)) => {
+                        attachment.close().await.map_err(|error| error.message())
+                    }
                     Ok(None) => Ok(()),
                     Err(error) => Err(error.message()),
                 }
@@ -295,7 +301,9 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
                 }
             };
             let rep = store.next_session_rep;
-            store.next_session_rep = rep.checked_add(1).ok_or("MCP identity exhausted")?;
+            store.next_session_rep = rep
+                .checked_add(1)
+                .ok_or_else(|| SessionError::Failed("MCP identity exhausted".into()))?;
             store.mcp_attachments.insert(rep, attachment);
             // No await separates publication and acknowledgment. If the hostcall
             // vanished beforehand, its unclaimed result is closed by the owned task.
@@ -394,7 +402,7 @@ impl wit::HostMcpAttachment for GuestStore {
             .remove(&handle.rep())
             .ok_or_else(|| wasmtime::Error::msg("MCP attachment has been released"))?;
         self.retirements
-            .spawn(async move { attachment.close().await.map_err(String::from) });
+            .spawn(async move { attachment.close().await.map_err(|error| error.message()) });
         Ok(())
     }
 }

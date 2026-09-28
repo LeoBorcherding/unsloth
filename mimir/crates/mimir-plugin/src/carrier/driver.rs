@@ -127,7 +127,8 @@ impl Driver {
         let processes = store.take_processes();
         let mut sessions = std::mem::take(&mut store.retirements);
         for (_, attachment) in store.mcp_attachments.drain() {
-            sessions.spawn(async move { attachment.close().await.map_err(String::from) });
+            sessions
+                .spawn(async move { attachment.close().await.map_err(|error| error.message()) });
         }
         for (_, session) in store.session_handles.drain() {
             sessions.spawn(session.release());

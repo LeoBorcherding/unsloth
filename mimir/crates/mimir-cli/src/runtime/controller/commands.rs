@@ -412,7 +412,8 @@ impl SessionController {
                 }
                 let receipt = self
                     .submit(input.clone(), super::InputDelivery::Start)
-                    .await?;
+                    .await
+                    .map_err(|error| error.message())?;
                 Ok(SessionCommandCompletion::Submitted {
                     request_id: receipt.id,
                     mode,
@@ -481,7 +482,10 @@ impl SessionController {
                 } else {
                     *input
                 };
-                let receipt = self.submit(input, delivery).await?;
+                let receipt = self
+                    .submit(input, delivery)
+                    .await
+                    .map_err(|error| error.message())?;
                 Ok(CommandCompletion::Submitted {
                     id: receipt.id,
                     updates,

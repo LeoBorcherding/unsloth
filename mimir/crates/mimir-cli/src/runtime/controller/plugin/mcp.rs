@@ -58,10 +58,11 @@ impl PluginMcpAttachment for McpGrant {
             .clone()
             .wait_for(Option::is_some)
             .await
-            .map_err(|_| "MCP attachment cleanup completion was lost".to_string())?
+            .map_err(|_| SessionError::Failed("MCP attachment cleanup completion was lost".into()))?
             .as_ref()
             .expect("completed MCP cleanup")
-            .clone()?)
+            .clone()
+            .map_err(SessionError::Failed)?)
     }
 }
 

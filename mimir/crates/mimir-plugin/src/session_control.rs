@@ -127,19 +127,6 @@ pub trait SessionControl: Send + Sync {
     async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, SessionError>;
 }
 
-/// Errors the host cannot classify are `Failed` with their explanation.
-impl From<String> for SessionError {
-    fn from(message: String) -> Self {
-        Self::Failed(message)
-    }
-}
-
-impl From<&str> for SessionError {
-    fn from(message: &str) -> Self {
-        Self::Failed(message.to_string())
-    }
-}
-
 impl SessionError {
     /// A person-readable explanation of this error.
     #[must_use]
@@ -153,13 +140,6 @@ impl SessionError {
             | Self::Invalid(message)
             | Self::Failed(message) => message.clone(),
         }
-    }
-}
-
-/// Frontends that report errors as text keep doing so.
-impl From<SessionError> for String {
-    fn from(error: SessionError) -> Self {
-        error.message()
     }
 }
 

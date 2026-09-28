@@ -227,7 +227,8 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
                 service
                     .ok_or("Session Control service is unavailable")?
                     .0
-                    .current(&id)?
+                    .current(&id)
+                    .map_err(|error| error.message())?
             };
             session.tools(call).await?
         };

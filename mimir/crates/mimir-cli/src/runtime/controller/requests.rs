@@ -114,13 +114,17 @@ impl SessionController {
                 }
                 None
             } else {
-                lifecycle.begin_prompt(id.clone())?;
+                lifecycle
+                    .begin_prompt(id.clone())
+                    .map_err(SessionError::Busy)?;
                 Some(self.prompt_lease(id.clone()))
             }
         };
         drop(realtime_host);
         if steered {
-            self.complete_steered_request(&id, &input).await?;
+            self.complete_steered_request(&id, &input)
+                .await
+                .map_err(SessionError::Failed)?;
             return Ok(InputReceipt { id, completion });
         }
         let mut acceptance = QueuedAcceptance {
@@ -133,7 +137,7 @@ impl SessionController {
             .await
         {
             self.follow_ups.remove(&id);
-            return Err(error.into());
+            return Err(SessionError::Failed(error));
         }
         if delivery == InputDelivery::Realtime {
             self.publish_update(SessionUpdate::FollowUpAccepted {
@@ -145,13 +149,7 @@ impl SessionController {
             lease.spawn(input, None, None);
         } else {
             acceptance.pending = false;
-            match self.follow_ups.mark_persisted(&id) {
-                Some(QueuedFollowUpPersistence::CancelAfterPersist) => {
-                    self.flush_cancelled_requests().await?;
-                }
-                Some(QueuedFollowUpPersistence::Queued) => self.start_next(),
-                None => return Err("accepted follow-up lost its queue ownership".into()),
-            }
+            self.queue_persisted_follow_up(&id).await?;
         }
         // Signal only the captured request, after durability and queue readiness.
         // A successor installs a fresh signal under lifecycle admission.
@@ -160,6 +158,24 @@ impl SessionController {
         }
         acceptance.pending = false;
         Ok(InputReceipt { id, completion })
+    }
+
+    /// Hand a durable follow-up to its queue, or honour a cancel that arrived
+    /// while it was being persisted.
+    async fn queue_persisted_follow_up(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
+        match self.follow_ups.mark_persisted(id) {
+            Some(QueuedFollowUpPersistence::CancelAfterPersist) => self
+                .flush_cancelled_requests()
+                .await
+                .map_err(SessionError::Failed),
+            Some(QueuedFollowUpPersistence::Queued) => {
+                self.start_next();
+                Ok(())
+            }
+            None => Err(SessionError::Failed(
+                "accepted follow-up lost its queue ownership".into(),
+            )),
+        }
     }
 
     async fn complete_steered_request(&self, id: &str, input: &RunInput) -> Result<(), String> {

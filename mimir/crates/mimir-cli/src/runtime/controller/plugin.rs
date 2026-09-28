@@ -122,7 +122,8 @@ impl PluginSession for SessionAccess {
         use mimir_plugin::human_commands::{Argument, Availability, Descriptor};
         Ok(self
             .controller()?
-            .command_snapshot()?
+            .command_snapshot()
+            .map_err(|_| SessionError::Closed)?
             .descriptors()
             .map(|d| Descriptor {
                 name: d.name.clone(),
@@ -150,14 +151,15 @@ impl PluginSession for SessionAccess {
         Ok(self
             .controller()?
             .invoke_command(&name, &tail, &cancel)
-            .await?)
+            .await
+            .map_err(SessionError::Failed)?)
     }
 
     async fn tools(
         self: Arc<Self>,
         call: mimir_plugin::ToolCallContext,
     ) -> Result<mimir_plugin::ToolInvocation, String> {
-        let controller = self.controller()?;
+        let controller = self.controller().map_err(|error| error.message())?;
         controller
             .lifecycle
             .lock()
@@ -278,7 +280,7 @@ impl PluginSession for SessionAccess {
                 }
                 result => {
                     grant.close().await?;
-                    Ok(result.map(|_| None)?)
+                    result.map(|_| None).map_err(SessionError::Failed)
                 }
             }
         })
@@ -291,7 +293,10 @@ impl PluginSession for SessionAccess {
         plan_id: String,
         decision: api::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
-        Ok(self.controller()?.decide_plan(&plan_id, decision).await?)
+        self.controller()?
+            .decide_plan(&plan_id, decision)
+            .await
+            .map_err(SessionError::Failed)
     }
     async fn release(self: Arc<Self>) -> Result<(), String> {
         if let Some(Self::Owned(owner)) = Arc::into_inner(self) {
@@ -305,17 +310,21 @@ impl PluginSession for SessionAccess {
         selection: api::ContextSelection,
     ) -> Result<api::ContextSnapshot, SessionError> {
         let controller = self.controller()?;
-        Ok(context::snapshot(&controller, selection).await?)
+        context::snapshot(&controller, selection).await
     }
 
     async fn snapshot(&self) -> Result<api::Snapshot, SessionError> {
         let controller = self.controller()?;
-        let projection = controller.projection().await?;
+        let projection = controller
+            .projection()
+            .await
+            .map_err(SessionError::Failed)?;
         let plan = snapshot_plan(
             &controller.cwd,
             &controller.session_id,
             projection.latest_plan_lifecycle.as_ref(),
-        )?;
+        )
+        .map_err(SessionError::Failed)?;
         let api::SessionStatus {
             info,
             configuration,
@@ -337,7 +346,8 @@ impl PluginSession for SessionAccess {
                     ),
                     _ => None,
                 })
-                .collect::<Result<Vec<_>, _>>()?,
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(SessionError::Failed)?,
 
             skills: skill_descriptions(&controller.presentation().prompt_context),
             plan,
@@ -347,7 +357,10 @@ impl PluginSession for SessionAccess {
 
     async fn status(&self) -> Result<api::SessionStatus, SessionError> {
         let controller = self.controller()?;
-        let projection = controller.projection().await?;
+        let projection = controller
+            .projection()
+            .await
+            .map_err(SessionError::Failed)?;
         Ok(session_status(&controller, &projection))
     }
 
@@ -386,7 +399,9 @@ impl PluginSession for SessionAccess {
         delivery: api::Delivery,
     ) -> Result<String, SessionError> {
         let controller = self.controller()?;
-        let (_, supports_images) = controller.input_context()?;
+        let (_, supports_images) = controller
+            .input_context()
+            .map_err(|_| SessionError::Closed)?;
         if !supports_images && !input.images.is_empty() {
             return Err(SessionError::Invalid(
                 "selected model does not accept image input".into(),
@@ -450,16 +465,7 @@ impl PluginSession for SessionAccess {
             .controller()?
             .configure(configuration_change(change).map_err(SessionError::Invalid)?)
             .await
-            .map_err(|error| {
-                use crate::runtime::config::ConfigurationError as Error;
-                // A retired session already failed `controller()` as Closed, so
-                // an invalid state here is a run that blocks the change.
-                match error {
-                    Error::InvalidSelection(message) => SessionError::Invalid(message),
-                    Error::InvalidState(message) => SessionError::Busy(message),
-                    Error::Setup(report) => SessionError::Failed(report.to_string()),
-                }
-            })?;
+            .map_err(configuration_error)?;
         Ok(configuration(&selected))
     }
 
@@ -483,7 +489,10 @@ impl PluginSession for SessionAccess {
     }
 
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError> {
-        Ok(self.controller()?.cancel_request(id).await?)
+        self.controller()?
+            .cancel_request(id)
+            .await
+            .map_err(|_| SessionError::Closed)
     }
 
     fn cancel_all(&self) {
@@ -691,7 +700,7 @@ impl SessionControl for RuntimeHost {
             },
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| SessionError::Failed(error.to_string()))?;
         for diagnostic in listing.diagnostics {
             tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "session discovery");
         }
@@ -718,7 +727,7 @@ impl SessionControl for RuntimeHost {
         change: api::ConfigurationChange,
     ) -> Result<Arc<dyn PluginSession>, SessionError> {
         let change = configuration_change(change).map_err(SessionError::Invalid)?;
-        Ok(self.plugin_session(None, cwd.into(), change).await?)
+        self.plugin_session(None, cwd.into(), change).await
     }
 
     async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, SessionError> {
@@ -727,12 +736,13 @@ impl SessionControl for RuntimeHost {
         }
         let info = JsonlSessionStore::discover_session(mimir_memory::sessions_root(), &id, None)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| SessionError::Failed(error.to_string()))?
             .ok_or_else(|| SessionError::NotFound("saved session does not exist".into()))?;
-        let cwd = info.cwd.ok_or("saved session has no working directory")?;
-        Ok(self
-            .plugin_session(Some(id), cwd, SessionConfigChange::default())
-            .await?)
+        let cwd = info
+            .cwd
+            .ok_or_else(|| SessionError::Failed("saved session has no working directory".into()))?;
+        self.plugin_session(Some(id), cwd, SessionConfigChange::default())
+            .await
     }
 }
 
@@ -742,14 +752,9 @@ impl RuntimeHost {
         id: Option<String>,
         cwd: PathBuf,
         change: SessionConfigChange,
-    ) -> futures::future::BoxFuture<'_, Result<Arc<dyn PluginSession>, String>> {
+    ) -> futures::future::BoxFuture<'_, Result<Arc<dyn PluginSession>, SessionError>> {
         Box::pin(async move {
-            let cwd = tokio::fs::canonicalize(cwd)
-                .await
-                .map_err(|error| format!("invalid session directory: {error}"))?;
-            if !cwd.is_dir() {
-                return Err("session directory is not a folder".into());
-            }
+            let cwd = session_directory(cwd).await?;
             let (mut config, warnings) = SessionConfig::for_cwd_with_launch_options(
                 self.config_store(),
                 &cwd,
@@ -783,7 +788,7 @@ impl RuntimeHost {
                     &tokio_util::sync::CancellationToken::new(),
                 )
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| SessionError::Failed(error.to_string()))?;
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session connection");
             }
@@ -796,7 +801,9 @@ impl RuntimeHost {
                     .as_ref()
                     .is_none_or(|connection| id != connection.model())
             }) {
-                return Err("requested provider/model is unavailable".into());
+                return Err(SessionError::Invalid(
+                    "requested provider/model is unavailable".into(),
+                ));
             }
             let mut selected = SessionConfiguration {
                 settings: config.clone(),
@@ -813,9 +820,11 @@ impl RuntimeHost {
                 providers: config::provider_choices(&config),
             };
             if let Some(connection) = &connection {
-                selected.select_model(connection.provider_id(), Some(connection.model()))?;
+                selected
+                    .select_model(connection.provider_id(), Some(connection.model()))
+                    .map_err(SessionError::Invalid)?;
             }
-            selected.apply(&change)?;
+            selected.apply(&change).map_err(SessionError::Invalid)?;
             config.thinking_effort = selected.selected.reasoning;
             let (attachment, warnings) = self
                 .open_controller(
@@ -832,12 +841,37 @@ impl RuntimeHost {
                     },
                     restore,
                 )
-                .await?;
+                .await
+                .map_err(configuration_error)?;
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session initialization");
             }
             Ok(Arc::new(SessionAccess::Owned(attachment)) as Arc<dyn PluginSession>)
         })
+    }
+}
+
+/// The canonical folder a plugin asked a session to run in.
+async fn session_directory(cwd: PathBuf) -> Result<PathBuf, SessionError> {
+    let cwd = tokio::fs::canonicalize(cwd)
+        .await
+        .map_err(|error| SessionError::Invalid(format!("invalid session directory: {error}")))?;
+    if !cwd.is_dir() {
+        return Err(SessionError::Invalid(
+            "session directory is not a folder".into(),
+        ));
+    }
+    Ok(cwd)
+}
+
+/// A closed session already failed `controller()`, so an invalid state is a
+/// run or an opening that blocks the request.
+fn configuration_error(error: crate::runtime::config::ConfigurationError) -> SessionError {
+    use crate::runtime::config::ConfigurationError as Error;
+    match error {
+        Error::InvalidSelection(message) => SessionError::Invalid(message),
+        Error::InvalidState(message) => SessionError::Busy(message),
+        Error::Setup(report) => SessionError::Failed(report.to_string()),
     }
 }
 
