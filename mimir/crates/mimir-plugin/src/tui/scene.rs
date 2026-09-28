@@ -32,8 +32,9 @@ impl TuiOwner {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Tone {
+    #[default]
     Normal,
     Muted,
     Accent,
@@ -42,18 +43,28 @@ pub enum Tone {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Emphasis {
+    #[default]
     Plain,
     Bold,
     Dim,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Decoration {
+    pub italic: bool,
+    pub underline: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SceneSpan {
     pub text: String,
     pub tone: Tone,
     pub emphasis: Emphasis,
+    pub decoration: Decoration,
+    /// Validated absolute URL the host opens on click.
+    pub link: Option<String>,
     /// Exact host-rendered styling; guest spans use semantic tone and emphasis.
     pub style: Option<ratatui_core::style::Style>,
 }
@@ -62,10 +73,37 @@ impl SceneSpan {
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            tone: Tone::Normal,
-            emphasis: Emphasis::Plain,
-            style: None,
+            ..Self::default()
         }
+    }
+
+    #[must_use]
+    pub(crate) fn toned(text: impl Into<String>, tone: Tone) -> Self {
+        Self {
+            tone,
+            ..Self::plain(text)
+        }
+    }
+
+    /// A span of `text` that keeps this span's styling.
+    #[must_use]
+    pub(crate) fn restyled(&self, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: self.tone,
+            emphasis: self.emphasis,
+            decoration: self.decoration,
+            link: self.link.clone(),
+            style: self.style,
+        }
+    }
+
+    pub(super) fn same_style(&self, other: &Self) -> bool {
+        self.tone == other.tone
+            && self.emphasis == other.emphasis
+            && self.decoration == other.decoration
+            && self.link == other.link
+            && self.style == other.style
     }
 }
 
@@ -81,21 +119,67 @@ pub struct SceneControl {
     pub handler: InputHandlerId,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Align {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColumnWidth {
+    /// The widest cell; the widest fit column gives way once fill columns
+    /// have none left.
+    Fit,
+    Fixed(u16),
+    /// An even share of the columns left over.
+    Fill,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SceneColumn {
+    pub width: ColumnWidth,
+    pub align: Align,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SceneItem {
+pub struct SceneTableRow {
+    /// One cell per column; cells never wrap.
+    pub cells: Vec<Vec<SceneSpan>>,
+    pub callback: Option<InputHandlerId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SceneTable {
+    pub columns: Vec<SceneColumn>,
+    pub rows: Vec<SceneTableRow>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TabStyle {
+    /// The selected tab's background is highlighted, as native tabs are.
+    #[default]
+    Filled,
+    /// The selected tab is marked by accent text alone.
+    Plain,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SceneTab {
     pub id: String,
     pub label: Vec<SceneSpan>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SceneBlock {
-    AlignedRow {
-        left: Vec<SceneSpan>,
-        right: Vec<SceneSpan>,
-    },
+    Line(SceneLine),
+    Paragraph(Vec<SceneSpan>),
+    /// Markdown source rendered and wrapped by the host's text renderer.
+    Markdown(String),
+    Table(SceneTable),
     Tabs {
         control: SceneControl,
-        items: Vec<SceneItem>,
+        style: TabStyle,
+        items: Vec<SceneTab>,
         selected: String,
     },
     TextField {
@@ -104,29 +188,6 @@ pub enum SceneBlock {
         value: String,
         placeholder: String,
     },
-    SelectList {
-        control: SceneControl,
-        items: Vec<SceneItem>,
-        selected: Option<String>,
-        height: u16,
-    },
-    Action {
-        control: SceneControl,
-        label: Vec<SceneSpan>,
-    },
-    Line(SceneLine),
-    Paragraph(Vec<SceneSpan>),
-    /// Markdown source rendered and wrapped by the host's text renderer.
-    Markdown(String),
-    List(Vec<SceneLine>),
-    KeyValue {
-        key: Vec<SceneSpan>,
-        value: Vec<SceneSpan>,
-    },
-
-    ActivityCalendar {
-        days: Vec<ActivityDay>,
-    },
     Progress {
         label: Vec<SceneSpan>,
         current: u64,
@@ -134,11 +195,6 @@ pub enum SceneBlock {
     },
     Divider,
     Spacer(u16),
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ActivityDay {
-    pub date: String,
-    pub value: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,6 +212,34 @@ pub struct SceneSnapshot {
     pub header: Vec<SceneBlock>,
     pub blocks: Vec<SceneBlock>,
     pub footer: Vec<SceneBlock>,
+}
+
+impl SceneSnapshot {
+    pub(super) fn all_blocks(&self) -> impl Iterator<Item = &SceneBlock> {
+        self.header.iter().chain(&self.blocks).chain(&self.footer)
+    }
+
+    pub(super) fn callback(&self, handler: InputHandlerId) -> Option<&SceneCallback> {
+        self.callbacks
+            .iter()
+            .find(|callback| callback.handler == handler)
+    }
+
+    /// Whether a line, table row or tab strip can take keyboard focus: the
+    /// rows the focus marker can stand beside.
+    pub(super) fn has_focusable_rows(&self) -> bool {
+        let focusable = |handler: &Option<InputHandlerId>| {
+            handler
+                .and_then(|handler| self.callback(handler))
+                .is_some_and(|callback| callback.focusable)
+        };
+        self.all_blocks().any(|block| match block {
+            SceneBlock::Line(line) => focusable(&line.callback),
+            SceneBlock::Table(table) => table.rows.iter().any(|row| focusable(&row.callback)),
+            SceneBlock::Tabs { control, .. } => focusable(&Some(control.handler)),
+            _ => false,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -229,12 +313,15 @@ pub enum SurfaceKind {
 
 /// Panels shorter than this spend no rows on vertical padding.
 const PANEL_PADDED_MIN_HEIGHT: u16 = 5;
+/// Columns left of a row that hold its focus marker.
+pub(super) const MARKER_WIDTH: u16 = 2;
 
 impl SurfaceKind {
     /// Host-owned chrome is outside guest content and its input hit regions.
     #[must_use]
     pub fn content_area(&self, area: SceneRect) -> SceneRect {
-        let (horizontal, top, bottom) = match self {
+        let wide = |padding: u16| if area.width >= 8 { padding } else { 0 };
+        let (left, right, top, bottom) = match self {
             Self::View {
                 extent: ViewExtent::Composer,
                 ..
@@ -246,31 +333,55 @@ impl SurfaceKind {
                     3..=6 => (1, 0),
                     _ => (2, 1),
                 };
-                (if area.width >= 8 { 2 } else { 0 }, top, bottom)
+                (wide(2), wide(2), top, bottom)
             }
-            Self::Overlay { .. } if area.width >= 8 && area.height >= 7 => (3, 2, 2),
-            Self::Overlay { .. } if area.width >= 8 && area.height >= 5 => (3, 1, 1),
+            Self::View { .. } => (wide(2), wide(2), 0, 0),
+            Self::Overlay { .. } if area.width >= 8 && area.height >= 7 => (3, 3, 2, 2),
+            Self::Overlay { .. } if area.width >= 8 && area.height >= 5 => (3, 3, 1, 1),
+            // The panel's rule, then room for the focus marker.
             Self::Panel { .. } => {
                 let padded = u16::from(area.height >= PANEL_PADDED_MIN_HEIGHT);
-                (if area.width >= 6 { 2 } else { 0 }, padded, padded)
+                (wide(3), wide(2), padded, padded)
             }
-            _ => (0, 0, 0),
+            _ => (0, 0, 0, 0),
         };
         SceneRect {
-            x: area.x.saturating_add(horizontal),
+            x: area.x.saturating_add(left),
             y: area.y.saturating_add(top),
-            width: area.width.saturating_sub(horizontal * 2),
+            width: area.width.saturating_sub(left + right),
             height: area.height.saturating_sub(top + bottom),
         }
     }
 
+    /// Where rows are drawn: the content area, less a gutter when `scene` has
+    /// focusable rows and the padding cannot hold the focus marker. A marker
+    /// never touches an overlay's border or a panel's rule. Measurement and
+    /// drawing share this width.
+    #[must_use]
+    pub(super) fn row_area(&self, scene: &SceneSnapshot, area: SceneRect) -> SceneRect {
+        let content = self.content_area(area);
+        // The border or rule, a blank column, then the marker's own columns.
+        let chrome = u16::from(match self {
+            Self::Overlay { .. } => area.width >= 8 && area.height >= 5,
+            Self::Panel { .. } => content.x > area.x,
+            _ => false,
+        });
+        let room = area.x.saturating_add(MARKER_WIDTH + 2 * chrome);
+        let gutter = room.saturating_sub(content.x);
+        if gutter == 0 || content.width <= gutter || !scene.has_focusable_rows() {
+            return content;
+        }
+        SceneRect {
+            x: content.x + gutter,
+            width: content.width - gutter,
+            ..content
+        }
+    }
+
+    /// Columns of padding and chrome beside a side panel's or overlay's content.
     pub(super) fn horizontal_chrome(&self) -> u16 {
         match self {
-            Self::View {
-                extent: ViewExtent::Composer,
-                ..
-            }
-            | Self::Panel { .. } => 4,
+            Self::Panel { .. } => 5,
             Self::Overlay { .. } => 6,
             _ => 0,
         }
@@ -306,6 +417,9 @@ impl SurfaceKind {
                 Emphasis::Bold => mimir_memory::PluginSnapshotEmphasis::Bold,
                 Emphasis::Dim => mimir_memory::PluginSnapshotEmphasis::Dim,
             },
+            italic: span.decoration.italic,
+            underline: span.decoration.underline,
+            link: span.link,
         }
     }
 }
@@ -439,8 +553,6 @@ pub struct PreparedSurface {
     pub content: super::PreparedContent,
     /// Present only for inline surfaces; retained across scene refresh generations.
     pub inline_anchor: Option<InlineAnchor>,
-    /// Input focus is on this surface or one of its rows or controls.
-    pub focused: bool,
 }
 
 impl PreparedSurface {

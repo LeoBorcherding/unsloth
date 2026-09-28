@@ -170,6 +170,9 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
                     text: "content".into(),
                     tone: PluginSnapshotTone::Accent,
                     emphasis: PluginSnapshotEmphasis::Bold,
+                    italic: true,
+                    underline: false,
+                    link: Some("https://example.com/docs".into()),
                 }],
             }],
             fallback: "content".into(),
@@ -1810,5 +1813,17 @@ fn terminal_run_exposes_selected_observation_messages_and_boundary() {
     assert_eq!(
         completed.observation_messages,
         [Message::assistant("first"), Message::assistant("second")]
+    );
+}
+
+#[test]
+fn plugin_snapshot_spans_saved_before_decoration_still_load() {
+    let span: PluginSnapshotSpan =
+        serde_json::from_str(r#"{"text":"old","tone":"muted","emphasis":"plain"}"#).unwrap();
+    assert!(!span.italic && !span.underline && span.link.is_none());
+    let saved = serde_json::to_string(&span).unwrap();
+    assert!(
+        !saved.contains("italic") && !saved.contains("link"),
+        "{saved}"
     );
 }

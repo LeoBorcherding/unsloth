@@ -3,7 +3,7 @@ use std::{env, io::IsTerminal, num::NonZeroU16, ops::Range, sync::LazyLock};
 
 use ratatui::{
     buffer::{Buffer, CellDiffOption, CellWidth},
-    layout::Rect,
+    layout::{Position, Rect},
     text::{Line, Span},
 };
 use url::Url;
@@ -133,12 +133,22 @@ pub(crate) struct LineLinks {
     pub(crate) annotations: Vec<Link>,
 }
 
-pub(crate) fn mark_links(
-    buf: &mut Buffer,
+/// The screen cells of one link on one row: drawn with OSC 8 and clicked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkArea {
+    pub(crate) area: Rect,
+    pub(crate) destination: String,
+    /// On an interactive plugin surface, where the host owns the whole click.
+    pub(crate) in_surface: bool,
+}
+
+/// Where each annotated link in `lines`, drawn from the top of `area`, lands.
+pub(crate) fn link_areas(
     area: Rect,
     lines: &[Line<'static>],
     annotations: &[LineLinks],
-) {
+) -> Vec<LinkArea> {
+    let mut areas = Vec::new();
     for annotation in annotations {
         if annotation.row >= usize::from(area.height) {
             continue;
@@ -151,35 +161,63 @@ pub(crate) fn mark_links(
             .iter()
             .map(|span| span.content.as_ref())
             .collect::<String>();
+        let y = area
+            .y
+            .saturating_add(u16::try_from(annotation.row).unwrap_or(u16::MAX));
         for link in &annotation.annotations {
             let (Some(before), Some(label)) =
                 (text.get(..link.range.start), text.get(link.range.clone()))
             else {
                 continue;
             };
-            let start = area.x.saturating_add(before.cell_width());
+            let start = area.x.saturating_add(before.cell_width()).min(area.right());
             let end = start.saturating_add(label.cell_width()).min(area.right());
-            let y = area
-                .y
-                .saturating_add(u16::try_from(annotation.row).unwrap_or(u16::MAX));
-            let mut x = start;
-            while x < end {
-                let Some(cell) = buf.cell_mut((x, y)) else {
-                    break;
-                };
-                let width = NonZeroU16::new(cell.cell_width()).unwrap_or(NonZeroU16::MIN);
-                if cell.diff_option != CellDiffOption::Skip {
-                    cell.set_symbol(&format!(
-                        "\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\",
-                        link.destination,
-                        cell.symbol()
-                    ))
-                    .set_diff_option(CellDiffOption::ForcedWidth(width));
-                }
-                x = x.saturating_add(width.get());
+            if start < end {
+                areas.push(LinkArea {
+                    area: Rect::new(start, y, end - start, 1),
+                    destination: link.destination.clone(),
+                    in_surface: false,
+                });
             }
         }
     }
+    areas
+}
+
+/// Wrap each linked cell in OSC 8 when the terminal takes hyperlinks.
+pub(crate) fn mark_links(buf: &mut Buffer, links: &[LinkArea]) {
+    if enabled() {
+        mark_cells(buf, links);
+    }
+}
+
+fn mark_cells(buf: &mut Buffer, links: &[LinkArea]) {
+    for link in links {
+        let mut x = link.area.x;
+        while x < link.area.right() {
+            let Some(cell) = buf.cell_mut((x, link.area.y)) else {
+                break;
+            };
+            let width = NonZeroU16::new(cell.cell_width()).unwrap_or(NonZeroU16::MIN);
+            if cell.diff_option != CellDiffOption::Skip {
+                cell.set_symbol(&format!(
+                    "\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\",
+                    link.destination,
+                    cell.symbol()
+                ))
+                .set_diff_option(CellDiffOption::ForcedWidth(width));
+            }
+            x = x.saturating_add(width.get());
+        }
+    }
+}
+
+/// The link under `(column, row)`; later areas are drawn above earlier ones.
+pub(crate) fn link_at(links: &[LinkArea], column: u16, row: u16) -> Option<&LinkArea> {
+    links
+        .iter()
+        .rev()
+        .find(|link| link.area.contains(Position::new(column, row)))
 }
 
 pub(crate) fn enabled() -> bool {
@@ -194,11 +232,52 @@ pub(crate) fn enabled() -> bool {
 }
 
 fn enabled_for(interactive: bool, term: Option<&str>, setting: Option<&str>) -> bool {
+    forced(setting).unwrap_or(interactive && term != Some("dumb"))
+}
+
+fn forced(setting: Option<&str>) -> Option<bool> {
     match setting.unwrap_or_default().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" | "always" => true,
-        "0" | "false" | "no" | "off" | "never" => false,
-        _ => interactive && term != Some("dumb"),
+        "1" | "true" | "yes" | "on" | "always" => Some(true),
+        "0" | "false" | "no" | "off" | "never" => Some(false),
+        _ => None,
     }
+}
+
+/// Whether a Markdown link may show only its label. Unknown terminals and
+/// multiplexers keep the destination visible, so a label never hides the only
+/// copyable URL where OSC 8 may be stripped.
+pub(crate) fn hides_destination() -> bool {
+    static HIDES: LazyLock<bool> =
+        LazyLock::new(|| enabled() && hides_destination_for(|name| env::var(name).ok()));
+    *HIDES
+}
+
+fn hides_destination_for(var: impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(forced) = forced(var("MIMIR_HYPERLINKS").as_deref()) {
+        return forced;
+    }
+    let term = var("TERM").unwrap_or_default();
+    if var("TMUX").is_some()
+        || var("STY").is_some()
+        || term.starts_with("screen")
+        || term.starts_with("tmux")
+    {
+        return false;
+    }
+    let program = var("TERM_PROGRAM").unwrap_or_default();
+    matches!(
+        program.as_str(),
+        "ghostty" | "iTerm.app" | "WezTerm" | "vscode"
+    ) || matches!(term.as_str(), "xterm-kitty" | "xterm-ghostty" | "alacritty")
+        || [
+            "KITTY_WINDOW_ID",
+            "WT_SESSION",
+            "KONSOLE_VERSION",
+            "VTE_VERSION",
+            "ALACRITTY_WINDOW_ID",
+        ]
+        .into_iter()
+        .any(|name| var(name).is_some())
 }
 
 pub(crate) fn normalized_href(token: &str) -> Option<String> {
@@ -280,6 +359,57 @@ mod tests {
     }
 
     #[test]
+    fn only_known_hyperlink_terminals_hide_link_destinations() {
+        let hides = |vars: &[(&str, &str)]| {
+            hides_destination_for(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_string())
+            })
+        };
+        assert!(hides(&[("TERM_PROGRAM", "ghostty")]));
+        assert!(hides(&[("TERM", "xterm-kitty")]));
+        assert!(hides(&[("WT_SESSION", "1")]));
+        assert!(!hides(&[("TERM", "xterm-256color")]), "unknown terminal");
+        assert!(!hides(&[
+            ("TERM_PROGRAM", "ghostty"),
+            ("TMUX", "/tmp/tmux")
+        ]));
+        assert!(!hides(&[
+            ("TERM", "screen-256color"),
+            ("VTE_VERSION", "7600")
+        ]));
+        assert!(hides(&[
+            ("TMUX", "/tmp/tmux"),
+            ("MIMIR_HYPERLINKS", "always")
+        ]));
+        assert!(!hides(&[
+            ("TERM_PROGRAM", "iTerm.app"),
+            ("MIMIR_HYPERLINKS", "0")
+        ]));
+    }
+
+    #[test]
+    fn link_areas_are_cells_of_the_visible_label() {
+        let area = Rect::new(2, 3, 20, 2);
+        let lines = vec![Line::from("see 模型 docs"), Line::from("next")];
+        let annotations = [LineLinks {
+            row: 0,
+            annotations: vec![Link {
+                range: "see ".len().."see 模型 docs".len(),
+                destination: "https://example.com".into(),
+            }],
+        }];
+        let areas = link_areas(area, &lines, &annotations);
+        assert_eq!(areas[0].area, Rect::new(6, 3, 9, 1));
+        assert_eq!(link_at(&areas, 6, 3), Some(&areas[0]));
+        assert_eq!(link_at(&areas, 14, 3), Some(&areas[0]));
+        assert_eq!(link_at(&areas, 5, 3), None);
+        assert_eq!(link_at(&areas, 15, 3), None);
+        assert_eq!(link_at(&areas, 6, 4), None);
+    }
+
+    #[test]
     fn linked_cells_preserve_partial_selection_and_overlay_boundaries() {
         let area = Rect::new(0, 0, 48, 2);
         let label = "prefix 模型 e\u{301} model repository suffix";
@@ -293,7 +423,7 @@ mod tests {
         }];
         let mut buffer = Buffer::empty(area);
         Paragraph::new(lines.clone()).render(area, &mut buffer);
-        mark_links(&mut buffer, area, &lines, &annotations);
+        mark_cells(&mut buffer, &link_areas(area, &lines, &annotations));
         assert_eq!(buffer[(7, 0)].cell_width(), 2);
         let initial = buffer.clone();
         let anchor = SelectionPoint::new(14, 0);

@@ -1,7 +1,7 @@
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
-    use mimir:agent/agent-types@3.0.0.{message, usage, thinking-kind};
-    use mimir:presentation/types@1.0.0.{tool-presentation, display-content};
+    use mimir:agent/agent-types@4.0.0.{message, usage, thinking-kind};
+    use mimir:presentation/types@2.0.0.{tool-presentation, display-content};
 
     record question-option {
         label: string,

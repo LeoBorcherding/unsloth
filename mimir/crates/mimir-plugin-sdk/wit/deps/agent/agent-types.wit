@@ -13,7 +13,7 @@ interface agent-types {
     enum placement { normal, prepend }
 
     use mimir:json/types@1.0.0.{json-value};
-    use mimir:presentation/types@1.0.0.{image-source, tool-invocation, tool-presentation, tool-presentation-override, display-content};
+    use mimir:presentation/types@2.0.0.{image-source, tool-invocation, tool-presentation, tool-presentation-override, display-content};
 
     enum stop-reason {
         end-turn,

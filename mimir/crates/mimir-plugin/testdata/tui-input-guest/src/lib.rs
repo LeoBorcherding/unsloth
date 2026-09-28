@@ -3,7 +3,7 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({ path: "../../../mimir-plugin-sdk/wit", inline: r#"package mimir:fixture;
-    world fixture { include mimir:plugin/component@2.0.0; export mimir:tui/tui-input-handler@7.0.0; }"#, world: "fixture", generate_all });
+    world fixture { include mimir:plugin/component@3.0.0; export mimir:tui/tui-input-handler@8.0.0; }"#, world: "fixture", generate_all });
 
 use exports::mimir::tui::tui_input_handler;
 use mimir::tui::tui_broker as tui;
@@ -20,14 +20,42 @@ struct State {
 }
 thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
 
+fn span(text: impl Into<String>) -> tui::Span {
+    tui::Span {
+        text: text.into(),
+        tone: tui::Tone::Normal,
+        emphasis: tui::Emphasis::Plain,
+        decoration: tui::Decoration::empty(),
+        link: None,
+    }
+}
+
 fn line(text: String, handler: &tui::InputHandler) -> tui::Block<'_> {
     tui::Block::Line(tui::Line {
-        spans: vec![tui::Span {
-            text,
-            tone: tui::Tone::Normal,
-            emphasis: tui::Emphasis::Plain,
-        }],
+        spans: vec![span(text)],
         callback: Some(handler),
+    })
+}
+
+/// A table row whose first cell links out.
+fn row(handler: &tui::InputHandler) -> tui::Block<'_> {
+    let column = |width, align| tui::Column { width, align };
+    tui::Block::Table(tui::Table {
+        columns: vec![
+            column(tui::ColumnWidth::Fill, tui::Align::Start),
+            column(tui::ColumnWidth::Fit, tui::Align::End),
+        ],
+        rows: vec![tui::TableRow {
+            cells: vec![
+                vec![tui::Span {
+                    link: Some("https://example.com/second".into()),
+                    decoration: tui::Decoration::UNDERLINE,
+                    ..span("second")
+                }],
+                vec![span("2")],
+            ],
+            callback: Some(handler),
+        }],
     })
 }
 
@@ -62,7 +90,7 @@ fn scene<'a>(
                     .collect(),
                 blocks: vec![
                     line(format!("calls:{calls} fired:{fired}"), first),
-                    line("second".into(), second),
+                    row(second),
                     tui::Block::Markdown("**Guest Markdown** and `code`".into()),
                 ],
             },

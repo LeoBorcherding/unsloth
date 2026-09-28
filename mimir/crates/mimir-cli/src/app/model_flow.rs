@@ -2,7 +2,6 @@ use color_eyre::eyre::{Result, eyre};
 
 use futures::StreamExt;
 use mimir_provider::registry::{AuthStore, ProviderCredential};
-use std::process::{Command, Stdio};
 
 use crate::llm::connection::{self, Connection};
 use crate::state::{LoginOverlay, ModelChoice, ModelOverlay, Overlay};
@@ -25,28 +24,6 @@ fn now_unix_millis() -> u64 {
         .as_secs()
         .saturating_mul(1000)
         .saturating_add(u64::from(duration.subsec_millis()))
-}
-
-fn open_browser(target: &str) {
-    let mut command = if cfg!(target_os = "macos") {
-        let mut command = Command::new("open");
-        command.arg(target);
-        command
-    } else if cfg!(windows) {
-        let mut command = Command::new("rundll32");
-        command.args(["url.dll,FileProtocolHandler", target]);
-        command
-    } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(target);
-        command
-    };
-
-    let _ = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
 }
 
 impl App {
@@ -661,7 +638,10 @@ impl App {
             return;
         }
         let cancellation = self.start_chatgpt_oauth_request(request_id);
-        open_browser(&authorization_url);
+        if let Err(error) = super::open_url::open_url(&authorization_url) {
+            self.state
+                .add_warning(format!("Could not open the browser: {error}"));
+        }
         self.state.request_redraw();
         let sender = self.events.sender();
         tokio::spawn(async move {

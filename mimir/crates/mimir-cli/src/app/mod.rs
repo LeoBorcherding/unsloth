@@ -4,6 +4,7 @@ pub mod events;
 mod frame_schedule;
 mod input;
 mod model_flow;
+mod open_url;
 mod plan_flow;
 mod plan_watcher;
 mod prompt_flow;

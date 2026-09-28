@@ -1,38 +1,39 @@
-//! Shared bounded calendar layout for native and guest usage views.
-use super::{ActivityDay, Emphasis, SceneSpan, Tone};
-use chrono::{Datelike, Duration, NaiveDate};
+//! A bounded activity calendar for the usage view.
 use std::collections::BTreeMap;
 
-fn text(value: impl Into<String>) -> SceneSpan {
-    SceneSpan {
-        style: None,
-        text: value.into(),
-        tone: Tone::Muted,
-        emphasis: Emphasis::Plain,
-    }
+use chrono::{Datelike, Duration, NaiveDate};
+use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
+
+use crate::ui::theme::{accent_color, muted_color};
+
+fn text(value: impl Into<String>) -> Span<'static> {
+    Span::styled(value.into(), Style::default().fg(muted_color()))
 }
-fn cell(level: u8) -> SceneSpan {
-    SceneSpan {
-        style: None,
-        text: match level {
-            0 => "· ",
-            1 => "░ ",
-            2 => "▒ ",
-            3 => "▓ ",
-            _ => "█ ",
-        }
-        .into(),
-        tone: if level == 0 {
-            Tone::Muted
+
+fn cell(level: u8) -> Span<'static> {
+    let glyph = match level {
+        0 => "· ",
+        1 => "░ ",
+        2 => "▒ ",
+        3 => "▓ ",
+        _ => "█ ",
+    };
+    let style = Style::default().fg(if level == 0 {
+        muted_color()
+    } else {
+        accent_color()
+    });
+    Span::styled(
+        glyph,
+        if level <= 1 {
+            style.add_modifier(Modifier::DIM)
         } else {
-            Tone::Accent
+            style
         },
-        emphasis: if level <= 1 {
-            Emphasis::Dim
-        } else {
-            Emphasis::Plain
-        },
-    }
+    )
 }
 
 /// Fixed cells, Monday-first weeks, month labels and an intensity legend.
@@ -43,16 +44,8 @@ fn cell(level: u8) -> SceneSpan {
     clippy::cast_sign_loss,
     reason = "calendar input is capped at 366 days and rendered output at 53 weeks, so every conversion is bounded"
 )]
-pub fn activity_calendar_lines(days: &[ActivityDay], width: u16) -> Vec<Vec<SceneSpan>> {
-    let values: BTreeMap<_, _> = days
-        .iter()
-        .take(366)
-        .filter_map(|day| {
-            NaiveDate::parse_from_str(&day.date, "%Y-%m-%d")
-                .ok()
-                .map(|date| (date, day.value))
-        })
-        .collect();
+pub(super) fn activity_calendar(days: &[(NaiveDate, u64)], width: u16) -> Vec<Line<'static>> {
+    let values: BTreeMap<_, _> = days.iter().take(366).copied().collect();
     let Some((&first, &last)) = values
         .first_key_value()
         .zip(values.last_key_value())
@@ -91,7 +84,7 @@ pub fn activity_calendar_lines(days: &[ActivityDay], width: u16) -> Vec<Vec<Scen
         }
         next = col + 4;
     }
-    let mut rows = vec![vec![text(header.into_iter().collect::<String>())]];
+    let mut rows = vec![Line::from(text(header.into_iter().collect::<String>()))];
     for (weekday, label) in ["Mo ", "   ", "We ", "   ", "Fr ", "   ", "Su "]
         .iter()
         .enumerate()
@@ -111,13 +104,13 @@ pub fn activity_calendar_lines(days: &[ActivityDay], width: u16) -> Vec<Vec<Scen
             };
             row.push(cell(level));
         }
-        rows.push(row);
+        rows.push(Line::from(row));
     }
-    let mut legend = vec![text("Less ")];
-    legend.extend((0..=4).map(cell));
-    legend.push(text("More"));
     if width >= 19 {
-        rows.push(legend);
+        let mut legend = vec![text("Less ")];
+        legend.extend((0..=4).map(cell));
+        legend.push(text("More"));
+        rows.push(Line::from(legend));
     }
     rows
 }
@@ -125,31 +118,20 @@ pub fn activity_calendar_lines(days: &[ActivityDay], width: u16) -> Vec<Vec<Scen
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn sparse_calendar_has_bounded_rows_labels_and_shared_legend() {
-        let days = vec![
-            ActivityDay {
-                date: "2026-01-01".into(),
-                value: 1,
-            },
-            ActivityDay {
-                date: "2026-03-01".into(),
-                value: 100,
-            },
-        ];
+        let date = |text| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap();
+        let days = [(date("2026-01-01"), 1), (date("2026-03-01"), 100)];
         for width in [19, 40, 80, 120] {
-            let rows = activity_calendar_lines(&days, width);
+            let rows = activity_calendar(&days, width);
             assert_eq!(rows.len(), 9);
-            assert!(
-                rows.iter()
-                    .all(|r| r.iter().map(|s| s.text.chars().count()).sum::<usize>()
-                        <= usize::from(width))
-            );
-            assert_eq!(rows[1][0].text, "Mo ");
-            assert_eq!(rows[7][0].text, "Su ");
-            assert_eq!(rows[8][0].text, "Less ");
-            assert_eq!(rows[8].len(), 7);
+            assert!(rows.iter().all(|row| row.width() <= usize::from(width)));
+            assert_eq!(rows[1].spans[0].content, "Mo ");
+            assert_eq!(rows[7].spans[0].content, "Su ");
+            assert_eq!(rows[8].spans[0].content, "Less ");
+            assert_eq!(rows[8].spans.len(), 7);
         }
-        assert!(activity_calendar_lines(&days, 10).is_empty());
+        assert!(activity_calendar(&days, 10).is_empty());
     }
 }

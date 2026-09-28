@@ -125,7 +125,8 @@ impl QuestionState {
                     u32::try_from(index).expect("value is within the supported range"),
                 ),
                 enabled: true,
-                focusable: true,
+                // The question moves its own `›` selection; choices are only clicked.
+                focusable: false,
             })
             .collect();
         SceneSnapshot {
@@ -256,14 +257,13 @@ fn wrapped(
         .filter(|character| *character == '\n' || !character.is_control())
         .collect::<String>();
     let span = SceneSpan {
-        style: None,
-        text,
         tone: if selected { Tone::Accent } else { Tone::Normal },
         emphasis: if selected {
             Emphasis::Bold
         } else {
             Emphasis::Plain
         },
+        ..SceneSpan::plain(text)
     };
     let mut rows = vec![String::new()];
     let count = super::controls::layout_paragraph(

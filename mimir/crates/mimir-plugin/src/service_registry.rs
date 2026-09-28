@@ -106,12 +106,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@4.0.0",
+        "mimir:sessions/session-control@5.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@3.0.0",
+        interface: "mimir:observations/session-observation@4.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -121,32 +121,32 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "agent_runtime",
     ),
     entry(
-        "mimir:agent/agent-interception@3.0.0",
+        "mimir:agent/agent-interception@4.0.0",
         HostImport::AgentInterception,
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@2.1.0",
+        "mimir:tools/tool-invocation@3.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
     entry(
-        "mimir:tool-catalog/tool-catalog@3.0.0",
+        "mimir:tool-catalog/tool-catalog@4.0.0",
         HostImport::ToolCatalog,
         "tool_catalog",
     ),
     entry(
-        "mimir:model/model-runtime@3.0.0",
+        "mimir:model/model-runtime@4.0.0",
         HostImport::ModelRuntime,
         "model_runtime",
     ),
     entry(
-        "mimir:model-provider/provider-handlers@2.0.0",
+        "mimir:model-provider/provider-handlers@3.0.0",
         HostImport::ProviderCatalog,
         "provider_contribution",
     ),
     entry(
-        "mimir:model-provider/provider-catalog@2.0.0",
+        "mimir:model-provider/provider-catalog@3.0.0",
         HostImport::ProviderCatalog,
         "provider_contribution",
     ),
@@ -156,12 +156,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "mcp_runtime",
     ),
     entry(
-        "mimir:tui/tui-broker@7.0.0",
+        "mimir:tui/tui-broker@8.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:tui/composer@7.0.0",
+        "mimir:tui/composer@8.0.0",
         HostImport::Composer,
         "src/tui_broker_import.wat",
     ),
@@ -182,12 +182,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "prompt_context",
     ),
     entry(
-        "mimir:agent/agent-handlers@3.0.0",
+        "mimir:agent/agent-handlers@4.0.0",
         HostImport::AgentHandlers,
         "agent_interceptor",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@3.0.0",
+        interface: "mimir:agent/agent-types@4.0.0",
         service: None,
         fixture: "agent_interceptor",
     },
@@ -202,7 +202,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         fixture: "human_command",
     },
     ImportEntry {
-        interface: "mimir:presentation/types@1.0.0",
+        interface: "mimir:presentation/types@2.0.0",
         service: None,
         fixture: "tool_catalog",
     },
@@ -516,7 +516,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@4.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@5.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -573,7 +573,7 @@ mod tests {
         let engine = Engine::new(&config).unwrap();
         // An empty instance has no service authority; exercise a real resource
         // and constructor so both admission and Wasmtime's type check run.
-        for version in ["7.0.1", "7.1.0"] {
+        for version in ["8.0.1", "8.1.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -616,7 +616,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@4.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@5.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -630,13 +630,13 @@ mod tests {
     }
 
     #[test]
-    fn tools_2_0_guest_links_against_2_1_host() {
+    fn tool_invocation_guest_importing_a_subset_links() {
         let mut config = wasmtime::Config::new();
         config
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        // A component built against the 2.0 contract, which has no `style-row`.
+        // A component that imports only `report`, not `style-row` or `acquire`.
         let bytes = wat::parse_str(
             r#"(component
                 (type $runtime (instance
@@ -655,7 +655,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@2.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@3.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -678,7 +678,7 @@ mod tests {
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        for version in ["5.0.0", "5.1.0", "6.0.0", "6.1.0", "7.0.0"] {
+        for version in ["7.0.0", "8.0.0"] {
             let bytes = wat::parse_str(format!(
                 r#"(component
                     (type $service (instance
@@ -691,7 +691,7 @@ mod tests {
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
-            if version != "7.0.0" {
+            if version != "8.0.0" {
                 assert!(inspect_imports(&engine, &component).is_err(), "{version}");
                 continue;
             }

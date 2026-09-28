@@ -1,7 +1,8 @@
 use super::{
-    BTreeMap, BrokerState, ControlEvent, Emphasis, FocusTarget, InputHandlerId, InputKey,
-    PointerAction, PreparedSurface, SceneBlock, SceneControl, SceneRect, SceneSpan, SurfaceFocus,
-    Tone, TuiInput, UnicodeWidthStr,
+    Align, BTreeMap, BrokerState, ColumnWidth, ControlEvent, Emphasis, FocusTarget, InputHandlerId,
+    InputKey, MARKER_WIDTH, PointerAction, PreparedSurface, SceneBlock, SceneCallback,
+    SceneControl, SceneRect, SceneSnapshot, SceneSpan, SceneTab, SceneTable, SurfaceFocus,
+    SurfaceKind, TabStyle, Tone, TuiInput, UnicodeWidthStr, ViewExtent,
 };
 
 /// Shared drawing and input geometry, prepared once for the current viewport.
@@ -9,15 +10,27 @@ use super::{
 pub struct PreparedContent {
     pub rows: Vec<PreparedRow>,
     pub cursor: Option<SceneRect>,
-    /// Cells of each selected tab and list item and of the focused row handler,
-    /// drawn with the selection background.
+    /// Cells of each selected `filled` tab, drawn with the highlight background.
     pub selections: Vec<SceneRect>,
+    /// Beside the focused row or tab strip; while focus is elsewhere, beside
+    /// the last focused one, or the first row focus can reach.
+    pub marker: Option<FocusMarker>,
+    /// Scroll thumb in the right padding while the body overflows.
+    pub scroll_thumb: Option<SceneRect>,
     pub(super) hits: Vec<Hit>,
     pub(super) targets: Vec<(InputHandlerId, Option<String>)>,
     body: SceneRect,
     body_height: usize,
     /// The body row that reveals each focusable row handler or control.
     body_targets: Vec<(SurfaceFocus, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusMarker {
+    /// One cell left of the marked row.
+    pub area: SceneRect,
+    /// Input focus is on the row, not merely remembered there.
+    pub focused: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,9 +48,118 @@ pub struct TabPosition {
     pub width: u16,
 }
 
-/// Lay out padded tab widths with one-column gaps, keeping the selected tab visible.
+/// One row of tabs, laid out for plugin scenes and native views alike.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TabStrip {
+    pub spans: Vec<SceneSpan>,
+    /// The visible tabs, left to right.
+    pub tabs: Vec<TabPosition>,
+    /// Columns `(start, width)` of the selected tab when its style is filled.
+    pub fill: Option<(u16, u16)>,
+}
+
+/// Lay out `labels` as padded tabs one column apart in `columns`, keeping the
+/// selected tab visible. When they overflow, the edge columns show `‹` and `›`
+/// for tabs hidden on either side. Only normal-tone label spans are restyled:
+/// muted when unselected, bold when selected, and accent too for `plain` tabs.
 #[must_use]
-pub fn tab_positions(widths: &[u16], available: u16, selected: usize) -> Vec<TabPosition> {
+pub fn tab_strip(
+    labels: &[Vec<SceneSpan>],
+    selected: usize,
+    style: TabStyle,
+    columns: u16,
+) -> TabStrip {
+    let mut strip = TabStrip::default();
+    if labels.is_empty() || columns == 0 {
+        return strip;
+    }
+    let selected = selected.min(labels.len() - 1);
+    let widths = labels
+        .iter()
+        .map(|label| u16::try_from(width(label).saturating_add(2)).unwrap_or(u16::MAX))
+        .collect::<Vec<_>>();
+    let total = widths
+        .iter()
+        .map(|width| usize::from(*width))
+        .sum::<usize>()
+        + widths.len()
+        - 1;
+    let cues = total > usize::from(columns) && columns > 2;
+    let offset = u16::from(cues);
+    let positions = tab_positions(&widths, columns - 2 * offset, selected);
+    if cues {
+        let hidden = positions.first().is_some_and(|first| first.index > 0);
+        strip.spans.push(SceneSpan::toned(
+            if hidden { "‹" } else { " " },
+            Tone::Muted,
+        ));
+    }
+    let mut x = offset;
+    for position in positions {
+        let position = TabPosition {
+            start: position.start + offset,
+            ..position
+        };
+        if position.start > x {
+            strip.spans.push(SceneSpan::plain(
+                " ".repeat(usize::from(position.start - x)),
+            ));
+        }
+        let chosen = position.index == selected;
+        let label = labels[position.index]
+            .iter()
+            .map(|span| {
+                let mut span = span.clone();
+                if span.tone == Tone::Normal && span.style.is_none() {
+                    match (chosen, style) {
+                        (false, _) => span.tone = Tone::Muted,
+                        (true, TabStyle::Filled) => span.emphasis = Emphasis::Bold,
+                        (true, TabStyle::Plain) => {
+                            span.tone = Tone::Accent;
+                            span.emphasis = Emphasis::Bold;
+                        }
+                    }
+                }
+                span
+            })
+            .collect::<Vec<_>>();
+        let inner = usize::from(position.width).saturating_sub(2);
+        let mut cell = vec![SceneSpan::plain(" ")];
+        cell.extend(clip(&label, inner));
+        cell.push(SceneSpan::plain(" "));
+        let mut cell = clip(&cell, usize::from(position.width));
+        let padding = usize::from(position.width).saturating_sub(width(&cell));
+        if padding > 0 {
+            cell.push(SceneSpan::plain(" ".repeat(padding)));
+        }
+        strip.spans.extend(cell);
+        if chosen && style == TabStyle::Filled {
+            strip.fill = Some((position.start, position.width));
+        }
+        x = position.start + position.width;
+        strip.tabs.push(position);
+    }
+    if cues {
+        let hidden = strip
+            .tabs
+            .last()
+            .is_some_and(|last| last.index + 1 < labels.len() || last.width < widths[last.index]);
+        let end = columns - 1;
+        if end > x {
+            strip
+                .spans
+                .push(SceneSpan::plain(" ".repeat(usize::from(end - x))));
+        }
+        strip.spans.push(SceneSpan::toned(
+            if hidden { "›" } else { " " },
+            Tone::Muted,
+        ));
+    }
+    strip
+}
+
+/// Padded tab widths one column apart, keeping the selected tab visible.
+fn tab_positions(widths: &[u16], available: u16, selected: usize) -> Vec<TabPosition> {
     if widths.is_empty() || available == 0 {
         return Vec::new();
     }
@@ -129,7 +251,9 @@ pub(super) struct SurfaceState {
     scroll: usize,
     fields: BTreeMap<String, Field>,
     viewport: (u16, u16),
-    focused_row: Option<usize>,
+    /// The last focus inside this surface, kept while focus is elsewhere.
+    anchor: Option<SurfaceFocus>,
+    anchor_row: Option<usize>,
     generation: Option<super::ContributionGeneration>,
     refreshed: bool,
 }
@@ -166,9 +290,8 @@ struct Row {
     indeterminate: bool,
     hits: Vec<Hit>,
     cursor: Option<u16>,
-    /// Columns `(start, width)` of the selected tab or list item in this row.
+    /// Columns `(start, width)` of the selected filled tab in this row.
     selection: Option<(u16, u16)>,
-    focus_anchor: bool,
 }
 
 impl Row {
@@ -195,29 +318,11 @@ impl Row {
         }
         self
     }
-
-    fn control(mut self, control: &SceneControl, width: u16, item: Option<String>) -> Self {
-        self.hits.push(Hit {
-            area: SceneRect {
-                width,
-                height: 1,
-                ..SceneRect::default()
-            },
-            handler: control.handler,
-            control: Some(control.id.clone()),
-            item,
-            text_start: None,
-        });
-        self
-    }
 }
 
 pub(super) fn block_control(block: &SceneBlock) -> Option<&SceneControl> {
     match block {
-        SceneBlock::Tabs { control, .. }
-        | SceneBlock::TextField { control, .. }
-        | SceneBlock::SelectList { control, .. }
-        | SceneBlock::Action { control, .. } => Some(control),
+        SceneBlock::Tabs { control, .. } | SceneBlock::TextField { control, .. } => Some(control),
         _ => None,
     }
 }
@@ -242,10 +347,7 @@ fn clip(spans: &[SceneSpan], limit: usize) -> Vec<SceneSpan> {
     }
     match kept.last_mut() {
         Some(last) => last.text.push('…'),
-        None => kept.push(SceneSpan {
-            text: "…".into(),
-            ..spans[0].clone()
-        }),
+        None => kept.push(spans[0].restyled("…")),
     }
     kept
 }
@@ -271,34 +373,19 @@ fn truncate(spans: &[SceneSpan], limit: usize) -> (Vec<SceneSpan>, bool) {
             }
         }
         if !text.is_empty() {
-            kept.push(SceneSpan {
-                style: span.style,
-                text,
-                tone: span.tone,
-                emphasis: span.emphasis,
-            });
+            kept.push(span.restyled(text));
         }
     }
     (kept, cut)
 }
 
-fn emphasized(spans: &[SceneSpan], selected: bool) -> Vec<SceneSpan> {
-    spans
-        .iter()
-        .map(|span| {
-            let mut span = span.clone();
-            if selected {
-                span.tone = Tone::Accent;
-                span.emphasis = Emphasis::Bold;
-            }
-            span
-        })
-        .collect()
-}
+/// Columns between table cells.
+const TABLE_GAP: usize = 2;
 
 fn prepare_rows(
     blocks: &[SceneBlock],
     columns: u16,
+    callbacks: &[SceneCallback],
     state: &mut SurfaceState,
     focused: Option<&str>,
     markdown: Option<super::MarkdownRenderer>,
@@ -306,25 +393,19 @@ fn prepare_rows(
     let mut rows = Vec::new();
     for block in blocks {
         match block {
-            SceneBlock::AlignedRow { left, right } => {
-                let right = clip(right, usize::from(columns));
-                let right_width = width(&right);
-                let mut left = clip(
-                    left,
-                    usize::from(columns).saturating_sub(right_width + usize::from(right_width > 0)),
-                );
-                left.push(SceneSpan::plain(" ".repeat(
-                    usize::from(columns).saturating_sub(width(&left) + right_width),
-                )));
-                left.extend(right);
-                rows.push(Row::text(left));
-            }
+            SceneBlock::Line(line) => rows.push(
+                Row::text(row_spans(&line.spans, line.callback, callbacks))
+                    .callback(line.callback, columns),
+            ),
+            SceneBlock::Paragraph(spans) => rows.extend(paragraph_rows(spans, columns)),
+            SceneBlock::Markdown(source) => rows.extend(markdown_rows(source, columns, markdown)),
+            SceneBlock::Table(table) => rows.extend(table_rows(table, columns, callbacks)),
             SceneBlock::Tabs {
                 control,
+                style,
                 items,
                 selected,
-            } => rows.push(tab_row(control, items, selected, columns)),
-
+            } => rows.push(tab_row(control, *style, items, selected, columns)),
             SceneBlock::TextField {
                 control,
                 label,
@@ -339,45 +420,6 @@ fn prepare_rows(
                 state,
                 focused == Some(control.id.as_str()),
             )),
-
-            SceneBlock::SelectList {
-                control,
-                items,
-                selected,
-                height,
-            } => rows.extend(list_rows(
-                control,
-                items,
-                selected.as_deref(),
-                *height,
-                columns,
-            )),
-
-            SceneBlock::Action { control, label } => {
-                let mut spans = vec![SceneSpan::plain("[ ")];
-                spans.extend(emphasized(label, focused == Some(control.id.as_str())));
-                spans.push(SceneSpan::plain(" ]"));
-                let hit_width = u16::try_from(width(&spans)).unwrap_or(columns).min(columns);
-                rows.push(Row::text(spans).control(control, hit_width, None));
-            }
-            SceneBlock::Line(line) => {
-                rows.push(Row::text(line.spans.clone()).callback(line.callback, columns));
-            }
-            SceneBlock::Paragraph(spans) => rows.extend(paragraph_rows(spans, columns)),
-            SceneBlock::Markdown(source) => rows.extend(markdown_rows(source, columns, markdown)),
-            SceneBlock::List(lines) => {
-                for line in lines {
-                    let mut row = Row::text(vec![SceneSpan::plain("• ")]);
-                    row.spans.extend(line.spans.clone());
-                    rows.push(row.callback(line.callback, columns));
-                }
-            }
-            SceneBlock::KeyValue { key, value } => {
-                let mut spans = key.clone();
-                spans.push(SceneSpan::plain(": "));
-                spans.extend(value.clone());
-                rows.push(Row::text(spans));
-            }
             SceneBlock::Progress {
                 label,
                 current,
@@ -387,18 +429,109 @@ fn prepare_rows(
                 row.indeterminate = total.is_none() && columns > 0;
                 rows.push(row);
             }
-            SceneBlock::ActivityCalendar { days } => {
-                rows.extend(activity_calendar_rows(days, columns));
-            }
-
-            SceneBlock::Divider => rows.push(Row::text(vec![SceneSpan::plain(
+            SceneBlock::Divider => rows.push(Row::text(vec![SceneSpan::toned(
                 "─".repeat(usize::from(columns)),
+                Tone::Muted,
             )])),
             SceneBlock::Spacer(height) => rows.extend((0..*height).map(|_| Row::default())),
         }
     }
     rows
 }
+
+/// A row's spans, all muted while its callback is disabled.
+fn row_spans(
+    spans: &[SceneSpan],
+    callback: Option<InputHandlerId>,
+    callbacks: &[SceneCallback],
+) -> Vec<SceneSpan> {
+    let disabled = callback.is_some_and(|handler| {
+        callbacks
+            .iter()
+            .any(|declared| declared.handler == handler && !declared.enabled)
+    });
+    spans
+        .iter()
+        .map(|span| {
+            let mut span = span.clone();
+            if disabled {
+                span.tone = Tone::Muted;
+            }
+            span
+        })
+        .collect()
+}
+
+fn table_rows(table: &SceneTable, columns: u16, callbacks: &[SceneCallback]) -> Vec<Row> {
+    let widths = column_widths(table, columns);
+    table
+        .rows
+        .iter()
+        .map(|row| {
+            let mut spans = Vec::new();
+            let cells = row.cells.iter().zip(&table.columns).zip(&widths);
+            for ((cell, column), &cell_width) in cells.filter(|(_, width)| **width > 0) {
+                if !spans.is_empty() {
+                    spans.push(SceneSpan::plain(" ".repeat(TABLE_GAP)));
+                }
+                let cell = clip(cell, cell_width);
+                let padding = cell_width - width(&cell);
+                let padding = (padding > 0).then(|| SceneSpan::plain(" ".repeat(padding)));
+                match column.align {
+                    Align::Start => spans.extend(cell.into_iter().chain(padding)),
+                    Align::End => spans.extend(padding.into_iter().chain(cell)),
+                }
+            }
+            Row::text(row_spans(&spans, row.callback, callbacks)).callback(row.callback, columns)
+        })
+        .collect()
+}
+
+/// Fixed columns take their width first; fit columns want their widest cell,
+/// the widest giving way first when they overflow; fill columns share the rest.
+fn column_widths(table: &SceneTable, columns: u16) -> Vec<usize> {
+    let count = table.columns.len();
+    let mut available = usize::from(columns).saturating_sub(TABLE_GAP * count.saturating_sub(1));
+    let mut widths = vec![0; count];
+    for (index, column) in table.columns.iter().enumerate() {
+        if let ColumnWidth::Fixed(fixed) = column.width {
+            widths[index] = usize::from(fixed).min(available);
+            available -= widths[index];
+        }
+    }
+    let fit = (0..count)
+        .filter(|index| table.columns[*index].width == ColumnWidth::Fit)
+        .collect::<Vec<_>>();
+    for &index in &fit {
+        widths[index] = table
+            .rows
+            .iter()
+            .filter_map(|row| row.cells.get(index))
+            .map(|cell| width(cell))
+            .max()
+            .unwrap_or(0)
+            .min(available);
+    }
+    let mut wanted = fit.iter().map(|index| widths[*index]).sum::<usize>();
+    while wanted > available {
+        let widest = fit
+            .iter()
+            .copied()
+            .max_by_key(|index| (widths[*index], std::cmp::Reverse(*index)))
+            .expect("fit columns overflow only when present");
+        widths[widest] -= 1;
+        wanted -= 1;
+    }
+    available -= wanted;
+    let fill = (0..count)
+        .filter(|index| table.columns[*index].width == ColumnWidth::Fill)
+        .collect::<Vec<_>>();
+    for (order, index) in fill.iter().enumerate() {
+        widths[*index] = available / fill.len() + usize::from(order < available % fill.len());
+    }
+    widths
+}
+
 fn markdown_rows(source: &str, columns: u16, render: Option<super::MarkdownRenderer>) -> Vec<Row> {
     if columns == 0 {
         return Vec::new();
@@ -448,18 +581,11 @@ fn progress_spans(
     let filled =
         usize::try_from(u128::from(current.min(total)) * bar_width as u128 / u128::from(total))
             .expect("filled columns cannot exceed the u16 viewport width");
-    spans.push(SceneSpan {
-        style: None,
-        text: "━".repeat(filled),
-        tone: Tone::Accent,
-        emphasis: Emphasis::Plain,
-    });
-    spans.push(SceneSpan {
-        style: None,
-        text: "─".repeat(bar_width - filled),
-        tone: Tone::Muted,
-        emphasis: Emphasis::Plain,
-    });
+    spans.push(SceneSpan::toned("━".repeat(filled), Tone::Accent));
+    spans.push(SceneSpan::toned(
+        "─".repeat(bar_width - filled),
+        Tone::Muted,
+    ));
     if show_count {
         spans.push(SceneSpan::plain(count));
     }
@@ -471,17 +597,10 @@ fn paragraph_rows(spans: &[SceneSpan], columns: u16) -> Vec<Row> {
     let height = layout_paragraph(spans, columns, |index, text, span| {
         rows.resize_with(index + 1, Row::default);
         let row = &mut rows[index].spans;
-        if let Some(last) = row.last_mut().filter(|last| {
-            last.tone == span.tone && last.emphasis == span.emphasis && last.style == span.style
-        }) {
+        if let Some(last) = row.last_mut().filter(|last| last.same_style(span)) {
             last.text.push_str(text);
         } else {
-            row.push(SceneSpan {
-                style: span.style,
-                text: text.into(),
-                tone: span.tone,
-                emphasis: span.emphasis,
-            });
+            row.push(span.restyled(text));
         }
     });
     rows.resize_with(height, Row::default);
@@ -588,58 +707,40 @@ impl<'t, F: FnMut(usize, &'t str, usize)> Wrap<'t, F> {
     }
 }
 
-fn activity_calendar_rows(days: &[super::ActivityDay], columns: u16) -> Vec<Row> {
-    super::activity_calendar_lines(days, columns)
-        .into_iter()
-        .map(Row::text)
-        .collect()
-}
-
 fn tab_row(
     control: &SceneControl,
-    items: &[super::SceneItem],
+    style: TabStyle,
+    items: &[SceneTab],
     selected: &str,
     columns: u16,
 ) -> Row {
-    let selected_index = items
+    let labels = items
+        .iter()
+        .map(|item| item.label.clone())
+        .collect::<Vec<_>>();
+    let index = items
         .iter()
         .position(|item| item.id == selected)
         .unwrap_or(0);
-    let widths = items
+    let strip = tab_strip(&labels, index, style, columns);
+    let mut row = Row::text(strip.spans);
+    row.selection = strip.fill;
+    row.hits = strip
+        .tabs
         .iter()
-        .map(|item| u16::try_from(width(&item.label).saturating_add(2)).unwrap_or(u16::MAX))
-        .collect::<Vec<_>>();
-    let mut row = Row::default();
-    for position in tab_positions(&widths, columns, selected_index) {
-        let item = &items[position.index];
-        let chosen = item.id == selected;
-        if chosen {
-            row.selection = Some((position.start, position.width));
-        }
-        let spans = emphasized(&item.label, chosen);
-        let mut label = vec![SceneSpan::plain(" ")];
-        label.extend(clip(&spans, usize::from(position.width).saturating_sub(2)));
-        label.push(SceneSpan::plain(" "));
-        let mut label = clip(&label, usize::from(position.width));
-        let padding = usize::from(position.width).saturating_sub(width(&label));
-        label.push(SceneSpan::plain(" ".repeat(padding)));
-        row.spans.extend(label);
-        row.hits.push(Hit {
+        .map(|tab| Hit {
             area: SceneRect {
-                x: position.start,
-                width: position.width,
+                x: tab.start,
+                width: tab.width,
                 height: 1,
                 ..SceneRect::default()
             },
             handler: control.handler,
             control: Some(control.id.clone()),
-            item: Some(item.id.clone()),
+            item: Some(items[tab.index].id.clone()),
             text_start: None,
-        });
-        if position.start.saturating_add(position.width) < columns {
-            row.spans.push(SceneSpan::plain(" "));
-        }
-    }
+        })
+        .collect();
     row
 }
 
@@ -678,21 +779,25 @@ fn field_row(
             .map_or(0, char::len_utf8);
     }
     let shown = if field.value.is_empty() {
-        vec![SceneSpan {
-            style: None,
-            text: placeholder.into(),
-            tone: Tone::Muted,
-            emphasis: Emphasis::Plain,
-        }]
+        vec![SceneSpan::toned(placeholder, Tone::Muted)]
     } else {
         vec![SceneSpan::plain(&field.value[field.start..])]
     };
     // The value scrolls with its cursor, so its cut edge carries no ellipsis.
     spans.extend(truncate(&shown, usize::from(available)).0);
-    let mut row = Row::text(spans).control(control, columns, None);
-    row.hits[0].area.x = prefix;
-    row.hits[0].area.width = available;
-    row.hits[0].text_start = Some(field.start);
+    let mut row = Row::text(spans);
+    row.hits.push(Hit {
+        area: SceneRect {
+            x: prefix,
+            width: available,
+            height: 1,
+            ..SceneRect::default()
+        },
+        handler: control.handler,
+        control: Some(control.id.clone()),
+        item: None,
+        text_start: Some(field.start),
+    });
     if focused && available > 0 {
         row.cursor = Some(
             prefix
@@ -704,35 +809,6 @@ fn field_row(
         );
     }
     row
-}
-
-fn list_rows(
-    control: &SceneControl,
-    items: &[super::SceneItem],
-    selected: Option<&str>,
-    height: u16,
-    columns: u16,
-) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let index = selected
-        .as_ref()
-        .and_then(|id| items.iter().position(|item| &item.id == id))
-        .unwrap_or(0);
-    let start = index.saturating_add(1).saturating_sub(usize::from(height));
-    for item in items.iter().skip(start).take(usize::from(height)) {
-        let selected = selected == Some(item.id.as_str());
-        let mut spans = vec![SceneSpan::plain(if selected { "› " } else { "  " })];
-        spans.extend(emphasized(&item.label, selected));
-        let mut row = Row::text(spans).control(control, columns, Some(item.id.clone()));
-        row.focus_anchor = selected;
-        row.selection = selected.then_some((0, columns));
-        rows.push(row);
-    }
-    for _ in items.len().min(usize::from(height))..usize::from(height) {
-        rows.push(Row::default());
-    }
-
-    rows
 }
 
 impl BrokerState {
@@ -802,13 +878,6 @@ impl BrokerState {
             }
             self.input.prepared = surfaces.to_vec();
         }
-        let focused = match &self.input.focus {
-            Some(FocusTarget::Surface { generation, .. }) => Some(*generation),
-            _ => None,
-        };
-        for surface in surfaces.iter_mut().chain(&mut self.input.prepared) {
-            surface.focused = focused == Some(surface.generation);
-        }
     }
 }
 
@@ -840,34 +909,23 @@ fn prepare(
         Some(SurfaceFocus::Control(control)) => Some(control.as_str()),
         _ => None,
     };
-    let area = surface.content_area();
-    state.refreshed = state.generation != Some(surface.generation);
-    state.generation = Some(surface.generation);
-    if state.refreshed {
-        state.fields.retain(|id, _| surface.scene.header.iter().chain(&surface.scene.blocks).chain(&surface.scene.footer).any(|block| {
-            matches!(block, SceneBlock::TextField { control, .. } if &control.id == id)
-        }));
-    }
-    let header = prepare_rows(
-        &surface.scene.header,
-        area.width,
-        state,
-        focused_control,
-        markdown,
-    );
-    let body = prepare_rows(
-        &surface.scene.blocks,
-        area.width,
-        state,
-        focused_control,
-        markdown,
-    );
-    let footer = prepare_rows(
-        &surface.scene.footer,
-        area.width,
-        state,
-        focused_control,
-        markdown,
+    let scene = &surface.scene;
+    let area = surface.kind.row_area(scene, surface.area);
+    state.sync(surface, focus);
+    let mut rows = |blocks: &[SceneBlock]| {
+        prepare_rows(
+            blocks,
+            area.width,
+            &scene.callbacks,
+            state,
+            focused_control,
+            markdown,
+        )
+    };
+    let (header, body, footer) = (
+        rows(&scene.header),
+        rows(&scene.blocks),
+        rows(&scene.footer),
     );
     let [header_area, body_area, footer_area] = split_viewport(
         area,
@@ -883,11 +941,21 @@ fn prepare(
         ..PreparedContent::default()
     };
     content.index_body_targets(&body);
+    let marked = marked_target(
+        scene,
+        [&header, &body, &footer],
+        focus,
+        state.anchor.as_ref(),
+    );
+    // Only focus, current or remembered, moves the view.
     state.update_viewport(
         area,
         body.len(),
         body_height,
-        focus.and_then(|focus| content.body_row(focus)),
+        state
+            .anchor
+            .as_ref()
+            .and_then(|anchor| content.body_row(anchor)),
     );
     for row in header
         .iter()
@@ -921,28 +989,92 @@ fn prepare(
                 .map(|(index, row)| (usize::from(area.height) - footer_height + index, row)),
         );
     for (index, row) in visible {
-        content.place_row(
-            row,
-            SceneRect {
-                y: area.y + u16::try_from(index).unwrap_or(0),
-                height: 1,
-                ..area
-            },
-            focus,
-        );
+        let row_area = SceneRect {
+            y: area.y + u16::try_from(index).unwrap_or(0),
+            height: 1,
+            ..area
+        };
+        content.place_row(row, row_area);
     }
+    if area.x >= surface.area.x.saturating_add(MARKER_WIDTH) {
+        content.mark(marked, area.x - MARKER_WIDTH, focus.is_some());
+    }
+    content.scroll_thumb =
+        scroll_thumb(surface, area, body_area, content.body_height, state.scroll);
     content
 }
 
+/// What the focus marker stands beside: focus on a row or tab strip (text
+/// fields show their cursor instead). Unfocused, it stays where focus was, or
+/// marks the first row focus can reach.
+fn marked_target(
+    scene: &SceneSnapshot,
+    rows: [&[Row]; 3],
+    focus: Option<&SurfaceFocus>,
+    anchor: Option<&SurfaceFocus>,
+) -> Option<SurfaceFocus> {
+    let hits = || rows.into_iter().flatten().flat_map(|row| &row.hits);
+    let markable = |target: &SurfaceFocus| {
+        hits().any(|hit| hit.addresses(target) && (hit.control.is_none() || hit.item.is_some()))
+    };
+    match focus {
+        Some(focus) => markable(focus).then(|| focus.clone()),
+        None => anchor
+            .filter(|anchor| markable(anchor))
+            .cloned()
+            .or_else(|| {
+                hits()
+                    .find(|hit| {
+                        hit.control.is_none()
+                            && scene
+                                .callback(hit.handler)
+                                .is_some_and(|callback| callback.enabled && callback.focusable)
+                    })
+                    .map(Hit::focus)
+            }),
+    }
+}
+
+/// A thumb in the first right padding column, proportional to the visible body.
+fn scroll_thumb(
+    surface: &PreparedSurface,
+    area: SceneRect,
+    body: SceneRect,
+    rows: usize,
+    scroll: usize,
+) -> Option<SceneRect> {
+    let visible = usize::from(body.height);
+    let right = area.x.saturating_add(area.width);
+    if visible == 0
+        || rows <= visible
+        || right >= surface.area.x.saturating_add(surface.area.width)
+        || matches!(
+            surface.kind,
+            SurfaceKind::View {
+                extent: ViewExtent::Composer,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let height = (visible * visible / rows).max(1);
+    let top = scroll * (visible - height) / (rows - visible);
+    Some(SceneRect {
+        x: right,
+        y: body.y + u16::try_from(top).unwrap_or(0),
+        width: 1,
+        height: u16::try_from(height).unwrap_or(1),
+    })
+}
+
 impl PreparedContent {
-    fn place_row(&mut self, mut row: Row, area: SceneRect, focus: Option<&SurfaceFocus>) {
+    fn place_row(&mut self, mut row: Row, area: SceneRect) {
         self.rows.push(PreparedRow {
             area,
             spans: clip(&row.spans, usize::from(area.width)),
             indeterminate: row.indeterminate,
         });
-        let focused_row = matches!(focus, Some(SurfaceFocus::Handler(_)))
-            && focus.is_some_and(|focus| row.hits.iter().any(|hit| hit.addresses(focus)));
         for hit in &mut row.hits {
             hit.area.x += area.x;
             hit.area.y = area.y;
@@ -955,7 +1087,7 @@ impl PreparedContent {
                 ..area
             });
         }
-        if let Some((x, width)) = row.selection.or(focused_row.then_some((0, area.width))) {
+        if let Some((x, width)) = row.selection {
             self.selections.push(SceneRect {
                 x: area.x + x,
                 width,
@@ -964,18 +1096,29 @@ impl PreparedContent {
         }
     }
 
+    /// Places the marker at column `x` of the first placed row that `marked` addresses.
+    fn mark(&mut self, marked: Option<SurfaceFocus>, x: u16, focused: bool) {
+        self.marker = marked
+            .and_then(|marked| self.hits.iter().find(|hit| hit.addresses(&marked)))
+            .map(|hit| FocusMarker {
+                area: SceneRect {
+                    x,
+                    y: hit.area.y,
+                    width: 1,
+                    height: 1,
+                },
+                focused,
+            });
+    }
+
     fn index_body_targets(&mut self, body: &[Row]) {
         for (index, row) in body.iter().enumerate() {
             for hit in &row.hits {
-                if let Some((_, anchor)) = self
+                if !self
                     .body_targets
-                    .iter_mut()
-                    .find(|(focus, _)| hit.addresses(focus))
+                    .iter()
+                    .any(|(focus, _)| hit.addresses(focus))
                 {
-                    if row.focus_anchor {
-                        *anchor = index;
-                    }
-                } else {
                     self.body_targets.push((hit.focus(), index));
                 }
             }
@@ -996,26 +1139,50 @@ pub(super) enum ControlInput {
 }
 
 impl SurfaceState {
+    /// Starts a frame of `surface`: a new generation drops the drafts of text
+    /// fields it no longer has, and focus becomes the anchor.
+    fn sync(&mut self, surface: &PreparedSurface, focus: Option<&SurfaceFocus>) {
+        self.refreshed = self.generation != Some(surface.generation);
+        self.generation = Some(surface.generation);
+        if self.refreshed {
+            self.fields.retain(|id, _| {
+                surface.scene.all_blocks().any(
+                    |block| matches!(block, SceneBlock::TextField { control, .. } if &control.id == id),
+                )
+            });
+        }
+        if focus.is_some() {
+            self.anchor = focus.cloned();
+        }
+    }
+
+    /// Reveal the anchored row when it moves or the viewport changes; scrolling
+    /// alone leaves it where the reader put it.
     fn update_viewport(
         &mut self,
         area: SceneRect,
         body_rows: usize,
         body_height: usize,
-        focused_row: Option<usize>,
+        anchor_row: Option<usize>,
     ) {
-        if self.viewport != (area.width, area.height) || self.focused_row != focused_row {
-            if let Some(index) = focused_row {
-                if index < self.scroll {
-                    self.scroll = index;
-                }
-                if index >= self.scroll + body_height {
-                    self.scroll = index.saturating_add(1).saturating_sub(body_height);
-                }
+        if self.viewport != (area.width, area.height) || self.anchor_row != anchor_row {
+            if let Some(index) = anchor_row {
+                self.reveal(index, body_height);
             }
             self.viewport = (area.width, area.height);
-            self.focused_row = focused_row;
+            self.anchor_row = anchor_row;
         }
         self.scroll = self.scroll.min(body_rows.saturating_sub(body_height));
+    }
+
+    /// Scroll just enough to show body row `index`.
+    fn reveal(&mut self, index: usize, body_height: usize) {
+        if index < self.scroll {
+            self.scroll = index;
+        }
+        if index >= self.scroll + body_height {
+            self.scroll = index.saturating_add(1).saturating_sub(body_height);
+        }
     }
 
     fn scroll_input(&mut self, input: &TuiInput, content: &PreparedContent) -> bool {
@@ -1091,10 +1258,7 @@ impl BrokerState {
         };
         let Some(block) = surface
             .scene
-            .header
-            .iter()
-            .chain(&surface.scene.blocks)
-            .chain(&surface.scene.footer)
+            .all_blocks()
             .find(|block| block_control(block).is_some_and(|control| &control.id == id))
         else {
             return ControlInput::Unhandled;
@@ -1116,28 +1280,7 @@ impl BrokerState {
             }
             SceneBlock::Tabs {
                 items, selected, ..
-            } => selection(id, items, Some(selected), input, hit, false),
-            SceneBlock::SelectList {
-                items, selected, ..
-            } => selection(id, items, selected.as_deref(), input, hit, true),
-            SceneBlock::Action { .. }
-                if matches!(
-                    input,
-                    TuiInput::Key {
-                        key: InputKey::Enter | InputKey::Character(' '),
-                        ..
-                    } | TuiInput::Pointer {
-                        action: PointerAction::Down,
-                        button: 1,
-                        ..
-                    }
-                ) =>
-            {
-                ControlInput::Event(ControlEvent::Activate {
-                    control: id.clone(),
-                    item: None,
-                })
-            }
+            } => selection(id, items, selected, input, hit),
             _ => ControlInput::Unhandled,
         }
     }
@@ -1161,16 +1304,8 @@ impl BrokerState {
         else {
             return;
         };
-        let Some(index) = surface.content.body_row(&focus) else {
-            return;
-        };
-        if index < state.scroll {
-            state.scroll = index;
-        }
-        if index >= state.scroll + usize::from(surface.content.body.height) {
-            state.scroll = index
-                .saturating_add(1)
-                .saturating_sub(usize::from(surface.content.body.height));
+        if let Some(index) = surface.content.body_row(&focus) {
+            state.reveal(index, usize::from(surface.content.body.height));
         }
     }
 }
@@ -1255,15 +1390,14 @@ fn edit(field: &mut Field, id: &str, input: &TuiInput, hit: Option<&Hit>) -> Con
 
 fn selection(
     id: &str,
-    items: &[super::SceneItem],
-    selected: Option<&str>,
+    items: &[SceneTab],
+    selected: &str,
     input: &TuiInput,
     hit: Option<&Hit>,
-    activate: bool,
 ) -> ControlInput {
     let index = items
         .iter()
-        .position(|item| Some(item.id.as_str()) == selected)
+        .position(|item| item.id == selected)
         .unwrap_or(0);
     let next = match input {
         TuiInput::Key {
@@ -1281,15 +1415,6 @@ fn selection(
         TuiInput::Key {
             key: InputKey::End, ..
         } => Some(items.len().saturating_sub(1)),
-        TuiInput::Key {
-            key: InputKey::Enter,
-            ..
-        } if activate => {
-            return ControlInput::Event(ControlEvent::Activate {
-                control: id.into(),
-                item: items.get(index).map(|item| item.id.clone()),
-            });
-        }
         TuiInput::Pointer {
             action: PointerAction::Down,
             button: 1,
@@ -1329,10 +1454,10 @@ mod presentation_tests {
         let spans = [
             SceneSpan::plain(""),
             SceneSpan {
-                style: None,
                 text: "e".into(),
                 tone: Tone::Accent,
                 emphasis: Emphasis::Bold,
+                ..SceneSpan::default()
             },
             SceneSpan::plain("\u{301}鳥\r"),
             SceneSpan::plain("\n\nlast\n"),
@@ -1439,10 +1564,9 @@ mod presentation_tests {
     #[test]
     fn paragraphs_wrap_graphemes_and_keep_style() {
         let spans = [SceneSpan {
-            style: None,
-            text: "ab鳥e\u{301}👩‍💻\nnext".into(),
             tone: Tone::Accent,
             emphasis: Emphasis::Bold,
+            ..SceneSpan::plain("ab鳥e\u{301}👩‍💻\nnext")
         }];
         let rows = paragraph_rows(&spans, 4);
         assert_eq!(
@@ -1475,10 +1599,10 @@ mod presentation_tests {
         assert!(clip(&plain("hello"), 0).is_empty());
         let styled = [
             SceneSpan {
-                style: None,
                 text: "ab".into(),
                 tone: Tone::Accent,
                 emphasis: Emphasis::Bold,
+                ..SceneSpan::default()
             },
             SceneSpan::plain("cd"),
         ];
@@ -1520,6 +1644,275 @@ mod presentation_tests {
                 );
             }
         }
+    }
+
+    fn table(columns: &[(ColumnWidth, Align)], rows: &[&[&str]]) -> SceneTable {
+        SceneTable {
+            columns: columns
+                .iter()
+                .map(|&(width, align)| super::super::SceneColumn { width, align })
+                .collect(),
+            rows: rows
+                .iter()
+                .map(|cells| super::super::SceneTableRow {
+                    cells: cells
+                        .iter()
+                        .map(|cell| vec![SceneSpan::plain(*cell)])
+                        .collect(),
+                    callback: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn table_columns_share_the_row_and_give_way_in_order() {
+        use ColumnWidth::{Fill, Fit, Fixed};
+        let models = table(
+            &[
+                (Fit, Align::Start),
+                (Fixed(4), Align::End),
+                (Fill, Align::Start),
+            ],
+            &[&["a", "1", "x"], &["鳥鳥", "22", "y"]],
+        );
+        assert_eq!(column_widths(&models, 20), [4, 4, 8]);
+        let rows = table_rows(&models, 20, &[]);
+        assert_eq!(text(&rows[0].spans).trim_end(), "a        1  x");
+        assert_eq!(text(&rows[1].spans).trim_end(), "鳥鳥    22  y");
+        // Fill yields first, then fit columns shrink; empty columns drop their gap.
+        assert_eq!(column_widths(&models, 9), [1, 4, 0]);
+        assert_eq!(text(&table_rows(&models, 9, &[])[1].spans), "…    22");
+        for columns in 0..30 {
+            assert!(
+                table_rows(&models, columns, &[])
+                    .iter()
+                    .all(|row| width(&row.spans) <= usize::from(columns)),
+                "{columns}"
+            );
+        }
+        let wide = table(
+            &[(Fit, Align::Start), (Fit, Align::End)],
+            &[&["abcdefgh", "abcd"]],
+        );
+        assert_eq!(
+            column_widths(&wide, 10),
+            [4, 4],
+            "the widest fit column shrinks first"
+        );
+        let single = table(&[(Fill, Align::End)], &[&["right"]]);
+        assert_eq!(text(&table_rows(&single, 8, &[])[0].spans), "   right");
+    }
+
+    #[test]
+    fn disabled_rows_and_dividers_are_muted() {
+        let callback = InputHandlerId(1);
+        let mut models = table(&[(ColumnWidth::Fill, Align::Start)], &[&["off"]]);
+        models.rows[0].callback = Some(callback);
+        let declared = [SceneCallback {
+            handler: callback,
+            enabled: false,
+            focusable: true,
+        }];
+        let rows = prepare_rows(
+            &[SceneBlock::Table(models), SceneBlock::Divider],
+            10,
+            &declared,
+            &mut SurfaceState::default(),
+            None,
+            None,
+        );
+        assert!(
+            rows.iter()
+                .flat_map(|row| &row.spans)
+                .all(|span| span.tone == Tone::Muted)
+        );
+        assert_eq!(rows[0].hits[0].handler, callback);
+    }
+
+    #[test]
+    fn tab_strips_mark_hidden_tabs_and_style_only_normal_labels() {
+        let labels = ["Alpha", "Bravo", "Charlie", "Delta"]
+            .map(|label| vec![SceneSpan::plain(label)])
+            .to_vec();
+        let all = tab_strip(&labels, 1, TabStyle::Plain, 40);
+        assert_eq!(text(&all.spans), " Alpha   Bravo   Charlie   Delta ");
+        assert_eq!(all.fill, None);
+        let chosen = all.spans.iter().find(|span| span.text == "Bravo").unwrap();
+        assert_eq!(
+            (chosen.tone, chosen.emphasis),
+            (Tone::Accent, Emphasis::Bold)
+        );
+        let other = all.spans.iter().find(|span| span.text == "Alpha").unwrap();
+        assert_eq!(other.tone, Tone::Muted);
+        let narrow = tab_strip(&labels, 3, TabStyle::Filled, 16);
+        let shown = text(&narrow.spans);
+        assert!(shown.starts_with('‹') && shown.contains("Delta"), "{shown}");
+        assert_eq!(shown.chars().count(), 16);
+        let fill = narrow.fill.unwrap();
+        let delta = narrow.tabs.iter().find(|tab| tab.index == 3).unwrap();
+        assert_eq!(fill, (delta.start, delta.width));
+        let warning = vec![vec![SceneSpan::toned("!", Tone::Warning)]];
+        assert_eq!(
+            tab_strip(&warning, 0, TabStyle::Plain, 8).spans[1].tone,
+            Tone::Warning
+        );
+        assert!(tab_strip(&labels, 0, TabStyle::Plain, 0).spans.is_empty());
+    }
+
+    #[test]
+    fn focus_gutter_is_reserved_only_for_focusable_rows() {
+        use crate::{
+            HostSlot, ResponsiveScenes, SceneBounds, SceneLine, SceneSnapshot, SurfaceContribution,
+            SurfaceKind, TuiBrokerService, TuiOwner,
+        };
+        for focusable in [false, true] {
+            let broker = TuiBrokerService::new();
+            let scene = SceneSnapshot {
+                bounds: SceneBounds {
+                    min_width: 1,
+                    preferred_width: 30,
+                    min_height: 1,
+                    max_height: 20,
+                },
+                callbacks: vec![SceneCallback {
+                    handler: InputHandlerId(1),
+                    enabled: true,
+                    focusable,
+                }],
+                header: vec![],
+                footer: vec![],
+                blocks: vec![
+                    SceneBlock::Line(SceneLine {
+                        spans: vec![SceneSpan::plain("open")],
+                        callback: Some(InputHandlerId(1)),
+                    }),
+                    SceneBlock::Paragraph(vec![SceneSpan::plain(
+                        "a paragraph long enough to wrap differently in a gutter",
+                    )]),
+                ],
+            };
+            broker
+                .sync_owner(
+                    TuiOwner::native("slot"),
+                    vec![SurfaceContribution {
+                        stable_id: "slot".into(),
+                        author_order: 0,
+                        kind: SurfaceKind::HostSlot {
+                            slot: HostSlot::AboveComposer,
+                        },
+                        scenes: Some(ResponsiveScenes {
+                            wide: scene,
+                            narrow: None,
+                            tiny: None,
+                        }),
+                    }],
+                )
+                .unwrap();
+            let prepared = broker.prepare(30, 24, 0, crate::HostFrame::default());
+            let surface = &prepared.surfaces[0];
+            let gutter = if focusable { MARKER_WIDTH } else { 0 };
+            assert_eq!(surface.content.rows[0].area.x, surface.area.x + gutter);
+            assert_eq!(
+                usize::from(surface.area.height),
+                surface.content.rows.len(),
+                "measured at the width it is drawn"
+            );
+            let marker = surface.content.marker;
+            assert_eq!(marker.is_some(), focusable);
+            assert!(marker.is_none_or(|marker| !marker.focused && marker.area.x == surface.area.x));
+        }
+    }
+
+    #[test]
+    fn focus_marker_keeps_clear_of_borders_and_rules() {
+        use crate::{PanelRole, SceneBounds, SceneLine, SceneSnapshot, SurfaceKind};
+        let scene = SceneSnapshot {
+            bounds: SceneBounds {
+                min_width: 1,
+                preferred_width: 30,
+                min_height: 1,
+                max_height: 10,
+            },
+            callbacks: vec![SceneCallback {
+                handler: InputHandlerId(1),
+                enabled: true,
+                focusable: true,
+            }],
+            header: vec![],
+            footer: vec![],
+            blocks: vec![SceneBlock::Line(SceneLine {
+                spans: vec![SceneSpan::plain("open")],
+                callback: Some(InputHandlerId(1)),
+            })],
+        };
+        let area = SceneRect {
+            x: 10,
+            y: 0,
+            width: 40,
+            height: 12,
+        };
+        for kind in [
+            SurfaceKind::Overlay { modal: true },
+            SurfaceKind::Panel {
+                role: PanelRole::Inspection,
+                fill_height: true,
+            },
+        ] {
+            // Chrome, a blank column, the marker, a space, then the row.
+            assert_eq!(kind.row_area(&scene, area).x, area.x + 4, "{kind:?}");
+        }
+        let calm = SceneSnapshot {
+            callbacks: vec![],
+            ..scene
+        };
+        let overlay = SurfaceKind::Overlay { modal: true };
+        assert_eq!(
+            overlay.row_area(&calm, area),
+            overlay.content_area(area),
+            "without focusable rows the content keeps its padding"
+        );
+    }
+
+    #[test]
+    fn tables_links_and_tabs_are_validated() {
+        let scene = |block: SceneBlock| super::super::SceneSnapshot {
+            bounds: super::super::SceneBounds {
+                min_width: 1,
+                preferred_width: 20,
+                min_height: 1,
+                max_height: 10,
+            },
+            callbacks: vec![],
+            header: vec![],
+            footer: vec![],
+            blocks: vec![block],
+        };
+        let valid = |block| super::super::validation::validate_scene("s", &scene(block)).is_ok();
+        let linked = |link: &str| {
+            SceneBlock::Paragraph(vec![SceneSpan {
+                link: Some(link.into()),
+                ..SceneSpan::plain("docs")
+            }])
+        };
+        assert!(valid(linked("https://example.com/docs")));
+        assert!(valid(linked("mailto:help@example.com")));
+        for link in [
+            "javascript:alert(1)",
+            "https://",
+            "example.com",
+            "https://a.b/\x1b]8",
+        ] {
+            assert!(!valid(linked(link)), "{link}");
+        }
+        let mut uneven = table(&[(ColumnWidth::Fill, Align::Start)], &[&["a"]]);
+        assert!(valid(SceneBlock::Table(uneven.clone())));
+        uneven.rows[0].cells.push(vec![]);
+        assert!(!valid(SceneBlock::Table(uneven)));
+        let mut undeclared = table(&[(ColumnWidth::Fill, Align::Start)], &[&["a"]]);
+        undeclared.rows[0].callback = Some(InputHandlerId(9));
+        assert!(!valid(SceneBlock::Table(undeclared)));
+        assert!(!valid(SceneBlock::Table(table(&[], &[]))));
     }
 
     #[test]

@@ -263,7 +263,12 @@ impl TuiBrokerService {
         let side_width = selected
             .iter()
             .filter(|s| matches!(s.placement, Placement::Side))
-            .map(|s| s.scene.bounds.preferred_width.saturating_add(4))
+            .map(|s| {
+                s.scene
+                    .bounds
+                    .preferred_width
+                    .saturating_add(s.kind.horizontal_chrome())
+            })
             .max()
             .map_or(0, |preferred| {
                 preferred
@@ -289,11 +294,14 @@ impl TuiBrokerService {
             };
             let columns = surface
                 .kind
-                .content_area(SceneRect {
-                    width: outer_width,
-                    height,
-                    ..SceneRect::default()
-                })
+                .row_area(
+                    &surface.scene,
+                    SceneRect {
+                        width: outer_width,
+                        height,
+                        ..SceneRect::default()
+                    },
+                )
                 .width;
             let content = scene_height(&surface.scene, columns, markdown)
                 .max(surface.scene.bounds.min_height)
@@ -519,7 +527,6 @@ impl TuiBrokerService {
                 area,
                 content: super::PreparedContent::default(),
                 inline_anchor: surface.inline_anchor,
-                focused: false,
             });
         }
         surfaces.sort_by_key(|surface| matches!(surface.kind, SurfaceKind::Overlay { .. }));
@@ -600,10 +607,7 @@ fn scene_height(
     markdown: Option<super::MarkdownRenderer>,
 ) -> u16 {
     let height = scene
-        .header
-        .iter()
-        .chain(&scene.blocks)
-        .chain(&scene.footer)
+        .all_blocks()
         .map(|block| match block {
             SceneBlock::Markdown(source) => {
                 super::controls::markdown_height(source, columns, markdown)
@@ -611,13 +615,13 @@ fn scene_height(
             SceneBlock::Paragraph(spans) => {
                 super::controls::layout_paragraph(spans, columns, |_, _, _| {})
             }
-            SceneBlock::List(lines) => lines.len(),
-            SceneBlock::SelectList { height, .. } | SceneBlock::Spacer(height) => {
-                usize::from(*height)
-            }
-            SceneBlock::ActivityCalendar { .. } => 7,
-
-            _ => 1,
+            SceneBlock::Table(table) => table.rows.len(),
+            SceneBlock::Spacer(height) => usize::from(*height),
+            SceneBlock::Line(_)
+            | SceneBlock::Tabs { .. }
+            | SceneBlock::TextField { .. }
+            | SceneBlock::Progress { .. }
+            | SceneBlock::Divider => 1,
         })
         .fold(0usize, usize::saturating_add);
     u16::try_from(height).unwrap_or(u16::MAX)

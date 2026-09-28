@@ -5,6 +5,7 @@ mod file_reference;
 mod goal_view;
 mod highlight;
 mod hyperlink;
+pub(crate) use hyperlink::{LinkArea, link_at};
 mod layout;
 mod markdown;
 mod overlays;
@@ -17,6 +18,7 @@ mod splash;
 mod status;
 mod status_band;
 pub(crate) mod subagents;
+mod tabs;
 pub(crate) mod terminal;
 mod text;
 pub(crate) use text::terminal_text;
@@ -200,6 +202,20 @@ pub(crate) fn prepare_app_view(
         );
     app.state.view.visible_subagent_ids = widget_markers.iter().map(|(id, _)| id.clone()).collect();
 
+    let mut links = match &content {
+        PreparedContent::Transcript(transcript) => hyperlink::link_areas(
+            areas.messages,
+            &transcript.visible_lines,
+            &transcript.annotations,
+        ),
+        PreparedContent::Plan(plan) => plan.links.clone(),
+        PreparedContent::Plugin | PreparedContent::Goal(_) => Vec::new(),
+    };
+    if let Some(menu) = areas.inline_menu {
+        links.retain(|link| !link.area.intersects(menu));
+    }
+    app.state.view.links = scenes::visible_links(&scene, areas.root, links);
+
     PreparedAppFrame {
         areas,
         scene,
@@ -289,6 +305,8 @@ fn render_app(
             buf[(area.x, area.y)].set_char(subagents::spinner_frame(elapsed));
         }
     }
+    // Only links left visible above every layer take OSC 8, as they are clicked.
+    hyperlink::mark_links(buf, &app.state.view.links);
 }
 
 fn prepare_app_layout(
@@ -380,14 +398,6 @@ fn render_app_parts(
     Paragraph::new(messages.visible_lines.clone())
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(areas.messages, buf);
-    if hyperlink::enabled() {
-        hyperlink::mark_links(
-            buf,
-            areas.messages,
-            &messages.visible_lines,
-            &messages.annotations,
-        );
-    }
 
     render_composer(app, areas, prompt_cache, buf);
     scenes::render(app, &prepared.scene, prepared.areas.root, buf);
@@ -618,7 +628,8 @@ mod tests {
         let mut cache = PromptRenderCache::default();
         let area = Rect::new(0, 0, 120, 40);
         let (areas, _, _) = prepare_app_layout(&app, area, &mut cache);
-        assert_eq!(areas.input.width, 82);
+        // The panel's preferred width plus its rule and padding.
+        assert_eq!(areas.input.width, 120 - (34 + 5));
         assert_eq!(
             areas.input.height,
             prompt_area_height_cached(&app, areas.input.width, &mut cache)

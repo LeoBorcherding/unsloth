@@ -10,7 +10,7 @@ interface tui-broker {
     /// without requiring another callback into the waiting guest Activation.
     ask: async func(question: question) -> result<question-answer, string>;
 
-    /// A guest-created input callback that scenes, lines and controls borrow.
+    /// A guest-created input callback that scenes, lines, table rows and controls borrow.
     resource input-handler {
         constructor();
         /// Stable for the handler's lifetime and unique within its activation.
@@ -26,40 +26,52 @@ interface tui-broker {
     enum pointer-action { down, up, drag, move, scroll-up, scroll-down }
     record pointer { x: u16, y: u16, action: pointer-action, button: u8, modifiers: modifiers }
     record control-value { control: string, value: string }
-    record activation { control: string, item: option<string> }
-    variant control-event { change(control-value), selection(control-value), submit(control-value), activate(activation) }
+    variant control-event { change(control-value), selection(control-value), submit(control-value) }
     variant input-event { key(keyboard), pointer(pointer), paste(string), control(control-event), dismiss }
     enum disposition { consumed, pass }
-    use mimir:presentation/types@1.0.0.{tone, emphasis, span, progress};
-    record line { spans: list<span>, callback: option<borrow<input-handler>> }
-    record key-value { key: list<span>, value: list<span> }
 
-    /// One date-keyed intensity sample for a host-rendered activity calendar.
-    record activity-day { date: string, value: u64 }
-    /// Semantic trailing calendar; the host owns cell glyphs, spacing, and clipping.
-    record activity-calendar { days: list<activity-day> }
-    record aligned-row { left: list<span>, right: list<span> }
+    enum tone { normal, muted, accent, success, warning, error }
+    /// SGR intensity; bold and dim are exclusive.
+    enum emphasis { plain, bold, dim }
+    flags decoration { italic, underline }
+    /// `link` is an absolute http, https, mailto or file URL of at most 2048 bytes.
+    /// The host renders it as a terminal hyperlink; clicking an http, https or
+    /// mailto link opens it instead of firing the row's callback.
+    record span { text: string, tone: tone, emphasis: emphasis, decoration: decoration, link: option<string> }
+    /// None means an unknown total; a known total must be positive and at least current.
+    record progress { label: list<span>, current: u64, total: option<u64> }
+    record line { spans: list<span>, callback: option<borrow<input-handler>> }
+
+    enum align { start, end }
+    /// `fixed` columns (at most the maximum scene width) are sized first, `fit`
+    /// wants its widest cell and `fill` columns share what remains. On overflow
+    /// fill columns give way first, then the widest fit column shrinks.
+    variant column-width { fit, fixed(u16), fill }
+    record column { width: column-width, align: align }
+    /// One cell per column. Cells never wrap; the host clips them with "…".
+    record table-row { cells: list<list<span>>, callback: option<borrow<input-handler>> }
+    /// 1 to 16 columns, separated by two host-owned spaces. A header is an
+    /// ordinary first row.
+    record table { columns: list<column>, rows: list<table-row> }
+
     record control { id: string, handler: borrow<input-handler> }
-    record item { id: string, label: list<span> }
-    record tabs { control: control, items: list<item>, selected: string }
+    /// `filled` highlights the selected tab's background, like native tabs;
+    /// `plain` marks it with accent text only. Unselected tabs are subtle. The
+    /// host restyles only normal-tone spans.
+    enum tab-style { filled, plain }
+    record tab { id: string, label: list<span> }
+    /// `selected` names one of `items`.
+    record tabs { control: control, style: tab-style, items: list<tab>, selected: string }
     record text-field { control: control, label: list<span>, value: string, placeholder: string }
-    record select-list { control: control, items: list<item>, selected: option<string>, height: u16 }
-    record action { control: control, label: list<span> }
     variant block {
-        aligned-row(aligned-row),
-        tabs(tabs),
-        text-field(text-field),
-        select-list(select-list),
-        action(action),
         line(line),
         paragraph(list<span>),
         /// Host-rendered Markdown, wrapped at the actual content width.
         markdown(string),
-        item-list(list<line>),
-        key-value(key-value),
+        table(table),
+        tabs(tabs),
+        text-field(text-field),
         progress(progress),
-        activity-calendar(activity-calendar),
-
         divider,
         spacer(u16),
     }

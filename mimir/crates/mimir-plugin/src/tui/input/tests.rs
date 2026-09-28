@@ -153,6 +153,13 @@ fn add(
 fn prepare(broker: &TuiBrokerService) -> PreparedScene {
     broker.prepare(100, 30, 0, HostFrame::default())
 }
+/// Whether the first surface shows that it holds input focus.
+fn focused(scene: &PreparedScene) -> bool {
+    scene.surfaces[0]
+        .content
+        .marker
+        .is_some_and(|marker| marker.focused)
+}
 fn key(key: InputKey) -> TuiInput {
     TuiInput::Key {
         key,
@@ -271,7 +278,7 @@ async fn escape_passed_back_by_a_docked_surface_returns_to_composer_and_stops() 
         let owner = TuiOwner::guest("monitor", "1");
         let (_context, _mount, handler) = source(&broker, &owner).await;
         let generation = add(&broker, &owner, contribution("monitor", kind));
-        assert!(!prepare(&broker).surfaces[0].focused);
+        assert!(!focused(&prepare(&broker)));
         broker
             .focus(
                 &owner,
@@ -279,7 +286,7 @@ async fn escape_passed_back_by_a_docked_surface_returns_to_composer_and_stops() 
                 &SurfaceFocus::Handler(InputHandlerId(1)),
             )
             .unwrap();
-        assert!(prepare(&broker).surfaces[0].focused);
+        assert!(focused(&prepare(&broker)));
         *handler.outcome.lock().unwrap() = Some(Ok(InputDisposition::Pass));
         let mut changes = broker.subscribe();
         changes.mark_unchanged();
@@ -294,7 +301,7 @@ async fn escape_passed_back_by_a_docked_surface_returns_to_composer_and_stops() 
             Some(FocusTarget::Host(HostFocus::Composer))
         );
         assert!(changes.has_changed().unwrap());
-        assert!(!prepare(&broker).surfaces[0].focused);
+        assert!(!focused(&prepare(&broker)));
         // Only an Esc typed at the composer reaches it.
         assert_eq!(
             broker.route_input(key(InputKey::Escape)).await.unwrap(),
@@ -364,16 +371,44 @@ async fn focus_scrolls_a_row_handler_into_view() {
         .unwrap();
     let shown = visible(&broker);
     assert!(shown.contains(&"item 1".to_string()), "{shown:?}");
-    // The focused row is highlighted across the content width.
+    // The focused row is marked beside it, without a background.
     let surface = &broker.prepare(48, 8, 0, HostFrame::default()).surfaces[0];
     let first = surface.content.rows[0].area;
-    assert_eq!(surface.content.selections, [first]);
+    let marker = surface.content.marker.unwrap();
+    assert!(marker.focused);
+    assert_eq!((marker.area.x, marker.area.y), (first.x - 2, first.y));
+    assert!(surface.content.selections.is_empty());
     for _ in 1..12 {
         broker.route_input(key(InputKey::Tab)).await.unwrap();
     }
     assert_eq!(broker.focus_target(), Some(target(&owner, generation, 12)));
     let shown = visible(&broker);
     assert!(shown.contains(&"item 12".to_string()), "{shown:?}");
+    let surface = &broker.prepare(48, 8, 0, HostFrame::default()).surfaces[0];
+    let content = surface.content_area();
+    let thumb = surface
+        .content
+        .scroll_thumb
+        .expect("an overflowing body shows a scroll thumb");
+    assert_eq!(thumb.x, content.x + content.width);
+    assert_eq!(thumb.y + thumb.height, content.y + content.height);
+    // The wheel scrolls freely; the anchored row does not pull the view back.
+    broker
+        .route_input(TuiInput::Pointer {
+            x: content.x,
+            y: content.y,
+            action: PointerAction::ScrollUp,
+            button: 0,
+            modifiers: InputModifiers::default(),
+        })
+        .await
+        .unwrap();
+    let shown = visible(&broker);
+    assert!(!shown.contains(&"item 12".to_string()), "{shown:?}");
+    assert!(
+        visible(&broker) == shown,
+        "a repeated frame keeps the reader's scroll"
+    );
 }
 
 #[tokio::test]
@@ -400,15 +435,17 @@ async fn modal_scope_pointer_addressing_reserved_keys_and_exactly_once_dismissal
             .focus(&a, lower, &SurfaceFocus::Handler(InputHandlerId(1)))
             .is_err()
     );
-    let area = scene
+    let second = scene
         .surfaces
         .iter()
         .find(|surface| surface.generation == upper)
         .unwrap()
-        .content_area();
+        .content
+        .rows[1]
+        .area;
     let pointer = TuiInput::Pointer {
-        x: area.x,
-        y: area.y + 1,
+        x: second.x,
+        y: second.y,
         action: PointerAction::Down,
         button: 1,
         modifiers: InputModifiers::default(),
@@ -779,18 +816,19 @@ async fn dismissal_uses_current_responsive_handler_exactly_once_even_on_error() 
 }
 
 fn controls_view() -> SurfaceContribution {
-    use crate::tui::{SceneControl, SceneItem, ViewExtent};
+    use crate::tui::{
+        Align, ColumnWidth, SceneColumn, SceneControl, SceneTab, SceneTable, SceneTableRow,
+        TabStyle, ViewExtent,
+    };
     let control = |id: &str| SceneControl {
         id: id.into(),
         handler: InputHandlerId(1),
     };
-    let items = |count| {
-        (0..count)
-            .map(|index| SceneItem {
-                id: format!("item-{index}"),
-                label: vec![SceneSpan::plain(format!("Item {index}"))],
-            })
-            .collect()
+    let field = |id: &str, placeholder: &str| SceneBlock::TextField {
+        control: control(id),
+        label: Vec::new(),
+        value: String::new(),
+        placeholder: placeholder.into(),
     };
     let mut view = contribution(
         "catalog",
@@ -804,9 +842,37 @@ fn controls_view() -> SurfaceContribution {
     scene.bounds.max_height = 30;
     scene.header = vec![SceneBlock::Tabs {
         control: control("tabs"),
-        items: items(2),
+        style: TabStyle::Filled,
+        items: (0..2)
+            .map(|index| SceneTab {
+                id: format!("item-{index}"),
+                label: vec![SceneSpan::plain(format!("Item {index}"))],
+            })
+            .collect(),
         selected: "item-0".into(),
     }];
+    // One model row takes focus, as a plugin-owned selection does.
+    let models = SceneTable {
+        columns: vec![
+            SceneColumn {
+                width: ColumnWidth::Fill,
+                align: Align::Start,
+            },
+            SceneColumn {
+                width: ColumnWidth::Fit,
+                align: Align::End,
+            },
+        ],
+        rows: (0..8)
+            .map(|index| SceneTableRow {
+                cells: vec![
+                    vec![SceneSpan::plain(format!("Model {index}"))],
+                    vec![SceneSpan::plain(format!("{index} GB"))],
+                ],
+                callback: (index == 6).then_some(InputHandlerId(2)),
+            })
+            .collect(),
+    };
     scene.blocks = vec![
         SceneBlock::TextField {
             control: control("query"),
@@ -815,17 +881,9 @@ fn controls_view() -> SurfaceContribution {
             placeholder: "Search models".into(),
         },
         SceneBlock::Spacer(8),
-        SceneBlock::SelectList {
-            control: control("models"),
-            items: items(8),
-            selected: Some("item-6".into()),
-            height: 3,
-        },
+        SceneBlock::Table(models),
     ];
-    scene.footer = vec![SceneBlock::Action {
-        control: control("download"),
-        label: vec![SceneSpan::plain("Download")],
-    }];
+    scene.footer = vec![field("download", "Download")];
     view
 }
 
@@ -888,13 +946,12 @@ async fn queued_controls_and_dismissal_follow_refresh_but_not_retirement() {
             .unwrap()
             .handler = queued.clone();
         let mut contribution = controls_view();
-        let SceneBlock::Action { control, label } =
+        let SceneBlock::TextField { control, .. } =
             &mut contribution.scenes.as_mut().unwrap().wide.footer[0]
         else {
-            panic!("action")
+            panic!("field")
         };
         control.id = "cancel".into();
-        *label = vec![SceneSpan::plain("Cancel")];
         let original = add(&broker, &owner, contribution.clone());
         broker.select_view(Some(original)).unwrap();
         prepare(&broker);
@@ -948,9 +1005,9 @@ async fn queued_controls_and_dismissal_follow_refresh_but_not_retirement() {
             let event = if case == "dismiss" {
                 TuiInput::Dismiss
             } else {
-                TuiInput::Control(ControlEvent::Activate {
+                TuiInput::Control(ControlEvent::Submit {
                     control: "cancel".into(),
-                    item: None,
+                    value: String::new(),
                 })
             };
             assert_eq!(*queued.delivered.lock().unwrap(), vec![(current, event)]);
@@ -1124,31 +1181,20 @@ async fn callback_and_inactive_view_refresh_keep_the_exact_control_focus() {
 }
 
 #[test]
-fn selected_tab_and_list_row_are_highlighted_where_they_are_hit() {
+fn selected_filled_tab_is_highlighted_where_it_is_hit() {
     let broker = TuiBrokerService::new();
     let owner = TuiOwner::guest("catalog", "1");
     let generation = add(&broker, &owner, controls_view());
     broker.select_view(Some(generation)).unwrap();
     let prepared = broker.prepare(60, 16, 0, HostFrame::default());
     let content = &prepared.surfaces[0].content;
-    let hit = |control: &str, item: &str| {
-        content
-            .hits
-            .iter()
-            .find(|hit| {
-                hit.control.as_deref() == Some(control) && hit.item.as_deref() == Some(item)
-            })
-            .unwrap()
-            .area
-    };
-    assert_eq!(
-        content.selections,
-        [hit("tabs", "item-0"), hit("models", "item-6")]
-    );
-    assert_eq!(
-        content.selections[1].width,
-        prepared.surfaces[0].content_area().width
-    );
+    let tab = content
+        .hits
+        .iter()
+        .find(|hit| hit.control.as_deref() == Some("tabs") && hit.item.as_deref() == Some("item-0"))
+        .unwrap()
+        .area;
+    assert_eq!(content.selections, [tab]);
 }
 
 #[tokio::test]
@@ -1160,9 +1206,12 @@ async fn pinned_controls_share_hit_geometry_and_focus_scrolls_the_body() {
     broker.select_view(Some(generation)).unwrap();
     broker.prepare(48, 8, 0, HostFrame::default());
     broker
-        .focus(&owner, generation, &SurfaceFocus::Control("models".into()))
+        .focus(
+            &owner,
+            generation,
+            &SurfaceFocus::Handler(InputHandlerId(2)),
+        )
         .unwrap();
-    assert_eq!(focused_control(&broker).as_deref(), Some("models"));
     let prepared = broker.prepare(48, 8, 0, HostFrame::default());
     let surface = &prepared.surfaces[0];
     assert_eq!(
@@ -1177,8 +1226,19 @@ async fn pinned_controls_share_hit_geometry_and_focus_scrolls_the_body() {
         .content
         .hits
         .iter()
-        .find(|hit| hit.item.as_deref() == Some("item-6"))
+        .find(|hit| hit.handler == InputHandlerId(2))
         .unwrap();
+    let row = surface
+        .content
+        .rows
+        .iter()
+        .find(|row| row.area.y == hit.area.y)
+        .unwrap();
+    assert!(
+        row.spans.iter().any(|span| span.text.contains("Model 6")),
+        "focus scrolled its table row into view"
+    );
+    assert_eq!(surface.content.marker.unwrap().area.y, hit.area.y);
     broker
         .route_input(TuiInput::Pointer {
             x: hit.area.x,
@@ -1190,30 +1250,29 @@ async fn pinned_controls_share_hit_geometry_and_focus_scrolls_the_body() {
         .await
         .unwrap();
     assert_eq!(
-        handler.events.lock().unwrap().last().unwrap().2,
-        TuiInput::Control(ControlEvent::Selection {
-            control: "models".into(),
-            value: "item-6".into()
-        })
-    );
-    broker.route_input(key(InputKey::Enter)).await.unwrap();
-    assert_eq!(
-        handler.events.lock().unwrap().last().unwrap().2,
-        TuiInput::Control(ControlEvent::Activate {
-            control: "models".into(),
-            item: Some("item-6".into())
-        })
+        handler.events.lock().unwrap().last().unwrap().1,
+        InputHandlerId(2)
     );
     broker.route_input(key(InputKey::Tab)).await.unwrap();
     broker.route_input(key(InputKey::Enter)).await.unwrap();
     assert_eq!(
         handler.events.lock().unwrap().last().unwrap().2,
-        TuiInput::Control(ControlEvent::Activate {
+        TuiInput::Control(ControlEvent::Submit {
             control: "download".into(),
-            item: None
+            value: String::new(),
         })
     );
-    broker.route_input(key(InputKey::PageUp)).await.unwrap();
+}
+
+#[tokio::test]
+async fn pinned_controls_fit_narrow_frames_and_yield_to_composer_clicks() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("catalog", "1");
+    let (_context, _mount, _handler) = source(&broker, &owner).await;
+    let generation = add(&broker, &owner, controls_view());
+    broker.select_view(Some(generation)).unwrap();
+    broker.prepare(48, 8, 0, HostFrame::default());
+    broker.route_input(key(InputKey::Tab)).await.unwrap();
     let narrow = broker.prepare(16, 6, 0, HostFrame::default());
     assert!(
         narrow.surfaces[0]

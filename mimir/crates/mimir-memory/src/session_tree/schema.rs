@@ -79,6 +79,12 @@ pub struct PluginSnapshotSpan {
     /// Frozen host-rendered Markdown style, when semantic styling is insufficient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<ratatui_core::style::Style>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

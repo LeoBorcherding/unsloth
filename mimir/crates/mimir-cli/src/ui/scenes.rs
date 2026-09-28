@@ -1,10 +1,10 @@
 use mimir_plugin::{
-    Emphasis, HostRegion, HostSlot, PreparedScene, ResponsiveScenes, SceneBlock, SceneBounds,
-    SceneLine, SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, Tone,
-    TuiDiagnostic, TuiOwner,
+    Decoration, Emphasis, HostRegion, HostSlot, PreparedScene, ResponsiveScenes, SceneBlock,
+    SceneBounds, SceneLine, SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind,
+    Tone, TuiDiagnostic, TuiOwner,
 };
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -13,7 +13,7 @@ use ratatui::{
 
 use crate::app::App;
 
-use super::{status_band, subagents, theme};
+use super::{hyperlink::LinkArea, status_band, subagents, theme};
 
 #[cfg(test)]
 mod markdown_tests;
@@ -215,17 +215,23 @@ fn semantic_line(line: Line<'static>) -> SceneLine {
         spans: line
             .spans
             .into_iter()
-            .map(|span| SceneSpan {
-                style: None,
-                text: span.content.into_owned(),
-                tone: style_tone(span.style),
-                emphasis: if span.style.add_modifier.contains(Modifier::BOLD) {
-                    Emphasis::Bold
-                } else if span.style.add_modifier.contains(Modifier::DIM) {
-                    Emphasis::Dim
-                } else {
-                    Emphasis::Plain
-                },
+            .map(|span| {
+                let modifiers = span.style.add_modifier;
+                SceneSpan {
+                    tone: style_tone(span.style),
+                    emphasis: if modifiers.contains(Modifier::BOLD) {
+                        Emphasis::Bold
+                    } else if modifiers.contains(Modifier::DIM) {
+                        Emphasis::Dim
+                    } else {
+                        Emphasis::Plain
+                    },
+                    decoration: Decoration {
+                        italic: modifiers.contains(Modifier::ITALIC),
+                        underline: modifiers.contains(Modifier::UNDERLINED),
+                    },
+                    ..SceneSpan::plain(span.content.into_owned())
+                }
             })
             .collect(),
         callback: None,
@@ -240,30 +246,33 @@ fn style_tone(style: Style) -> Tone {
         }
         Some(color) if color == theme::success_color() => Tone::Success,
         Some(color) if color == theme::warning_color() => Tone::Warning,
+        Some(color) if color == theme::error_color() => Tone::Error,
         _ => Tone::Normal,
     }
 }
 
+/// Surfaces in drawing order: overlays last, above everything else.
+fn drawing_order(scene: &PreparedScene) -> impl Iterator<Item = &mimir_plugin::PreparedSurface> {
+    let overlay = |surface: &&mimir_plugin::PreparedSurface| {
+        matches!(surface.kind, SurfaceKind::Overlay { .. })
+    };
+    scene
+        .surfaces
+        .iter()
+        .filter(move |surface| !overlay(surface))
+        .chain(scene.surfaces.iter().filter(overlay))
+}
+
 pub(super) fn render(app: &App, scene: &PreparedScene, origin: Rect, buffer: &mut Buffer) {
-    for surface in scene
+    let mut backdrop = scene
         .surfaces
         .iter()
-        .filter(|surface| !matches!(surface.kind, SurfaceKind::Overlay { .. }))
-    {
-        render_surface(surface, origin, buffer);
-    }
-    let overlays = scene
-        .surfaces
-        .iter()
-        .filter(|surface| matches!(surface.kind, SurfaceKind::Overlay { .. }))
-        .collect::<Vec<_>>();
-    if overlays
-        .iter()
-        .any(|surface| matches!(surface.kind, SurfaceKind::Overlay { modal: true }))
-    {
-        super::overlays::render_dialog_backdrop(origin, buffer);
-    }
-    for surface in overlays {
+        .any(|surface| matches!(surface.kind, SurfaceKind::Overlay { modal: true }));
+    for surface in drawing_order(scene) {
+        if backdrop && matches!(surface.kind, SurfaceKind::Overlay { .. }) {
+            super::overlays::render_dialog_backdrop(origin, buffer);
+            backdrop = false;
+        }
         if matches!(&surface.owner, TuiOwner::Native(owner) if owner == NATIVE_OVERLAY_OWNER) {
             super::overlays::render_dialog(&app.state.view.overlay, origin, None, true, buffer);
         } else {
@@ -272,30 +281,85 @@ pub(super) fn render(app: &App, scene: &PreparedScene, origin: Rect, buffer: &mu
     }
 }
 
+/// Clickable links on screen once `scene` is drawn over `links` from below it.
+pub(super) fn visible_links(
+    scene: &PreparedScene,
+    origin: Rect,
+    mut links: Vec<LinkArea>,
+) -> Vec<LinkArea> {
+    for surface in drawing_order(scene) {
+        let area = absolute_rect(surface.area, origin);
+        if matches!(surface.kind, SurfaceKind::Overlay { modal: true }) {
+            links.clear();
+        }
+        links.retain(|link| !link.area.intersects(area));
+        links.extend(surface_links(surface, origin));
+    }
+    links
+}
+
+/// The cells of each linked span on a surface's visible rows.
+fn surface_links(surface: &mimir_plugin::PreparedSurface, origin: Rect) -> Vec<LinkArea> {
+    let mut links = Vec::new();
+    for row in &surface.content.rows {
+        let area = absolute_rect(row.area, origin);
+        let mut x = area.x;
+        for span in &row.spans {
+            let width = span.text.cell_width();
+            let end = x.saturating_add(width).min(area.right());
+            if let Some(destination) = &span.link
+                && x < end
+            {
+                match links.last_mut() {
+                    Some(LinkArea {
+                        area: last,
+                        destination: previous,
+                        ..
+                    }) if previous == destination && last.y == area.y && last.right() == x => {
+                        last.width += end - x;
+                    }
+                    _ => links.push(LinkArea {
+                        area: Rect::new(x, area.y, end - x, 1),
+                        destination: destination.clone(),
+                        in_surface: true,
+                    }),
+                }
+            }
+            x = end;
+        }
+    }
+    links
+}
+
 fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer: &mut Buffer) {
     let area = absolute_rect(surface.area, origin);
     if area.width == 0 || area.height == 0 {
         return;
     }
     Clear.render(area, buffer);
-    // Panels are set apart by their own padded background; focus tints it toward the accent.
-    let tint = |background| {
-        if surface.focused && matches!(surface.kind, SurfaceKind::Panel { .. }) {
-            theme::focus_tint(background)
-        } else {
-            background
-        }
-    };
-    let background = match surface.kind {
-        SurfaceKind::Overlay { .. } | SurfaceKind::Panel { .. } => tint(theme::modal_bg()),
-        _ => theme::app_bg(),
+    // Only overlays stand apart on their own background; everything else sits
+    // on the application's.
+    let overlay = matches!(surface.kind, SurfaceKind::Overlay { .. });
+    let background = if overlay {
+        theme::modal_bg()
+    } else {
+        theme::app_bg()
     };
     buffer.set_style(
         area,
         Style::default().fg(theme::text_color()).bg(background),
     );
-    if matches!(surface.kind, SurfaceKind::Overlay { .. }) && area.width >= 8 && area.height >= 5 {
+    if overlay && area.width >= 8 && area.height >= 5 {
         super::overlays::render_modal_frame(area, buffer);
+    }
+    let content = absolute_rect(surface.content_area(), origin);
+    if matches!(surface.kind, SurfaceKind::Panel { .. }) && content.x > area.x {
+        // A side panel is set apart from the transcript by a rule in its padding.
+        for y in area.y..area.bottom() {
+            buffer[(area.x, y)]
+                .set_symbol("│")
+                .set_style(Style::default().fg(theme::border_color()));
+        }
     }
     if matches!(
         surface.kind,
@@ -303,7 +367,7 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
             extent: mimir_plugin::ViewExtent::Composer,
             ..
         }
-    ) && surface.content_area().y > surface.area.y
+    ) && content.y > area.y
     {
         Paragraph::new(Line::styled(
             "─".repeat(usize::from(area.width)),
@@ -314,11 +378,36 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
     for selection in &surface.content.selections {
         buffer.set_style(
             absolute_rect(*selection, origin),
-            Style::default().bg(tint(theme::highlight_bg())),
+            Style::default().bg(theme::highlight_bg()),
         );
     }
     for row in &surface.content.rows {
         Paragraph::new(scene_row(row)).render(absolute_rect(row.area, origin), buffer);
+    }
+    if let Some(marker) = surface.content.marker {
+        let marker_area = absolute_rect(marker.area, origin);
+        if !marker_area.is_empty() {
+            let style = if marker.focused {
+                Style::default()
+                    .fg(theme::accent_color())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::muted_color())
+            };
+            buffer[(marker_area.x, marker_area.y)]
+                .set_symbol("›")
+                .set_style(style);
+        }
+    }
+    if let Some(thumb) = surface.content.scroll_thumb
+        && let thumb = absolute_rect(thumb, origin)
+        && !thumb.is_empty()
+    {
+        for y in thumb.y..thumb.bottom() {
+            buffer[(thumb.x, y)]
+                .set_symbol("┃")
+                .set_style(Style::default().fg(theme::muted_color()));
+        }
     }
     if let Some(cursor) = surface.content.cursor {
         let cursor = absolute_rect(cursor, origin);
@@ -326,7 +415,8 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
     }
 }
 
-/// Use the transcript renderer for scene layout, retaining every native style.
+/// Use the transcript renderer for scene layout, retaining every native style
+/// and link.
 pub(crate) fn markdown_rows(source: &str, columns: u16) -> Vec<Vec<SceneSpan>> {
     if columns == 0 {
         return Vec::new();
@@ -334,17 +424,39 @@ pub(crate) fn markdown_rows(source: &str, columns: u16) -> Vec<Vec<SceneSpan>> {
     super::markdown::render_markdown(&super::terminal_text(source), columns)
         .into_iter()
         .map(|linked| {
-            let line = linked.line;
-            line.spans
-                .into_iter()
-                .filter(|span| !span.content.is_empty())
-                .map(|span| SceneSpan {
-                    text: span.content.into_owned(),
-                    tone: Tone::Normal,
-                    emphasis: Emphasis::Plain,
-                    style: Some(line.style.patch(span.style)),
-                })
-                .collect()
+            let mut offset = 0;
+            let mut spans = Vec::new();
+            for span in linked.line.spans {
+                let range = offset..offset + span.content.len();
+                offset = range.end;
+                if span.content.is_empty() {
+                    continue;
+                }
+                // A link covers whole spans or starts and ends inside one.
+                let mut cuts = vec![range.start, range.end];
+                for link in &linked.annotations {
+                    for cut in [link.range.start, link.range.end] {
+                        if range.contains(&cut) {
+                            cuts.push(cut);
+                        }
+                    }
+                }
+                cuts.sort_unstable();
+                cuts.dedup();
+                for piece in cuts.windows(2) {
+                    let (start, end) = (piece[0], piece[1]);
+                    spans.push(SceneSpan {
+                        style: Some(linked.line.style.patch(span.style)),
+                        link: linked
+                            .annotations
+                            .iter()
+                            .find(|link| link.range.start <= start && end <= link.range.end)
+                            .map(|link| link.destination.clone()),
+                        ..SceneSpan::plain(&span.content[start - range.start..end - range.start])
+                    });
+                }
+            }
+            spans
         })
         .collect()
 }
@@ -377,11 +489,13 @@ pub(super) fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
                 Tone::Warning => theme::warning_color(),
                 Tone::Error => theme::error_color(),
             };
-            let modifier = match span.emphasis {
+            let mut modifier = match span.emphasis {
                 Emphasis::Plain => Modifier::empty(),
                 Emphasis::Bold => Modifier::BOLD,
                 Emphasis::Dim => Modifier::DIM,
             };
+            modifier.set(Modifier::ITALIC, span.decoration.italic);
+            modifier.set(Modifier::UNDERLINED, span.decoration.underline);
             Span::styled(
                 span.text.clone(),
                 span.style
@@ -403,6 +517,7 @@ pub(super) fn absolute_rect(rect: SceneRect, origin: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::hyperlink;
     use mimir_plugin::{HostFrame, PanelRole, Question, QuestionChoice, TuiBrokerService};
 
     #[test]
@@ -458,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_panel_background_fills_its_padding_and_hides_tiny_inspection() {
+    fn capability_panel_sits_on_the_app_background_behind_a_rule() {
         let broker = TuiBrokerService::new();
         let mut panel = contribution(
             "sidebar",
@@ -479,15 +594,15 @@ mod tests {
             let mut buffer = Buffer::empty(area);
             render_surface(surface, area, &mut buffer);
             let content = surface.content_area();
-            assert_eq!(content.x, surface.area.x + 2);
+            assert_eq!(content.x, surface.area.x + 3);
             assert_eq!(buffer[(content.x, content.y)].symbol(), "S");
             let panel = absolute_rect(surface.area, area);
             for position in panel.positions() {
-                assert_eq!(buffer[position].bg, theme::modal_bg(), "{position:?}");
+                assert_eq!(buffer[position].bg, theme::app_bg(), "{position:?}");
             }
             assert!(
-                (panel.y..panel.bottom()).all(|y| buffer[(panel.x, y)].symbol() == " "),
-                "padding replaces the border column"
+                (panel.y..panel.bottom()).all(|y| buffer[(panel.x, y)].symbol() == "│"),
+                "a rule separates the panel from the transcript"
             );
             if width == 120 {
                 assert_eq!(surface.area.height, height);
@@ -504,7 +619,75 @@ mod tests {
     }
 
     #[test]
-    fn focused_panel_tints_its_backgrounds_toward_the_accent() {
+    fn focus_marker_decorations_and_links_render_without_backgrounds() {
+        let broker = TuiBrokerService::new();
+        let mut scene = scene_from_lines(vec![Line::from("first"), Line::from("second")], 32, 2);
+        if let SceneBlock::Line(line) = &mut scene.blocks[1] {
+            line.spans[0].decoration = Decoration {
+                italic: true,
+                underline: true,
+            };
+            line.spans[0].link = Some("https://example.com/docs".into());
+        }
+        let mut panel = contribution("sidebar", 0, scene);
+        panel.kind = SurfaceKind::Panel {
+            role: PanelRole::Inspection,
+            fill_height: true,
+        };
+        broker
+            .sync_owner(TuiOwner::native("sidebar"), vec![panel])
+            .unwrap();
+        let area = Rect::new(0, 0, 120, 40);
+        let mut prepared = broker.prepare(120, 40, 0, HostFrame::default());
+        let surface = &mut prepared.surfaces[0];
+        let row = surface.content.rows[1].area;
+        for focused in [false, true] {
+            surface.content.marker = Some(mimir_plugin::FocusMarker {
+                area: SceneRect {
+                    x: row.x - 2,
+                    width: 1,
+                    ..row
+                },
+                focused,
+            });
+            let mut buffer = Buffer::empty(area);
+            render_surface(surface, area, &mut buffer);
+            let second = absolute_rect(row, area);
+            let marker = &buffer[(second.x - 2, second.y)];
+            assert_eq!(marker.symbol(), "›");
+            let color = if focused {
+                theme::accent_color()
+            } else {
+                theme::muted_color()
+            };
+            assert_eq!(marker.fg, color);
+            let cell = &buffer[(second.x, second.y)];
+            assert_eq!(
+                cell.bg,
+                theme::app_bg(),
+                "a marked row keeps its background"
+            );
+            assert!(
+                cell.modifier
+                    .contains(Modifier::ITALIC | Modifier::UNDERLINED)
+            );
+        }
+        let second = absolute_rect(row, area);
+        let links = visible_links(&prepared, area, Vec::new());
+        let link = hyperlink::link_at(&links, second.x + 3, second.y).unwrap();
+        assert_eq!(link.destination, "https://example.com/docs");
+        assert!(link.in_surface);
+        assert_eq!(hyperlink::link_at(&links, second.x + 6, second.y), None);
+    }
+
+    #[test]
+    fn surfaces_hide_the_links_they_cover_and_modals_hide_all() {
+        let link = |x: u16| LinkArea {
+            area: Rect::new(x, 3, 4, 1),
+            destination: format!("https://example.com/{x}"),
+            in_surface: false,
+        };
+        let area = Rect::new(0, 0, 120, 40);
         let broker = TuiBrokerService::new();
         let mut panel = contribution(
             "sidebar",
@@ -516,36 +699,57 @@ mod tests {
             fill_height: true,
         };
         broker
-            .sync_owner(TuiOwner::guest("sidebar", "1"), vec![panel])
+            .sync_owner(TuiOwner::native("sidebar"), vec![panel])
             .unwrap();
-        let area = Rect::new(0, 0, 120, 40);
-        let mut surface = broker
-            .prepare(120, 40, 0, HostFrame::default())
-            .surfaces
-            .remove(0);
-        assert!(!surface.focused);
-        let selected = surface.content.rows[0].area;
-        surface.content.selections.push(selected);
-        let tinted = theme::focus_tint(theme::modal_bg());
-        assert_ne!(tinted, theme::modal_bg());
-        for (focused, background, selection) in [
-            (false, theme::modal_bg(), theme::highlight_bg()),
-            (true, tinted, theme::focus_tint(theme::highlight_bg())),
-        ] {
-            surface.focused = focused;
-            let mut buffer = Buffer::empty(area);
-            render_surface(&surface, area, &mut buffer);
-            let panel = absolute_rect(surface.area, area);
-            assert_eq!(buffer[(panel.x, panel.y)].symbol(), " ");
-            assert_eq!(buffer[(panel.x, panel.y)].bg, background);
-            assert_eq!(buffer[(panel.x, panel.bottom() - 1)].bg, background);
-            let row = absolute_rect(selected, area);
-            assert_eq!(buffer[(row.x, row.y)].symbol(), "S");
-            assert!(
-                (row.x..row.right()).all(|x| buffer[(x, row.y)].bg == selection),
-                "the selection spans its whole row"
-            );
-            assert_ne!(selection, background);
-        }
+        let scene = broker.prepare(120, 40, 0, HostFrame::default());
+        let panel = absolute_rect(scene.surfaces[0].area, area);
+        let links = visible_links(&scene, area, vec![link(2), link(panel.x + 1)]);
+        assert_eq!(links, [link(2)]);
+
+        let _question = broker
+            .begin_question(
+                TuiOwner::guest("question", "1"),
+                Question {
+                    prompt: "Choose".into(),
+                    choices: vec![
+                        QuestionChoice {
+                            label: "Coast".into(),
+                            description: "Sea views".into(),
+                        },
+                        QuestionChoice {
+                            label: "Forest".into(),
+                            description: "Shaded path".into(),
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        let scene = broker.prepare(120, 40, 0, HostFrame::default());
+        assert!(visible_links(&scene, area, vec![link(2)]).is_empty());
+    }
+
+    #[test]
+    fn scene_markdown_keeps_link_destinations() {
+        let rows = markdown_rows("See [the docs](https://example.com/docs) now", 80);
+        let linked = rows[0]
+            .iter()
+            .filter(|span| span.link.is_some())
+            .map(|span| span.text.as_str())
+            .collect::<String>();
+        assert!(linked.contains("the docs"), "{rows:?}");
+        let plain = rows[0]
+            .iter()
+            .filter(|span| span.link.is_none())
+            .map(|span| span.text.as_str())
+            .collect::<String>();
+        assert!(
+            plain.starts_with("See ") && plain.ends_with(" now"),
+            "{rows:?}"
+        );
+        assert!(rows[0].iter().all(|span| {
+            span.link
+                .as_deref()
+                .is_none_or(|link| link == "https://example.com/docs")
+        }));
     }
 }

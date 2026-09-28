@@ -52,8 +52,17 @@ async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generatio
     broker.prepare(80, 24, 0, HostFrame::default());
     assert_eq!(runtime.live_instance_count(), 1);
     let old = broker.snapshot()[0].1;
+    let snapshot = broker.snapshot();
+    let blocks = &snapshot[0].2.scenes.as_ref().unwrap().wide.blocks;
     assert!(matches!(
-        &broker.snapshot()[0].2.scenes.as_ref().unwrap().wide.blocks[2],
+        &blocks[1],
+        crate::SceneBlock::Table(table)
+            if table.rows[0].callback.is_some()
+                && table.rows[0].cells[0][0].link.as_deref() == Some("https://example.com/second")
+                && table.rows[0].cells[0][0].decoration.underline
+    ));
+    assert!(matches!(
+        &blocks[2],
         crate::SceneBlock::Markdown(source) if source == "**Guest Markdown** and `code`"
     ));
     assert_eq!(

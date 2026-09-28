@@ -20,7 +20,7 @@ pub(super) mod callback {
         world: "tui-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/tui-broker@7.0.0": super::wit,
+            "mimir:tui/tui-broker@8.0.0": super::wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -178,7 +178,7 @@ pub(super) mod completion_callback {
         world: "completion-callback",
         exports: { default: async | store },
         with: {
-            "mimir:tui/composer@7.0.0": super::composer_wit,
+            "mimir:tui/composer@8.0.0": super::composer_wit,
             "mimir:plugin-core/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime,
         },
     });
@@ -769,9 +769,6 @@ fn guest_input(input: TuiInput) -> wit::InputEvent {
             crate::ControlEvent::Submit { control, value } => {
                 wit::ControlEvent::Submit(wit::ControlValue { control, value })
             }
-            crate::ControlEvent::Activate { control, item } => {
-                wit::ControlEvent::Activate(wit::Activation { control, item })
-            }
         }),
         TuiInput::Dismiss => wit::InputEvent::Dismiss,
     }
@@ -779,7 +776,6 @@ fn guest_input(input: TuiInput) -> wit::InputEvent {
 
 fn host_tui_span(span: wit::Span) -> SceneSpan {
     SceneSpan {
-        style: None,
         text: span.text,
         tone: match span.tone {
             wit::Tone::Normal => Tone::Normal,
@@ -794,6 +790,12 @@ fn host_tui_span(span: wit::Span) -> SceneSpan {
             wit::Emphasis::Bold => Emphasis::Bold,
             wit::Emphasis::Dim => Emphasis::Dim,
         },
+        decoration: crate::Decoration {
+            italic: span.decoration.contains(wit::Decoration::ITALIC),
+            underline: span.decoration.contains(wit::Decoration::UNDERLINE),
+        },
+        link: span.link,
+        style: None,
     }
 }
 
@@ -801,13 +803,8 @@ fn host_tui_spans(spans: Vec<wit::Span>) -> Vec<SceneSpan> {
     spans.into_iter().map(host_tui_span).collect()
 }
 
-fn host_tui_line(line: wit::Line) -> SceneLine {
-    SceneLine {
-        spans: host_tui_spans(line.spans),
-        callback: line
-            .callback
-            .map(|handler| crate::tui::InputHandlerId(handler.rep())),
-    }
+fn host_tui_callback<T: 'static>(handler: Option<Resource<T>>) -> Option<InputHandlerId> {
+    handler.map(|handler| InputHandlerId(handler.rep()))
 }
 
 fn host_tui_control(control: wit::Control) -> crate::SceneControl {
@@ -817,25 +814,57 @@ fn host_tui_control(control: wit::Control) -> crate::SceneControl {
     }
 }
 
-fn host_tui_items(items: Vec<wit::Item>) -> Vec<crate::SceneItem> {
-    items
-        .into_iter()
-        .map(|item| crate::SceneItem {
-            id: item.id,
-            label: host_tui_spans(item.label),
-        })
-        .collect()
+fn host_tui_table(table: wit::Table) -> crate::SceneTable {
+    crate::SceneTable {
+        columns: table
+            .columns
+            .into_iter()
+            .map(|column| crate::SceneColumn {
+                width: match column.width {
+                    wit::ColumnWidth::Fit => crate::ColumnWidth::Fit,
+                    wit::ColumnWidth::Fixed(width) => crate::ColumnWidth::Fixed(width),
+                    wit::ColumnWidth::Fill => crate::ColumnWidth::Fill,
+                },
+                align: match column.align {
+                    wit::Align::Start => crate::Align::Start,
+                    wit::Align::End => crate::Align::End,
+                },
+            })
+            .collect(),
+        rows: table
+            .rows
+            .into_iter()
+            .map(|row| crate::SceneTableRow {
+                cells: row.cells.into_iter().map(host_tui_spans).collect(),
+                callback: host_tui_callback(row.callback),
+            })
+            .collect(),
+    }
 }
 
 fn host_tui_block(block: wit::Block) -> SceneBlock {
     match block {
-        wit::Block::AlignedRow(row) => SceneBlock::AlignedRow {
-            left: host_tui_spans(row.left),
-            right: host_tui_spans(row.right),
-        },
+        wit::Block::Line(line) => SceneBlock::Line(SceneLine {
+            spans: host_tui_spans(line.spans),
+            callback: host_tui_callback(line.callback),
+        }),
+        wit::Block::Paragraph(spans) => SceneBlock::Paragraph(host_tui_spans(spans)),
+        wit::Block::Markdown(source) => SceneBlock::Markdown(source),
+        wit::Block::Table(table) => SceneBlock::Table(host_tui_table(table)),
         wit::Block::Tabs(tabs) => SceneBlock::Tabs {
             control: host_tui_control(tabs.control),
-            items: host_tui_items(tabs.items),
+            style: match tabs.style {
+                wit::TabStyle::Filled => crate::TabStyle::Filled,
+                wit::TabStyle::Plain => crate::TabStyle::Plain,
+            },
+            items: tabs
+                .items
+                .into_iter()
+                .map(|tab| crate::SceneTab {
+                    id: tab.id,
+                    label: host_tui_spans(tab.label),
+                })
+                .collect(),
             selected: tabs.selected,
         },
         wit::Block::TextField(field) => SceneBlock::TextField {
@@ -844,42 +873,11 @@ fn host_tui_block(block: wit::Block) -> SceneBlock {
             value: field.value,
             placeholder: field.placeholder,
         },
-        wit::Block::SelectList(list) => SceneBlock::SelectList {
-            control: host_tui_control(list.control),
-            items: host_tui_items(list.items),
-            selected: list.selected,
-            height: list.height,
-        },
-        wit::Block::Action(action) => SceneBlock::Action {
-            control: host_tui_control(action.control),
-            label: host_tui_spans(action.label),
-        },
-        wit::Block::Line(line) => SceneBlock::Line(host_tui_line(line)),
-        wit::Block::Paragraph(spans) => SceneBlock::Paragraph(host_tui_spans(spans)),
-        wit::Block::Markdown(source) => SceneBlock::Markdown(source),
-        wit::Block::ItemList(lines) => {
-            SceneBlock::List(lines.into_iter().map(host_tui_line).collect())
-        }
-        wit::Block::KeyValue(pair) => SceneBlock::KeyValue {
-            key: host_tui_spans(pair.key),
-            value: host_tui_spans(pair.value),
-        },
         wit::Block::Progress(progress) => SceneBlock::Progress {
             label: host_tui_spans(progress.label),
             current: progress.current,
             total: progress.total,
         },
-        wit::Block::ActivityCalendar(calendar) => SceneBlock::ActivityCalendar {
-            days: calendar
-                .days
-                .into_iter()
-                .map(|day| crate::tui::ActivityDay {
-                    date: day.date,
-                    value: day.value,
-                })
-                .collect(),
-        },
-
         wit::Block::Divider => SceneBlock::Divider,
         wit::Block::Spacer(rows) => SceneBlock::Spacer(rows),
     }

@@ -59,6 +59,10 @@ pub struct ViewState {
     pub(crate) root_area: Option<Rect>,
     /// The footer's clickable warnings notice, when drawn.
     pub(crate) warnings_notice_area: Option<Rect>,
+    /// Links on screen in the last drawn frame, topmost last.
+    pub(crate) links: Vec<crate::ui::LinkArea>,
+    /// A link pressed without modifiers; it opens if released in place.
+    pub(crate) pressed_link: Option<(u16, u16, crate::ui::LinkArea)>,
     pub(crate) pending_tool_animation_visible: bool,
     pub(crate) visible_subagent_ids: Vec<String>,
     pub(crate) text_selection: TextSelection,
@@ -81,6 +85,8 @@ impl Default for ViewState {
             messages_area: None,
             root_area: None,
             warnings_notice_area: None,
+            links: Vec::new(),
+            pressed_link: None,
             pending_tool_animation_visible: false,
             visible_subagent_ids: Vec::new(),
             text_selection: TextSelection::default(),

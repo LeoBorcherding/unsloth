@@ -256,6 +256,27 @@ impl App {
         mouse_event: MouseEvent,
         received_at: Instant,
     ) {
+        match link_gesture(&mut self.state.view, mouse_event) {
+            LinkGesture::None => self.route_mouse_event(mouse_event, received_at).await,
+            LinkGesture::Pressed => {}
+            LinkGesture::OpenNow(url) => self.open_link(&url),
+            LinkGesture::OpenOnRelease(url) => {
+                // The release still ends the zero-length selection it began.
+                self.route_mouse_event(mouse_event, received_at).await;
+                self.open_link(&url);
+            }
+        }
+    }
+
+    fn open_link(&mut self, url: &str) {
+        if let Err(error) = super::open_url::open_url(url) {
+            self.state
+                .add_warning(format!("Could not open {url}: {error}"));
+        }
+        self.state.request_redraw();
+    }
+
+    async fn route_mouse_event(&mut self, mouse_event: MouseEvent, received_at: Instant) {
         if matches!(
             mouse_event.kind,
             MouseEventKind::Down(_)
@@ -562,6 +583,196 @@ impl App {
             }
             Err(clipboard::ImageReadError::NoImage(_)) => false,
             Err(_) => true,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LinkGesture {
+    /// Not a link gesture: route the event as usual.
+    None,
+    /// A press on a link inside a plugin surface, kept from the surface so the
+    /// link does not also fire its row's callback.
+    Pressed,
+    OpenNow(String),
+    /// A release that also ends the selection its press began.
+    OpenOnRelease(String),
+}
+
+/// Ctrl or Super opens at once; a plain press opens
+/// on release in the same cell, and a drag or wheel turns it into selection.
+/// Only web and mail links open; others stay plain text to the pointer.
+fn link_gesture(view: &mut crate::state::ViewState, event: MouseEvent) -> LinkGesture {
+    let (column, row) = (event.column, event.row);
+    let link = || {
+        crate::ui::link_at(&view.links, column, row)
+            .filter(|link| {
+                ["http://", "https://", "mailto:"]
+                    .iter()
+                    .any(|scheme| link.destination.starts_with(scheme))
+            })
+            .cloned()
+    };
+    match event.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            view.pressed_link = None;
+            let Some(link) = link() else {
+                return LinkGesture::None;
+            };
+            if event
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
+            {
+                return LinkGesture::OpenNow(link.destination);
+            }
+            let in_surface = link.in_surface;
+            view.pressed_link = Some((column, row, link));
+            if in_surface {
+                LinkGesture::Pressed
+            } else {
+                LinkGesture::None
+            }
+        }
+        MouseEventKind::Up(MouseButton::Left) => match view.pressed_link.take() {
+            Some((pressed_column, pressed_row, pressed))
+                if (pressed_column, pressed_row) == (column, row)
+                    && event.modifiers.is_empty()
+                    && link().as_ref() == Some(&pressed) =>
+            {
+                if pressed.in_surface {
+                    LinkGesture::OpenNow(pressed.destination)
+                } else {
+                    LinkGesture::OpenOnRelease(pressed.destination)
+                }
+            }
+            _ => LinkGesture::None,
+        },
+        MouseEventKind::Moved => LinkGesture::None,
+        _ => {
+            view.pressed_link = None;
+            LinkGesture::None
+        }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use crate::state::ViewState;
+    use crate::ui::LinkArea;
+    use ratatui::layout::Rect;
+
+    fn event(kind: MouseEventKind, column: u16, modifiers: KeyModifiers) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row: 2,
+            modifiers,
+        }
+    }
+
+    fn view() -> ViewState {
+        ViewState {
+            links: vec![
+                LinkArea {
+                    area: Rect::new(4, 2, 6, 1),
+                    destination: "https://example.com".into(),
+                    in_surface: false,
+                },
+                LinkArea {
+                    area: Rect::new(20, 2, 6, 1),
+                    destination: "https://example.com/surface".into(),
+                    in_surface: true,
+                },
+                LinkArea {
+                    area: Rect::new(30, 2, 6, 1),
+                    destination: "file:///etc/hosts".into(),
+                    in_surface: false,
+                },
+            ],
+            ..ViewState::default()
+        }
+    }
+
+    #[test]
+    fn stationary_click_opens_on_release_and_drag_selects() {
+        let url = || "https://example.com".to_string();
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let mut view = view();
+        assert_eq!(
+            link_gesture(&mut view, event(down, 5, KeyModifiers::NONE)),
+            LinkGesture::None
+        );
+        assert_eq!(
+            link_gesture(&mut view, event(up, 5, KeyModifiers::NONE)),
+            LinkGesture::OpenOnRelease(url())
+        );
+
+        link_gesture(&mut view, event(down, 5, KeyModifiers::NONE));
+        link_gesture(
+            &mut view,
+            event(
+                MouseEventKind::Drag(MouseButton::Left),
+                7,
+                KeyModifiers::NONE,
+            ),
+        );
+        assert_eq!(
+            link_gesture(&mut view, event(up, 5, KeyModifiers::NONE)),
+            LinkGesture::None
+        );
+
+        link_gesture(&mut view, event(down, 5, KeyModifiers::NONE));
+        assert_eq!(
+            link_gesture(&mut view, event(up, 6, KeyModifiers::NONE)),
+            LinkGesture::None
+        );
+
+        assert_eq!(
+            link_gesture(&mut view, event(down, 9, KeyModifiers::CONTROL)),
+            LinkGesture::OpenNow(url())
+        );
+        assert_eq!(
+            link_gesture(&mut view, event(down, 10, KeyModifiers::CONTROL)),
+            LinkGesture::None
+        );
+    }
+
+    #[test]
+    fn surface_links_keep_the_press_from_the_row_beneath() {
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let mut view = view();
+        assert_eq!(
+            link_gesture(&mut view, event(down, 21, KeyModifiers::NONE)),
+            LinkGesture::Pressed
+        );
+        assert_eq!(
+            link_gesture(&mut view, event(up, 21, KeyModifiers::NONE)),
+            LinkGesture::OpenNow("https://example.com/surface".into())
+        );
+        link_gesture(&mut view, event(down, 21, KeyModifiers::NONE));
+        assert_eq!(
+            link_gesture(&mut view, event(up, 22, KeyModifiers::NONE)),
+            LinkGesture::None
+        );
+    }
+
+    #[test]
+    fn only_web_and_mail_links_open() {
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let mut view = view();
+        for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
+            assert_eq!(
+                link_gesture(&mut view, event(down, 31, modifiers)),
+                LinkGesture::None
+            );
+            assert_eq!(
+                link_gesture(&mut view, event(up, 31, modifiers)),
+                LinkGesture::None
+            );
         }
     }
 }

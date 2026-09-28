@@ -80,22 +80,9 @@ pub enum TuiInput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControlEvent {
-    Change {
-        control: String,
-        value: String,
-    },
-    Selection {
-        control: String,
-        value: String,
-    },
-    Submit {
-        control: String,
-        value: String,
-    },
-    Activate {
-        control: String,
-        item: Option<String>,
-    },
+    Change { control: String, value: String },
+    Selection { control: String, value: String },
+    Submit { control: String, value: String },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -503,8 +490,7 @@ impl TuiBrokerService {
             TuiInput::Control(
                 ControlEvent::Change { control, .. }
                 | ControlEvent::Selection { control, .. }
-                | ControlEvent::Submit { control, .. }
-                | ControlEvent::Activate { control, .. },
+                | ControlEvent::Submit { control, .. },
             ) => Some(control),
             _ => None,
         };

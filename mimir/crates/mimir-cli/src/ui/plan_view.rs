@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use crate::ui::hyperlink::{self, LineLinks, LinkedLine};
+use crate::ui::hyperlink::{self, LineLinks, LinkArea, LinkedLine};
 use ratatui::{
-    buffer::{Buffer, CellWidth},
+    buffer::Buffer,
     layout::Alignment,
     layout::Rect,
     style::{Modifier, Style},
@@ -14,8 +14,8 @@ use crate::{app::App, plan::PlanSection, state::PlanState};
 
 use super::{
     layout::pad_to_width,
-    markdown,
-    theme::{accent_color, app_bg, muted_color, plan_tab_bg, subtle_color, text_color},
+    markdown, tabs,
+    theme::{accent_color, app_bg, muted_color, subtle_color, text_color},
 };
 
 const HEADER_HEIGHT: u16 = 3;
@@ -36,6 +36,7 @@ pub(super) struct PreparedPlanView {
     layout: PlanLayout,
     body_lines: Arc<[LinkedLine]>,
     scroll_offset: usize,
+    pub(super) links: Vec<LinkArea>,
 }
 
 pub(super) fn prepare_plan_view(app: &mut App, area: Rect) -> PreparedPlanView {
@@ -48,55 +49,67 @@ pub(super) fn prepare_plan_view(app: &mut App, area: Rect) -> PreparedPlanView {
         .state
         .plan
         .scroll_offset_for_dimensions(body_lines.len(), layout.body.height);
+    let (visible, annotations) = visible_plan_lines(&body_lines, scroll_offset, layout.body.height);
+    let links = hyperlink::link_areas(layout.body, &visible, &annotations);
     PreparedPlanView {
         area,
         layout,
         body_lines,
         scroll_offset,
+        links,
     }
 }
 
 pub(super) fn render_plan_view(app: &App, prepared: &PreparedPlanView, buf: &mut Buffer) {
-    render_plan_view_parts(
-        app,
+    let layout = prepared.layout;
+    buf.set_style(
         prepared.area,
-        prepared.layout,
+        Style::default().fg(text_color()).bg(app_bg()),
+    );
+    render_header(app, layout.header, buf);
+    let (lines, _) = visible_plan_lines(
         &prepared.body_lines,
         prepared.scroll_offset,
-        buf,
+        layout.body.height,
     );
+    Paragraph::new(lines)
+        .style(Style::default().fg(text_color()).bg(app_bg()))
+        .render(layout.body, buf);
+    render_footer(layout.footer, buf);
 }
 
 pub(crate) fn tab_at(plan: &PlanState, area: Rect, column: u16, row: u16) -> Option<usize> {
     if row != area.y.saturating_add(1) || column < area.x {
         return None;
     }
-
-    let document = plan.document()?;
-    let relative_x = column.saturating_sub(area.x);
-    tab_spans(
-        document.sections.as_slice(),
-        area.width,
-        plan.selected_tab(),
-    )
-    .into_iter()
-    .find(|span| relative_x >= span.start && relative_x < span.end)
-    .map(|span| span.index)
+    tabs::tab_at(&tab_strip(plan, area.width)?, column - area.x)
 }
 
-fn render_plan_view_parts(
-    app: &App,
-    area: Rect,
-    layout: PlanLayout,
-    body_lines: &[LinkedLine],
-    scroll_offset: usize,
-    buf: &mut Buffer,
-) {
-    buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
+fn tab_strip(plan: &PlanState, width: u16) -> Option<mimir_plugin::TabStrip> {
+    let sections = &plan.document()?.sections;
+    (!sections.is_empty()).then(|| {
+        tabs::strip(
+            sections.iter().map(|section| section.title.as_str()),
+            plan.selected_tab(),
+            width,
+        )
+    })
+}
 
-    render_header(app, layout.header, buf);
-    let visible_lines = visible_plan_lines(body_lines, scroll_offset, layout.body.height);
-    let annotations = visible_lines
+/// The visible body rows and their links, one overscan margin past the viewport.
+fn visible_plan_lines(
+    lines: &[LinkedLine],
+    scroll_offset: usize,
+    viewport_height: u16,
+) -> (Vec<Line<'static>>, Vec<LineLinks>) {
+    if viewport_height == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let start = scroll_offset.min(lines.len());
+    let visible_len = usize::from(viewport_height).saturating_add(PLAN_VIEW_OVERSCAN_ROWS);
+    let end = start.saturating_add(visible_len).min(lines.len());
+    let visible = &lines[start..end];
+    let annotations = visible
         .iter()
         .enumerate()
         .filter(|(_, line)| !line.annotations.is_empty())
@@ -104,33 +117,11 @@ fn render_plan_view_parts(
             row,
             annotations: line.annotations.clone(),
         })
-        .collect::<Vec<_>>();
-    let lines = visible_lines
-        .into_iter()
-        .map(|line| line.line)
-        .collect::<Vec<_>>();
-    Paragraph::new(lines.clone())
-        .style(Style::default().fg(text_color()).bg(app_bg()))
-        .render(layout.body, buf);
-    if hyperlink::enabled() {
-        hyperlink::mark_links(buf, layout.body, &lines, &annotations);
-    }
-    render_footer(layout.footer, buf);
-}
-
-fn visible_plan_lines(
-    lines: &[LinkedLine],
-    scroll_offset: usize,
-    viewport_height: u16,
-) -> Vec<LinkedLine> {
-    if viewport_height == 0 {
-        return Vec::new();
-    }
-
-    let start = scroll_offset.min(lines.len());
-    let visible_len = usize::from(viewport_height).saturating_add(PLAN_VIEW_OVERSCAN_ROWS);
-    let end = start.saturating_add(visible_len).min(lines.len());
-    lines[start..end].to_vec()
+        .collect();
+    (
+        visible.iter().map(|line| line.line.clone()).collect(),
+        annotations,
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -196,67 +187,15 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
 }
 
 fn tab_line(app: &App, width: u16) -> Line<'static> {
-    let mut spans = Vec::new();
-    let sections = app
-        .state
-        .plan
-        .document()
-        .map_or(&[] as &[PlanSection], |document| {
-            document.sections.as_slice()
-        });
-
-    if sections.is_empty() {
-        spans.push(Span::styled(
-            "No submitted plan yet",
-            Style::default().fg(subtle_color()).bg(app_bg()),
-        ));
-        return Line::from(spans);
-    }
-
-    for span in tab_spans(sections, width, app.state.plan.selected_tab()) {
-        let style = if span.index == app.state.plan.selected_tab() {
-            Style::default()
-                .fg(text_color())
-                .bg(plan_tab_bg())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(text_color()).bg(app_bg())
-        };
-        spans.push(Span::styled(span.label, style));
-        spans.push(Span::raw(" "));
-    }
-    Line::from(spans)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TabSpan {
-    index: usize,
-    start: u16,
-    end: u16,
-    label: String,
-}
-
-fn tab_spans(sections: &[PlanSection], width: u16, selected: usize) -> Vec<TabSpan> {
-    let labels = sections
-        .iter()
-        .map(|section| format!(" {} ", section.title))
-        .collect::<Vec<_>>();
-    let widths = labels
-        .iter()
-        .map(|label| label.as_str().cell_width())
-        .collect::<Vec<_>>();
-    mimir_plugin::tab_positions(&widths, width, selected)
-        .into_iter()
-        .map(|position| TabSpan {
-            index: position.index,
-            start: position.start,
-            end: position.start.saturating_add(position.width),
-            label: super::text::width::truncate_to_width(
-                &labels[position.index],
-                usize::from(position.width),
-            ),
-        })
-        .collect()
+    tab_strip(&app.state.plan, width).map_or_else(
+        || {
+            Line::from(Span::styled(
+                "No submitted plan yet",
+                Style::default().fg(subtle_color()).bg(app_bg()),
+            ))
+        },
+        |strip| tabs::line(&strip),
+    )
 }
 
 fn body_lines(app: &App, width: u16) -> Arc<[LinkedLine]> {
@@ -471,8 +410,8 @@ mod tests {
         assert!(text.contains("Requirements"));
         assert!(text.contains("Back to the chat Ctrl+P"));
         assert_eq!(buffer[(1, 1)].fg, text_color());
-        assert_eq!(buffer[(1, 1)].bg, plan_tab_bg());
-        assert_eq!(buffer[(16, 1)].fg, text_color());
+        assert_eq!(buffer[(1, 1)].bg, crate::ui::theme::highlight_bg());
+        assert_eq!(buffer[(16, 1)].fg, muted_color());
         assert_eq!(buffer[(16, 1)].bg, app_bg());
         assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
         assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));

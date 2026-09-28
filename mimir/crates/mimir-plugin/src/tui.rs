@@ -10,10 +10,10 @@ pub use input::*;
 
 mod composer;
 pub use composer::*;
-mod calendar;
-pub use calendar::activity_calendar_lines;
 mod controls;
-pub use controls::{PreparedContent, PreparedRow, TabPosition, split_viewport, tab_positions};
+pub use controls::{
+    FocusMarker, PreparedContent, PreparedRow, TabStrip, split_viewport, tab_strip,
+};
 mod question;
 pub use question::{Question, QuestionAnswer, QuestionChoice, QuestionHandle};
 

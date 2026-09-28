@@ -189,26 +189,21 @@ fn render_text_editor(
 
 fn render_tabs(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
     let compact = area.width < 48;
-    let spans = ExtensionTab::ALL
-        .into_iter()
-        .flat_map(|tab| {
-            let label = if compact && tab == ExtensionTab::Mcp {
-                "MCP"
-            } else {
-                tab.label()
-            };
-            let style = if manager.tab == tab {
-                Style::default()
-                    .fg(theme::text_color())
-                    .bg(theme::highlight_bg())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme::subtle_color())
-            };
-            [Span::styled(format!(" {label} "), style), Span::raw(" ")]
-        })
-        .collect::<Vec<_>>();
-    Paragraph::new(Line::from(spans)).render(area, buf);
+    let labels = ExtensionTab::ALL.map(|tab| {
+        if compact && tab == ExtensionTab::Mcp {
+            "MCP"
+        } else {
+            tab.label()
+        }
+    });
+    let selected = ExtensionTab::ALL
+        .iter()
+        .position(|tab| *tab == manager.tab)
+        .unwrap_or(0);
+    Paragraph::new(super::super::tabs::line(&super::super::tabs::strip(
+        labels, selected, area.width,
+    )))
+    .render(area, buf);
 }
 
 fn render_list(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {

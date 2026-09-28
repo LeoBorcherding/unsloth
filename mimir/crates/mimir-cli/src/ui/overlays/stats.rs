@@ -1,3 +1,5 @@
+mod calendar;
+
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::{Constraint, Layout, Rect},
@@ -10,6 +12,7 @@ use crate::state::{StatsOverlay, StatsPeriod, StatsTab};
 
 use super::super::{
     layout::centered_rect,
+    tabs,
     text::{cache_hit_percent, width::truncate_to_width_with_ellipsis},
     theme::{accent_color, modal_bg, muted_color, subtle_color, text_color},
 };
@@ -138,54 +141,44 @@ pub(super) fn render(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
 }
 
 fn navigation_line(stats: &StatsOverlay, width: u16) -> Line<'static> {
-    let available = usize::from(width);
-    let (overview, models, period_labels) = if available >= 56 {
-        (
-            " Overview ",
-            " Models ",
-            ["All time", "Session", "This week", "This month"],
-        )
-    } else if available >= 41 {
-        (
-            " Overview ",
-            " Models ",
-            ["All", "Session", "Week", "Month"],
-        )
-    } else {
-        ("Overview", "Models", ["A", "D", "W", "M"])
-    };
-    let tabs_width = usize::from(overview.cell_width()) + 1 + usize::from(models.cell_width());
-    let periods_width = period_labels
-        .iter()
-        .map(|label| usize::from(label.cell_width()))
-        .sum::<usize>()
-        + period_labels.len().saturating_sub(1);
-    let gap = available.saturating_sub(tabs_width + periods_width);
-    let mut spans = vec![
-        tab_span(overview, stats.tab == StatsTab::Overview),
-        Span::raw(" "),
-        tab_span(models, stats.tab == StatsTab::Models),
-        Span::raw(" ".repeat(gap)),
+    const PAGES: [&str; 2] = ["Overview", "Models"];
+    const PERIODS: [[&str; 4]; 3] = [
+        ["All time", "Session", "This week", "This month"],
+        ["All", "Session", "Week", "Month"],
+        ["A", "D", "W", "M"],
     ];
-    for (index, (period, label)) in StatsPeriod::ALL.into_iter().zip(period_labels).enumerate() {
-        if index > 0 {
-            spans.push(Span::raw(" "));
-        }
-        spans.push(tab_span(label, period == stats.period));
-    }
-    Line::from(spans)
-}
-
-fn tab_span(label: &'static str, selected: bool) -> Span<'static> {
-    let style = if selected {
-        Style::default()
-            .fg(modal_bg())
-            .bg(accent_color())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(muted_color()).bg(modal_bg())
+    // Padded labels one column apart, as the tab strip lays them out.
+    let natural = |labels: &[&str]| {
+        labels
+            .iter()
+            .map(|label| usize::from(label.cell_width()) + 3)
+            .sum::<usize>()
+            .saturating_sub(1)
     };
-    Span::styled(label, style)
+    let available = usize::from(width);
+    let periods = PERIODS
+        .iter()
+        .find(|periods| natural(&PAGES) + 1 + natural(periods.as_slice()) <= available)
+        .unwrap_or(&PERIODS[2]);
+    // When even the shortest periods leave too little room, the page tabs
+    // scroll instead, so every period stays visible.
+    let periods_width = u16::try_from(natural(periods))
+        .unwrap_or(u16::MAX)
+        .min(width);
+    let pages_width = u16::try_from(natural(&PAGES))
+        .unwrap_or(u16::MAX)
+        .min(width.saturating_sub(periods_width + 1));
+    let page = usize::from(stats.tab == StatsTab::Models);
+    let period = StatsPeriod::ALL
+        .iter()
+        .position(|period| *period == stats.period)
+        .unwrap_or(0);
+    let mut spans = tabs::line(&tabs::strip(PAGES, page, pages_width)).spans;
+    spans.push(Span::raw(" ".repeat(usize::from(
+        width.saturating_sub(pages_width + periods_width),
+    ))));
+    spans.extend(tabs::line(&tabs::strip(*periods, period, periods_width)).spans);
+    Line::from(spans)
 }
 
 fn footer_line(width: u16) -> Line<'static> {
@@ -346,15 +339,9 @@ fn render_compact_overview(
 fn activity_heatmap_lines(activity: &[mimir_memory::DailyUsage], width: u16) -> Vec<Line<'static>> {
     let days = activity
         .iter()
-        .map(|day| mimir_plugin::ActivityDay {
-            date: day.date.to_string(),
-            value: day.tokens,
-        })
+        .map(|day| (day.date, day.tokens))
         .collect::<Vec<_>>();
-    mimir_plugin::activity_calendar_lines(&days, width)
-        .iter()
-        .map(|spans| Line::from(crate::ui::scenes::scene_spans(spans)))
-        .collect()
+    calendar::activity_calendar(&days, width)
 }
 
 fn favorite_model(snapshot: &mimir_memory::UsageSnapshot, selected: StatsPeriod) -> Option<String> {
@@ -564,6 +551,7 @@ fn format_tokens(value: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::highlight_bg;
     use mimir_memory::{ModelUsage, UsagePeriods, UsageSnapshot, UsageTotals};
 
     fn buffer_text(buffer: &Buffer) -> String {
@@ -784,13 +772,20 @@ mod tests {
             let navigation = navigation_line(&stats, width);
             assert!(line_width(&navigation) <= usize::from(width));
         }
+        let narrow = navigation_line(&stats, 30).to_string();
+        assert!(
+            narrow.contains("Overview")
+                && narrow.contains('›')
+                && narrow.ends_with(" A   D   W   M "),
+            "{narrow}"
+        );
         for width in [12, 24, 42, 92] {
             let footer = footer_line(width);
             assert!(line_width(&footer) <= usize::from(width));
         }
 
         let navigation = navigation_line(&stats, 92);
-        assert_eq!(navigation.spans[0].style.bg, Some(accent_color()));
+        assert_eq!(navigation.spans[0].style.bg, Some(highlight_bg()));
         let metric = metric_text_row("Sessions", "42".to_string(), 20);
         assert_eq!(metric.spans[0].style.fg, Some(muted_color()));
         assert_eq!(metric.spans[2].style.fg, Some(text_color()));

@@ -492,10 +492,11 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             "tui-input-handler" => "tui",
             _ => "agent",
         };
-        let version = if matches!(package, "commands" | "tui" | "agent") {
-            "3.0.0"
-        } else {
-            "2.0.0"
+        let version = match package {
+            "commands" => "3.0.0",
+            "tui" => "8.0.0",
+            "agent" => "4.0.0",
+            _ => "2.0.0",
         };
         let interface = format!("mimir:{package}/{interface}@{version}");
         cases.push((format!(r#"(instance (export "{interface}"))"#), function));
@@ -508,7 +509,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@3.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@4.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {

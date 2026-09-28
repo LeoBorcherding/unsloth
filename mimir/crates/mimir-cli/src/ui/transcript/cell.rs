@@ -130,33 +130,43 @@ fn plugin_snapshot_lines(
         return lines;
     }
     for row in &snapshot.lines {
-        let line = Line::from(
-            row.spans
-                .iter()
-                .map(|span| {
-                    let style = match span.tone {
-                        mimir_memory::PluginSnapshotTone::Normal => theme::body_style(),
-                        mimir_memory::PluginSnapshotTone::Muted => theme::muted_style(),
-                        mimir_memory::PluginSnapshotTone::Accent => theme::tool_name_style(),
-                        mimir_memory::PluginSnapshotTone::Success => theme::running_style(),
-                        mimir_memory::PluginSnapshotTone::Warning => {
-                            theme::body_style().fg(theme::warning_color())
-                        }
-                        mimir_memory::PluginSnapshotTone::Error => theme::error_style(),
-                    };
-                    let modifier = match span.emphasis {
-                        mimir_memory::PluginSnapshotEmphasis::Plain => Modifier::empty(),
-                        mimir_memory::PluginSnapshotEmphasis::Bold => Modifier::BOLD,
-                        mimir_memory::PluginSnapshotEmphasis::Dim => Modifier::DIM,
-                    };
-                    Span::styled(
-                        span.text.clone(),
-                        span.style.unwrap_or_else(|| style.add_modifier(modifier)),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        );
-        lines.extend(LinkedLine::from(line).wrap(&options));
+        let mut linked = LinkedLine::default();
+        for span in &row.spans {
+            let style = match span.tone {
+                mimir_memory::PluginSnapshotTone::Normal => theme::body_style(),
+                mimir_memory::PluginSnapshotTone::Muted => theme::muted_style(),
+                mimir_memory::PluginSnapshotTone::Accent => theme::tool_name_style(),
+                mimir_memory::PluginSnapshotTone::Success => theme::running_style(),
+                mimir_memory::PluginSnapshotTone::Warning => {
+                    theme::body_style().fg(theme::warning_color())
+                }
+                mimir_memory::PluginSnapshotTone::Error => theme::error_style(),
+            };
+            let mut modifier = match span.emphasis {
+                mimir_memory::PluginSnapshotEmphasis::Plain => Modifier::empty(),
+                mimir_memory::PluginSnapshotEmphasis::Bold => Modifier::BOLD,
+                mimir_memory::PluginSnapshotEmphasis::Dim => Modifier::DIM,
+            };
+            modifier.set(Modifier::ITALIC, span.italic);
+            modifier.set(Modifier::UNDERLINED, span.underline);
+            let start = linked.text().len();
+            linked.line.spans.push(Span::styled(
+                span.text.clone(),
+                span.style.unwrap_or_else(|| style.add_modifier(modifier)),
+            ));
+            // Saved sessions are data: their links pass the same check as Markdown's.
+            if let Some(destination) = span
+                .link
+                .as_deref()
+                .and_then(crate::ui::hyperlink::normalized_href)
+            {
+                linked.annotations.push(crate::ui::hyperlink::Link {
+                    range: start..start + span.text.len(),
+                    destination,
+                });
+            }
+        }
+        lines.extend(linked.wrap(&options));
     }
     lines
 }
@@ -674,6 +684,9 @@ mod tests {
                     tone: mimir_memory::PluginSnapshotTone::Normal,
                     emphasis: mimir_memory::PluginSnapshotEmphasis::Plain,
                     style: Some(style),
+                    italic: false,
+                    underline: false,
+                    link: None,
                 }],
             }],
         };
@@ -696,6 +709,50 @@ mod tests {
                     .contains("code")
             );
         }
+    }
+
+    #[test]
+    fn saved_snapshot_links_pass_the_markdown_check() {
+        let span = |text: &str, link: &str| mimir_memory::PluginSnapshotSpan {
+            text: text.into(),
+            tone: mimir_memory::PluginSnapshotTone::Normal,
+            emphasis: mimir_memory::PluginSnapshotEmphasis::Plain,
+            style: None,
+            italic: true,
+            underline: true,
+            link: Some(link.into()),
+        };
+        let snapshot = mimir_memory::PluginDisplaySnapshot {
+            plugin_id: "links".into(),
+            title: "Links".into(),
+            revision: 1,
+            anchor: mimir_memory::PluginSnapshotAnchor {
+                turn: 0,
+                part: 0,
+                sequence: 0,
+            },
+            fallback: String::new(),
+            lines: vec![mimir_memory::PluginSnapshotLine {
+                spans: vec![
+                    span("docs", "https://example.com/docs"),
+                    span(" run", "javascript:alert(1)"),
+                ],
+            }],
+        };
+        let rows = plugin_snapshot_lines(&snapshot, 80);
+        let text = rows[1].text();
+        let destinations = rows[1]
+            .annotations
+            .iter()
+            .map(|link| (&text[link.range.clone()], link.destination.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(destinations, [("docs", "https://example.com/docs")]);
+        assert!(
+            rows[1].line.spans[1]
+                .style
+                .add_modifier
+                .contains(Modifier::ITALIC | Modifier::UNDERLINED)
+        );
     }
 
     fn line_text(line: &Line<'_>) -> String {

@@ -80,18 +80,18 @@ pub use state::{
 };
 
 pub use tui::{
-    ActivityDay, CompletionCandidate, CompletionHandler, CompletionRequest, ComposerDraft,
-    ComposerEdit, ComposerRegistration, ContributionGeneration, ControlEvent, Emphasis,
-    FocusTarget, HostFocus, HostFrame, HostInputState, HostRegion, HostSlot, HostSlotHeights,
-    InputDisposition, InputHandlerId, InputKey, InputModifiers, InputOutcome, LayoutClass,
-    MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PointerAction, PreparedContent,
+    Align, ColumnWidth, CompletionCandidate, CompletionHandler, CompletionRequest, ComposerDraft,
+    ComposerEdit, ComposerRegistration, ContributionGeneration, ControlEvent, Decoration, Emphasis,
+    FocusMarker, FocusTarget, HostFocus, HostFrame, HostInputState, HostRegion, HostSlot,
+    HostSlotHeights, InputDisposition, InputHandlerId, InputKey, InputModifiers, InputOutcome,
+    LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PointerAction, PreparedContent,
     PreparedHostFrame, PreparedRow, PreparedScene, PreparedSurface, Question, QuestionAnswer,
     QuestionChoice, QuestionHandle, ResponsiveScenes, SceneBlock, SceneBounds, SceneCallback,
-    SceneControl, SceneItem, SceneLine, SceneRect, SceneSnapshot, SceneSpan, Shortcut,
-    SurfaceContribution, SurfaceFocus, SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE,
-    TabPosition, Tone, TuiBrokerError, TuiBrokerService, TuiDiagnostic, TuiInput, TuiInputHandler,
-    TuiInputTarget, TuiOwner, TuiRegistration, ViewExtent, activity_calendar_lines, split_viewport,
-    tab_positions,
+    SceneColumn, SceneControl, SceneLine, SceneRect, SceneSnapshot, SceneSpan, SceneTab,
+    SceneTable, SceneTableRow, Shortcut, SurfaceContribution, SurfaceFocus, SurfaceKind,
+    SurfaceRefresh, TUI_BROKER_SERVICE, TabStrip, TabStyle, Tone, TuiBrokerError, TuiBrokerService,
+    TuiDiagnostic, TuiInput, TuiInputHandler, TuiInputTarget, TuiOwner, TuiRegistration,
+    ViewExtent, split_viewport, tab_strip,
 };
 
 pub use usage::{

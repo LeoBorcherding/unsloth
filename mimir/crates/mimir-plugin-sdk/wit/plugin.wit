@@ -1,11 +1,11 @@
-package mimir:plugin@2.0.0;
+package mimir:plugin@3.0.0;
 
 world tui-callback {
-    export mimir:tui/tui-input-handler@7.0.0;
+    export mimir:tui/tui-input-handler@8.0.0;
 }
 
 world completion-callback {
-    export mimir:tui/completion-handler@7.0.0;
+    export mimir:tui/completion-handler@8.0.0;
 }
 
 /// Executable imports declare required host Services. Only activation is
@@ -18,34 +18,34 @@ world component {
     import mimir:commands/human-commands@3.0.0;
     import mimir:prompt/skill-handlers@2.0.0;
     import mimir:prompt/prompt-context@2.0.0;
-    import mimir:agent/agent-handlers@3.0.0;
-    import mimir:agent/agent-interception@3.0.0;
+    import mimir:agent/agent-handlers@4.0.0;
+    import mimir:agent/agent-interception@4.0.0;
     import mimir:agents/agent-runtime@2.0.0;
-    import mimir:tool-catalog/tool-catalog@3.0.0;
-    import mimir:tools/tool-invocation@2.1.0;
-    import mimir:sessions/session-control@4.0.0;
-    import mimir:observations/session-observation@3.0.0;
-    import mimir:model/model-runtime@3.0.0;
-    import mimir:model-provider/provider-handlers@2.0.0;
-    import mimir:model-provider/provider-catalog@2.0.0;
+    import mimir:tool-catalog/tool-catalog@4.0.0;
+    import mimir:tools/tool-invocation@3.0.0;
+    import mimir:sessions/session-control@5.0.0;
+    import mimir:observations/session-observation@4.0.0;
+    import mimir:model/model-runtime@4.0.0;
+    import mimir:model-provider/provider-handlers@3.0.0;
+    import mimir:model-provider/provider-catalog@3.0.0;
     import mimir:mcp/mcp-runtime@2.0.0;
     import mimir:host/process@2.0.0;
     import mimir:host/host-paths@2.0.0;
-    import mimir:tui/tui-broker@7.0.0;
+    import mimir:tui/tui-broker@8.0.0;
 
-    import mimir:tui/composer@7.0.0;
+    import mimir:tui/composer@8.0.0;
 
     import mimir:usage/aggregate-usage@1.0.0;
     import mimir:bus/bus@1.0.0;
     import mimir:json/types@1.0.0;
     import mimir:input/types@1.0.0;
-    import mimir:presentation/types@1.0.0;
+    import mimir:presentation/types@2.0.0;
     export mimir:plugin-core/lifecycle@3.0.0;
 }
 
 world component-observer {
     include component;
-    export mimir:observations/session-observer@3.0.0;
+    export mimir:observations/session-observer@4.0.0;
 }
 
 /// The composed SDK authoring world. Selective exports still share one Activation.
@@ -54,18 +54,18 @@ world component-full {
     export mimir:frontend/frontend@1.0.0;
     export mimir:services/service-handler@2.0.0;
     export mimir:bus/bus-provider@1.0.0;
-    export mimir:tui/tui-input-handler@7.0.0;
+    export mimir:tui/tui-input-handler@8.0.0;
 
-    export mimir:tui/completion-handler@7.0.0;
-    export mimir:observations/session-observer@3.0.0;
+    export mimir:tui/completion-handler@8.0.0;
+    export mimir:observations/session-observer@4.0.0;
     export mimir:commands/human-command-handler@3.0.0;
     export mimir:prompt/lazy-skill-handler@2.0.0;
-    export mimir:agent/turn-input-handler@3.0.0;
-    export mimir:agent/model-request-handler@3.0.0;
-    export mimir:agent/model-response-stream-handler@3.0.0;
-    export mimir:agent/tool-pre-execution-handler@3.0.0;
-    export mimir:agent/tool-execution-handler@3.0.0;
-    export mimir:agent/tool-post-execution-handler@3.0.0;
-    export mimir:agent/turn-stopping-handler@3.0.0;
-    export mimir:model-provider/provider-handler@2.0.0;
+    export mimir:agent/turn-input-handler@4.0.0;
+    export mimir:agent/model-request-handler@4.0.0;
+    export mimir:agent/model-response-stream-handler@4.0.0;
+    export mimir:agent/tool-pre-execution-handler@4.0.0;
+    export mimir:agent/tool-execution-handler@4.0.0;
+    export mimir:agent/tool-post-execution-handler@4.0.0;
+    export mimir:agent/turn-stopping-handler@4.0.0;
+    export mimir:model-provider/provider-handler@3.0.0;
 }

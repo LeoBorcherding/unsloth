@@ -557,7 +557,8 @@ fn falls_back_to_source_for_invalid_mermaid() {
 
 #[test]
 fn renders_markdown_links_with_visible_target() {
-    let lines = render_markdown("Read [the docs](https://example.com/docs).", 80);
+    let lines =
+        super::render_markdown_with_links("Read [the docs](https://example.com/docs).", 80, false);
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered, ["Read the docs (https://example.com/docs)."]);

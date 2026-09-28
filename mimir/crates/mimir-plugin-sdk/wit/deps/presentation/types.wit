@@ -1,12 +1,6 @@
-package mimir:presentation@1.0.0;
+package mimir:presentation@2.0.0;
 
 interface types {
-    enum tone { normal, muted, accent, success, warning, error }
-    enum emphasis { plain, bold, dim }
-    record span { text: string, tone: tone, emphasis: emphasis }
-    /// Data-only progress shared by scenes and tool presentation. None means an
-    /// unknown total; a known total must be positive and at least current.
-    record progress { label: list<span>, current: u64, total: option<u64> }
     enum image-detail { auto, low, high }
     record image-source {
         source-type: string,

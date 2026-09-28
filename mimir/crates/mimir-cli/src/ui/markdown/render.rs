@@ -114,7 +114,8 @@ struct LinkFrame {
 )]
 struct RenderState {
     styles: MarkdownStyles,
-    hyperlinks: bool,
+    /// Web links show only their label; the destination stays clickable.
+    hide_destinations: bool,
     lines: Vec<MarkdownLine>,
     spans: Vec<Span<'static>>,
     annotations: Vec<Link>,
@@ -134,10 +135,10 @@ struct RenderState {
 }
 
 impl RenderState {
-    fn new(hyperlinks: bool) -> Self {
+    fn new(hide_destinations: bool) -> Self {
         Self {
             styles: MarkdownStyles::default(),
-            hyperlinks,
+            hide_destinations,
             lines: Vec::new(),
             spans: Vec::new(),
             annotations: Vec::new(),
@@ -260,11 +261,11 @@ impl RenderState {
         let Some(frame) = self.link_stack.pop() else {
             return;
         };
-        let web = (frame.url.starts_with("https://") || frame.url.starts_with("http://"))
-            && hyperlink::normalized_href(&frame.url).is_some();
+        let web =
+            hyperlink::normalized_href(&frame.url).is_some_and(|href| href.starts_with("http"));
         if frame.label.trim().is_empty() {
             self.push_link_text(&frame.url, self.styles.link, true);
-        } else if (!self.hyperlinks || !web) && frame.label.trim() != frame.url.trim() {
+        } else if !(self.hide_destinations && web) && frame.label.trim() != frame.url.trim() {
             self.spans.push(Span::raw(" ("));
             self.push_link_text(&frame.url, self.styles.link, true);
             self.spans.push(Span::raw(")"));
@@ -702,12 +703,12 @@ fn markdown_options() -> Options {
 }
 
 pub fn render_markdown(text: &str, width: u16) -> Vec<LinkedLine> {
-    render_markdown_with_links(text, width, hyperlink::enabled())
+    render_markdown_with_links(text, width, hyperlink::hides_destination())
 }
 
-fn render_markdown_with_links(text: &str, width: u16, hyperlinks: bool) -> Vec<LinkedLine> {
+fn render_markdown_with_links(text: &str, width: u16, hide_destinations: bool) -> Vec<LinkedLine> {
     let options = markdown_options();
-    let mut state = RenderState::new(hyperlinks);
+    let mut state = RenderState::new(hide_destinations);
     let parser = Parser::new_ext(text, options);
 
     for event in parser {
