@@ -72,7 +72,7 @@ impl SessionHost {
                     )
                     .await?;
             }
-            self.set_web_search_provider(settings.web_search_provider)?;
+            self.set_web_search_provider(settings.web_search_provider);
             self.subagents()
                 .set_max_concurrent(next_config.subagents.max_concurrent.max(1))
                 .await
@@ -128,7 +128,7 @@ impl SessionHost {
                 .await
                 .map_err(|error| eyre!("failed to persist config: {error}"))?;
         }
-        self.set_web_search_provider(settings.web_search_provider)?;
+        self.set_web_search_provider(settings.web_search_provider);
         warnings.extend(self.commit_agent_generation_context(
             runtime,
             &next_config,

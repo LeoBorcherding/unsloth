@@ -1,4 +1,4 @@
-//! One content extraction policy for fetched pages and search source passages.
+//! One content extraction policy for fetched HTML pages.
 
 use scraper::{ElementRef, Html, Node, Selector};
 
@@ -8,10 +8,16 @@ use crate::ToolContext;
 pub(crate) struct Document {
     pub final_url: String,
     pub title: Option<String>,
-    pub content_type: String,
     pub text: String,
     pub warnings: Vec<String>,
-    pub method: String,
+}
+
+/// Why a page yielded no document.
+pub(crate) enum Unextracted {
+    /// Only a browser or a person gets past it: an access challenge or a
+    /// script-rendered shell. A remote reader may still extract it.
+    Unreadable(String),
+    Failed(String),
 }
 
 const MAX_DOCUMENT_CHARS: usize = 500_000;
@@ -41,18 +47,22 @@ fn validate_complexity(dom: &Html, ctx: &ToolContext) -> Result<(), String> {
             return Err("HTML complexity exceeds the document extraction limit".into());
         }
         if visited.is_multiple_of(256) {
-            check_context(ctx)?;
+            super::check(ctx, "Document extraction")?;
         }
         stack.extend(node.children().map(|child| (child, depth + 1)));
     }
-    check_context(ctx)
+    super::check(ctx, "Document extraction")
 }
 
 /// Remove page chrome without applying prose-density heuristics to code/API docs.
-pub(crate) fn html_document(html: &str, url: &str, ctx: &ToolContext) -> Result<Document, String> {
-    check_context(ctx)?;
+pub(crate) fn html_document(
+    html: &str,
+    url: &str,
+    ctx: &ToolContext,
+) -> Result<Document, Unextracted> {
+    super::check(ctx, "Document extraction").map_err(Unextracted::Failed)?;
     let mut dom = Html::parse_document(html);
-    validate_complexity(&dom, ctx)?;
+    validate_complexity(&dom, ctx).map_err(Unextracted::Failed)?;
     let title = dom
         .select(&selector("title"))
         .next()
@@ -68,7 +78,8 @@ pub(crate) fn html_document(html: &str, url: &str, ctx: &ToolContext) -> Result<
             node.detach();
         }
     }
-    let base = reqwest::Url::parse(url).map_err(|_| "Invalid source URL")?;
+    let base =
+        reqwest::Url::parse(url).map_err(|_| Unextracted::Failed("Invalid source URL".into()))?;
     let links: Vec<_> = dom
         .select(&selector("a[href]"))
         .map(|element| element.id())
@@ -110,11 +121,12 @@ pub(crate) fn html_document(html: &str, url: &str, ctx: &ToolContext) -> Result<
             .next()
             .map_or_else(|| dom.html(), |body| body.html())
     };
-    check_context(ctx)?;
+    super::check(ctx, "Document extraction").map_err(Unextracted::Failed)?;
     // Markdown conversion preserves preformatted source without terminal-width
     // reflow (which can corrupt URLs and string literals inside examples).
-    let text = htmd::convert(&selected).map_err(|_| "Could not extract HTML document")?;
-    check_context(ctx)?;
+    let text = htmd::convert(&selected)
+        .map_err(|_| Unextracted::Failed("Could not extract HTML document".into()))?;
+    super::check(ctx, "Document extraction").map_err(Unextracted::Failed)?;
     let text = text.trim().to_string();
     let lower = text.to_ascii_lowercase();
     let heading = title.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -131,37 +143,21 @@ pub(crate) fn html_document(html: &str, url: &str, ctx: &ToolContext) -> Result<
             "just a moment..." | "access denied" | "robot challenge"
         )
     {
-        return Err("Page is blocked by an access challenge; no document extracted".into());
+        return Err(Unextracted::Unreadable(
+            "the page is behind an access challenge".into(),
+        ));
     }
     if text.is_empty() || (had_scripts && text.chars().count() < 100) {
-        return Err(
-            "Page contains no substantial readable content; it may require JavaScript rendering"
-                .into(),
-        );
+        return Err(Unextracted::Unreadable(
+            "the page has no readable content without JavaScript".into(),
+        ));
     }
-    let mut document = Document {
+    Ok(Document {
         final_url: url.into(),
         title,
-        content_type: "text/html".into(),
         text,
         warnings: Vec::new(),
-        method: "html".into(),
-    };
-    document.bound();
-    Ok(document)
-}
-
-fn check_context(ctx: &ToolContext) -> Result<(), String> {
-    if ctx.cancel_token.is_cancelled() {
-        return Err("Document extraction cancelled".into());
-    }
-    if ctx
-        .invocation_deadline
-        .is_some_and(|deadline| deadline.remaining().is_zero())
-    {
-        return Err("Document extraction deadline exceeded".into());
-    }
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -174,17 +170,20 @@ mod tests {
             url,
             &crate::test_support::tool_context(std::env::temp_dir()),
         )
+        .map_err(|error| match error {
+            Unextracted::Unreadable(reason) => format!("unreadable: {reason}"),
+            Unextracted::Failed(reason) => reason,
+        })
     }
 
     #[test]
     fn extraction_observes_cancelled_context() {
         let ctx = crate::test_support::tool_context(std::env::temp_dir());
         ctx.cancel_token.cancel();
-        assert!(
-            super::html_document("<main>reference</main>", "https://example.org", &ctx)
-                .unwrap_err()
-                .contains("cancelled")
-        );
+        assert!(matches!(
+            super::html_document("<main>reference</main>", "https://example.org", &ctx),
+            Err(Unextracted::Failed(reason)) if reason.contains("cancelled")
+        ));
     }
 
     #[test]
@@ -214,14 +213,15 @@ mod tests {
                 "https://example.org"
             )
             .unwrap_err()
-            .contains("JavaScript")
+            .starts_with("unreadable: ")
         );
         assert!(
             html_document(
                 "<title>Just a moment...</title><main>Verify you are human</main>",
                 "https://example.org"
             )
-            .is_err()
+            .unwrap_err()
+            .starts_with("unreadable: ")
         );
     }
 

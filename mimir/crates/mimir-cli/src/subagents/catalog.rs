@@ -353,7 +353,7 @@ mod tests {
         write_definition(
             &roots.user_agents_dir,
             "visual-reviewer.md",
-            "---\ndescription: Reviews rendered output\ntools: [view_image, web_search]\n---\nUse optional capabilities when the session provides them.\n",
+            "---\ndescription: Reviews rendered output\ntools: [view_image]\n---\nUse optional capabilities when the session provides them.\n",
         );
 
         let catalog =

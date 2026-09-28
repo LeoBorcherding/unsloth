@@ -2068,13 +2068,10 @@ mod tests {
 
         assert!(!build.tools.is_empty());
         assert_eq!(build.options.tool_choice, mimir_provider::ToolChoice::Auto);
-        // Web search availability is environment-dependent and covered by mimir-tools.
-        // This assertion isolates the mode policy's deterministic tool set.
         let plan_tools = plan
             .tools
             .iter()
             .map(|tool| tool.name.as_str())
-            .filter(|name| *name != mimir_tools::tool_names::WEB_SEARCH)
             .collect::<Vec<_>>();
         assert_eq!(
             plan_tools,
@@ -2086,6 +2083,7 @@ mod tests {
                 mimir_tools::tool_names::GLOB,
                 mimir_tools::tool_names::SHELL,
                 mimir_tools::tool_names::SUBMIT,
+                mimir_tools::tool_names::WEB_SEARCH,
             ]
         );
         assert!(super::super::retained_context::text(&plan).contains("<execution_state>"));

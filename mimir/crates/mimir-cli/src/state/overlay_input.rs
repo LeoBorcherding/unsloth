@@ -1266,7 +1266,7 @@ mod tests {
     #[test]
     fn settings_adjusts_web_search_provider_on_runtime_row() {
         let mut overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
-            WebSearchProvider::Keyless,
+            WebSearchProvider::Parallel,
             "silkcircuit-neon",
             vec!["silkcircuit-neon".to_string(), "github-light".to_string()],
         )));
@@ -1277,7 +1277,7 @@ mod tests {
         );
         assert_eq!(
             overlay.handle_input(OverlayInputAction::MoveLeft),
-            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Keyless)
+            OverlayEffect::SetWebSearchProvider(WebSearchProvider::Parallel)
         );
     }
 

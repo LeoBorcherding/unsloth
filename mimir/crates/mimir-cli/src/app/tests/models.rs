@@ -14,78 +14,63 @@ async fn connected_provider_initializes_context_window_before_first_turn() {
 }
 
 #[tokio::test]
-async fn web_search_setting_replaces_the_live_generation_without_retargeting_pins() {
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+async fn web_search_setting_switches_the_registered_tool_in_place() {
     struct EnvRestore {
         name: &'static str,
         previous: Option<std::ffi::OsString>,
     }
     impl EnvRestore {
-        fn set(name: &'static str, value: &str) -> Self {
+        fn remove(name: &'static str) -> Self {
             let previous = std::env::var_os(name);
-            // SAFETY: this test holds ENV_LOCK until every mutation is restored.
-            unsafe { std::env::set_var(name, value) };
+            // SAFETY: no other test in this binary reads or writes this variable.
+            unsafe { std::env::remove_var(name) };
             Self { name, previous }
         }
     }
     impl Drop for EnvRestore {
         fn drop(&mut self) {
-            // SAFETY: this test holds ENV_LOCK until every mutation is restored.
-            unsafe {
-                match &self.previous {
-                    Some(value) => std::env::set_var(self.name, value),
-                    None => std::env::remove_var(self.name),
-                }
+            if let Some(value) = &self.previous {
+                // SAFETY: no other test in this binary reads or writes this variable.
+                unsafe { std::env::set_var(self.name, value) };
             }
         }
     }
 
-    let _lock = ENV_LOCK.lock().await;
-    let _exa = EnvRestore::set("EXA_API_KEY", "exa-test-key");
-    let _firecrawl = EnvRestore::set("FIRECRAWL_API_KEY", "firecrawl-test-key");
+    let _firecrawl = EnvRestore::remove("FIRECRAWL_API_KEY");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let mut session_config = SessionConfig::with_id(tempdir.path(), "web-search-generation");
-    session_config.web_search_provider = mimir_tools::web_search::WebSearchProvider::Exa;
+    let session_config = SessionConfig::with_id(tempdir.path(), "web-search-provider");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-
-    let old_snapshot = app
+    let registered_snapshot = app
         .controller()
         .host_for_test()
         .tool_catalog
         .view()
         .snapshot();
-    let old = old_snapshot
+    let registered = registered_snapshot
         .get(mimir_tools::tool_names::WEB_SEARCH)
-        .expect("configured Exa generation should be advertised");
-    let old_generation = old.generation();
+        .expect("web search is always advertised");
 
     app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Firecrawl);
     finish_loading(&mut app).await;
 
-    let fresh_snapshot = app
+    let current = app
         .controller()
         .host_for_test()
         .tool_catalog
         .view()
-        .snapshot();
-    let fresh = fresh_snapshot
+        .snapshot()
         .get(mimir_tools::tool_names::WEB_SEARCH)
-        .expect("configured Firecrawl generation should be advertised");
-    assert_ne!(fresh.generation(), old_generation);
+        .expect("web search stays advertised")
+        .generation();
+    // Switching providers leaves the tool definition and its catalog entry alone.
+    assert_eq!(current, registered.generation());
     assert_eq!(
         app.session.config.web_search_provider,
         mimir_tools::web_search::WebSearchProvider::Firecrawl
     );
-
-    // Make each pinned implementation report its own provider without network I/O.
-    // SAFETY: this test holds ENV_LOCK until every mutation is restored.
-    unsafe {
-        std::env::remove_var("EXA_API_KEY");
-        std::env::remove_var("FIRECRAWL_API_KEY");
-    }
     let context = mimir_tools::ToolContext {
         working_dir: tempdir.path().to_path_buf(),
-        session_id: "web-search-generation".to_string(),
+        session_id: "web-search-provider".to_string(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         tool_call_id: None,
         invocation_id: None,
@@ -94,20 +79,21 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
         tool_runtime: mimir_tools::ToolRuntimeState::new(),
         extensions: mimir_tools::Extensions::default(),
     };
-    let input = json!({"queries": ["catalog generation"]});
-    let old_result = old.tool().execute(input.clone(), &context).await;
-    let fresh_result = fresh.tool().execute(input, &context).await;
-    assert!(old_result.is_error);
+    // The key check runs before any network I/O.
+    let result = registered
+        .tool()
+        .execute(
+            json!({"objective": "catalog", "queries": ["catalog"]}),
+            &context,
+        )
+        .await;
+    assert!(result.is_error);
     assert!(
-        old_result
+        result
             .content
-            .contains("web_search provider exa requires EXA_API_KEY")
-    );
-    assert!(fresh_result.is_error);
-    assert!(
-        fresh_result
-            .content
-            .contains("web_search provider firecrawl requires FIRECRAWL_API_KEY")
+            .contains("set to firecrawl, which needs FIRECRAWL_API_KEY"),
+        "{}",
+        result.content
     );
 }
 

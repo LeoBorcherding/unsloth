@@ -1,102 +1,130 @@
-//! Explicit opt-in search API boundaries.
+//! One request per search to the selected provider.
 
-use chrono::{Duration, Utc};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    SearchMode, SearchRequest, SearchResult, WebSearchProvider, bounded_text, validated_url,
-};
-
-#[derive(Clone)]
-pub(super) struct SearchBatch {
-    pub results: Vec<SearchResult>,
-    pub warnings: Vec<String>,
-}
+use super::{MAX_RESULTS, SearchRequest, SearchResult, WebSearchProvider};
 use crate::ToolContext;
 use crate::tool_primitives::http::{NetworkPolicy, request};
+use crate::web::parallel;
 
 pub(super) async fn search(
     provider: WebSearchProvider,
-    api_key: Option<&str>,
-    query: &str,
-    options: &SearchRequest,
+    request: &SearchRequest,
     ctx: &ToolContext,
-) -> Result<SearchBatch, String> {
-    let mut headers = HeaderMap::new();
-    let (method, url, body) = match provider {
-        WebSearchProvider::Keyless => return super::cache::search(query, options, ctx).await,
+) -> Result<Vec<SearchResult>, String> {
+    match provider {
+        WebSearchProvider::Parallel => {
+            let pages = parallel::search(&request.objective, &request.queries, ctx).await?;
+            Ok(pages
+                .into_iter()
+                .map(|page| {
+                    result(
+                        page.url,
+                        page.title,
+                        page.excerpts.join("\n…\n"),
+                        page.publish_date,
+                    )
+                })
+                .collect())
+        }
+        // Exa's neural search works best from the plain-language objective.
         WebSearchProvider::Exa => {
-            headers.insert("x-api-key", secret_header(api_key.unwrap_or_default())?);
-            (
-                reqwest::Method::POST,
+            let body = json!({"query": request.objective, "type": "auto", "numResults": MAX_RESULTS,
+                "contents": {"highlights": {"maxCharacters": 1200}}});
+            let key = api_key("EXA_API_KEY", provider)?;
+            let response = keyed(
+                provider,
                 "https://api.exa.ai/search",
-                Some(exa_body(query, options)),
+                "x-api-key",
+                &key,
+                body,
+                ctx,
             )
+            .await?;
+            parse_exa(&response)
         }
+        // Firecrawl runs a keyword search; the first query is the primary one.
         WebSearchProvider::Firecrawl => {
-            headers.insert(
-                "authorization",
-                secret_header(&format!("Bearer {}", api_key.unwrap_or_default()))?,
-            );
-            (
-                reqwest::Method::POST,
+            let body = json!({"query": request.queries[0], "limit": MAX_RESULTS,
+                "sources": ["web"], "timeout": 20000});
+            let key = api_key("FIRECRAWL_API_KEY", provider)?;
+            let response = keyed(
+                provider,
                 "https://api.firecrawl.dev/v2/search",
-                Some(firecrawl_body(query, options)),
+                "authorization",
+                &format!("Bearer {key}"),
+                body,
+                ctx,
             )
+            .await?;
+            parse_firecrawl(&response)
         }
-    };
-    let response = request(method, url, headers, body, NetworkPolicy::PublicOnly, ctx).await?;
-    if !(200..300).contains(&response.status) {
-        // Do not echo provider response bodies: they can contain reflected credentials.
-        return Err(format!("{provider} returned HTTP {}", response.status));
     }
-    let results = match provider {
-        WebSearchProvider::Keyless => unreachable!("keyless handled before API request"),
-        WebSearchProvider::Exa => parse_exa(&response.body),
-        WebSearchProvider::Firecrawl => parse_firecrawl(&response.body),
-    }?;
-    let mut warnings = Vec::new();
-    if results
-        .iter()
-        .any(|result| validated_url(&result.url).is_none())
-    {
-        warnings.push("Invalid or oversized result URLs were omitted".into());
-    }
-    Ok(SearchBatch {
-        results: results
-            .into_iter()
-            .filter(|result| validated_url(&result.url).is_some())
-            .take(options.num_results)
-            .collect(),
-        warnings,
-    })
 }
 
-fn secret_header(value: &str) -> Result<HeaderValue, String> {
-    let mut header =
-        HeaderValue::from_str(value).map_err(|_| "Invalid search API key header".to_string())?;
-    header.set_sensitive(true);
-    Ok(header)
+fn api_key(variable: &str, provider: WebSearchProvider) -> Result<String, String> {
+    std::env::var(variable)
+        .ok()
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| {
+            format!("Web search is set to {provider}, which needs {variable}. Ask the user to set it, or to choose another provider in /settings.")
+        })
 }
 
-fn exa_body(query: &str, options: &SearchRequest) -> Value {
-    let mut body = json!({"query": query, "type": "auto", "numResults": options.num_results,
-        "contents": {"highlights": {"maxCharacters": 1200}}});
-    if options.mode == SearchMode::Recent {
-        body["startPublishedDate"] = (Utc::now() - Duration::days(7)).to_rfc3339().into();
+async fn keyed(
+    provider: WebSearchProvider,
+    url: &str,
+    header: &'static str,
+    secret: &str,
+    body: Value,
+    ctx: &ToolContext,
+) -> Result<Vec<u8>, String> {
+    let mut value = HeaderValue::from_str(secret)
+        .map_err(|_| format!("The {provider} API key is not a valid header value"))?;
+    value.set_sensitive(true);
+    let mut headers = HeaderMap::new();
+    headers.insert(header, value);
+    let response = request(
+        reqwest::Method::POST,
+        url,
+        headers,
+        Some(body),
+        NetworkPolicy::PublicOnly,
+        ctx,
+    )
+    .await?;
+    // Do not echo response bodies: they can reflect credentials.
+    match response.status {
+        200..=299 => Ok(response.body),
+        401 | 403 => Err(format!(
+            "{provider} rejected the API key (HTTP {})",
+            response.status
+        )),
+        402 | 429 => Err(format!(
+            "{provider} rate-limited the search or the account is out of credits (HTTP {})",
+            response.status
+        )),
+        status => Err(format!("{provider} returned HTTP {status}")),
     }
-    body
 }
 
-fn firecrawl_body(query: &str, options: &SearchRequest) -> Value {
-    let mut body =
-        json!({"query": query, "limit": options.num_results, "sources": ["web"], "timeout": 20000});
-    if options.mode == SearchMode::Recent {
-        body["tbs"] = "qdr:w".into();
+fn result(
+    url: String,
+    title: Option<String>,
+    excerpt: String,
+    published: Option<String>,
+) -> SearchResult {
+    SearchResult {
+        title: title
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "(no title)".into()),
+        url,
+        published: published.filter(|date| !date.trim().is_empty()),
+        excerpt,
     }
-    body
 }
 
 #[derive(Deserialize)]
@@ -120,14 +148,13 @@ fn parse_exa(body: &[u8]) -> Result<Vec<SearchResult>, String> {
     Ok(response
         .results
         .into_iter()
-        .take(20)
-        .map(|result| {
-            let snippet = if result.highlights.is_empty() {
-                result.text.unwrap_or_default()
+        .map(|found| {
+            let excerpt = if found.highlights.is_empty() {
+                found.text.unwrap_or_default()
             } else {
-                result.highlights.join(" … ")
+                found.highlights.join("\n…\n")
             };
-            result_record(result.url, result.title, snippet, result.published_date)
+            result(found.url, found.title, excerpt, found.published_date)
         })
         .collect())
 }
@@ -160,37 +187,15 @@ fn parse_firecrawl(body: &[u8]) -> Result<Vec<SearchResult>, String> {
     Ok(data
         .web
         .into_iter()
-        .take(20)
-        .map(|result| {
-            result_record(
-                result.url,
-                result.title,
-                result.description.unwrap_or_default(),
+        .map(|found| {
+            result(
+                found.url,
+                found.title,
+                found.description.unwrap_or_default(),
                 None,
             )
         })
         .collect())
-}
-
-pub(super) fn result_record(
-    url: String,
-    title: Option<String>,
-    snippet: String,
-    published: Option<String>,
-) -> SearchResult {
-    SearchResult {
-        title: bounded_text(
-            &title
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "(no title)".into()),
-            300,
-        ),
-        url,
-        snippet: bounded_text(&snippet, 1200),
-        published,
-        query_indexes: Vec::new(),
-        source: None,
-    }
 }
 
 #[cfg(test)]
@@ -198,27 +203,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn official_api_payloads_and_typed_responses() {
-        let options =
-            SearchRequest::parse(json!({"queries":["rust"],"mode":"recent","num_results":20}))
-                .unwrap();
-        let exa = exa_body("rust", &options);
-        assert_eq!(exa["numResults"], 20);
-        assert!(
-            chrono::DateTime::parse_from_rfc3339(exa["startPublishedDate"].as_str().unwrap())
-                .is_ok()
-        );
-        assert!(exa.get("category").is_none());
-        let firecrawl = firecrawl_body("rust", &options);
-        assert_eq!(firecrawl["tbs"], "qdr:w");
-        assert_eq!(firecrawl["sources"], json!(["web"]));
-        assert!(firecrawl.get("scrapeOptions").is_none());
+    fn keyed_provider_responses() {
         let exa = parse_exa(br#"{"results":[{"title":"Rust","url":"https://rust-lang.org","highlights":["one","two"],"publishedDate":"2026-09-19"}]}"#).unwrap();
-        assert_eq!(exa[0].snippet, "one … two");
+        assert_eq!(exa[0].excerpt, "one\n…\ntwo");
         assert_eq!(exa[0].published.as_deref(), Some("2026-09-19"));
         let fc = parse_firecrawl(br#"{"success":true,"data":{"web":[{"url":"https://rust-lang.org","description":"Rust"}]}}"#).unwrap();
         assert_eq!(fc[0].title, "(no title)");
-        assert_eq!(fc[0].snippet, "Rust");
+        assert_eq!(fc[0].excerpt, "Rust");
         assert!(
             parse_firecrawl(br#"{"success":false,"error":"secret"}"#)
                 .unwrap_err()
@@ -226,5 +217,14 @@ mod tests {
         );
         assert!(parse_firecrawl(br#"{"success":true,"data":{}}"#).is_err());
         assert!(parse_exa(b"{}").is_err());
+    }
+
+    #[test]
+    fn a_missing_key_names_the_variable_and_the_setting() {
+        let error = api_key("MIMIR_TEST_UNSET_SEARCH_KEY", WebSearchProvider::Exa).unwrap_err();
+        assert!(
+            error.contains("MIMIR_TEST_UNSET_SEARCH_KEY") && error.contains("/settings"),
+            "{error}"
+        );
     }
 }

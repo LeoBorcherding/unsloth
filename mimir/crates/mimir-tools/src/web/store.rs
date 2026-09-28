@@ -1,4 +1,5 @@
-//! Runtime-local immutable documents; continuation never refetches a page.
+//! Runtime-local documents by requested URL, so continuing at an offset reads
+//! the same snapshot instead of a page that may have changed.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -15,31 +16,30 @@ pub(crate) struct DocumentStore {
 }
 
 impl DocumentStore {
-    pub(crate) fn insert(&mut self, mut document: Document) -> String {
-        document.bound();
-        let id = format!("web-{}", uuid::Uuid::new_v4());
-        while self.entries.len() >= MAX_DOCUMENTS || self.bytes + document.text.len() > MAX_BYTES {
-            if let Some((_, old)) = self.entries.pop_front() {
-                self.bytes -= old.text.len();
-            } else {
-                break;
-            }
+    /// Keep `document` as the latest read of `url`, evicting least recently used.
+    pub(crate) fn insert(&mut self, url: String, document: Document) -> Arc<Document> {
+        if let Some(index) = self.entries.iter().position(|(key, _)| *key == url) {
+            let (_, old) = self.entries.remove(index).expect("entry index exists");
+            self.bytes -= old.text.len();
         }
+        while self.entries.len() >= MAX_DOCUMENTS || self.bytes + document.text.len() > MAX_BYTES {
+            let Some((_, old)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= old.text.len();
+        }
+        let document = Arc::new(document);
         self.bytes += document.text.len();
-        self.entries.push_back((id.clone(), Arc::new(document)));
-        id
+        self.entries.push_back((url, Arc::clone(&document)));
+        document
     }
 
-    pub(crate) fn get(&mut self, id: &str) -> Result<Arc<Document>, String> {
-        let index = self
-            .entries
-            .iter()
-            .position(|(key, _)| key == id)
-            .ok_or("Unknown or evicted document_id; fetch the source URL again")?;
+    pub(crate) fn get(&mut self, url: &str) -> Option<Arc<Document>> {
+        let index = self.entries.iter().position(|(key, _)| key == url)?;
         let entry = self.entries.remove(index).expect("entry index exists");
         let document = Arc::clone(&entry.1);
         self.entries.push_back(entry);
-        Ok(document)
+        Some(document)
     }
 }
 
@@ -51,26 +51,32 @@ mod tests {
         Document {
             final_url: "https://example.org".into(),
             title: None,
-            content_type: "text/plain".into(),
             text: text.into(),
             warnings: vec![],
-            method: "text".into(),
         }
     }
 
     #[test]
-    fn lru_eviction_keeps_recently_read_immutable_documents() {
+    fn lru_eviction_keeps_recently_read_documents() {
         let mut store = DocumentStore::default();
-        let first = store.insert(document("first"));
-        let second = store.insert(document("second"));
-        for _ in 2..MAX_DOCUMENTS {
-            store.insert(document("other"));
+        store.insert("first".into(), document("first"));
+        store.insert("second".into(), document("second"));
+        for index in 2..MAX_DOCUMENTS {
+            store.insert(format!("other-{index}"), document("other"));
         }
-        let pinned = store.get(&first).unwrap();
-        store.insert(document("new"));
-        assert!(store.get(&second).is_err());
-        assert_eq!(store.get(&first).unwrap().text, "first");
+        let pinned = store.get("first").unwrap();
+        store.insert("new".into(), document("new"));
+        assert!(store.get("second").is_none());
+        assert_eq!(store.get("first").unwrap().text, "first");
         assert_eq!(pinned.text, "first");
-        assert!(DocumentStore::default().get(&first).is_err());
+    }
+
+    #[test]
+    fn rereading_a_url_replaces_its_snapshot() {
+        let mut store = DocumentStore::default();
+        store.insert("page".into(), document("old"));
+        store.insert("page".into(), document("new"));
+        assert_eq!(store.get("page").unwrap().text, "new");
+        assert_eq!(store.bytes, 3);
     }
 }

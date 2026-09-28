@@ -168,7 +168,7 @@ fn missing_settings_and_auth_load_defaults() {
     let (auth, auth_warnings) = ConfigStore::from_env().load_auth();
 
     assert_eq!(settings, MimirSettings::default());
-    assert_eq!(settings.web_search_provider, WebSearchProvider::Keyless);
+    assert_eq!(settings.web_search_provider, WebSearchProvider::Parallel);
     assert!(setting_warnings.is_empty());
     assert!(auth.is_empty());
     assert!(auth_warnings.is_empty());
@@ -183,14 +183,14 @@ fn removed_web_search_providers_are_invalid_settings() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
     let store = ConfigStore::from_env();
 
-    for provider in ["auto", "perplexity", "brave"] {
+    for provider in ["keyless", "auto", "perplexity", "brave"] {
         fs::write(
             store.settings_path(),
             json!({"runtime": {"webSearchProvider": provider}}).to_string(),
         )
         .expect("settings should be written");
         let (settings, warnings) = load_trusted_settings_for_test(&cwd);
-        assert_eq!(settings.web_search_provider, WebSearchProvider::Keyless);
+        assert_eq!(settings.web_search_provider, WebSearchProvider::Parallel);
         assert_eq!(
             warnings,
             vec![format!(

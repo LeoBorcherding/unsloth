@@ -268,11 +268,8 @@ fn always_denied_tools() -> [&'static str; 5] {
     ]
 }
 
-fn capability_gated_tools() -> [&'static str; 2] {
-    [
-        mimir_tools::tool_names::VIEW_IMAGE,
-        mimir_tools::tool_names::WEB_SEARCH,
-    ]
+fn capability_gated_tools() -> [&'static str; 1] {
+    [mimir_tools::tool_names::VIEW_IMAGE]
 }
 
 fn validate_tools(

@@ -178,7 +178,7 @@ pub(crate) struct SessionHost {
 
     retired_agent_generations: Vec<Arc<mimir_agent::Agent>>,
 
-    web_search_tool: mimir_tools::ToolContribution,
+    web_search: mimir_tools::web_search::WebSearchTool,
     context: Context,
     tui_broker: Option<mimir_plugin::TuiBrokerService>,
     tui_mount: Option<MountHandle>,
@@ -978,7 +978,7 @@ impl SessionHost {
                 native_prompt_context,
 
                 retired_agent_generations: Vec::new(),
-                web_search_tool: session_tools.web_search,
+                web_search: session_tools.web_search,
                 context,
                 tui_broker,
                 tui_mount,
@@ -1118,7 +1118,7 @@ impl SessionHost {
             native_prompt_context,
 
             retired_agent_generations: Vec::new(),
-            web_search_tool: session_tools.web_search,
+            web_search: session_tools.web_search,
             context: Context::new(),
             tui_broker: Some(mimir_plugin::TuiBrokerService::new()),
             tui_mount: None,
@@ -1277,31 +1277,9 @@ impl SessionHost {
     pub(crate) fn set_web_search_provider(
         &mut self,
         provider: mimir_tools::web_search::WebSearchProvider,
-    ) -> Result<(), mimir_tools::ToolCatalogError> {
-        if self.session_config.web_search_provider == provider {
-            return Ok(());
-        }
-        let retired = self.web_search_tool.clone();
-        let replacement = self.tool_catalog.takeover(
-            retired.owner().clone(),
-            retired.generation(),
-            Arc::new(mimir_tools::web_search::WebSearchTool::with_provider(
-                provider,
-            )),
-        )?;
-        self.web_search_tool = replacement;
+    ) {
+        self.web_search.set_provider(provider);
         self.session_config.web_search_provider = provider;
-
-        let catalog = self.tool_catalog.clone();
-        tokio::spawn(async move {
-            if let Err(error) = catalog
-                .withdraw(retired.owner(), retired.generation())
-                .await
-            {
-                tracing::warn!(%error, "retiring replaced web-search tool generation failed");
-            }
-        });
-        Ok(())
     }
 
     /// Resolves and composes one replacement agent generation without replacing

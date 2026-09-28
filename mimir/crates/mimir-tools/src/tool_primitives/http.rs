@@ -84,37 +84,52 @@ fn public_address(ip: IpAddr) -> bool {
     }
 }
 
+/// Resolve `url`'s host once and require every answer to be public.
+async fn public_addresses(url: &Url) -> Result<(&str, Vec<SocketAddr>), String> {
+    let host = url.host_str().ok_or("URL is missing a host")?;
+    let host = host.trim_matches(['[', ']']);
+    let port = url.port_or_known_default().ok_or("URL has no port")?;
+    let addresses: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| "DNS lookup failed".to_string())?
+            .collect()
+    };
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !public_address(address.ip()))
+    {
+        return Err(
+            "Public web requests cannot access private or special-purpose addresses".into(),
+        );
+    }
+    Ok((host, addresses))
+}
+
+/// Whether `url` resolves only to public addresses, so a remote service may
+/// be asked to read it.
+pub async fn is_public(url: &Url) -> bool {
+    public_addresses(url).await.is_ok()
+}
+
 async fn client_for(url: &Url, policy: NetworkPolicy) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
-        .user_agent("Mimir/0.2 (coding assistant)");
+        .user_agent(concat!(
+            "Mimir/",
+            env!("CARGO_PKG_VERSION"),
+            " (coding assistant)"
+        ));
     if policy == NetworkPolicy::PublicOnly {
-        // Resolve once, validate every answer and pin the actual connection to
-        // those addresses. A second DNS lookup would reintroduce rebinding.
-        builder = builder.no_proxy();
-        let host = url.host_str().ok_or("URL is missing a host")?;
-        let host = host.trim_matches(['[', ']']);
-        let port = url.port_or_known_default().ok_or("URL has no port")?;
-        let addresses: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
-            vec![SocketAddr::new(ip, port)]
-        } else {
-            tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|_| "Search source DNS lookup failed".to_string())?
-                .collect()
-        };
-        if addresses.is_empty()
-            || addresses
-                .iter()
-                .any(|address| !public_address(address.ip()))
-        {
-            return Err(
-                "Public web requests cannot access private or special-purpose addresses".into(),
-            );
-        }
-        builder = builder.resolve_to_addrs(host, &addresses);
+        // Pin the connection to the validated answers. A second DNS lookup
+        // would reintroduce rebinding.
+        let (host, addresses) = public_addresses(url).await?;
+        builder = builder.no_proxy().resolve_to_addrs(host, &addresses);
     }
     builder
         .build()

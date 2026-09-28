@@ -16,7 +16,8 @@ use mimir_agent::{
 
 pub(crate) struct SessionToolCatalog {
     pub(crate) catalog: mimir_tools::ToolCatalog,
-    pub(crate) web_search: mimir_tools::ToolContribution,
+    /// Shares its provider with the registered tool.
+    pub(crate) web_search: mimir_tools::web_search::WebSearchTool,
 }
 
 pub(crate) fn session_tool_catalog(
@@ -39,14 +40,8 @@ pub(crate) fn session_tool_catalog(
     add_native(std::sync::Arc::new(mimir_tools::grep_tool::GrepTool));
     add_native(std::sync::Arc::new(mimir_tools::shell::ShellTool));
     add_native(std::sync::Arc::new(mimir_tools::web_fetch::WebFetchTool));
-    let web_search = catalog
-        .add(
-            native.clone(),
-            std::sync::Arc::new(mimir_tools::web_search::WebSearchTool::with_provider(
-                session.web_search_provider,
-            )),
-        )
-        .expect("the native web-search contribution has a valid unique contract");
+    let web_search = mimir_tools::web_search::WebSearchTool::new(session.web_search_provider);
+    add_native(std::sync::Arc::new(web_search.clone()));
     add_native(std::sync::Arc::new(
         mimir_tools::status_update::StatusUpdateTool,
     ));

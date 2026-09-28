@@ -100,7 +100,7 @@ mod tests {
         let area = Rect::new(0, 0, 64, 16);
         let mut buffer = Buffer::empty(area);
         let settings = SettingsOverlay::new(
-            WebSearchProvider::Keyless,
+            WebSearchProvider::Parallel,
             "silkcircuit-neon",
             vec!["silkcircuit-neon".to_string()],
         );
@@ -113,7 +113,7 @@ mod tests {
         assert!(!rendered.contains("xhigh"));
         assert!(rendered.contains("Runtime"));
         assert!(rendered.contains("Web search"));
-        assert!(rendered.contains("< keyless >"));
+        assert!(rendered.contains("< parallel >"));
         assert!(!rendered.contains("->"));
     }
 }
