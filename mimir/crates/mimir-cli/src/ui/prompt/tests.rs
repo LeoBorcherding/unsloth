@@ -620,6 +620,8 @@ async fn plan_review_actions_render_above_prompt_editor() {
     assert!(row_text(&buffer, area, 9).contains("> "));
     assert!(!row_text(&buffer, area, 9).contains("Plan >"));
     assert!(row_text(&buffer, area, 9).contains("What are we planning?"));
+    // The composer below the actions has no left rail.
+    assert!((8..area.height).all(|row| row_text(&buffer, area, row).starts_with("  ")));
     // Only the selected action is on the accent bar; the prompt shows no cursor.
     for row in 0..area.height {
         let selected = row == 3;
@@ -680,6 +682,7 @@ async fn plan_view_control_renders_above_prompt_editor() {
     assert!(row_is_blank(&buffer, area, 4));
     assert!(row_text(&buffer, area, 6).contains('>'));
     assert!(row_text(&buffer, area, 6).contains("Ask anything…"));
+    assert!((5..area.height).all(|row| row_text(&buffer, area, row).starts_with("  ")));
 }
 
 #[tokio::test]

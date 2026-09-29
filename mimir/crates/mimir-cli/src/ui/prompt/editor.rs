@@ -21,29 +21,16 @@ use crate::{
 };
 
 use super::{
-    PLAN_PLACEHOLDER, PROMPT_BORDER_SYMBOL, PROMPT_BORDER_WIDTH, PROMPT_LEFT_PADDING,
-    PROMPT_PLACEHOLDER, SHELL_PLACEHOLDER, USER_REQUEST_PLACEHOLDER,
+    PLAN_PLACEHOLDER, PROMPT_BORDER_WIDTH, PROMPT_LEFT_PADDING, PROMPT_PLACEHOLDER,
+    SHELL_PLACEHOLDER, USER_REQUEST_PLACEHOLDER,
 };
 use crate::ui::{
     text::wrap::{WrapOptions, WrappedLine, adaptive_wrap_line_with_ranges},
     theme::{
-        accent_color, app_bg, cursor_style, info_color, input_border_style, prompt_bg,
-        prompt_marker_style, prompt_style, shell_prompt_marker_style, subtle_color, text_color,
-        theme_revision,
+        accent_color, app_bg, cursor_style, info_color, input_border_style, prompt_marker_style,
+        prompt_style, shell_prompt_marker_style, subtle_color, text_color, theme_revision,
     },
 };
-
-pub(super) fn render_prompt_border(area: Rect, input_mode: InputMode, buf: &mut Buffer) {
-    if area.width == 0 {
-        return;
-    }
-
-    let style = prompt_border_style_for(input_mode).bg(prompt_bg());
-    for y in area.y..area.bottom() {
-        buf[(area.x, y)].set_symbol(PROMPT_BORDER_SYMBOL);
-        buf[(area.x, y)].set_style(style);
-    }
-}
 
 pub(super) fn render_full_prompt_border(
     area: Rect,

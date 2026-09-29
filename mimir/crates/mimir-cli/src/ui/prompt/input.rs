@@ -16,8 +16,8 @@ use super::{
     editor::{
         PromptProjection, PromptRenderCache, normalize_prompt_editor_background, prompt_marker,
         prompt_marker_style_for, prompt_placeholder, prompt_projection, render_empty_prompt,
-        render_full_prompt_border, render_prompt_border, render_prompt_marker,
-        render_prompt_projection, render_text_editor,
+        render_full_prompt_border, render_prompt_marker, render_prompt_projection,
+        render_text_editor,
     },
     layout::prompt_gutter_width,
     prompt_layout_with_gutter,
@@ -25,14 +25,14 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PromptFrame {
-    LeftBorder,
+    Borderless,
     FullBorder,
 }
 
 impl PromptFrame {
     const fn right_border_width(self) -> u16 {
         match self {
-            Self::LeftBorder => 0,
+            Self::Borderless => 0,
             Self::FullBorder => 1,
         }
     }
@@ -117,7 +117,7 @@ pub(super) fn render_prompt_input_with_cursor(
         app,
         area,
         cursor_enabled,
-        PromptFrame::LeftBorder,
+        PromptFrame::Borderless,
         cache,
         buf,
     );
@@ -132,11 +132,8 @@ fn render_prompt_input(
     buf: &mut Buffer,
 ) {
     let input_mode = app.state.input_mode();
-    match frame {
-        PromptFrame::LeftBorder => render_prompt_border(area, input_mode, buf),
-        PromptFrame::FullBorder => {
-            render_full_prompt_border(area, input_mode, app.has_active_goal(), buf);
-        }
+    if frame == PromptFrame::FullBorder {
+        render_full_prompt_border(area, input_mode, app.has_active_goal(), buf);
     }
     let marker = prompt_marker(input_mode);
     let prepared = prepare_prompt_input(app, area.width, cursor_enabled, frame, cache);
