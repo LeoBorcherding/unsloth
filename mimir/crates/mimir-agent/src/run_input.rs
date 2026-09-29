@@ -44,6 +44,25 @@ pub struct DelegationContextSnapshot {
     pub parent_turn_mode: mimir_types::TurnMode,
 }
 
+/// The launchable subagent definitions and concurrency limit, supplied by the
+/// host to an agent that can delegate. The agent renders it on each request
+/// into the retained `delegation` runtime section, which is resent only when
+/// it changes, so the `agent` tool's description and the tool array stay fixed
+/// as definitions are added or reloaded.
+#[derive(Clone)]
+pub struct DelegationCatalog(std::sync::Arc<dyn Fn() -> String + Send + Sync>);
+
+impl DelegationCatalog {
+    pub fn new(render: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(render))
+    }
+
+    #[must_use]
+    pub fn render(&self) -> String {
+        (self.0)()
+    }
+}
+
 /// A selected prompt reference resolved as model-only context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReference {

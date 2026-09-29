@@ -12,7 +12,7 @@ use std::{
 use async_trait::async_trait;
 use mimir_agent::{Agent, HistoryCompressionOutcome, RunInput};
 use mimir_memory::{JsonlSessionStore, SessionLeafTarget};
-use mimir_provider::{ProviderOptions, registry::ReasoningEffort};
+use mimir_provider::ProviderOptions;
 use mimir_test_support::native_vcr::{self, DEEPSEEK, GLM, ScenarioModel, provider};
 use mimir_tools::{Tool, ToolCatalog, ToolContext, ToolOwner, ToolResult};
 use mimir_types::StopReason;
@@ -90,13 +90,13 @@ async fn compression_exercise(
             GLM.model,
             None,
             ProviderOptions {
-                reasoning_effort: Some(ReasoningEffort::Medium),
+                reasoning_effort: Some(GLM.reasoning),
                 ..ProviderOptions::default()
             },
         )
         .execution_provider_id(GLM.provider)
         .model(GLM.model)
-        .reasoning_effort(ReasoningEffort::Medium)
+        .reasoning_effort(GLM.reasoning)
         .max_tokens(2048)
         .tool_catalog(catalog.view())
         .shared_memory(Arc::clone(&memory))
@@ -169,7 +169,7 @@ fn resume_agent(
         .shared_provider(provider(endpoint, record, DEEPSEEK))
         .execution_provider_id(DEEPSEEK.provider)
         .model(DEEPSEEK.model)
-        .reasoning_effort(ReasoningEffort::Medium)
+        .reasoning_effort(DEEPSEEK.reasoning)
         .max_tokens(2048)
         .shared_memory(memory)
         .session_id(RESUME_SESSION)

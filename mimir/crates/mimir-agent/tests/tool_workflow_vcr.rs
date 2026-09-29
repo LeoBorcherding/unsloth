@@ -4,7 +4,6 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 
 use mimir_agent::{Agent, AgentOutput, RunInput};
 use mimir_memory::JsonlSessionStore;
-use mimir_provider::registry::ReasoningEffort;
 use mimir_test_support::native_vcr::{self, GLM, LUNA, ScenarioModel};
 use mimir_tools::{ToolCatalog, ToolOwner, file_read::ReadFileTool, glob_tool::GlobTool};
 use mimir_types::{ContentBlock, Message, StopReason};
@@ -42,7 +41,7 @@ async fn exercise(
         .shared_provider(native_vcr::provider(endpoint, record, model))
         .execution_provider_id(model.provider)
         .model(model.model)
-        .reasoning_effort(ReasoningEffort::Medium)
+        .reasoning_effort(model.reasoning)
         .max_tokens(2048)
         .tool_catalog(catalog.view())
         .shared_memory(memory.clone())
@@ -105,7 +104,13 @@ fn verify(output: &AgentOutput, stored: &[Message], project: &Path, recover: boo
     assert_eq!(second.name, "read_file");
     assert!(!second.is_error);
     assert!(second.result.contains(CONTENT));
-    assert_eq!(second.input["include_anchors"], false);
+    // Omitting include_anchors reads without anchors, as asked.
+    assert!(
+        second
+            .input
+            .get("include_anchors")
+            .is_none_or(|anchors| anchors == false)
+    );
     let expected = project.join(if recover {
         "release.txt"
     } else {

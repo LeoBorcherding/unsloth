@@ -991,7 +991,7 @@ fn shell_state_snapshot(
     let removed_env_vars = shell_state
         .removed_env_vars
         .iter()
-        .filter(|key| !is_non_interactive_env_key(key, cfg!(windows)))
+        .filter(|key| !is_host_owned_env_key(key, cfg!(windows)))
         .cloned()
         .collect();
     (
@@ -1033,7 +1033,7 @@ fn persistent_env_overrides(
         .env
         .iter()
         .filter(|(key, value)| {
-            !is_non_interactive_env_key(key, case_insensitive)
+            !is_host_owned_env_key(key, case_insensitive)
                 && lookup_env_value(&baseline, key, case_insensitive) != Some(value)
         })
         .map(|(key, value)| (key.clone(), value.clone()))
@@ -1043,7 +1043,7 @@ fn persistent_env_overrides(
 fn persistent_env_removals(payload: &ShellStatePayload, case_insensitive: bool) -> HashSet<String> {
     std::env::vars()
         .map(|(key, _)| key)
-        .filter(|key| !is_non_interactive_env_key(key, case_insensitive))
+        .filter(|key| !is_host_owned_env_key(key, case_insensitive))
         .filter(|key| {
             !payload.env.iter().any(|(candidate, _)| {
                 if case_insensitive {
@@ -1068,7 +1068,13 @@ fn apply_non_interactive_env(env: &mut HashMap<String, String>) {
     }
 }
 
-fn is_non_interactive_env_key(key: &str, case_insensitive: bool) -> bool {
+/// Variables every shell sets for itself: the working directory is tracked
+/// as `cwd`, and the rest describe the shell process, not the user's session.
+const SHELL_MANAGED_ENV: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
+
+/// Keys the host sets on every launch or the shell manages itself, so they
+/// are never persisted as exported or removed session variables.
+fn is_host_owned_env_key(key: &str, case_insensitive: bool) -> bool {
     let matches = |candidate: &str| {
         if case_insensitive {
             candidate.eq_ignore_ascii_case(key)
@@ -1076,14 +1082,12 @@ fn is_non_interactive_env_key(key: &str, case_insensitive: bool) -> bool {
             candidate == key
         }
     };
-    if NON_INTERACTIVE_ENV
+    NON_INTERACTIVE_ENV
         .iter()
         .chain(NON_INTERACTIVE_ASKPASS_ENV)
-        .any(|(candidate, _)| matches(candidate))
-    {
-        return true;
-    }
-    false
+        .map(|(candidate, _)| *candidate)
+        .chain(SHELL_MANAGED_ENV.iter().copied())
+        .any(matches)
 }
 
 fn lookup_env_value<'a>(
@@ -1404,7 +1408,7 @@ mod tests {
             persisted
                 .env_vars
                 .keys()
-                .all(|key| !is_non_interactive_env_key(key, cfg!(windows)))
+                .all(|key| !is_host_owned_env_key(key, cfg!(windows)))
         );
     }
 
@@ -1427,8 +1431,29 @@ mod tests {
                 .shell_state_snapshot()
                 .env_vars
                 .keys()
-                .all(|key| !is_non_interactive_env_key(key, false))
+                .all(|key| !is_host_owned_env_key(key, false))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_user_exports_persist_after_cd_and_nested_shells() {
+        let ctx = test_ctx("shell-managed-env");
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"command": "cd .. && export MIMIR_USER_EXPORT=kept && bash -c true"}),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let state = ctx.tool_runtime.shell_state_snapshot();
+        let exported = state
+            .env_vars
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(exported, ["MIMIR_USER_EXPORT"], "{exported:?}");
+        assert!(state.cwd.is_some());
     }
 
     #[test]

@@ -11,9 +11,10 @@ use std::{
 
 use async_trait::async_trait;
 use mimir_agent::{Agent, AgentOutput, RunInput};
-use mimir_provider::registry::ReasoningEffort;
 use mimir_test_support::native_vcr::{self, DEEPSEEK, GLM, LUNA, ScenarioModel, provider};
-use mimir_tools::{Tool, ToolCatalog, ToolContext, ToolOwner, ToolResult};
+use mimir_tools::{
+    Tool, ToolCatalog, ToolContext, ToolOwner, ToolResult, view_image::ViewImageTool,
+};
 use mimir_types::StopReason;
 use serde_json::{Value, json};
 
@@ -62,7 +63,7 @@ async fn exercise(
         .shared_provider(provider(endpoint, record, scenario))
         .execution_provider_id(scenario.provider)
         .model(scenario.model)
-        .reasoning_effort(ReasoningEffort::Medium)
+        .reasoning_effort(scenario.reasoning)
         .max_tokens(2048)
         .tool_catalog(catalog.view())
         .session_id("native-provider-vcr")
@@ -144,4 +145,89 @@ async fn deepseek_streaming_completion() {
 #[tokio::test]
 async fn deepseek_tool_followup() {
     scenario(DEEPSEEK, "tool-followup", true).await;
+}
+
+const SWATCHES: [(&str, [u8; 3]); 3] = [
+    ("red.png", [220, 30, 30]),
+    ("blue.png", [30, 60, 220]),
+    ("green.png", [30, 170, 60]),
+];
+
+/// Three runs in one conversation, each viewing one more image. Every request
+/// replays the earlier images byte for byte, so each run after the first
+/// starts from the prompt cache.
+async fn image_exercise(endpoint: &str, record: bool) -> mimir_types::Result<Vec<AgentOutput>> {
+    let directory = tempfile::Builder::new()
+        .prefix("mimir-replay-")
+        .tempdir()
+        .unwrap();
+    for (name, color) in SWATCHES {
+        image::RgbImage::from_pixel(512, 512, image::Rgb(color))
+            .save(directory.path().join(name))
+            .unwrap();
+    }
+    let catalog = ToolCatalog::new();
+    let _contribution = catalog
+        .add(
+            ToolOwner::new("native-provider-vcr"),
+            Arc::new(ViewImageTool),
+        )
+        .unwrap();
+    let agent = Agent::builder()
+        .shared_provider(provider(endpoint, record, LUNA))
+        .execution_provider_id(LUNA.provider)
+        .model(LUNA.model)
+        .reasoning_effort(LUNA.reasoning)
+        .max_tokens(2048)
+        .tool_catalog(catalog.view())
+        .session_id("native-provider-vcr-images")
+        .working_dir(directory.path())
+        .role_prompt("You are exercising a deterministic integration fixture. Follow the user's short output instructions exactly.")
+        .build()?;
+    let mut outputs = Vec::new();
+    for (index, (name, _)) in SWATCHES.iter().enumerate() {
+        let prompt = format!(
+            "View {name} with view_image. Then reply with only the colors of every image you have viewed in this conversation, in viewing order, as lowercase words separated by single spaces."
+        );
+        let input = if index == 0 {
+            RunInput::code_task(prompt)
+        } else {
+            RunInput::continue_task(prompt)
+        };
+        outputs.push(agent.run(input).await?);
+    }
+    Ok(outputs)
+}
+
+#[tokio::test]
+async fn luna_replays_viewed_images_from_the_prompt_cache() {
+    let outputs = native_vcr::run(
+        LUNA,
+        "image-replay",
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings"),
+        mimir_test_support::TransportOptions::default(),
+        |endpoint, record| async move { image_exercise(&endpoint, record).await },
+    )
+    .await
+    .expect("image runs");
+
+    let expected = ["red", "red blue", "red blue green"];
+    for (index, (output, expected)) in outputs.iter().zip(expected).enumerate() {
+        assert_eq!(output.stop_reason, StopReason::EndTurn);
+        assert_eq!(output.text().trim(), expected);
+        assert_eq!(output.tool_calls.len(), 1);
+        assert_eq!(output.tool_calls[0].name, "view_image");
+        assert!(
+            !output.tool_calls[0].is_error,
+            "{}",
+            output.tool_calls[0].result
+        );
+        if index > 0 {
+            assert!(
+                output.usage.cache_read_tokens > 0,
+                "run {index}: {:?}",
+                output.usage
+            );
+        }
+    }
 }

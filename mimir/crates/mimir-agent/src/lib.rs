@@ -65,8 +65,8 @@ pub use observations::{
 };
 
 pub use run_input::{
-    DelegationContextSnapshot, LineRange, ParseLineRangeError, RunImage, RunInput, RunReference,
-    RunReferenceKind, RunSkill, RunSubagentMention,
+    DelegationCatalog, DelegationContextSnapshot, LineRange, ParseLineRangeError, RunImage,
+    RunInput, RunReference, RunReferenceKind, RunSkill, RunSubagentMention,
 };
 pub use runner::tool_output::{
     ArtifactCleanupOutcome, OutputReduction, OutputReductionKind, RawOutputArtifact,

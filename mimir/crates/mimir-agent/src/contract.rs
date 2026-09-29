@@ -16,6 +16,11 @@ use crate::turn_mode::{
 const SKILL_DESCRIPTION_PROMPT_LINE_CHARS: usize = 180;
 const SKILL_DESCRIPTION_PROMPT_LINES: usize = 2;
 
+/// How the model applies the retained `<runtime_context>` envelope
+/// (`runner/retained_context.rs`). Stated once in the stable prefix so each
+/// appended update carries only its changed sections.
+const RUNTIME_CONTEXT_PROTOCOL: &str = "The host appends `<runtime_context>` updates to the conversation. They carry the active mode, current guidance, and execution facts as named `<section>`s. Apply them in history order: a section replaces its earlier value, a section marked removed=\"true\" expires its earlier guidance, and unmentioned sections stay active. Earlier values are historical, not current instructions. reset=\"true\" discards every earlier section and starts a complete baseline.";
+
 /// A named prompt block rendered into the contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ContractBlock {
@@ -34,7 +39,8 @@ impl ContractBlock {
     }
 }
 
-/// Request-local runtime guidance.
+/// Runtime guidance for the next request, retained in the runtime section
+/// that matches its lifetime (see `section`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestGuidance {
     RepeatedToolErrors,
@@ -67,7 +73,22 @@ impl RequestGuidance {
         }
     }
 
-    /// Renders the guidance as a request-local system block.
+    /// The retained runtime section this guidance travels in. Guidance with
+    /// its own lifetime gets its own section: one-shot items come and go
+    /// without resending the run-long acceptance text or a file alert.
+    fn section(&self) -> &'static str {
+        match self {
+            Self::AcceptancePacks { .. } => "acceptance_guidance",
+            Self::FileContextChanged(_) => "file_state_alert",
+            Self::RepeatedToolErrors
+            | Self::MaxTokenContinuation
+            | Self::StatusReminder
+            | Self::PlanIntent(_)
+            | Self::Custom(_) => "request_local_guidance",
+        }
+    }
+
+    /// Renders the guidance text for its runtime section.
     #[must_use]
     pub fn render(&self) -> String {
         match self {
@@ -104,8 +125,8 @@ pub struct AgentContractOptions {
     pub working_directory: Option<String>,
     pub role_prompt: Option<String>,
     pub prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
+    /// Host facts, each its own retained runtime section.
     pub dynamic_context: Vec<ContractBlock>,
-    pub execution_state: Option<String>,
 
     pub goal: bool,
     pub request_guidance: Vec<RequestGuidance>,
@@ -124,7 +145,6 @@ impl Default for AgentContractOptions {
             role_prompt: None,
             prompt_context: mimir_tools::prompt_context::PromptContextSnapshot::default(),
             dynamic_context: Vec::new(),
-            execution_state: None,
 
             goal: false,
             request_guidance: Vec::new(),
@@ -201,6 +221,10 @@ fn build_stable_prompt_blocks(opts: &AgentContractOptions, tools: &[ToolContract
     push_prompt_block(
         &mut stable_blocks,
         &format!("### EFFECTIVE REQUEST\n{}", effective_request_block()),
+    );
+    push_prompt_block(
+        &mut stable_blocks,
+        &format!("### RUNTIME CONTEXT\n{RUNTIME_CONTEXT_PROTOCOL}"),
     );
     push_prompt_block(
         &mut stable_blocks,
@@ -468,11 +492,16 @@ fn push_runtime_section(blocks: &mut Vec<ContractBlock>, name: &str, content: &s
 
 fn runtime_sections(opts: &AgentContractOptions) -> Vec<ContractBlock> {
     let mut blocks = Vec::new();
-    push_runtime_section(
-        &mut blocks,
-        "request_local_guidance",
-        &request_guidance_block(opts),
-    );
+    let mut guidance = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for item in &opts.request_guidance {
+        let text = item.render();
+        if !text.trim().is_empty() {
+            guidance.entry(item.section()).or_default().push(text);
+        }
+    }
+    for (section, texts) in guidance {
+        push_runtime_section(&mut blocks, section, &texts.join("\n\n"));
+    }
     // Keep each source independent: changing one small runtime fact must not
     // append the entire prompt registry again. Host facts use their own names,
     // which prompts cite; plugin sections are namespaced apart from them.
@@ -494,11 +523,6 @@ fn runtime_sections(opts: &AgentContractOptions) -> Vec<ContractBlock> {
         "working_directory",
         opts.working_directory.as_deref().unwrap_or_default(),
     );
-    push_runtime_section(
-        &mut blocks,
-        "execution_state",
-        opts.execution_state.as_deref().unwrap_or_default(),
-    );
     blocks
 }
 
@@ -510,15 +534,6 @@ fn push_source_block(target: &mut String, name: &str, content: &str) {
         target.push_str("\n\n");
     }
     let _ = write!(target, "[source: {name}]\n{}", content.trim());
-}
-
-fn request_guidance_block(opts: &AgentContractOptions) -> String {
-    opts.request_guidance
-        .iter()
-        .map(RequestGuidance::render)
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 fn stable_hash(input: &str) -> String {
@@ -980,15 +995,14 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_blocks_and_execution_state_stay_outside_stable_prefix() {
+    fn dynamic_blocks_and_execution_facts_stay_outside_stable_prefix() {
         let opts = AgentContractOptions {
             mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
-            dynamic_context: vec![ContractBlock::new("runtime", "latest runtime fact")],
+            dynamic_context: vec![
+                ContractBlock::new("runtime", "latest runtime fact"),
+                ContractBlock::new("execution_state/time", "Time: between 8m and 9m remaining"),
+            ],
             request_guidance: vec![RequestGuidance::Custom("local guidance".to_string())],
-            execution_state: Some(
-                "- Time: 2m elapsed; 8m remaining\n- Progress: 2 model call(s); 7 tool call(s)"
-                    .to_string(),
-            ),
             ..Default::default()
         };
 
@@ -1002,18 +1016,86 @@ mod tests {
         let prompt = &contract.combined_instructions();
         assert!(prompt.starts_with(&contract.stable_instructions));
         assert!(!contract.stable_instructions.contains("RESPONSE FORMAT"));
-        assert!(!contract.stable_instructions.contains("2m elapsed"));
+        assert!(!contract.stable_instructions.contains("8m remaining"));
         assert!(
             contract
                 .runtime_context
                 .iter()
-                .any(|block| block.name == "execution_state")
+                .any(|block| block.name == "execution_state/time")
         );
 
         let request_context = contract.combined_instructions();
-        assert!(request_context.contains("2m elapsed; 8m remaining"));
-        assert!(request_context.contains("2 model call(s); 7 tool call(s)"));
+        assert!(request_context.contains("between 8m and 9m remaining"));
         assert!(request_context.contains("### RESPONSE FORMAT"));
         assert!(!request_context.contains("runtime_awareness"));
+    }
+
+    #[test]
+    fn stable_prefix_explains_the_runtime_context_protocol_once() {
+        let contract = render_agent_contract(&AgentContractOptions::default(), Vec::new());
+
+        assert_eq!(
+            contract
+                .stable_instructions
+                .matches("### RUNTIME CONTEXT")
+                .count(),
+            1
+        );
+        for rule in [
+            "replaces its earlier value",
+            "removed=\"true\" expires its earlier guidance",
+            "unmentioned sections stay active",
+            "reset=\"true\" discards every earlier section",
+        ] {
+            assert!(contract.stable_instructions.contains(rule), "{rule}");
+        }
+    }
+
+    #[test]
+    fn guidance_with_its_own_lifetime_travels_in_its_own_section() {
+        let render = |request_guidance| {
+            render_agent_contract(
+                &AgentContractOptions {
+                    request_guidance,
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+            .runtime_context
+        };
+        let acceptance = RequestGuidance::AcceptancePacks {
+            identifiers: vec!["react".to_string()],
+            text: "Acceptance: verify the layout in a browser.".to_string(),
+        };
+        let alert = RequestGuidance::FileContextChanged(vec!["src/lib.rs".to_string()]);
+        let quiet = render(vec![acceptance.clone()]);
+        let busy = render(vec![
+            acceptance,
+            RequestGuidance::StatusReminder,
+            alert,
+            RequestGuidance::RepeatedToolErrors,
+        ]);
+
+        let section = |blocks: &[ContractBlock], name: &str| {
+            blocks
+                .iter()
+                .find(|block| block.name == name)
+                .map(|block| block.content.clone())
+        };
+        // Adding one-shot guidance and a file alert leaves the acceptance
+        // section byte-identical, so the update does not resend it.
+        assert_eq!(
+            section(&quiet, "acceptance_guidance"),
+            section(&busy, "acceptance_guidance")
+        );
+        assert!(section(&quiet, "request_local_guidance").is_none());
+        let local = section(&busy, "request_local_guidance").unwrap();
+        assert!(local.contains("refresh the complete snapshot"));
+        assert!(local.contains("repeated a failing pattern"));
+        assert!(
+            section(&busy, "file_state_alert")
+                .unwrap()
+                .contains("[FILE_STATE_ALERT]")
+        );
     }
 }

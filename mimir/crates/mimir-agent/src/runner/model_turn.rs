@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mimir_provider::{CompletionResponse, CompletionStream, StreamAccumulator};
+use mimir_provider::{CompletionRequest, CompletionResponse, CompletionStream, StreamAccumulator};
 use mimir_types::{MimirError, RequestTokenAnchor, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -739,6 +739,7 @@ async fn advance_model_turn(
     {
         ModelAttemptOutcome::Complete(mut response) => {
             attach_request_token_anchor(&mut response, &state.request_bundle, &state.analysis);
+            attach_prompt_cache_key(&mut response, &state.request_bundle.request);
             Ok(Some(response))
         }
         ModelAttemptOutcome::Failed {
@@ -1165,6 +1166,23 @@ fn attach_request_token_anchor(
             .total_tokens,
         }));
     }
+}
+
+/// Persists the prompt cache key the request asked for beside the provider's
+/// cache decision, so a later miss can be attributed to a changed prompt,
+/// tool set, model, or workspace key. Providers may clamp or omit the key
+/// under their cache-hint policy; this records Mimir's request.
+fn attach_prompt_cache_key(response: &mut CompletionResponse, request: &CompletionRequest) {
+    let (Some(key), mimir_types::Message::Assistant(message)) = (
+        request.options.cache_affinity.prompt_cache_key.as_deref(),
+        &mut response.message,
+    ) else {
+        return;
+    };
+    if !message.provider_data.is_object() {
+        message.provider_data = serde_json::Value::Object(serde_json::Map::new());
+    }
+    message.provider_data["promptCacheKey"] = key.into();
 }
 
 fn acceptance_pack_ids(guidance_names: &[String]) -> Vec<String> {

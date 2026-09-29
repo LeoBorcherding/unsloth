@@ -50,7 +50,7 @@ pub use session_tree::{
 };
 #[doc(inline)]
 pub use usage_journal::{
-    DailyUsage, ModelUsage, UsageJournal, UsagePeriods, UsageQuery, UsageQueryModel,
+    CacheTotals, DailyUsage, ModelUsage, UsageJournal, UsagePeriods, UsageQuery, UsageQueryModel,
     UsageQueryResult, UsageQueryScope, UsageRecord, UsageService, UsageSnapshot, UsageSource,
     UsageTotals, aggregate_usage, global_usage_journal_path,
 };

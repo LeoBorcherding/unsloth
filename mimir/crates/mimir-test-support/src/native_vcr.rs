@@ -12,11 +12,11 @@ use mimir_provider::{
     Provider, ProviderCacheHintPolicy, ProviderCapabilities,
     registry::{
         ApiFormat, AuthRequirement, AuthStore, CredentialKind, ModelSpec, ProviderCredential,
-        ProviderRegistry, ProviderSpec, ThinkingLevelMap,
+        ProviderRegistry, ProviderSpec, ReasoningEffort, ThinkingLevelMap,
     },
 };
 
-use crate::{RecordingServer, ReplayServer, TransportOptions};
+use crate::{NormalizationRule, RecordingServer, ReplayServer, TransportOptions};
 
 /// Pinned provider metadata, independent of local settings or live model discovery.
 #[derive(Clone, Copy)]
@@ -26,28 +26,33 @@ pub struct ScenarioModel {
     pub fixture_dir: &'static str,
     pub upstream: &'static str,
     pub context_window: u64,
+    /// Every recording runs at this reasoning effort.
+    pub reasoning: ReasoningEffort,
 }
 
 pub const LUNA: ScenarioModel = ScenarioModel {
     provider: "chatgpt",
-    model: "gpt-5.6-luna",
-    fixture_dir: "luna-medium",
+    model: "gpt-6-luna",
+    fixture_dir: "gpt-6-luna-high",
     upstream: "https://chatgpt.com/backend-api",
-    context_window: 372_000,
+    context_window: 272_000,
+    reasoning: ReasoningEffort::High,
 };
 pub const GLM: ScenarioModel = ScenarioModel {
     provider: "ollama-cloud",
     model: "glm-5.3-flash",
-    fixture_dir: "ollama-cloud-glm-5.3-flash-medium",
+    fixture_dir: "ollama-cloud-glm-5.3-flash-high",
     upstream: "https://ollama.com/v1",
     context_window: 372_000,
+    reasoning: ReasoningEffort::High,
 };
 pub const DEEPSEEK: ScenarioModel = ScenarioModel {
     provider: "ollama-cloud",
     model: "deepseek-v4.1-flash",
-    fixture_dir: "ollama-cloud-deepseek-v4.1-flash-medium",
+    fixture_dir: "ollama-cloud-deepseek-v4.1-flash-high",
     upstream: "https://ollama.com/v1",
     context_window: 1_048_576,
+    reasoning: ReasoningEffort::High,
 };
 
 fn ollama_spec(endpoint: &str, scenario: ScenarioModel) -> ProviderSpec {
@@ -138,13 +143,52 @@ pub async fn run<T, F, Fut>(
     model: ScenarioModel,
     name: &str,
     fixture_root: &Path,
-    options: TransportOptions,
+    mut options: TransportOptions,
     exercise: F,
 ) -> T
 where
     F: FnOnce(String, bool) -> Fut,
     Fut: Future<Output = T>,
 {
+    // Commands the recorded work runs through the shell report timings: the
+    // shell tool how long each command ran (also in the metadata a goal's
+    // completion review sees), Python's unittest how long the suite took.
+    // Other output depends on the host: a long listing shows each entry's
+    // permissions (the umask), owner (another user in the replay sandbox),
+    // size and time, and its block total (the filesystem); Python's traceback
+    // markers under a failing line differ between versions.
+    options.normalization_rules.extend([
+        NormalizationRule::replace(
+            "shell-process-duration",
+            r"process_duration_ms: \d+",
+            "process_duration_ms: <ms>",
+        ),
+        NormalizationRule::replace(
+            "shell-metadata-duration",
+            r#"(duration_ms\\*":)\d+"#,
+            "$1<ms>",
+        ),
+        NormalizationRule::replace(
+            "listing-total",
+            r"total \d+(\\+n[-dlcbps][rwxsStT-]{9})",
+            "total <blocks>$1",
+        ),
+        NormalizationRule::replace(
+            "listing-entry",
+            r"([-dlcbps])[rwxsStT-]{9}[.+@]? +\d+ +\S+ +\S+ +[\d,]+ +[A-Z][a-z]{2} +\d{1,2} +(?:\d{2}:\d{2}|\d{4}) ",
+            "$1<entry> ",
+        ),
+        NormalizationRule::replace(
+            "traceback-markers",
+            r"\\+n *[~^][~^ ]*(\\+n)",
+            "$1",
+        ),
+        NormalizationRule::replace(
+            "unittest-duration",
+            r"Ran (\d+) tests? in \d+\.\d+s",
+            "Ran $1 tests in <seconds>s",
+        ),
+    ]);
     let mode = std::env::var("MIMIR_RECORD_MODE").unwrap_or_else(|_| "replay".to_string());
     match mode.as_str() {
         "record" => {

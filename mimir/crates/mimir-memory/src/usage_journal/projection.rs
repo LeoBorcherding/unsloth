@@ -75,6 +75,7 @@ impl Row<'_> {
             &self.root_session_id,
             &self.provider,
             &self.model,
+            self.source,
             &self.usage.counts(),
             Usage::cache_read_reported_from_json(
                 self.usage.cache_read_tokens,

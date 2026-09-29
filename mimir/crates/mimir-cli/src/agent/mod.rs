@@ -389,6 +389,11 @@ impl MimirAgentBuilder {
         });
         let capabilities = connection.capabilities();
         let has_subagents = subagents.is_some();
+        let delegation = subagents.clone().map(|runs| {
+            mimir_agent::DelegationCatalog::new(move || {
+                crate::subagents::tools::delegation_catalog(&runs)
+            })
+        });
         let mcp_access = mcp_access.map(|access| access.with_vision_support(capabilities.vision));
         let mcp_enabled = mcp_access.is_some();
         let catalog = &self.tool_catalog;
@@ -463,6 +468,9 @@ impl MimirAgentBuilder {
         }
         if let Some(access) = mcp_access {
             tool_extensions.insert(access);
+        }
+        if let Some(delegation) = delegation {
+            tool_extensions.insert(delegation);
         }
         builder = builder.tool_extensions(tool_extensions);
 

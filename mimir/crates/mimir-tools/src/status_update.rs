@@ -122,6 +122,21 @@ pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapsho
     latest
 }
 
+/// The snapshot reported by the latest successful `update_status` result in
+/// `messages`: the status the model can read from its own tool round. Unlike
+/// [`latest_status_from_messages`], which rebuilds the session's current
+/// status (host seeds and resets included), this answers whether a request
+/// already shows the model its status, so the runtime section can omit it.
+#[must_use]
+pub fn latest_reported_status(messages: &[Message]) -> Option<StatusSnapshot> {
+    messages
+        .iter()
+        .rev()
+        .filter_map(Message::as_tool_result)
+        .find(|result| result.tool_name == crate::tool_names::UPDATE_STATUS && !result.is_error)
+        .and_then(|result| status_from_details(&result.details))
+}
+
 pub struct StatusUpdateTool;
 
 #[async_trait]

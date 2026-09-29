@@ -69,8 +69,11 @@ fn unchanged_context_and_retry_do_not_append_snapshots() {
     assert!(!parsed.reset);
     assert_eq!(parsed.sections.len(), 1);
     assert_eq!(parsed.sections["state"].as_deref(), Some("B"));
-    assert!(delta.model_text().len() < 600);
-    assert!(!delta.model_text().contains("stable context"));
+    // The stable instructions explain the protocol; a delta is only its change.
+    assert_eq!(
+        delta.model_text(),
+        "<runtime_context reset=\"false\">\n<section name=\"state\">\nB\n</section>\n</runtime_context>"
+    );
     history.push(delta);
     assert!(pending_update(&history, sections("B")).is_none());
     assert_eq!(baseline(&history).unwrap()["state"], "B");

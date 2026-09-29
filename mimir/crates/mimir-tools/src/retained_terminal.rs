@@ -106,7 +106,7 @@ impl RetainedTerminalTimeout {
     }
 }
 
-/// Prompt-facing retained-terminal state without runtime-private paths or offsets.
+/// Host-facing retained-terminal state without runtime-private paths or offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetainedTerminalSnapshot {
     pub session_id: u32,
@@ -118,6 +118,8 @@ pub struct RetainedTerminalSnapshot {
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
     pub termination_reason: Option<String>,
+    /// Output the model has not read yet; presentation (`/ps`, tails) never
+    /// consumes it.
     pub has_unread_output: bool,
 }
 

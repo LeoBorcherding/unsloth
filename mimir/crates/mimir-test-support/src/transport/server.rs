@@ -1083,11 +1083,17 @@ impl State {
     ) -> Result<()> {
         for (index, event) in events.into_iter().enumerate() {
             match (event.direction, event.message) {
-                (Direction::Client, WsMessage::Disconnect(expected)) => {
-                    let actual = match local.next().await {
-                        None => WsDisconnect::Eof,
-                        Some(Err(error)) => classify_ws_disconnect(&error)
-                            .ok_or_else(|| TransportError::Protocol(error.to_string()))?,
+                (Direction::Client, WsMessage::Disconnect(_)) => {
+                    // The client dropped the connection without a close
+                    // handshake. Whether the socket then reports EOF or a
+                    // reset depends on timing (unread bytes at close), not on
+                    // the client, so either ends the recorded conversation.
+                    match local.next().await {
+                        None => {}
+                        Some(Err(error)) => {
+                            classify_ws_disconnect(&error)
+                                .ok_or_else(|| TransportError::Protocol(error.to_string()))?;
+                        }
                         Some(Ok(message)) => {
                             let actual =
                                 self.record_ws_message(lane, &message, Direction::Client)?;
@@ -1095,11 +1101,6 @@ impl State {
                                 "unexpected websocket client event at terminal event {index}: {actual:?}"
                             )));
                         }
-                    };
-                    if actual != expected {
-                        return Err(TransportError::Verification(format!(
-                            "websocket client disconnect mismatch at event {index}: expected {expected:?}, actual {actual:?}"
-                        )));
                     }
                 }
                 (Direction::Server, WsMessage::Disconnect(_)) => return Ok(()),

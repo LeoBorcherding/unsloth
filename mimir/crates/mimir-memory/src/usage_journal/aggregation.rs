@@ -6,7 +6,7 @@ use mimir_types::{MimirError, Result, Usage};
 
 use super::{
     DailyUsage, ModelUsage, UsagePeriods, UsageQuery, UsageQueryModel, UsageQueryResult,
-    UsageQueryScope, UsageRecord, UsageService, UsageSnapshot, UsageTotals,
+    UsageQueryScope, UsageRecord, UsageService, UsageSnapshot, UsageSource, UsageTotals,
 };
 
 pub(super) struct Fact<'a> {
@@ -23,24 +23,30 @@ impl<'a> Fact<'a> {
         root: &'a str,
         provider: &'a str,
         model: &'a str,
+        source: UsageSource,
         usage: &Usage,
         reported: bool,
     ) -> Self {
+        let mut tokens = UsageTotals {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cache_read_reported_requests: u64::from(reported),
+            cache_reported_input_tokens: if reported { usage.input_tokens } else { 0 },
+            requests: 1,
+            ..UsageTotals::default()
+        };
+        if source.is_conversation() {
+            tokens.conversation = tokens.cache();
+        }
         Self {
             completed_at,
             root,
             provider,
             model,
-            tokens: UsageTotals {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                reasoning_tokens: usage.reasoning_tokens,
-                cache_read_tokens: usage.cache_read_tokens,
-                cache_write_tokens: usage.cache_write_tokens,
-                cache_read_reported_requests: u64::from(reported),
-                cache_reported_input_tokens: if reported { usage.input_tokens } else { 0 },
-                ..UsageTotals::default()
-            },
+            tokens,
         }
     }
 }
@@ -65,6 +71,7 @@ pub fn aggregate_usage<Tz: TimeZone>(
                 &record.root_session_id,
                 &record.provider,
                 &record.model,
+                record.source,
                 &record.usage,
                 record.usage.cache_read_reported(),
             ));
@@ -344,7 +351,8 @@ impl TotalsAccumulator {
             .totals
             .cache_reported_input_tokens
             .saturating_add(usage.cache_reported_input_tokens);
-        self.totals.requests = self.totals.requests.saturating_add(1);
+        self.totals.requests = self.totals.requests.saturating_add(usage.requests);
+        self.totals.conversation.add(usage.conversation);
         if !self.roots.contains(fact.root) {
             self.roots.insert(fact.root.into());
         }

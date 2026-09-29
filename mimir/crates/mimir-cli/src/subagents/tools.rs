@@ -149,6 +149,65 @@ const CATALOG_OMITTED: &str =
 
 const REASONING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// The `delegation` runtime section: what the `agent` tool can launch now.
+pub(crate) fn delegation_catalog(runs: &SubagentRuns) -> String {
+    let definitions = runs.types();
+    let mut output = format!(
+        "The agent tool's concurrency limit is {}. Launchable definitions:\n",
+        runs.max_concurrent()
+    );
+    let row_limit = CATALOG_CHARS.saturating_sub(CATALOG_OMITTED.chars().count());
+    let mut shown = 0usize;
+    for definition in definitions.iter().take(CATALOG_MAX_DEFINITIONS) {
+        let description = mimir_types::text::truncate_end_with_marker(
+            &definition.description,
+            CATALOG_DESCRIPTION_CHARS,
+            "…",
+        );
+        let mut tags = vec![if definition.plan_eligible {
+            "read-only"
+        } else {
+            "write/execute"
+        }];
+        if definition
+            .effective_tools
+            .iter()
+            .any(|name| name == mimir_tools::tool_names::SHELL)
+        {
+            tags.push("shell");
+        }
+        if definition
+            .effective_tools
+            .iter()
+            .any(|name| name == crate::mcp::TOOL_NAME)
+        {
+            tags.push("MCP");
+        }
+        let row = format!(
+            "- {} [{}; Plan: {}]: {}\n",
+            definition.name,
+            tags.join(", "),
+            if definition.plan_eligible {
+                "yes"
+            } else {
+                "no"
+            },
+            description,
+        );
+        if output.chars().count() + row.chars().count() > row_limit {
+            break;
+        }
+        output.push_str(&row);
+        shown += 1;
+    }
+    if shown < definitions.len() {
+        output.push_str(CATALOG_OMITTED);
+    }
+    debug_assert!(output.chars().count() <= CATALOG_CHARS);
+
+    output.trim_end().to_string()
+}
+
 impl AgentTool {
     pub(crate) fn new(runs: SubagentRuns) -> Self {
         Self { runs }
@@ -167,64 +226,6 @@ impl AgentTool {
                 "Running agent"
             })
             .with_preview(ToolPreviewPolicy::Compact)
-    }
-
-    fn capability_catalog(&self) -> String {
-        let definitions = self.runs.types();
-        let mut output = format!(
-            "Current concurrency limit: {}. Launchable definitions:\n",
-            self.runs.max_concurrent()
-        );
-        let row_limit = CATALOG_CHARS.saturating_sub(CATALOG_OMITTED.chars().count());
-        let mut shown = 0usize;
-        for definition in definitions.iter().take(CATALOG_MAX_DEFINITIONS) {
-            let description = mimir_types::text::truncate_end_with_marker(
-                &definition.description,
-                CATALOG_DESCRIPTION_CHARS,
-                "…",
-            );
-            let mut tags = vec![if definition.plan_eligible {
-                "read-only"
-            } else {
-                "write/execute"
-            }];
-            if definition
-                .effective_tools
-                .iter()
-                .any(|name| name == mimir_tools::tool_names::SHELL)
-            {
-                tags.push("shell");
-            }
-            if definition
-                .effective_tools
-                .iter()
-                .any(|name| name == crate::mcp::TOOL_NAME)
-            {
-                tags.push("MCP");
-            }
-            let row = format!(
-                "- {} [{}; Plan: {}]: {}\n",
-                definition.name,
-                tags.join(", "),
-                if definition.plan_eligible {
-                    "yes"
-                } else {
-                    "no"
-                },
-                description,
-            );
-            if output.chars().count() + row.chars().count() > row_limit {
-                break;
-            }
-            output.push_str(&row);
-            shown += 1;
-        }
-        if shown < definitions.len() {
-            output.push_str(CATALOG_OMITTED);
-        }
-        debug_assert!(output.chars().count() <= CATALOG_CHARS);
-
-        output.trim_end().to_string()
     }
 
     fn background_receipt(status: &str, run_id: &str, attempt: u32) -> String {
@@ -451,9 +452,8 @@ impl Tool for AgentTool {
 
     fn contract(&self) -> ToolContract {
         let capability = format!(
-            "Capability: starts or continues a session-scoped child in the shared working tree. Work directly by default. Honor explicit delegation requests; otherwise delegate only when concrete parallel benefit, context compression, genuine specialization, or risk-justified independent review outweighs launch, coordination, and integration overhead. Size or separability alone is not enough. Background delegation needs meaningful concurrent parent work, not a token task before waiting. Sequential delegation must justify quality or context benefits, not speed. Give each child a concrete objective, relevant context, scope, and expected result. Children run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned: do not duplicate it. The parent must integrate required results and verify the combined outcome. run_in_background defaults to true; explicit false waits for the result. Fresh launch uses a fresh conversation. Continue reuses the terminal worker conversation, including persisted conversation restoration after reopening the same saved session when available. Reopening refreshes current runtime configuration; it does not preserve live processes or automatically resume interrupted work. Revalidate the current workspace. Replace uses a fresh conversation when the assignment needs a different approach. Background completion arrives automatically. Once launched, continue independent work; when blocked on a required result, call wait_for_updates. Do not poll, sleep, or finish before integrating required results. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
+            "Capability: starts or continues a session-scoped child in the shared working tree. Work directly by default. Honor explicit delegation requests; otherwise delegate only when concrete parallel benefit, context compression, genuine specialization, or risk-justified independent review outweighs launch, coordination, and integration overhead. Size or separability alone is not enough. Background delegation needs meaningful concurrent parent work, not a token task before waiting. Sequential delegation must justify quality or context benefits, not speed. Give each child a concrete objective, relevant context, scope, and expected result. Children run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned: do not duplicate it. The parent must integrate required results and verify the combined outcome. run_in_background defaults to true; explicit false waits for the result. Fresh launch uses a fresh conversation. Continue reuses the terminal worker conversation, including persisted conversation restoration after reopening the same saved session when available. Reopening refreshes current runtime configuration; it does not preserve live processes or automatically resume interrupted work. Revalidate the current workspace. Replace uses a fresh conversation when the assignment needs a different approach. Background completion arrives automatically. Once launched, continue independent work; when blocked on a required result, call wait_for_updates. Do not poll, sleep, or finish before integrating required results. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch. The launchable definitions and the concurrency limit are in the `delegation` runtime section.",
             REASONING_LEVELS.join(", "),
-            self.capability_catalog()
         );
         explicit_contract(
             self,
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_catalog_is_bounded_coarse_and_omits_internal_metadata() {
+    fn delegation_catalog_is_bounded_coarse_and_omits_internal_metadata() {
         let runs = SubagentRuns::new("catalog-contract", 3, |_| {});
         runs.set_types(
             (0..14)
@@ -1142,9 +1142,9 @@ mod tests {
                 .collect(),
         );
 
-        let catalog = AgentTool::new(runs).capability_catalog();
+        let catalog = delegation_catalog(&runs);
 
-        assert!(catalog.contains("Current concurrency limit: 3"));
+        assert!(catalog.contains("concurrency limit is 3"));
         assert!(catalog.contains("agent-0 [read-only, shell; Plan: yes]"));
         assert!(catalog.contains("agent-1 [write/execute, shell, MCP; Plan: no]"));
         assert!(catalog.contains("additional definitions omitted"));

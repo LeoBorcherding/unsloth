@@ -572,16 +572,7 @@ fn anchored_excerpt(content: &str, target: usize) -> String {
     let mut remaining = target - NOTICE.len() - 1;
     let mut output = String::new();
     for line in content.lines() {
-        // Reserve a stable label allowance so replay selects the same source
-        // rows despite random anchor lengths. Keep actual labels in the result.
-        let cost = line
-            .split_once('§')
-            .filter(|(word, _)| mimir_tools::line_anchors::is_anchor_word(word))
-            .map_or_else(
-                || line.chars().count(),
-                |(word, text)| word.len().max(64) + 1 + text.chars().count(),
-            )
-            .saturating_add(1);
+        let cost = line.chars().count() + 1;
         if cost > remaining {
             break;
         }

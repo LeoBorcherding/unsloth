@@ -4,7 +4,7 @@
 //! is the single place that reads, validates, resizes, encodes, and caches those
 //! sources before provider request construction sees them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +32,9 @@ const MAX_IMAGE_PATCHES: u32 = 1536;
 // Limit inline data to 4.5 MiB across all images replayed in one request.
 const MAX_REQUEST_IMAGE_BASE64_BYTES: usize = 9 * 1024 * 1024 / 2;
 const MAX_MODEL_IMAGE_BYTES: usize = MAX_REQUEST_IMAGE_BASE64_BYTES / 4 * 3;
+// Exceeding the replay budget evicts the oldest images down to this mark, so
+// the next eviction (and its prompt-cache break) is half a budget away.
+const REPLAY_LOW_WATER_BASE64_BYTES: usize = MAX_REQUEST_IMAGE_BASE64_BYTES / 2;
 const JPEG_QUALITY_STEPS: &[u8] = &[85, 75, 60, 45];
 const OMITTED_IMAGE_CONTEXT: &str = "[Image omitted from request replay.]";
 
@@ -80,67 +83,107 @@ pub(crate) fn prepare_image_block(agent: &Agent, source: &ImageSource) -> Result
     })
 }
 
+/// Prepares every image in request history and replays a stable subset inline.
+///
+/// Omitting an image rewrites the request from that image onward, which
+/// invalidates the provider's cached prefix there. The subset is therefore a
+/// pure function of the ordered image history (see `replay_selection`), so
+/// nothing about it needs to be persisted.
 pub(crate) fn prepare_message_images(agent: &Agent, messages: &mut [Message]) -> Result<()> {
-    let mut seen = HashSet::new();
-    let mut remaining = MAX_REQUEST_IMAGE_BASE64_BYTES;
-    for message in messages.iter_mut().rev() {
-        match message {
-            Message::User(message) => {
-                prepare_message_content(agent, &mut message.content, &mut seen, &mut remaining)?;
-            }
-            Message::Assistant(message) => {
-                prepare_message_content(agent, &mut message.content, &mut seen, &mut remaining)?;
-            }
-            Message::System(message) => {
-                prepare_message_content(agent, &mut message.content, &mut seen, &mut remaining)?;
-            }
-            Message::ToolResult(message) => {
-                if let ToolResultContent::Blocks(blocks) = &mut message.content {
-                    prepare_content_blocks(agent, blocks, &mut seen, &mut remaining)?;
-                }
+    let mut images = Vec::new();
+    for message in messages.iter_mut() {
+        for block in content_blocks_mut(message) {
+            if let ContentBlock::Image { source } = &*block {
+                let prepared = prepare_image(agent, source)?;
+                images.push((block, prepared));
             }
         }
     }
-    Ok(())
-}
-
-fn prepare_message_content(
-    agent: &Agent,
-    content: &mut MessageContent,
-    seen: &mut HashSet<ImageCacheKey>,
-    remaining: &mut usize,
-) -> Result<()> {
-    if let MessageContent::Blocks(blocks) = content {
-        prepare_content_blocks(agent, blocks, seen, remaining)?;
+    let selection = replay_selection(
+        &images
+            .iter()
+            .map(|(_, prepared)| {
+                (
+                    ImageCacheKey {
+                        sha256: prepared.metadata.sha256.clone(),
+                        detail: prepared.source.detail,
+                    },
+                    prepared.source.data.as_deref().map_or(0, str::len),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    for ((block, prepared), replayed) in images.into_iter().zip(selection) {
+        *block = if replayed {
+            ContentBlock::Image {
+                source: prepared.source,
+            }
+        } else {
+            ContentBlock::ModelContext {
+                text: OMITTED_IMAGE_CONTEXT.to_string(),
+            }
+        };
     }
     Ok(())
 }
 
-fn prepare_content_blocks(
-    agent: &Agent,
-    blocks: &mut [ContentBlock],
-    seen: &mut HashSet<ImageCacheKey>,
-    remaining: &mut usize,
-) -> Result<()> {
-    for block in blocks {
-        if let ContentBlock::Image { source } = block {
-            let prepared = prepare_image(agent, source)?;
-            let bytes = prepared.source.data.as_deref().map_or(0, str::len);
-            let key = ImageCacheKey {
-                sha256: prepared.metadata.sha256,
-                detail: prepared.source.detail,
+fn content_blocks_mut(message: &mut Message) -> &mut [ContentBlock] {
+    let content = match message {
+        Message::User(message) => &mut message.content,
+        Message::Assistant(message) => &mut message.content,
+        Message::System(message) => &mut message.content,
+        Message::ToolResult(message) => {
+            return match &mut message.content {
+                ToolResultContent::Blocks(blocks) => blocks,
+                ToolResultContent::Text(_) => &mut [],
             };
-            if bytes > *remaining || !seen.insert(key) {
-                *block = ContentBlock::ModelContext {
-                    text: OMITTED_IMAGE_CONTEXT.to_string(),
-                };
-            } else {
-                *remaining -= bytes;
-                *source = prepared.source;
+        }
+    };
+    match content {
+        MessageContent::Blocks(blocks) => blocks,
+        MessageContent::Text(_) => &mut [],
+    }
+}
+
+/// Chooses, oldest first, which images (key and base64 size) replay inline.
+///
+/// The choice only ever advances from the oldest end, and each prefix of the
+/// history decides its own images: appending an image never changes an earlier
+/// decision until the window exceeds the request budget. The oldest images are
+/// then evicted down to the low-water mark, so evictions (each a cache break
+/// from the oldest evicted image onward) stay rare, and an omitted image stays
+/// omitted. A repeated image replays once, at its first occurrence still inside
+/// the window; once that copy is evicted, the next copy replays.
+fn replay_selection(images: &[(ImageCacheKey, usize)]) -> Vec<bool> {
+    let mut start = 0;
+    let mut window = HashMap::<&ImageCacheKey, usize>::new();
+    let mut bytes = 0_usize;
+    for (index, (key, size)) in images.iter().enumerate() {
+        let copies = window.entry(key).or_default();
+        if *copies == 0 {
+            bytes += size;
+        }
+        *copies += 1;
+        if bytes > MAX_REQUEST_IMAGE_BASE64_BYTES {
+            while bytes > REPLAY_LOW_WATER_BASE64_BYTES && start < index {
+                let (evicted, size) = &images[start];
+                let copies = window
+                    .get_mut(evicted)
+                    .expect("every image in the window is counted");
+                *copies -= 1;
+                if *copies == 0 {
+                    bytes -= size;
+                }
+                start += 1;
             }
         }
     }
-    Ok(())
+    let mut replayed = HashSet::new();
+    images
+        .iter()
+        .enumerate()
+        .map(|(index, (key, _))| index >= start && replayed.insert(key))
+        .collect()
 }
 
 /// Converts a source image into an optimized base64 image source.
@@ -596,15 +639,105 @@ mod tests {
         else {
             panic!("expected blocks");
         };
-        assert!(matches!(old[0], ContentBlock::ModelContext { .. }));
-        assert!(matches!(new[0], ContentBlock::Image { .. }));
+        // The first copy stays inline so appending a repeat never rewrites it.
+        assert!(matches!(old[0], ContentBlock::Image { .. }));
+        assert!(matches!(new[0], ContentBlock::ModelContext { .. }));
+    }
 
-        let mut blocks = vec![ContentBlock::Image {
+    fn key(id: u8) -> ImageCacheKey {
+        ImageCacheKey {
+            sha256: id.to_string(),
+            detail: None,
+        }
+    }
+
+    /// Base64 bytes of a synthetic image: a fifth of the request budget.
+    const FIFTH: usize = MAX_REQUEST_IMAGE_BASE64_BYTES / 5;
+
+    #[test]
+    fn replay_selection_only_evicts_the_oldest_images_rarely_and_permanently() {
+        let images = (0..40).map(|id| (key(id), FIFTH)).collect::<Vec<_>>();
+        let mut previous: Vec<bool> = Vec::new();
+        let mut evictions = 0;
+        for len in 1..=images.len() {
+            let selection = replay_selection(&images[..len]);
+            // Omitted images are exactly an oldest prefix, within budget.
+            let first_replayed = selection.iter().position(|replayed| *replayed).unwrap();
+            assert!(selection[first_replayed..].iter().all(|replayed| *replayed));
+            assert!((len - first_replayed) * FIFTH <= MAX_REQUEST_IMAGE_BASE64_BYTES);
+            if selection[..previous.len()] != previous[..] {
+                evictions += 1;
+                // Once omitted, an image stays omitted.
+                assert!(
+                    previous
+                        .iter()
+                        .zip(&selection)
+                        .all(|(before, after)| *before || !*after)
+                );
+                // Eviction frees half the budget.
+                assert!((len - first_replayed) * FIFTH <= REPLAY_LOW_WATER_BASE64_BYTES);
+            }
+            previous = selection;
+        }
+        // Newest-first packing would move the cut on each of the 35 requests
+        // past the fifth image; evicting to the low-water mark leaves two
+        // images, so the cut moves once per four appended images.
+        assert_eq!(evictions, 9);
+    }
+
+    #[test]
+    fn replay_selection_keeps_the_first_windowed_copy_of_a_repeated_image() {
+        let small = MAX_REQUEST_IMAGE_BASE64_BYTES / 10;
+        assert_eq!(
+            replay_selection(&[(key(1), small), (key(2), small), (key(1), small)]),
+            [true, true, false]
+        );
+
+        // Re-sending an image after its first copy was evicted replays it again.
+        let history = [
+            (key(1), FIFTH),
+            (key(2), FIFTH * 2),
+            (key(3), FIFTH * 2),
+            (key(4), FIFTH),
+            (key(1), FIFTH),
+        ];
+        assert_eq!(
+            replay_selection(&history),
+            [false, false, false, true, true]
+        );
+    }
+
+    fn noisy_image_message(dir: &Path, index: u32) -> Message {
+        let path = dir.join(format!("noise-{index}.png"));
+        noisy_png(&path, 512, 512, index);
+        Message::user_blocks(vec![ContentBlock::Image {
             source: ImageSource::local_path(path.to_string_lossy().into_owned(), None),
-        }];
-        prepare_content_blocks(&runtime, &mut blocks, &mut HashSet::new(), &mut 0)
-            .expect("image should prepare");
-        assert!(matches!(blocks[0], ContentBlock::ModelContext { .. }));
+        }])
+    }
+
+    #[test]
+    fn consecutive_requests_keep_an_identical_prefix_as_images_are_appended() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = agent(temp.path());
+        let mut history = Vec::new();
+        let mut previous: Vec<Message> = Vec::new();
+        let mut rewritten_requests = Vec::new();
+        for index in 1..=7 {
+            history.push(noisy_image_message(temp.path(), index));
+            history.push(Message::assistant(format!("Looked at image {index}.")));
+            let mut request = history.clone();
+            prepare_message_images(&runtime, &mut request).unwrap();
+            assert!(replay_image_bytes(&request) <= MAX_REQUEST_IMAGE_BASE64_BYTES);
+            assert!(replay_image_bytes(&request[request.len() - 2..]) > 0);
+            if request[..previous.len()] != previous[..] {
+                rewritten_requests.push(index);
+            }
+            previous = request;
+        }
+        // Each ~1.4 MB image fits three to a request. Only the requests that
+        // cross the budget rewrite history; every other request extends the
+        // previous one byte for byte.
+        assert_eq!(rewritten_requests, [4, 7]);
     }
 
     fn noisy_png(path: &Path, width: u32, height: u32, mut seed: u32) {

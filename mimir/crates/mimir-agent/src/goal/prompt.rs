@@ -1,5 +1,5 @@
 pub(crate) const GOAL_PROMPT: &str = "### ACTIVE GOAL
-You are working on a persistent goal: an objective the user expects you to finish without further input. The goal_state section holds the objective and its progress; execution_state holds the time remaining. Build mode's tools and workflow apply.
+You are working on a persistent goal: an objective the user expects you to finish without further input. The goal_state section holds the objective and its progress; execution_state/time holds the time remaining. Build mode's tools and workflow apply.
 
 Objective
 - Keep the whole objective. Do not narrow it to an easier subset, substitute a proxy that merely passes, or expand it with unrelated improvements. Later user messages refine it; an edited objective replaces it.

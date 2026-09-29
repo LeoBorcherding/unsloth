@@ -240,26 +240,27 @@ async fn records_and_replays_client_cancellation_strictly() {
     drop(socket);
     replay.finish().await.unwrap();
 
-    let wrong_tape = directory.path().join("wrong-client-boundary.json");
-    let mut wrong_boundary = cassette.clone();
-    let events = wrong_boundary["interactions"][0]["response"]["websocket"]
+    // Whether an abrupt close reads as EOF or a reset is socket timing, so a
+    // recorded reset replays against a client that ends with EOF.
+    let reset_tape = directory.path().join("reset-client-boundary.json");
+    let mut reset_boundary = cassette.clone();
+    let events = reset_boundary["interactions"][0]["response"]["websocket"]
         .as_array_mut()
         .unwrap();
     events.last_mut().unwrap()["message"]["data"] = "reset".into();
     tokio::fs::write(
-        &wrong_tape,
-        serde_json::to_vec_pretty(&wrong_boundary).unwrap(),
+        &reset_tape,
+        serde_json::to_vec_pretty(&reset_boundary).unwrap(),
     )
     .await
     .unwrap();
-    let replay = ReplayServer::start(&wrong_tape, TransportOptions::default())
+    let replay = ReplayServer::start(&reset_tape, TransportOptions::default())
         .await
         .unwrap();
-    let mut socket = connect_abrupt(&replay.endpoint(), "wrong-client-boundary").await;
+    let mut socket = connect_abrupt(&replay.endpoint(), "reset-client-boundary").await;
     exchange_one(&mut socket).await;
     drop(socket);
-    let error = replay.finish().await.unwrap_err().to_string();
-    assert!(error.contains("disconnect mismatch"), "{error}");
+    replay.finish().await.unwrap();
 
     let replay = ReplayServer::start(&tape, TransportOptions::default())
         .await

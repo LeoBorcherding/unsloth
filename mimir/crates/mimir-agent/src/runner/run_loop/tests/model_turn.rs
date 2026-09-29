@@ -687,7 +687,7 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let requests = captured.requests();
     let first_state = crate::runner::retained_context::text(&requests[0]);
     let retry_state = crate::runner::retained_context::text(&requests[1]);
-    assert!(first_state.contains("0s elapsed"));
+    assert!(first_state.contains("Time: between 1m and 2m remaining"));
     assert_eq!(first_state, retry_state);
     assert!(events.iter().any(|event| {
         matches!(
@@ -1360,5 +1360,105 @@ async fn clean_eof_main_stream_is_retryable_failure_without_usage_fact() {
             .await
             .expect("usage journal should load")
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn assistant_messages_persist_the_cache_decision_and_requested_key() {
+    struct CacheDecisionProvider;
+
+    #[async_trait]
+    impl Provider for CacheDecisionProvider {
+        fn name(&self) -> &'static str {
+            "cache-decision"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            TEST_CONTEXT_WINDOW
+        }
+
+        fn capabilities(&self, _: &str) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        fn cache_hint_policy(&self) -> mimir_provider::ProviderCacheHintPolicy {
+            mimir_provider::ProviderCacheHintPolicy::openai_responses()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            tokio::spawn(async move {
+                let events = [
+                    StreamEvent::CacheDecision(mimir_types::CacheDecision {
+                        transport: mimir_types::CacheTransport::Websocket,
+                        websocket_reused: true,
+                        continuation: mimir_types::CacheContinuation::Delta,
+                        reset_reason: None,
+                    }),
+                    StreamEvent::ContentBlockStart {
+                        index: 0,
+                        block_type: "text".to_string(),
+                        id: None,
+                        name: None,
+                        provider_data: serde_json::Value::Null,
+                    },
+                    StreamEvent::TextDelta {
+                        index: 0,
+                        text: "answer".to_string(),
+                    },
+                    StreamEvent::ContentBlockStop { index: 0 },
+                    StreamEvent::MessageDelta {
+                        stop_reason: Some(StopReason::EndTurn),
+                        usage: Some(Usage {
+                            input_tokens: 10,
+                            output_tokens: 1,
+                            ..Usage::default()
+                        }),
+                    },
+                    StreamEvent::MessageStop,
+                ];
+                for event in events {
+                    let _ = tx.send(event).await;
+                }
+            });
+            Ok(CompletionStream::new(rx))
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let agent = |memory| {
+        Agent::builder()
+            .provider(CacheDecisionProvider)
+            .memory(memory)
+            .session_id("cache-diagnostics")
+            .model("model")
+            .build()
+            .unwrap()
+    };
+    let memory = || mimir_memory::JsonlSessionStore::with_cwd(temp.path(), temp.path());
+    collect_stream_events(Arc::new(agent(memory())), "hello").await;
+
+    let reopened = agent(memory());
+    crate::runner::history::load_session_history_silent(&reopened)
+        .await
+        .unwrap();
+    let Some(Message::Assistant(answer)) = reopened.messages().pop() else {
+        panic!("the answer should be persisted last");
+    };
+    assert_eq!(
+        answer.provider_data["cacheDecision"],
+        serde_json::json!({
+            "transport": "websocket",
+            "websocket_reused": true,
+            "continuation": "delta",
+            "reset_reason": null,
+        })
+    );
+    assert!(
+        answer.provider_data["promptCacheKey"]
+            .as_str()
+            .is_some_and(|key| key.starts_with("mimir-primary-")),
+        "{}",
+        answer.provider_data
     );
 }

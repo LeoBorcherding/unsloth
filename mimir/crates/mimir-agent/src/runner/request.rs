@@ -1101,9 +1101,16 @@ fn contract_options_for_turn(
                 .to_string();
                 context.push(ContractBlock::new("goal_state", text));
             }
+            if let Some(catalog) = agent
+                .runtime
+                .tool_extensions
+                .get::<crate::DelegationCatalog>()
+            {
+                context.push(ContractBlock::new("delegation", catalog.render()));
+            }
+            context.extend(execution_state::assemble(agent, execution, messages));
             context
         },
-        execution_state: Some(execution_state::assemble(agent, execution, messages)),
 
         goal: agent
             .runtime
@@ -1813,8 +1820,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn delegation_catalog_is_a_runtime_section_not_tool_text() {
+        let agent = cache_agent("cache-a", "model-a", None, coding_tools());
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let execution = ExecutionController::new(None);
+        let request = || {
+            build_completion_request_with_guidance(
+                &agent,
+                vec![Message::user("delegate the audit")],
+                Vec::new(),
+                selection,
+                &execution,
+            )
+            .request
+        };
+        let without = request();
+        let definitions = std::sync::Arc::new(std::sync::Mutex::new("- explore".to_string()));
+        let shown = definitions.clone();
+        agent
+            .runtime
+            .tool_extensions
+            .insert(crate::DelegationCatalog::new(move || {
+                shown.lock().unwrap().clone()
+            }));
+        let first = request();
+        *definitions.lock().unwrap() = "- explore\n- review".to_string();
+        let reloaded = request();
+
+        let context = super::super::retained_context::text;
+        assert!(!context(&without).contains("- explore"));
+        assert!(context(&first).starts_with("- explore\n"));
+        assert!(context(&reloaded).contains("- explore\n- review"));
+        // Reloading definitions changes only the retained section.
+        assert_eq!(first.instructions.stable, reloaded.instructions.stable);
+        assert_eq!(first.tools, reloaded.tools);
+        assert_eq!(without.tools, first.tools);
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn timing_changes_only_request_local_execution_state() {
+    async fn timing_changes_only_the_banded_time_section() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
         let window = crate::ExecutionWindow::new(
@@ -1834,7 +1879,9 @@ mod tests {
         };
 
         let explore = request();
-        tokio::time::advance(Duration::from_secs(65)).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let same_band = request();
+        tokio::time::advance(Duration::from_secs(45)).await;
         let validate = request();
 
         assert_eq!(explore.instructions.stable, validate.instructions.stable);
@@ -1843,19 +1890,16 @@ mod tests {
             explore.options.cache_affinity,
             validate.options.cache_affinity
         );
-        assert!(
-            Some(super::super::retained_context::text(&explore)).is_some_and(|context| {
-                context.contains("0s elapsed")
-                    && context.contains("0s elapsed; 1m 40s remaining")
-                    && !context.contains("phase ")
-            })
-        );
-        assert!(
-            Some(super::super::retained_context::text(&validate)).is_some_and(|context| {
-                context.contains("1m 5s elapsed; 35s remaining") && !context.contains("phase ")
-            })
-        );
-        assert!(!super::super::retained_context::text(&validate).contains("turn"));
+        let context = super::super::retained_context::text;
+        assert!(context(&explore).contains("Time: between 1m and 2m remaining"));
+        // Twenty seconds later the band is unchanged, so no update would follow.
+        assert_eq!(context(&explore), context(&same_band));
+        assert!(context(&validate).contains("Time: between 30s and 1m remaining"));
+        for request in [&explore, &validate] {
+            assert!(!context(request).contains("elapsed"));
+            assert!(!context(request).contains("phase "));
+        }
+        assert!(!context(&validate).contains("turn"));
     }
     #[tokio::test]
     async fn plan_lifecycle_reports_files_edited_after_they_were_recorded() {

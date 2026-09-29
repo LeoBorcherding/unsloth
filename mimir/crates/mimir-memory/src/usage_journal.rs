@@ -81,6 +81,15 @@ pub enum UsageSource {
     BranchSummary,
 }
 
+impl UsageSource {
+    /// Whether the request is one of the conversation's own model turns
+    /// rather than an auxiliary call made on its behalf.
+    #[must_use]
+    pub const fn is_conversation(self) -> bool {
+        matches!(self, Self::Main | Self::Retry)
+    }
+}
+
 /// Aggregated global usage for the current local calendar periods.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageSnapshot {
@@ -117,6 +126,67 @@ pub struct UsageTotals {
     pub requests: u64,
     pub sessions: u64,
     pub active_days: u64,
+    /// The conversation's own model turns (first attempts and retries). The
+    /// remaining requests are auxiliary calls (compaction, summaries, mode
+    /// classification, goal review), whose one-off prompts rarely hit the
+    /// cache and would otherwise dilute the conversation's cache ratio.
+    pub conversation: CacheTotals,
+}
+
+impl UsageTotals {
+    /// Cache figures of every request in these totals.
+    #[must_use]
+    pub const fn cache(&self) -> CacheTotals {
+        CacheTotals {
+            requests: self.requests,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_read_reported_requests: self.cache_read_reported_requests,
+            cache_reported_input_tokens: self.cache_reported_input_tokens,
+        }
+    }
+
+    /// Cache figures of the auxiliary requests: all but the conversation's.
+    #[must_use]
+    pub const fn auxiliary(&self) -> CacheTotals {
+        CacheTotals {
+            requests: self.requests.saturating_sub(self.conversation.requests),
+            cache_read_tokens: self
+                .cache_read_tokens
+                .saturating_sub(self.conversation.cache_read_tokens),
+            cache_read_reported_requests: self
+                .cache_read_reported_requests
+                .saturating_sub(self.conversation.cache_read_reported_requests),
+            cache_reported_input_tokens: self
+                .cache_reported_input_tokens
+                .saturating_sub(self.conversation.cache_reported_input_tokens),
+        }
+    }
+}
+
+/// Cache-read figures of one group of requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheTotals {
+    pub requests: u64,
+    pub cache_read_tokens: u64,
+    /// Requests with an explicit cache-read count, including zero.
+    pub cache_read_reported_requests: u64,
+    /// Total input of requests with explicit cache-read telemetry.
+    pub cache_reported_input_tokens: u64,
+}
+
+impl CacheTotals {
+    fn add(&mut self, other: Self) {
+        self.requests = self.requests.saturating_add(other.requests);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(other.cache_read_tokens);
+        self.cache_read_reported_requests = self
+            .cache_read_reported_requests
+            .saturating_add(other.cache_read_reported_requests);
+        self.cache_reported_input_tokens = self
+            .cache_reported_input_tokens
+            .saturating_add(other.cache_reported_input_tokens);
+    }
 }
 
 /// One local calendar day in the trailing activity window.
@@ -921,6 +991,7 @@ mod tests {
                 sessions: 2,
 
                 active_days: 1,
+                conversation: snapshot.overview.overall.conversation,
             }
         );
         assert_eq!(snapshot.overview.session.requests, 2);
@@ -947,6 +1018,66 @@ mod tests {
                 .filter(|day| day.requests > 0)
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn conversation_cache_totals_exclude_auxiliary_requests() {
+        let usage = |input_tokens, cache_read_tokens| Usage {
+            input_tokens,
+            cache_read_tokens,
+            ..Usage::default()
+        };
+        let records = [
+            (UsageSource::Main, usage(1_000, 990)),
+            (UsageSource::Retry, usage(1_000, 980)),
+            (UsageSource::Compaction, usage(2_000, 20)),
+            (UsageSource::Classifier, usage(100, 0)),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (source, usage))| {
+            let id = index.to_string();
+            record(
+                &id,
+                "2026-04-08T10:00:00Z",
+                "r",
+                "s",
+                "p",
+                "m",
+                source,
+                usage,
+            )
+        })
+        .collect::<Vec<_>>();
+
+        let totals = aggregate_usage(
+            &records,
+            utc("2026-04-08T12:00:00Z"),
+            &FixedOffset::east_opt(0).unwrap(),
+            "r",
+        )
+        .overview
+        .overall;
+
+        assert_eq!(totals.requests, 4);
+        assert_eq!(
+            totals.conversation,
+            CacheTotals {
+                requests: 2,
+                cache_read_tokens: 1_970,
+                cache_read_reported_requests: 2,
+                cache_reported_input_tokens: 2_000,
+            }
+        );
+        assert_eq!(
+            totals.auxiliary(),
+            CacheTotals {
+                requests: 2,
+                cache_read_tokens: 20,
+                cache_read_reported_requests: 1,
+                cache_reported_input_tokens: 2_000,
+            }
         );
     }
 

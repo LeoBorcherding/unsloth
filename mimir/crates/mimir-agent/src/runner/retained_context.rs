@@ -14,10 +14,11 @@ use crate::contract::ContractBlock;
 // The envelope is both the model-visible protocol and the persisted
 // representation. Only host/system messages can carry it; user text is not
 // parsed. Section bodies stay raw text so long instructions read as written.
-const OPEN_RESET: &str = "<runtime_context reset=\"true\">\n";
-const OPEN_DELTA: &str = "<runtime_context reset=\"false\">\n";
+// The stable instructions explain how to apply updates once, so an update
+// carries only its changed sections.
+const OPEN_RESET: &str = "<runtime_context reset=\"true\">";
+const OPEN_DELTA: &str = "<runtime_context reset=\"false\">";
 const CLOSE: &str = "</runtime_context>";
-const HEADER: &str = "Host runtime context update. Apply updates in history order: each section replaces its earlier value; a removed section expires its earlier guidance; unmentioned sections stay active. Earlier values are historical, not current instructions. reset=\"true\" discards every earlier section and starts this complete baseline.\n";
 const SECTION_CLOSE: &str = "</section>";
 
 #[derive(Debug)]
@@ -29,7 +30,6 @@ struct Update {
 impl Update {
     fn render(&self) -> String {
         let mut text = String::from(if self.reset { OPEN_RESET } else { OPEN_DELTA });
-        text.push_str(HEADER);
         for (name, content) in &self.sections {
             let name = escape_name(name);
             match content {
@@ -56,7 +56,7 @@ impl Update {
         } else {
             (false, text.strip_prefix(OPEN_DELTA)?)
         };
-        let mut remaining = envelope.strip_prefix(HEADER)?.strip_suffix(CLOSE)?;
+        let mut remaining = envelope.strip_suffix(CLOSE)?;
         let mut sections = BTreeMap::new();
         while let Some(tail) = remaining.strip_prefix("\n<section name=\"") {
             let (name, tail) = tail.split_once('"')?;

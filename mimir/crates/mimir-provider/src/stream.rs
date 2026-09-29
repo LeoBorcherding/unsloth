@@ -2,8 +2,8 @@
 
 use crate::tool_args::parse_tool_arguments;
 use mimir_types::{
-    ContentBlock, Message, MessageContent, MessageMetadata, ProviderMetadata, Result, StopReason,
-    StreamEvent, ThinkingKind, Usage,
+    CacheDecision, ContentBlock, Message, MessageContent, MessageMetadata, ProviderMetadata,
+    Result, StopReason, StreamEvent, ThinkingKind, Usage,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -69,6 +69,10 @@ pub struct StreamAccumulator {
     usage: Usage,
     model: Option<String>,
     message_id: Option<String>,
+    /// The provider's last cache/transport decision for this attempt (a
+    /// reconnect or fallback supersedes the initial one), persisted with the
+    /// message so a cache miss can be attributed later.
+    cache_decision: Option<CacheDecision>,
     /// When the previous content block ended, initially the attempt start. A
     /// thinking block lasts from here, so reasoning before its first delta counts.
     previous_block_end: Instant,
@@ -85,6 +89,7 @@ impl StreamAccumulator {
             usage: Usage::default(),
             model: None,
             message_id: None,
+            cache_decision: None,
             previous_block_end: Instant::now(),
         }
     }
@@ -159,10 +164,8 @@ impl StreamAccumulator {
                     self.usage.merge(&u);
                 }
             }
-            StreamEvent::MessageStop
-            | StreamEvent::Ping
-            | StreamEvent::CacheDecision(_)
-            | StreamEvent::Error { .. } => {}
+            StreamEvent::CacheDecision(decision) => self.cache_decision = Some(decision),
+            StreamEvent::MessageStop | StreamEvent::Ping | StreamEvent::Error { .. } => {}
         }
     }
 
@@ -261,6 +264,12 @@ impl StreamAccumulator {
         let mut provider_data = serde_json::Map::new();
         if let Some(id) = self.message_id.filter(|id| !id.is_empty()) {
             provider_data.insert("providerMessageId".to_string(), id.into());
+        }
+        if let Some(decision) = self.cache_decision.take() {
+            provider_data.insert(
+                "cacheDecision".to_string(),
+                serde_json::to_value(decision).unwrap_or_default(),
+            );
         }
         if let Some(diagnostic) = protocol_diagnostic {
             provider_data.insert(
@@ -444,6 +453,41 @@ impl Default for StreamAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_persists_the_attempts_final_cache_decision() {
+        let decision = |reset_reason: Option<mimir_types::CacheResetReason>| CacheDecision {
+            transport: mimir_types::CacheTransport::Websocket,
+            websocket_reused: reset_reason.is_none(),
+            continuation: mimir_types::CacheContinuation::Full,
+            reset_reason,
+        };
+        let mut accumulator = StreamAccumulator::new();
+        accumulator.process_event(StreamEvent::CacheDecision(decision(None)));
+        accumulator.process_event(StreamEvent::CacheDecision(decision(Some(
+            mimir_types::CacheResetReason::WebsocketRetry,
+        ))));
+        accumulator.process_event(StreamEvent::MessageStop);
+
+        let Message::Assistant(message) = accumulator.into_response().unwrap().message else {
+            panic!("expected assistant message");
+        };
+        assert_eq!(
+            message.provider_data["cacheDecision"],
+            serde_json::json!({
+                "transport": "websocket",
+                "websocket_reused": false,
+                "continuation": "full",
+                "reset_reason": "websocket_retry",
+            })
+        );
+
+        let Message::Assistant(message) = StreamAccumulator::new().into_response().unwrap().message
+        else {
+            panic!("expected assistant message");
+        };
+        assert!(message.provider_data.is_null());
+    }
 
     #[test]
     fn tool_call_block_preserves_provider_data() {

@@ -18,12 +18,12 @@ pub struct RuntimeContextUpdate {
 #[must_use]
 pub fn runtime_context_update(text: &str) -> Option<RuntimeContextUpdate> {
     let (reset, envelope) =
-        if let Some(body) = text.strip_prefix("<runtime_context reset=\"true\">\n") {
+        if let Some(body) = text.strip_prefix("<runtime_context reset=\"true\">") {
             (true, body)
         } else {
             (
                 false,
-                text.strip_prefix("<runtime_context reset=\"false\">\n")?,
+                text.strip_prefix("<runtime_context reset=\"false\">")?,
             )
         };
     let mut sections = BTreeMap::new();
