@@ -1,19 +1,29 @@
 use std::path::Path;
 
-use crate::state::{InputMode, PlanAction, PlanReadyPreview};
+use crate::state::{InputMode, PlanAction};
 
 use super::App;
 
 impl App {
     pub(super) fn handle_plan_action(&mut self, action: PlanAction) {
         match action {
-            PlanAction::Implement => self.implement_current_plan(),
+            PlanAction::Implement => {
+                self.implement_current_plan(mimir_plugin::session_control::PlanDecision::Implement);
+            }
+            PlanAction::ImplementFresh => {
+                self.implement_current_plan(
+                    mimir_plugin::session_control::PlanDecision::ImplementFresh,
+                );
+            }
             PlanAction::SaveAndStop => self.save_plan_and_stop(),
             PlanAction::ViewPlan => self.toggle_plan_view(),
         }
     }
 
-    pub(super) fn implement_current_plan(&mut self) {
+    pub(super) fn implement_current_plan(
+        &mut self,
+        decision: mimir_plugin::session_control::PlanDecision,
+    ) {
         if self.session.runtime_state.is_none() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
@@ -28,10 +38,7 @@ impl App {
             return;
         };
 
-        self.start_plan_decision(
-            current_document,
-            mimir_plugin::session_control::PlanDecision::Implement,
-        );
+        self.start_plan_decision(current_document, decision);
     }
 
     fn start_plan_decision(
@@ -77,7 +84,6 @@ impl App {
         self.state.plan.finish_planning();
         self.state.plan.close_view();
         self.state.set_input_mode(InputMode::Chat);
-        self.sync_runtime_plan_artifact();
         self.state.request_redraw();
     }
 
@@ -96,7 +102,6 @@ impl App {
         match crate::plan::PlanStore::load_artifact(&artifact) {
             Ok(Some(document)) => {
                 if self.state.plan.set_document(document) {
-                    self.sync_runtime_plan_artifact();
                     self.sync_plan_artifact_watch();
                     true
                 } else {
@@ -104,34 +109,23 @@ impl App {
                 }
             }
             Ok(None) => {
-                self.plan_unavailable(
-                    format!(
-                        "Plan unavailable · {} · file is missing",
-                        artifact.path().display()
-                    ),
-                    false,
-                );
+                self.plan_unavailable(format!(
+                    "Plan unavailable · {} · file is missing",
+                    artifact.path().display()
+                ));
                 false
             }
             Err(error) => {
-                self.plan_unavailable(
-                    format!("Plan unavailable · {error}"),
-                    error.is_invalid_body(),
-                );
+                self.plan_unavailable(format!("Plan unavailable · {error}"));
                 false
             }
         }
     }
 
-    fn plan_unavailable(&mut self, diagnostic: String, invalid_body: bool) {
-        if self
-            .state
-            .plan
-            .mark_unavailable(diagnostic.clone(), invalid_body)
-        {
+    fn plan_unavailable(&mut self, diagnostic: String) {
+        if self.state.plan.mark_unavailable(diagnostic.clone()) {
             self.state.push_system(diagnostic);
         }
-        self.sync_runtime_plan_artifact();
         self.sync_plan_artifact_watch();
     }
 
@@ -161,9 +155,6 @@ impl App {
 
     pub(super) fn clear_current_plan(&mut self) {
         self.state.plan.clear_document();
-        if let Some(state) = &self.session.runtime_state {
-            state.clear_plan_file();
-        }
         self.plan_watcher.clear();
     }
 
@@ -173,7 +164,6 @@ impl App {
         }
 
         if self.state.plan.finish_review_finalization() {
-            self.sync_runtime_plan_artifact();
             return;
         }
 
@@ -186,9 +176,7 @@ impl App {
 
     pub(super) fn handle_plan_proposal(
         &mut self,
-        tool_id: &str,
         session_id: &str,
-        notice_kind: mimir_memory::PlanNoticeKind,
         document: Option<crate::plan::PlanDocument>,
     ) {
         if !self.state.is_plan_mode() {
@@ -206,16 +194,9 @@ impl App {
             return;
         };
 
-        let preview = PlanReadyPreview::from_document(&document, notice_kind);
-        let lifecycle = document.lifecycle(
-            mimir_memory::PlanLifecycleStatus::ReviewPending,
-            notice_kind,
-            Some(tool_id.to_string()),
-        );
+        let lifecycle = document.lifecycle(mimir_memory::PlanLifecycleStatus::ReviewPending);
         self.state.plan.set_document(document);
         self.state.plan.set_finalizing_lifecycle(lifecycle);
-        self.sync_runtime_plan_artifact();
-        self.state.transcript.show_plan_ready(preview);
         self.sync_plan_artifact_watch();
         self.refresh_status_from_session();
     }
@@ -270,26 +251,6 @@ impl App {
         if let Err(error) = self.plan_watcher.watch(&artifact, &sender) {
             self.state
                 .push_system(format!("Error watching plan: {error}"));
-        }
-    }
-
-    pub(super) fn sync_runtime_plan_artifact(&self) {
-        let Some(state) = &self.session.runtime_state else {
-            return;
-        };
-        let artifact = self.state.plan.refinable_artifact().filter(|_| {
-            self.state
-                .plan
-                .lifecycle()
-                .is_some_and(|lifecycle| lifecycle.status.is_refinable())
-        });
-        if let Some(artifact) = artifact {
-            state.set_plan_file(mimir_tools::PlanFileArtifact::new(
-                artifact.path().to_path_buf(),
-                Some(artifact.identity().display_name.clone()),
-            ));
-        } else {
-            state.clear_plan_file();
         }
     }
 }

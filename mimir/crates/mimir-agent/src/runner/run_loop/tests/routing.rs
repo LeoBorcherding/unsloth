@@ -950,7 +950,6 @@ async fn matching_acceptance_pack_is_injected_only_into_request_guidance() {
 
     let request = &captured.requests()[0];
     let request_local = crate::runner::retained_context::text(request);
-    assert!(request_local.contains("<request_local_guidance>"));
     assert!(request_local.contains("[frontend_visual_verification]"));
     assert!(
         request_local.contains("Explicit user requirements and project instructions have higher priority")
@@ -1002,12 +1001,16 @@ async fn role_prompt_is_separate_from_project_guidelines() {
 }
 
 #[tokio::test]
-async fn plan_mode_instructions_are_request_local_system_text() {
+async fn switching_to_plan_appends_the_mode_and_keeps_the_cached_prefix() {
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
         .prompt_context_registry(prompt_context("base instructions"))
+        .tool(mimir_tools::file_read::ReadFileTool)
+        .tool(mimir_tools::anchor_edit::EditFileTool)
+        .tool(mimir_tools::shell::ShellTool)
+        .tool(mimir_tools::status_update::StatusUpdateTool)
         .build()
         .expect("agent should build");
 
@@ -1020,121 +1023,30 @@ async fn plan_mode_instructions_are_request_local_system_text() {
         .expect("plan-mode run should complete");
 
     let requests = captured.requests();
-    assert!(requests.len() >= 2);
-    assert!(
-        !requests[0]
-            .instructions.stable
-            .as_deref()
-            .is_some_and(|system| system.contains("Planning only"))
+    let (build, plan) = (&requests[0], requests.last().expect("plan request"));
+    assert_eq!(plan.instructions.stable, build.instructions.stable);
+    assert_eq!(plan.tools, build.tools);
+    assert_eq!(
+        plan.options.cache_affinity.prompt_cache_key,
+        build.options.cache_affinity.prompt_cache_key
     );
-    let plan_request = requests.last().expect("plan request should be captured");
-    assert!(plan_request.instructions.stable.as_deref().is_some_and(
-        |system| system.contains("## Mode Contract")
-            && system.contains("You are operating in [PLAN] mode.")
-            && system.contains("## EVIDENCE-LED INVESTIGATION")
-            && system.contains("Call `submit` with `name`, `proposal`, and `delivery_plan`")
-            && system.contains("There are no mandatory question rounds")
-            && !system.contains("submit_plan")
-    ));
+    // The earlier request is an exact prefix of the later one.
+    assert_eq!(plan.messages[..build.messages.len()], build.messages[..]);
+    let update = plan.messages.last().expect("mode update").model_text();
+    assert!(update.contains("<section name=\"mode\">\n### ACTIVE MODE\nYou are operating in [PLAN] mode"));
+    let user = plan
+        .messages
+        .iter()
+        .rev()
+        .find(|message| matches!(message, Message::User(_)))
+        .expect("plan request user turn")
+        .model_text();
+    assert!(user.starts_with("<issue_description mode=\"plan\">"));
     assert!(
         agent
             .messages()
             .iter()
-            .all(|message| { !message.display_text().contains("## Mode Contract") })
-    );
-}
-
-#[tokio::test]
-async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
-    let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
-    let captured = provider.clone();
-    let agent = Agent::builder()
-        .provider(provider)
-        .tool(mimir_tools::file_read::ReadFileTool)
-        .tool(mimir_tools::glob_tool::GlobTool)
-        .tool(mimir_tools::grep_tool::GrepTool)
-        .tool(mimir_tools::file_write::WriteFileTool)
-        .tool(mimir_tools::anchor_edit::EditFileTool)
-        .tool(mimir_tools::shell::ShellTool)
-        .tool(mimir_tools::status_update::StatusUpdateTool)
-        .tool(mimir_tools::submit::SubmitTool)
-        .tool(mimir_tools::intermediate_answer::IntermediateAnswerTool)
-        .build()
-        .expect("agent should build");
-
-    run_agent(&agent, RunInput::new("default work"))
-        .await
-        .expect("default-mode run should complete");
-    agent.set_mode(crate::SessionMode::Plan);
-    run_agent(&agent, RunInput::new("plan this"))
-        .await
-        .expect("plan-mode run should complete");
-
-    let requests = captured.requests();
-    assert!(requests.len() >= 2);
-
-    let default_tools: Vec<_> = requests[0]
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect();
-    assert!(default_tools.contains(&mimir_tools::tool_names::READ_FILE));
-    assert!(default_tools.contains(&mimir_tools::tool_names::GLOB));
-    assert!(default_tools.contains(&mimir_tools::tool_names::GREP));
-    assert!(default_tools.contains(&mimir_tools::tool_names::WRITE_FILE));
-    assert!(default_tools.contains(&mimir_tools::tool_names::EDIT_FILE));
-    assert!(default_tools.contains(&mimir_tools::tool_names::SHELL));
-    assert!(default_tools.contains(&mimir_tools::tool_names::UPDATE_STATUS));
-    assert!(!default_tools.contains(&mimir_tools::tool_names::SUBMIT));
-    assert!(!default_tools.contains(&mimir_tools::tool_names::INTERMEDIATE_ANSWER));
-
-    let plan_tools: Vec<_> = requests[1]
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect();
-    assert!(plan_tools.contains(&mimir_tools::tool_names::READ_FILE));
-    assert!(plan_tools.contains(&mimir_tools::tool_names::GLOB));
-    assert!(plan_tools.contains(&mimir_tools::tool_names::GREP));
-    assert!(!plan_tools.contains(&mimir_tools::tool_names::UPDATE_STATUS));
-    assert!(plan_tools.contains(&mimir_tools::tool_names::SUBMIT));
-    assert!(plan_tools.contains(&mimir_tools::tool_names::INTERMEDIATE_ANSWER));
-    assert!(plan_tools.contains(&mimir_tools::tool_names::SHELL));
-
-    let plan_shell = requests[1]
-        .tools
-        .iter()
-        .find(|tool| tool.name == mimir_tools::tool_names::SHELL)
-        .expect("plan mode should expose shell");
-    assert!(plan_shell.description.contains("brave-by-default"));
-    assert!(
-        plan_shell
-            .description
-            .contains("no built-in command allowlist")
-    );
-    assert!(
-        plan_shell
-            .description
-            .contains("terminal status as authoritative")
-    );
-    assert!(!plan_tools.contains(&mimir_tools::tool_names::WRITE_FILE));
-    assert!(!plan_tools.contains(&mimir_tools::tool_names::EDIT_FILE));
-
-    let plan_read = requests[1]
-        .tools
-        .iter()
-        .find(|tool| tool.name == mimir_tools::tool_names::READ_FILE)
-        .expect("plan mode should expose read_file");
-    assert!(plan_read.description.contains("regular text file"));
-    assert!(
-        plan_read
-            .description
-            .contains("directory paths are invalid")
-    );
-    assert!(
-        plan_read.input_schema["properties"]["paths"]["description"]
-            .as_str()
-            .is_some_and(|description| description.contains("Directory paths are not valid"))
+            .all(|message| !message.display_text().contains("ACTIVE MODE"))
     );
 }
 
@@ -1167,15 +1079,10 @@ async fn plan_mode_prose_only_end_turn_does_not_retry_or_rewrite_history() {
 }
 
 #[tokio::test]
-async fn submit_tool_result_emits_plan_submitted() {
-    let provider = StaticToolCallProvider::new(
-        mimir_tools::tool_names::SUBMIT,
-        review_ready_submit_input(),
-    );
+async fn proposed_plan_block_emits_one_parsed_proposal() {
     let agent = Arc::new(
         Agent::builder()
-            .provider(provider)
-            .tool(mimir_tools::submit::SubmitTool)
+            .provider(StaticTextProvider::new(PROPOSED_PLAN_ANSWER))
             .session_id("plan-session")
             .build()
             .expect("agent should build"),
@@ -1183,96 +1090,42 @@ async fn submit_tool_result_emits_plan_submitted() {
     agent.set_mode(crate::SessionMode::Plan);
 
     let events = collect_stream_events(Arc::clone(&agent), "plan formatting").await;
-
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::Plan(PlanEvent::Submitted { id, session_id, plan })
-                if id == "tool-call-1" && session_id == "plan-session" && plan == &expected_plan_proposal()
-        )
-    }));
+    let proposals = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Plan(PlanEvent::Proposed {
+                session_id,
+                markdown,
+                ..
+            }) => Some((session_id, markdown)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(proposals.len(), 1);
+    let (session_id, markdown) = proposals[0];
+    assert_eq!(session_id, "plan-session");
+    assert!(markdown.starts_with("# formatter-plan\n## Requirements"));
+    assert_eq!(
+        mimir_types::PlanProposal::from_markdown(markdown),
+        Some(expected_plan_proposal())
+    );
 }
 
 #[tokio::test]
-async fn prior_transcript_submission_does_not_turn_a_new_plan_into_an_update() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
-    memory
-        .checkpoint(
-            "plan-session",
-            &[
-                Message::user("plan formatting"),
-                Message::tool_result_with_details(
-                    "first-submit",
-                    mimir_tools::tool_names::SUBMIT,
-                    mimir_types::ToolResultContent::Text("Plan submitted".to_string()),
-                    false,
-                    serde_json::json!({
-                        "tool": mimir_tools::tool_names::SUBMIT,
-                        "plan": expected_plan_proposal(),
-                    }),
-                ),
-            ],
-            &[],
-        )
-        .await
-        .expect("seed history should checkpoint");
-    let provider = StaticToolCallProvider::new(
-        mimir_tools::tool_names::SUBMIT,
-        review_ready_submit_input(),
-    );
+async fn plan_blocks_outside_plan_mode_are_ordinary_text() {
     let agent = Arc::new(
         Agent::builder()
-            .provider(provider)
-            .tool(mimir_tools::submit::SubmitTool)
-            .memory(memory)
-            .session_id("plan-session")
+            .provider(StaticTextProvider::new(PROPOSED_PLAN_ANSWER))
+            .session_id("build-session")
             .build()
             .expect("agent should build"),
     );
-    agent.set_mode(crate::SessionMode::Plan);
 
-    let events = collect_stream_events(Arc::clone(&agent), "revise plan").await;
-
-    assert!(events.iter().any(|event| {
-        matches!(event, SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) if plan == &expected_plan_proposal())
-    }));
+    let events = collect_stream_events(Arc::clone(&agent), "explain the plan").await;
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, SessionEvent::Plan(PlanEvent::Updated { .. })))
-    );
-}
-
-#[tokio::test]
-async fn new_structured_submissions_remain_new_across_turns() {
-    let provider = StaticToolCallProvider::new(
-        mimir_tools::tool_names::SUBMIT,
-        review_ready_submit_input(),
-    );
-    let agent = Arc::new(
-        Agent::builder()
-            .provider(provider)
-            .tool(mimir_tools::submit::SubmitTool)
-            .session_id("plan-session")
-            .build()
-            .expect("agent should build"),
-    );
-    agent.set_mode(crate::SessionMode::Plan);
-
-    let first_events = collect_stream_events(Arc::clone(&agent), "plan formatting").await;
-    assert!(first_events.iter().any(|event| {
-        matches!(event, SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) if plan == &expected_plan_proposal())
-    }));
-
-    let second_events = collect_stream_events(Arc::clone(&agent), "revise plan").await;
-
-    assert!(second_events.iter().any(|event| {
-        matches!(event, SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) if plan == &expected_plan_proposal())
-    }));
-    assert!(
-        !second_events
-            .iter()
-            .any(|event| matches!(event, SessionEvent::Plan(PlanEvent::Updated { .. })))
+            .any(|event| matches!(event, SessionEvent::Plan(_)))
     );
 }
 
@@ -1300,22 +1153,4 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
         .collect();
     assert!(tools.contains(&mimir_tools::tool_names::READ_FILE));
     assert!(!tools.contains(&"UnavailableRead"));
-}
-
-
-#[test]
-fn finish_goal_requires_verification_before_termination() {
-    let agent = Agent::builder()
-        .provider(StaticToolCallProvider::new(
-            mimir_tools::tool_names::FINISH_GOAL,
-            serde_json::json!({}),
-        ))
-        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
-        .build()
-        .expect("goal agent should build");
-
-    assert!(!agent
-        .runtime.tools
-        .terminal_tool_names
-        .contains(mimir_tools::tool_names::FINISH_GOAL));
 }

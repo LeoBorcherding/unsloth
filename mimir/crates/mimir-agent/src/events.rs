@@ -2,7 +2,7 @@
 
 use mimir_memory::SessionProjectionSnapshot;
 use mimir_tools::ToolPresentation;
-use mimir_types::{MimirError, PlanProposal, StopReason, ThinkingKind, Usage};
+use mimir_types::{MimirError, StopReason, ThinkingKind, Usage};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -180,25 +180,20 @@ impl ToolEvent {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub enum PlanEvent {
-    Submitted {
+    /// A Plan-mode answer ended with a complete `<proposed_plan>` block. The
+    /// host decides whether it revises the plan under review or starts one.
+    Proposed {
         id: String,
         session_id: String,
-        plan: PlanProposal,
-    },
-    Updated {
-        artifact_path: std::path::PathBuf,
-        id: String,
-        session_id: String,
-        plan: PlanProposal,
+        markdown: String,
     },
 }
 
 impl PlanEvent {
     #[must_use]
-    pub fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> &'static str {
         match self {
-            Self::Submitted { .. } => "plan_submitted",
-            Self::Updated { .. } => "plan_updated",
+            Self::Proposed { .. } => "plan_proposed",
         }
     }
 }
@@ -582,53 +577,6 @@ pub enum WarningState {
 
 // ─── Agent stream ────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
-pub(crate) struct SteeringGate {
-    open: Arc<parking_lot::Mutex<bool>>,
-    boundary: Option<mimir_tools::BoundarySignal>,
-}
-
-impl Default for SteeringGate {
-    fn default() -> Self {
-        Self {
-            open: Arc::new(parking_lot::Mutex::new(true)),
-            boundary: None,
-        }
-    }
-}
-
-impl SteeringGate {
-    /// Accepted guidance also wakes waits on the session's boundary signal.
-    pub(crate) fn with_boundary_signal(boundary: Option<mimir_tools::BoundarySignal>) -> Self {
-        Self {
-            boundary,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn close(&self) {
-        *self.open.lock() = false;
-    }
-
-    pub(crate) fn open(&self) {
-        *self.open.lock() = true;
-    }
-
-    fn send(
-        &self,
-        sender: &mpsc::UnboundedSender<crate::RunInput>,
-        message: crate::RunInput,
-    ) -> bool {
-        let open = self.open.lock();
-        let sent = *open && sender.send(message).is_ok();
-        drop(open);
-        if sent && let Some(boundary) = &self.boundary {
-            boundary.signal(mimir_tools::BoundaryUpdate::Steering);
-        }
-        sent
-    }
-}
-
 /// Cancellation shared by one run and its control.
 #[derive(Clone, Default)]
 pub(crate) struct RunCancellation {
@@ -645,7 +593,8 @@ pub(crate) struct RunCancellation {
 pub struct AgentStreamControl {
     control_tx: mpsc::Sender<AgentControl>,
     steering_tx: Option<mpsc::UnboundedSender<crate::RunInput>>,
-    steering_gate: SteeringGate,
+    /// Woken when guidance is queued, so boundary waits notice it.
+    steering_boundary: Option<mimir_tools::BoundarySignal>,
     cancellation: RunCancellation,
 }
 
@@ -673,9 +622,14 @@ impl AgentStreamControl {
         if message.visible_text().trim().is_empty() && message.images().is_empty() {
             return false;
         }
-        self.steering_tx
+        let sent = self
+            .steering_tx
             .as_ref()
-            .is_some_and(|sender| self.steering_gate.send(sender, message))
+            .is_some_and(|sender| sender.send(message).is_ok());
+        if sent && let Some(boundary) = &self.steering_boundary {
+            boundary.signal(mimir_tools::BoundaryUpdate::Steering);
+        }
+        sent
     }
 }
 
@@ -693,8 +647,7 @@ impl AgentStream {
         steering_tx: Option<mpsc::UnboundedSender<crate::RunInput>>,
 
         observation: Option<crate::ObservationRegistration>,
-
-        steering_gate: SteeringGate,
+        steering_boundary: Option<mimir_tools::BoundarySignal>,
         cancellation: RunCancellation,
     ) -> Self {
         Self {
@@ -702,7 +655,7 @@ impl AgentStream {
             control: AgentStreamControl {
                 control_tx,
                 steering_tx,
-                steering_gate,
+                steering_boundary,
                 cancellation,
             },
             _observation: observation,
@@ -762,7 +715,7 @@ mod tests {
             control_tx,
             None,
             None,
-            SteeringGate::default(),
+            None,
             RunCancellation::default(),
         );
         event_tx

@@ -5,35 +5,118 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use mimir_types::{ContentBlock, Message, MessageContent, MimirError, Result, SystemMessage};
-use serde::{Deserialize, Serialize};
 
 use crate::contract::ContractBlock;
 
-// The versioned envelope is both the model-visible protocol and the persisted
-// representation. Only host/system messages can carry it; user text is not parsed.
-const HEADER: &str = "Host runtime context update (v1). Apply in history order: each named section replaces its earlier value; null removes the section and expires its earlier guidance. Unmentioned sections remain active. Earlier values are historical, not current instructions. When reset is true, discard all earlier runtime sections and use this complete baseline.\n";
+// The envelope is both the model-visible protocol and the persisted
+// representation. Only host/system messages can carry it; user text is not
+// parsed. Section bodies stay raw text so long instructions read as written.
+const OPEN_RESET: &str = "<runtime_context reset=\"true\">\n";
+const OPEN_DELTA: &str = "<runtime_context reset=\"false\">\n";
+const CLOSE: &str = "</runtime_context>";
+const HEADER: &str = "Host runtime context update. Apply updates in history order: each section replaces its earlier value; a removed section expires its earlier guidance; unmentioned sections stay active. Earlier values are historical, not current instructions. reset=\"true\" discards every earlier section and starts this complete baseline.\n";
+const SECTION_CLOSE: &str = "</section>";
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 struct Update {
     reset: bool,
     sections: BTreeMap<String, Option<String>>,
 }
 
 impl Update {
+    fn render(&self) -> String {
+        let mut text = String::from(if self.reset { OPEN_RESET } else { OPEN_DELTA });
+        text.push_str(HEADER);
+        for (name, content) in &self.sections {
+            let name = escape_name(name);
+            match content {
+                Some(content) => {
+                    let _ = write!(
+                        text,
+                        "\n<section name=\"{name}\">\n{}\n{SECTION_CLOSE}",
+                        escape_body(content)
+                    );
+                }
+                None => {
+                    let _ = write!(text, "\n<section name=\"{name}\" removed=\"true\"/>");
+                }
+            }
+        }
+        text.push('\n');
+        text.push_str(CLOSE);
+        text
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let (reset, envelope) = if let Some(body) = text.strip_prefix(OPEN_RESET) {
+            (true, body)
+        } else {
+            (false, text.strip_prefix(OPEN_DELTA)?)
+        };
+        let mut remaining = envelope.strip_prefix(HEADER)?.strip_suffix(CLOSE)?;
+        let mut sections = BTreeMap::new();
+        while let Some(tail) = remaining.strip_prefix("\n<section name=\"") {
+            let (name, tail) = tail.split_once('"')?;
+            let name = unescape_name(name)?;
+            if let Some(tail) = tail.strip_prefix(" removed=\"true\"/>") {
+                sections.insert(name, None);
+                remaining = tail;
+            } else {
+                let tail = tail.strip_prefix(">\n")?;
+                let end = tail.find(&format!("\n{SECTION_CLOSE}"))?;
+                sections.insert(name, Some(unescape_body(&tail[..end])));
+                remaining = &tail[end + 1 + SECTION_CLOSE.len()..];
+            }
+        }
+        (remaining == "\n").then_some(Self { reset, sections })
+    }
+
     fn message(&self) -> Message {
         Message::System(SystemMessage {
             content: MessageContent::Blocks(vec![ContentBlock::ModelContext {
-                text: format!(
-                    "{HEADER}{}",
-                    serde_json::to_string(self).expect("runtime context is JSON text")
-                ),
+                text: self.render(),
             }]),
         })
     }
+}
+
+// Reversible escaping of only the closing tag: `</section` gains one
+// backslash (`<\/section`), and every already-escaped form gains one more.
+fn escape_body(content: &str) -> String {
+    rewrite_close_tags(content, true)
+}
+
+fn unescape_body(content: &str) -> String {
+    rewrite_close_tags(content, false)
+}
+
+fn rewrite_close_tags(content: &str, escaping: bool) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(index) = rest.find('<') {
+        out.push_str(&rest[..=index]);
+        rest = &rest[index + 1..];
+        let slashes = rest.bytes().take_while(|byte| *byte == b'\\').count();
+        let after = &rest[slashes..];
+        if after.starts_with("/section") && (escaping || slashes > 0) {
+            let slashes = if escaping { slashes + 1 } else { slashes - 1 };
+            out.push_str(&"\\".repeat(slashes));
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn escape_name(name: &str) -> String {
+    name.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+fn unescape_name(name: &str) -> Option<String> {
+    (!name.contains('\n')).then(|| name.replace("&quot;", "\"").replace("&amp;", "&"))
 }
 
 fn update(message: &Message) -> Option<Update> {
@@ -46,7 +129,7 @@ fn update(message: &Message) -> Option<Update> {
     let [ContentBlock::ModelContext { text }] = blocks.as_slice() else {
         return None;
     };
-    serde_json::from_str(text.strip_prefix(HEADER)?).ok()
+    Update::parse(text)
 }
 
 fn baseline(history: &[Message]) -> Option<BTreeMap<String, String>> {

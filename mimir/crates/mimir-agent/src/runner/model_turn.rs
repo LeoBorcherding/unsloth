@@ -289,14 +289,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     ) {
         let error = context_overflow_without_checkpoint(error);
         let failed_response = request::provider_error_response(model, &error);
-        record_completed_model_turn(
-            agent,
-            event_tx,
-            turn,
-            &failed_response,
-            selection.session_mode(),
-        )
-        .await?;
+        record_completed_model_turn(agent, event_tx, turn, &failed_response).await?;
         return Err(error);
     }
     let checkpoint_projection = match &outcome {
@@ -329,14 +322,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     if !fit_request_output_budget(&mut request_bundle, input_tokens, context_window) {
         let error = context_overflow_without_checkpoint(error);
         let failed_response = request::provider_error_response(&request_bundle.model, &error);
-        record_completed_model_turn(
-            agent,
-            event_tx,
-            turn,
-            &failed_response,
-            selection.session_mode(),
-        )
-        .await?;
+        record_completed_model_turn(agent, event_tx, turn, &failed_response).await?;
         return Err(error);
     }
     activate_request_frame(
@@ -1101,7 +1087,6 @@ async fn perform_provider_retry(
         run_cancel,
         graceful_cancel,
         turn,
-        selection.session_mode(),
         &state.request_bundle.model,
         &mut state.retry_count,
         &mut state.stream_retry_count,

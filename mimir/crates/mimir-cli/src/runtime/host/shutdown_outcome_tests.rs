@@ -1530,7 +1530,6 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: SessionMode::Build,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::clone(&host.memory),
@@ -2742,7 +2741,6 @@ async fn committed_generation_refreshes_native_skills_and_subagent_admission() {
             &settings,
             &connection,
             &credentials,
-            SessionMode::Build,
             &bindings,
         )
         .expect("generation should build before the native refresh commits");
@@ -2794,7 +2792,6 @@ async fn committed_generation_refreshes_native_skills_and_subagent_admission() {
             &settings,
             &connection,
             &credentials,
-            SessionMode::Build,
             &bindings,
         )
         .expect("replacement should build while the skill is installed");

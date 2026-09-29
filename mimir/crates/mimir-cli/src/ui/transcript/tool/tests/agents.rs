@@ -1,10 +1,10 @@
 use super::support::*;
 
 #[test]
-fn completed_intermediate_answer_renders_full_markdown_without_json() {
+fn completed_answer_tool_renders_full_markdown_without_json() {
     let answer = "Yes—the plan chooses the **policy** explicitly.\n\n### Why\n- It keeps the public API stable.";
     let tool = tool_with_input_presentation(
-        mimir_tools::tool_names::INTERMEDIATE_ANSWER,
+        "answer",
         RuntimeToolPresentation::new(ToolDisplayKind::Answer, "Answered"),
         json!({"full_answer": answer}),
         Some(answer),

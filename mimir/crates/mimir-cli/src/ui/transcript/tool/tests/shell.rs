@@ -261,13 +261,7 @@ fn generic_and_mcp_live_context_remains_owner_authored() {
 fn native_live_labels_keep_known_context() {
     for (native, input, context, live) in [
         (
-            &mimir_tools::submit::SubmitTool as &dyn Tool,
-            json!({"name": "ui-fix"}),
-            "ui-fix",
-            "Submitting plan",
-        ),
-        (
-            &mimir_tools::file_read::ReadFileTool,
+            &mimir_tools::file_read::ReadFileTool as &dyn Tool,
             json!({"paths": ["src/你好.rs"]}),
             "src/你好.rs",
             "Reading files",
@@ -472,22 +466,6 @@ fn non_exploring_shell_preserves_command_output_and_styles() {
     for (index, text) in [(1, "stdout line"), (2, "stderr line")] {
         assert_eq!(span_fg(&lines[index], text), theme::shell_output_style().fg);
     }
-}
-
-#[test]
-fn failed_plan_resubmission_remains_visible() {
-    let mut tool = tool_with_input_presentation(
-        mimir_tools::tool_names::SUBMIT,
-        RuntimeToolPresentation::new(ToolDisplayKind::Plan, "Plan submit failed"),
-        json!({}),
-        Some("Invalid plan"),
-    );
-    tool.status = ToolStatus::Error;
-
-    let rendered = rendered_rows(&tool, 80, ToolOutputMode::Preview);
-
-    assert_eq!(rendered[0], "◆︎ Plan submit failed");
-    assert!(rendered.iter().any(|line| line == "  └ Invalid plan"));
 }
 
 #[test]

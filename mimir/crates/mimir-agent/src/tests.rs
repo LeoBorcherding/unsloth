@@ -205,18 +205,16 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
                     mimir_memory::SessionPlanLifecycle {
                         artifact: artifact.clone(),
 
-                        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
                         status: mimir_memory::PlanLifecycleStatus::ReviewPending,
-                        source_tool_id: Some("submit-1".to_string()),
+                        fingerprint: String::new(),
                     },
                 ),
                 mimir_memory::SessionAppendItem::PlanLifecycle(
                     mimir_memory::SessionPlanLifecycle {
                         artifact,
 
-                        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
                         status: mimir_memory::PlanLifecycleStatus::Completed,
-                        source_tool_id: None,
+                        fingerprint: String::new(),
                     },
                 ),
             ],

@@ -298,6 +298,69 @@ impl PluginSession for SessionAccess {
             .await
             .map_err(SessionError::Failed)
     }
+
+    async fn change_goal(&self, change: api::GoalChange) -> Result<Option<String>, SessionError> {
+        use super::goals::GoalCommandError;
+        use crate::commands::GoalCommand;
+        let duration = |seconds: Option<u64>| {
+            seconds
+                .map(|seconds| {
+                    mimir_types::GoalDuration::from_seconds(seconds).ok_or_else(|| {
+                        SessionError::Invalid("goal duration must be at least 30 minutes".into())
+                    })
+                })
+                .transpose()
+        };
+        let (command, input) = match change {
+            api::GoalChange::Start(api::GoalStart {
+                objective,
+                duration_seconds,
+            }) => {
+                let objective = objective.trim().to_string();
+                if objective.is_empty() {
+                    return Err(SessionError::Invalid(
+                        "goal objective must not be empty".into(),
+                    ));
+                }
+                (
+                    GoalCommand::Start {
+                        objective: objective.clone(),
+                        duration: duration(duration_seconds)?,
+                    },
+                    Some(mimir_agent::RunInput::new(objective)),
+                )
+            }
+            api::GoalChange::Edit(objective) => (GoalCommand::Edit { objective }, None),
+            api::GoalChange::Pause => (GoalCommand::Pause, None),
+            api::GoalChange::Resume(seconds) => (
+                GoalCommand::Resume {
+                    duration: duration(seconds)?,
+                },
+                None,
+            ),
+            api::GoalChange::Clear => (GoalCommand::Clear, None),
+        };
+        let controller = self.controller()?;
+        if matches!(
+            command,
+            GoalCommand::Start { .. } | GoalCommand::Resume { .. }
+        ) && !controller.has_agent().await
+        {
+            return Err(SessionError::Invalid(
+                "connect a model before running a goal".into(),
+            ));
+        }
+        controller
+            .execute_goal(command, input)
+            .await
+            .map(|result| result.request_id)
+            .map_err(|error| match error {
+                GoalCommandError::Busy(message) => SessionError::Busy(message),
+                GoalCommandError::Closed => SessionError::Closed,
+                GoalCommandError::Invalid(message) => SessionError::Invalid(message.into()),
+                GoalCommandError::Failed(message) => SessionError::Failed(message),
+            })
+    }
     async fn release(self: Arc<Self>) -> Result<(), String> {
         if let Some(Self::Owned(owner)) = Arc::into_inner(self) {
             SessionAttachment::release_plugin(owner).await?;
@@ -330,6 +393,7 @@ impl PluginSession for SessionAccess {
             configuration,
             active_request,
             requests,
+            goal,
             user_request,
         } = session_status(&controller, &projection);
         Ok(api::Snapshot {
@@ -337,6 +401,7 @@ impl PluginSession for SessionAccess {
             configuration,
             active_request,
             requests,
+            goal,
             messages: projection
                 .display_items
                 .iter()
@@ -552,9 +617,56 @@ fn session_status(
                 }
             })
             .collect(),
+        goal: projection.goal.as_ref().map(goal_info),
         user_request: user_request
             .as_ref()
             .map(crate::runtime::host::observation::guest_user_request),
+    }
+}
+
+const fn goal_cause(cause: mimir_types::GoalCause) -> api::GoalCause {
+    use mimir_types::GoalCause as Cause;
+    match cause {
+        Cause::Started => api::GoalCause::Started,
+        Cause::Edited => api::GoalCause::Edited,
+        Cause::Resumed => api::GoalCause::Resumed,
+        Cause::NaturalContinuation => api::GoalCause::NaturalContinuation,
+        Cause::ReviewGap => api::GoalCause::ReviewGap,
+        Cause::ReviewAccepted => api::GoalCause::ReviewAccepted,
+        Cause::UserPaused => api::GoalCause::UserPaused,
+        Cause::UserInput => api::GoalCause::UserInput,
+        Cause::Manual => api::GoalCause::Manual,
+        Cause::TimeLimit => api::GoalCause::TimeLimit,
+        Cause::NoProgress => api::GoalCause::NoProgress,
+        Cause::RuntimeFailure => api::GoalCause::RuntimeFailure,
+        Cause::Restart => api::GoalCause::Restart,
+        Cause::Blocked => api::GoalCause::Blocked,
+        Cause::ReviewUnavailable => api::GoalCause::ReviewUnavailable,
+        Cause::Cleared => api::GoalCause::Cleared,
+    }
+}
+
+fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
+    use mimir_types::GoalPhase as Phase;
+    api::GoalInfo {
+        id: record.id.as_str().to_string(),
+        objective: record.objective.clone(),
+        phase: match record.phase {
+            Phase::Active => api::GoalPhase::Active,
+            Phase::Paused => api::GoalPhase::Paused,
+            Phase::Blocked => api::GoalPhase::Blocked,
+            Phase::Complete => api::GoalPhase::Complete,
+            Phase::Cleared => api::GoalPhase::Cleared,
+        },
+        cause: goal_cause(record.cause),
+        reason: record.reason.clone(),
+        review_gap: record.review_gap.clone(),
+        work_turns: record.work_rounds_started,
+        started_at: record.started_at.clone(),
+        completion: record
+            .completion
+            .as_ref()
+            .map(crate::runtime::host::observation::guest_goal_completion),
     }
 }
 
@@ -600,7 +712,6 @@ pub(super) fn snapshot_plan(
         return Ok(None);
     };
     let status = match lifecycle.status {
-        Status::Drafting => api::PlanStatus::Drafting,
         Status::ReviewPending => api::PlanStatus::ReviewPending,
         Status::SavedStopped => api::PlanStatus::SavedStopped,
         Status::Accepted => api::PlanStatus::Accepted,
@@ -608,6 +719,8 @@ pub(super) fn snapshot_plan(
         Status::Completed => api::PlanStatus::Completed,
         Status::Abandoned => api::PlanStatus::Abandoned,
     };
+    let (sections, stages) =
+        crate::runtime::host::observation::guest_plan_parts(&document.proposal);
     Ok(Some(api::PlanArtifact {
         id: lifecycle.artifact.plan_id.clone(),
         name: document.display_name(),
@@ -615,6 +728,8 @@ pub(super) fn snapshot_plan(
         markdown: crate::plan::strip_frontmatter(&document.markdown)
             .trim()
             .to_string(),
+        sections,
+        stages,
         status,
     }))
 }

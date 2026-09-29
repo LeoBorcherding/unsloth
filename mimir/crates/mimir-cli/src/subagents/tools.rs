@@ -2,8 +2,7 @@
 
 use mimir_tools::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation,
-    ToolPresentationOverride, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, ToolUseScope,
-    explicit_contract,
+    ToolPresentationOverride, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, explicit_contract,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -468,10 +467,6 @@ impl Tool for AgentTool {
             ],
             "Use launch for new scope or independent review; continue the same terminal handle for related follow-ups where retained conversation and evidence remain useful, including after reopening the same saved session. Continue does not accept model or reasoning_level; it keeps the retained launch configuration, while a cold rebuild uses current definition and parent defaults. Continue retains the worker role: explore and review remain read-only. Replace with general-purpose when a follow-up needs implementation, or when the strategy was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for fan-in. Unknown definitions and relation handles are rejected. If an explicit model cannot be resolved, use a configured suggestion or omit it to inherit. In Plan Mode choose a Plan-eligible definition.",
         )
-    }
-
-    fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::AllModes
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
@@ -977,12 +972,14 @@ fn outcome_result(
                 let error = outcome
                     .error
                     .unwrap_or_else(|| "No additional error detail was returned.".to_string());
-                content.push_str(&format!("\n\n{error}"));
+                content.push_str("\n\n");
+                content.push_str(&error);
             }
             let usage = outcome.usage;
             let result = outcome.result.unwrap_or_default();
             if !result.is_empty() {
-                content.push_str(&format!("\n\n{result}"));
+                content.push_str("\n\n");
+                content.push_str(&result);
             }
             let mut metadata = serde_json::Map::new();
             if include_usage {
@@ -1403,6 +1400,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the contract assertions read as one checklist over the schema"
+    )]
     fn agent_contract_defines_hybrid_recovery_with_the_existing_schema() {
         let tool = AgentTool::new(SubagentRuns::new("contract-test", 1, |_| {}));
         let contract = tool.contract();

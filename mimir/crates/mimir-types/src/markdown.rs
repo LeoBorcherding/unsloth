@@ -32,21 +32,33 @@ pub fn strip_frontmatter(markdown: &str) -> &str {
 /// Each line with whether it is ordinary text: fence delimiters and the lines
 /// between them are not. Fences may be indented (e.g. inside list items).
 pub fn fenced_lines(markdown: &str) -> impl Iterator<Item = (&str, bool)> {
-    let mut fence: Option<(char, usize)> = None;
-    markdown.lines().map(move |line| {
-        let text = line.trim_start();
+    let mut fence = Fence::default();
+    markdown
+        .lines()
+        .map(move |line| (line, fence.outside(line)))
+}
+
+/// Fenced-code state across consecutive lines.
+#[derive(Debug, Default)]
+pub(crate) struct Fence(Option<(char, usize)>);
+
+impl Fence {
+    /// Advances past `line`; true when it is ordinary text rather than a fence
+    /// delimiter or fenced content.
+    pub(crate) fn outside(&mut self, line: &str) -> bool {
+        let text = line.trim();
         let marker = text.chars().next().unwrap_or_default();
         let count = text.chars().take_while(|ch| *ch == marker).count();
-        let was_fenced = fence.is_some();
-        if let Some((open, length)) = fence {
+        let was_fenced = self.0.is_some();
+        if let Some((open, length)) = self.0 {
             if marker == open && count >= length && text[count..].trim().is_empty() {
-                fence = None;
+                self.0 = None;
             }
         } else if matches!(marker, '`' | '~') && count >= 3 {
-            fence = Some((marker, count));
+            self.0 = Some((marker, count));
         }
-        (line, !was_fenced && fence.is_none())
-    })
+        !was_fenced && self.0.is_none()
+    }
 }
 
 #[cfg(test)]

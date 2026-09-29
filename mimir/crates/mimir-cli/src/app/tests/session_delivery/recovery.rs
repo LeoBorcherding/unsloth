@@ -112,12 +112,12 @@ async fn shell_overflow(recover_while_busy: bool) {
 
 #[tokio::test]
 async fn foreground_shell_busy_overflow_reconciles_exact_settlement() {
-    shell_overflow(true).await;
+    Box::pin(shell_overflow(true)).await;
 }
 
 #[tokio::test]
 async fn foreground_shell_completed_overflow_reconciles_exact_settlement() {
-    shell_overflow(false).await;
+    Box::pin(shell_overflow(false)).await;
 }
 
 async fn compression_overflow(recover_while_busy: bool) {
@@ -191,12 +191,12 @@ async fn compression_overflow(recover_while_busy: bool) {
 
 #[tokio::test]
 async fn compression_busy_overflow_reconciles_exact_settlement() {
-    compression_overflow(true).await;
+    Box::pin(compression_overflow(true)).await;
 }
 
 #[tokio::test]
 async fn compression_completed_overflow_reconciles_exact_settlement() {
-    compression_overflow(false).await;
+    Box::pin(compression_overflow(false)).await;
 }
 
 async fn failed_overflow(recover_while_busy: bool) {

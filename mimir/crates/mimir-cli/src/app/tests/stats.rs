@@ -18,7 +18,11 @@ async fn typed_stats_opens_and_loads_while_agent_is_streaming() {
     let area = ratatui::layout::Rect::new(0, 0, 120, 40);
     let mut buffer = ratatui::buffer::Buffer::empty(area);
     crate::ui::render_app_for_test(&mut app, area, &mut buffer);
-    let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    let rendered: String = buffer
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
     assert!(rendered.contains("/stats"));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
@@ -66,7 +70,11 @@ async fn typed_stats_opens_and_loads_while_agent_is_streaming() {
         let area = ratatui::layout::Rect::new(0, 0, 120, 40);
         let mut buffer = ratatui::buffer::Buffer::empty(area);
         crate::ui::render_app_for_test(&mut app, area, &mut buffer);
-        let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        let rendered: String = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
         assert!(rendered.contains("Usage statistics · all sessions"));
         assert!(!rendered.contains("Loading usage…"));
     }

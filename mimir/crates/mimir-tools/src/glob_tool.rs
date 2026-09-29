@@ -4,7 +4,6 @@ use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext, ToolDisplayKind,
     ToolOutputProfile, ToolPresentation, ToolPresentationOverride, ToolResult, ToolResultState,
-    ToolUseScope,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -37,10 +36,6 @@ impl Tool for GlobTool {
 
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
-    }
-
-    fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::AllModes
     }
 
     fn input_schema(&self) -> Value {

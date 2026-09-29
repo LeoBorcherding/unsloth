@@ -18,7 +18,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 mod delivery;
 pub use delivery::{NativeDeliveryRegistration, NativeSessionDelivery};
 
-use crate::events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent};
+use crate::events::{RunEvent, SessionEvent, StreamEvent, ToolEvent, TurnEvent};
 
 const MAX_RETAINED_DIAGNOSTICS: usize = 256;
 
@@ -807,9 +807,6 @@ fn tool_call_id(event: &SessionEvent, state: &PublisherState) -> Option<String> 
         SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)) => {
             compaction.tool_call_id.clone()
         }
-        SessionEvent::Plan(PlanEvent::Submitted { id, .. } | PlanEvent::Updated { id, .. }) => {
-            Some(id.clone())
-        }
         SessionEvent::Stream(StreamEvent::ContentBlockStart { id, name, .. }) if name.is_some() => {
             id.clone()
         }
@@ -1495,17 +1492,6 @@ mod tests {
         assert_eq!(scheduled_request_source.model_attempt, Some(2));
         let overflow_request_source = first.source_for(&request);
         assert_eq!(overflow_request_source.model_attempt, Some(3));
-
-        let plan_source = first.source_for(&SessionEvent::Plan(PlanEvent::Submitted {
-            id: "submit-tool".to_string(),
-            session_id: "session".to_string(),
-            plan: mimir_types::PlanProposal {
-                name: "Plan".to_string(),
-                tabs: Vec::new(),
-                delivery_steps: Vec::new(),
-            },
-        }));
-        assert_eq!(plan_source.tool_call_id.as_deref(), Some("submit-tool"));
 
         let child =
             ObservationPublisher::new(broker, "session", "child", Some("agent".to_string()));

@@ -671,14 +671,17 @@ async fn boundary_source_continues_an_otherwise_finished_run() {
 }
 
 #[tokio::test]
-async fn boundary_source_does_not_preempt_goal_verification_or_claim_after_acceptance() {
+async fn boundary_input_waits_for_the_goal_review_and_joins_the_report_request() {
+    let reached = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = GoalScriptProvider::new([
         finish_step(),
         GoalProviderStep::GatedText {
+            reached: reached.clone(),
             release: release.clone(),
             text: r#"{"verdict":"accept","reason":"verified"}"#,
         },
+        text_step(REPORT),
     ]);
     let pending = Arc::new(Mutex::new(None::<RunInput>));
     let source_pending = pending.clone();
@@ -692,27 +695,25 @@ async fn boundary_source_does_not_preempt_goal_verification_or_claim_after_accep
     );
     let (input, controller) = goal_input();
     let mut stream = agent.run_stream(input);
-    wait_for_stream_event(&mut stream, "goal verifier", |event| {
-        matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
-    }).await;
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the review should start");
     *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([
         completed_subagent(),
     ], []));
     release.notify_one();
-    let output = wait_for_stream_completion(&mut stream, "verified completion").await;
+    let output = wait_for_stream_completion(&mut stream, "reviewed completion").await;
+
     assert!(output.goal_completion.is_some());
     assert_eq!(
         controller.snapshot().unwrap().phase,
         mimir_types::GoalPhase::Complete
     );
-    assert_eq!(provider.requests().len(), 2);
-    assert!(pending.lock().unwrap().is_some());
-    assert!(!provider.requests().iter().any(|request| {
-        request
-            .messages
-            .iter()
-            .any(|message| message.model_text().contains("<subagent_completion>"))
-    }));
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[1].messages.iter().any(|message| message.model_text().contains("<subagent_completion>")));
+    assert!(requests[2].messages.iter().any(|message| message.model_text().contains("<subagent_completion>")));
+    assert!(pending.lock().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -875,7 +876,7 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
         );
         assert_eq!(
             steering.model_text(),
-            RunInput::new(guidance).realtime_follow_up().model_text()
+            RunInput::new(guidance).realtime_follow_up().model_text(false)
         );
     }
     assert!(stored.iter().any(|message| {
@@ -963,7 +964,7 @@ async fn cancelled_stream_response_after_assistant_appends_distinct_turn() {
     let event_tx = agent.event_emitter();
     let response = request::cancelled_response("test-model");
 
-    record_model_turn(&agent, &event_tx, 2, &response, SessionMode::Build)
+    record_model_turn(&agent, &event_tx, 2, &response)
         .await
         .expect("cancelled response should record");
 

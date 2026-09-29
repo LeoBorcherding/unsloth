@@ -45,6 +45,17 @@ pub(super) fn compaction_lines(
 }
 
 fn summary_line(notice: &HistoryCheckpointNotice, details: bool) -> Line<'static> {
+    if notice.trigger == mimir_memory::SessionCompactionTrigger::PlanHandoff
+        && notice.phase == mimir_agent::HistoryCheckpointPhase::Applied
+    {
+        return Line::from(vec![
+            Span::styled(ASSISTANT_MARKER, theme::tool_name_style()),
+            Span::styled(
+                "Context cleared for implementation",
+                theme::tool_activity_detail_style(),
+            ),
+        ]);
+    }
     let message = match notice.phase {
         mimir_agent::HistoryCheckpointPhase::Applied => {
             match (notice.before_request_tokens, notice.after_request_tokens) {
@@ -141,6 +152,15 @@ mod tests {
             false,
         );
         assert!(line_text(&automatic[0]).contains("Automatic context compressed"));
+        let handoff = compaction_lines(
+            &notice(SessionCompactionTrigger::PlanHandoff),
+            ToolOutputMode::Preview,
+            false,
+        );
+        assert_eq!(
+            line_text(&handoff[0]),
+            "◆︎ Context cleared for implementation"
+        );
     }
 
     #[test]

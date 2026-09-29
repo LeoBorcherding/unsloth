@@ -31,16 +31,7 @@ fn connection() -> Connection {
 }
 
 #[tokio::test]
-async fn progress_then_existing_goal_answer_is_not_reprinted_at_finish() {
-    goal_output(false).await;
-}
-
-#[tokio::test]
-async fn held_goal_answer_is_printed_once_without_stream_deltas() {
-    goal_output(true).await;
-}
-
-async fn goal_output(held: bool) {
+async fn goal_report_is_printed_once_at_finish() {
     let temp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(temp.path(), "goal-output");
     let memory = JsonlSessionStore::new(temp.path().join("sessions"));
@@ -57,22 +48,15 @@ async fn goal_output(held: bool) {
     );
     let mut state = RunState::new();
     let mut stdout = Vec::new();
-    let messages = if held {
-        vec!["Progress", "ABC"]
-    } else {
-        vec!["Progress", "ABC", "Verification notes"]
-    };
-    for text in messages {
-        if !held || text != "ABC" {
-            state.observe_event(
-                &SessionEvent::Stream(mimir_agent::StreamEvent::TextDelta {
-                    index: 0,
-                    text: text.into(),
-                }),
-                SessionMode::Build,
-                None,
-            );
-        }
+    for text in ["Progress", "ABC", "Verification notes"] {
+        state.observe_event(
+            &SessionEvent::Stream(mimir_agent::StreamEvent::TextDelta {
+                index: 0,
+                text: text.into(),
+            }),
+            SessionMode::Build,
+            None,
+        );
         let committed = memory
             .append_entries(
                 &session.id,
@@ -104,8 +88,12 @@ async fn goal_output(held: bool) {
                 execution: mimir_agent::ExecutionController::new(None)
                     .finish(mimir_agent::ExecutionTerminalCause::Completed),
                 goal_completion: Some(mimir_types::GoalCompletion {
-                    outcome: "answered".into(),
-                    verification: "checked".into(),
+                    checklist: vec![mimir_types::GoalRequirement {
+                        requirement: "answer".into(),
+                        evidence: "checked".into(),
+                    }],
+                    limitations: None,
+                    completed_at: "2026-09-28T10:05:00Z".into(),
                 }),
             },
         ))),
@@ -116,10 +104,6 @@ async fn goal_output(held: bool) {
     let text = String::from_utf8(stdout).unwrap();
     assert_eq!(text.matches("ABC").count(), 1, "{text}");
     assert_eq!(text.matches("Progress").count(), 1, "{text}");
-    if !held {
-        assert!(text.starts_with("Progress\nABC\nVerification notes\n"));
-    } else {
-        assert!(text.starts_with("Progress\nABC\n"));
-    }
+    assert!(text.starts_with("Progress\nABC\nVerification notes\n"));
     assert!(!text.contains("Goal complete"));
 }

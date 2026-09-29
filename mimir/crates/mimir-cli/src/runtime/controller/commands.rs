@@ -334,13 +334,7 @@ impl SessionController {
                 .await
                 .map(SessionCommandCompletion::Reloaded),
             SessionCommandAction::Compress => {
-                let connected = self
-                    .host
-                    .lock()
-                    .await
-                    .as_ref()
-                    .is_some_and(|host| host.session().agent().is_some());
-                if !connected {
+                if !self.has_agent().await {
                     return Ok(SessionCommandCompletion::NoAgent {
                         mode: None,
                         input: None,
@@ -362,14 +356,7 @@ impl SessionController {
                         | crate::commands::GoalCommand::Resume { .. }
                 );
                 let show = command == crate::commands::GoalCommand::Show;
-                if started
-                    && !self
-                        .host
-                        .lock()
-                        .await
-                        .as_ref()
-                        .is_some_and(|host| host.session().agent().is_some())
-                {
+                if started && !self.has_agent().await {
                     return Ok(SessionCommandCompletion::NoAgent { mode: None, input });
                 }
                 let super::goals::GoalCommandResult { record, request_id } =
@@ -398,13 +385,7 @@ impl SessionController {
                 })
                 .await
                 .map_err(|error| error.to_string())?;
-                let connected = self
-                    .host
-                    .lock()
-                    .await
-                    .as_ref()
-                    .is_some_and(|host| host.session().agent().is_some());
-                if !connected {
+                if !self.has_agent().await {
                     return Ok(SessionCommandCompletion::NoAgent {
                         mode: Some(mode),
                         input: Some(input),

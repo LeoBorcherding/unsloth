@@ -1,4 +1,4 @@
-package mimir:tool-catalog@4.0.0;
+package mimir:tool-catalog@5.0.0;
 
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
@@ -7,7 +7,6 @@ interface tool-catalog {
     use mimir:agent/agent-handlers@4.0.0.{agent-interceptor};
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     enum permission-level { none, read-only, write, execute }
-    enum use-scope { all-modes, plan-only, goal-only }
     record descriptor {
         name: string,
         summary: string,
@@ -16,7 +15,6 @@ interface tool-catalog {
         examples: list<string>,
         recovery: string,
         permission-level: permission-level,
-        use-scope: use-scope,
         presentation: tool-presentation,
     }
     record contribution {

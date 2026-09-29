@@ -1021,30 +1021,11 @@ async fn terminal_background_widget_does_not_animate_or_retain_results() {
 #[tokio::test]
 async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig {
-        id: "current-session".to_string(),
-        agent_dir: tempdir.path().join("agent"),
-        dir: tempdir.path().to_path_buf(),
-        cwd: PathBuf::from("/workspace/app"),
-        thinking_effort: crate::session::ThinkingEffort::default(),
-        classifier: None,
-
-        summary_model: None,
-        brainstorm_mode_enabled: true,
-        default_provider: None,
-        default_model: None,
-        hidden_models: std::collections::HashMap::new(),
-        custom_providers: std::collections::HashMap::new(),
-
-        model_catalog: Default::default(),
-        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
-        project_trusted: true,
-        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
-        subagents: crate::config::SubagentSettings::default(),
-
-        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
-        trace: crate::observability::AgentTraceSettings::disabled(),
-    };
+    let mut session_config =
+        SessionConfig::with_id(PathBuf::from("/workspace/app"), "current-session");
+    session_config.agent_dir = tempdir.path().join("agent");
+    session_config.dir = tempdir.path().to_path_buf();
+    session_config.trace = crate::observability::AgentTraceSettings::disabled();
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     assert!(
         app.state.plan.set_document(
@@ -1058,7 +1039,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
                 "plan.md".into(),
                 None,
                 String::new(),
-                submitted_plan("Current plan"),
+                sample_plan("Current plan"),
             )
             .unwrap()
         )
@@ -1069,7 +1050,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
             "{}\n",
             json!({
                 "type": "session",
-                "version": 9,
+                "version": 10,
                 "id": "other-session",
                 "timestamp": "2026-06-08T10:00:00Z",
                 "cwd": "/workspace/app"
@@ -1245,11 +1226,11 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
                     phase: mimir_types::GoalPhase::Paused,
                     cause: mimir_types::GoalCause::UserPaused,
                     reason: None,
-                    check_feedback: None,
+                    review_gap: None,
                     work_rounds_started: 1,
-                    proposal: None,
                     completion: None,
                     requested_duration: None,
+                    started_at: "2026-09-28T10:00:00Z".into(),
                 }));
         }
         let goal = app.controller().host_for_test().session.goal_context();

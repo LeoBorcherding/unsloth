@@ -12,7 +12,6 @@ pub(super) struct ToolExecutionState {
 
     pending_prompt_context: Option<mimir_tools::prompt_context::PromptContextSnapshot>,
     pub(super) tool_error_counts: HashMap<String, u32>,
-    pub(super) terminal_tool_seen: bool,
 }
 
 impl ToolExecutionState {
@@ -32,7 +31,6 @@ impl ToolExecutionState {
 
             pending_prompt_context: None,
             tool_error_counts: HashMap::new(),
-            terminal_tool_seen: false,
         }
     }
 

@@ -5,7 +5,7 @@ use mimir_memory::{
     PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendOutcome,
     SessionAppendParent, SessionPromptCommand, SessionRunLifecycle,
 };
-use mimir_types::{MimirError, PromptIntent, Result, Role, StopReason, TaskIntent};
+use mimir_types::{MimirError, Result, Role, StopReason, TaskIntent};
 
 use super::{
     context_events::{emit_turn_start, record_cancelled_model_turn},
@@ -134,7 +134,6 @@ fn implementation_transition(
         return None;
     }
     lifecycle.status = status;
-    lifecycle.source_tool_id = None;
     Some(lifecycle)
 }
 
@@ -278,22 +277,14 @@ pub(super) fn prompt_command_terminal_status(result: &Result<AgentOutput>) -> Pr
         Err(_) => PromptCommandStatus::Errored,
     }
 }
-/// Bind planning to the durable branch, including callers without TUI plan state.
+/// Bind planning to the durable branch, including callers without TUI plan
+/// state, and keep implementation follow-ups tied to the accepted plan.
 pub(super) async fn prepare_plan_input_for_run(
     agent: &Agent,
     input: RunInput,
     requested_mode: crate::SessionMode,
 ) -> Result<RunInput> {
-    let planning = matches!(
-        input.task_intent(),
-        TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. }
-    ) || matches!(
-        input.task_intent(),
-        TaskIntent::Mode {
-            mode: mimir_types::TurnMode::Plan
-        }
-    ) || (requested_mode == crate::SessionMode::Plan
-        && matches!(input.task_intent(), TaskIntent::AutoRoute));
+    let planning = input.targets_plan(requested_mode);
     let continuing_implementation = requested_mode == crate::SessionMode::Build
         && matches!(input.task_intent(), TaskIntent::AutoRoute);
     if !planning && !continuing_implementation {
@@ -306,86 +297,18 @@ pub(super) async fn prepare_plan_input_for_run(
         let projection = memory.project_session(session_id, target).await?;
         agent.restore_plan_lifecycle(&projection);
     }
+    if planning {
+        return Ok(input);
+    }
     let lifecycle = agent.runtime.latest_plan_lifecycle.lock().clone();
-    let Some(lifecycle) = lifecycle else {
-        return Ok(input);
-    };
-    if !planning && lifecycle.status != mimir_memory::PlanLifecycleStatus::Implementing {
-        return Ok(input);
-    }
-    if let TaskIntent::PlanRefine { artifact, .. } = input.task_intent()
-        && (artifact.plan_id != lifecycle.artifact.plan_id || !lifecycle.status.is_active())
-    {
-        return Err(MimirError::Config("The referenced plan is no longer active on this branch; resubmit the request against the current plan".to_string()));
-    }
-    if !lifecycle.status.is_active() {
-        return Ok(input);
-    }
-    let path = lifecycle.artifact.path_in(&agent.runtime.tools.working_dir);
-    let markdown = match tokio::fs::read_to_string(&path).await {
-        Ok(markdown) => markdown,
-        Err(error) => {
-            if planning
-                && !matches!(
-                    input.task_intent(),
-                    TaskIntent::PlanRefine {
-                        default_new: false,
-                        ..
-                    }
-                )
-            {
-                // An unavailable previous artifact must not prevent a fresh planning task.
-                return Ok(input
-                    .with_task_intent(TaskIntent::PlanDraft)
-                    .with_plan_markdown(""));
-            }
-            return Err(MimirError::Config(format!(
-                "Plan unavailable · {} · {error}",
-                path.display()
-            )));
-        }
-    };
-    if continuing_implementation {
-        return Ok(input
-            .with_task_intent(TaskIntent::PlanImplement {
+    match lifecycle {
+        Some(lifecycle) if lifecycle.status == mimir_memory::PlanLifecycleStatus::Implementing => {
+            Ok(input.with_task_intent(TaskIntent::PlanImplement {
                 artifact: lifecycle.artifact,
                 context: mimir_types::AcceptedPlanContext::CurrentSession,
-            })
-            .with_plan_markdown(markdown));
-    }
-    let default_new = !matches!(
-        lifecycle.status,
-        mimir_memory::PlanLifecycleStatus::Drafting
-            | mimir_memory::PlanLifecycleStatus::ReviewPending
-    );
-    Ok(input
-        .with_task_intent(TaskIntent::PlanRefine {
-            artifact: lifecycle.artifact,
-            default_new,
-        })
-        .with_prompt_intent(PromptIntent::Continue)
-        .with_plan_markdown(markdown))
-}
-
-pub(super) fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
-    match input.task_intent() {
-        TaskIntent::PlanRefine { artifact, .. } | TaskIntent::PlanImplement { artifact, .. } => {
-            agent
-                .runtime
-                .tools
-                .tool_runtime
-                .set_plan_file(mimir_tools::PlanFileArtifact::new(
-                    artifact.path_in(&agent.runtime.tools.working_dir),
-                    Some(artifact.display_name.clone()),
-                ));
+            }))
         }
-        TaskIntent::AutoRoute
-        | TaskIntent::CodeTask
-        | TaskIntent::Goal { .. }
-        | TaskIntent::Mode { .. }
-        | TaskIntent::PlanDraft => {
-            agent.runtime.tools.tool_runtime.clear_plan_file();
-        }
+        _ => Ok(input),
     }
 }
 
@@ -425,10 +348,8 @@ fn latest_user_has_no_cancelled_assistant_after(agent: &Agent) -> bool {
 pub(super) async fn complete_cancelled_before_turn(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    input: &RunInput,
     execution: &ExecutionController,
 ) -> Result<AgentOutput> {
-    configure_plan_artifact_for_run(agent, input);
     record_cancelled_turn_if_needed(agent, event_tx, 1).await?;
     history::emit_session_saved(agent, event_tx);
     let response =
@@ -440,7 +361,6 @@ pub(super) async fn complete_cancelled_before_turn(
         turns: 1,
         tool_calls: Vec::new(),
         execution: execution.finish(execution.cancelled_cause()),
-
         goal_completion: None,
     })
 }

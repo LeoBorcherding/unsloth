@@ -73,7 +73,10 @@ pub enum UsageSource {
     Main,
     Retry,
     Classifier,
-    Verifier,
+    /// The goal completion review. The journal outlives sessions, so rows
+    /// written under the review's former name still read.
+    #[serde(alias = "verifier")]
+    GoalReview,
     Compaction,
     BranchSummary,
 }
@@ -607,6 +610,18 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn goal_review_rows_written_as_verifier_still_read() {
+        assert_eq!(
+            serde_json::from_str::<UsageSource>("\"verifier\"").unwrap(),
+            UsageSource::GoalReview
+        );
+        assert_eq!(
+            serde_json::to_string(&UsageSource::GoalReview).unwrap(),
+            "\"goal_review\""
+        );
+    }
+
     fn utc(value: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(value)
             .expect("valid test timestamp")
@@ -681,7 +696,7 @@ mod tests {
             "agent-2",
             "chatgpt",
             "gpt-5.6-sol",
-            UsageSource::Verifier,
+            UsageSource::GoalReview,
             Usage::default(),
         );
         journal.append(&second).await.unwrap();

@@ -6,7 +6,6 @@ pub(crate) struct PlanSessionState {
     document: Option<PlanDocument>,
     tracked_artifact: Option<PlanArtifactSnapshot>,
     unavailable: Option<String>,
-    invalid_body: bool,
 }
 
 impl PlanSessionState {
@@ -48,7 +47,6 @@ impl PlanSessionState {
         self.tracked_artifact = Some(PlanArtifactSnapshot::from_document(&document));
         self.document = Some(document);
         self.unavailable = None;
-        self.invalid_body = false;
         true
     }
 
@@ -57,25 +55,17 @@ impl PlanSessionState {
         self.tracked_artifact = Some(artifact);
     }
 
-    pub(crate) fn mark_unavailable(&mut self, diagnostic: String, invalid_body: bool) -> bool {
+    pub(crate) fn mark_unavailable(&mut self, diagnostic: String) -> bool {
         self.document = None;
-        self.invalid_body = invalid_body;
         let changed = self.unavailable.as_ref() != Some(&diagnostic);
         self.unavailable = Some(diagnostic);
         changed
-    }
-
-    pub(crate) fn refinable_artifact(&self) -> Option<&PlanArtifactSnapshot> {
-        self.tracked_artifact
-            .as_ref()
-            .filter(|_| self.has_document() || self.invalid_body)
     }
 
     pub(crate) fn clear_document(&mut self) {
         self.document = None;
         self.tracked_artifact = None;
         self.unavailable = None;
-        self.invalid_body = false;
     }
 
     pub(crate) fn section_count(&self) -> usize {

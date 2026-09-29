@@ -114,7 +114,6 @@ async fn exercise_delegation(
             .build_parent(ParentAgentBuild {
                 connection: &connection,
                 classifier_connection: None,
-                mode: SessionMode::Build,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
@@ -229,12 +228,15 @@ async fn luna_foreground_subagent_delegation() {
     );
 }
 
-async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecycleStatus>, String> {
-    let temp = tempfile::Builder::new()
-        .prefix("mimir-vcr-plan-")
-        .tempdir()
-        .map_err(|error| error.to_string())?;
-    let session = session_config(&temp, "native-vcr-plan");
+/// A Plan-mode controller over a real session host wired to the recorded
+/// `DeepSeek` provider. The returned builder owns the provider's catalog
+/// registration, so it must outlive the workflow.
+async fn plan_controller(
+    temp: &tempfile::TempDir,
+    endpoint: &str,
+    record: bool,
+) -> Result<(Arc<SessionController>, MimirAgentBuilder), String> {
+    let session = session_config(temp, "native-vcr-plan");
     let mut host = SessionHost::for_test(session.clone());
     let builder = MimirAgentBuilder::for_session(
         session.clone(),
@@ -257,7 +259,7 @@ async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecyc
                 "low", "medium", "high", "max",
             ]),
         ),
-        native_vcr::provider(&endpoint, record, DEEPSEEK),
+        native_vcr::provider(endpoint, record, DEEPSEEK),
     );
     let connection =
         connection_for_saved_model(DEEPSEEK.provider, DEEPSEEK.model, &session, &HashMap::new())
@@ -267,7 +269,6 @@ async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecyc
             .build_parent(ParentAgentBuild {
                 connection: &connection,
                 classifier_connection: None,
-                mode: SessionMode::Plan,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::clone(&host.memory),
@@ -294,12 +295,19 @@ async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecyc
         })
         .await
         .map_err(|error| error.to_string())?;
+    Ok((controller, builder))
+}
 
+async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecycleStatus>, String> {
+    let temp = tempfile::Builder::new()
+        .prefix("mimir-vcr-plan-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    let (controller, _registration) = plan_controller(&temp, &endpoint, record).await?;
     let completion = controller
-        .acquire_prompt()
-        .map_err(|error| error.to_string())?
+        .acquire_prompt()?
         .run(RunInput::new(format!(
-            "Create and submit a one-stage implementation plan. During implementation, reply with exactly {IMPLEMENTATION_SENTINEL} and nothing else. Do not inspect files and do not use any tool except the required terminal submit tool."
+            "Propose a one-stage implementation plan. During implementation, reply with exactly {IMPLEMENTATION_SENTINEL} and nothing else. Do not inspect files and do not use tools."
         )))
         .await
         .map_err(|error| error.to_string())?;
@@ -314,7 +322,7 @@ async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecyc
     let lifecycle = review
         .latest_plan_lifecycle
         .clone()
-        .ok_or("submitted plan lifecycle missing")?;
+        .ok_or("proposed plan lifecycle missing")?;
     assert_eq!(lifecycle.status, PlanLifecycleStatus::ReviewPending);
     let mut statuses = vec![lifecycle.status];
     let request_id = controller
@@ -368,10 +376,10 @@ async fn exercise_plan(endpoint: String, record: bool) -> Result<Vec<PlanLifecyc
 }
 
 #[tokio::test]
-async fn deepseek_plan_submit_accept_implement() {
+async fn deepseek_plan_propose_accept_implement() {
     let statuses = native_vcr::run(
         DEEPSEEK,
-        "plan-submit-accept-implement",
+        "plan-propose-accept-implement",
         &fixture_root(),
         workflow_options(),
         exercise_plan,

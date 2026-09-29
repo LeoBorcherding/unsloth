@@ -58,10 +58,10 @@ async fn retained_context_keeps_provider_prefix_after_two_actual_tool_iterations
     let updates = crate::runner::retained_context::retained_messages(&persisted);
     // Tool iterations that change no runtime fact add no update.
     assert_eq!(updates.len(), 1);
-    assert!(updates[0].model_text().contains("active_build_mode"));
+    assert!(updates[0].model_text().contains("<section name=\"mode\">"));
     for delta in &updates[1..] {
         assert!(
-            !delta.model_text().contains("active_build_mode"),
+            !delta.model_text().contains("<section name=\"mode\">"),
             "unchanged mode was duplicated"
         );
         assert!(!delta.model_text().contains("current request only"));
@@ -118,7 +118,7 @@ async fn retained_context_interception_persists_effective_value_not_candidate() 
             let [mimir_types::ContentBlock::ModelContext { text }] = blocks.as_mut_slice() else {
                 panic!("context is one model-only block")
             };
-            *text = text.replace("active_build_mode", "intercepted_mode");
+            *text = text.replace("<section name=\"mode\">", "<section name=\"intercepted_mode\">");
             Ok(crate::ModelRequestOutcome::Continue(request))
         },
     );
@@ -130,7 +130,7 @@ async fn retained_context_interception_persists_effective_value_not_candidate() 
     assert!(
         crate::runner::retained_context::retained_messages(&agent.messages())
             .iter()
-            .all(|message| !message.model_text().contains("active_build_mode"))
+            .all(|message| !message.model_text().contains("<section name=\"mode\">"))
     );
 }
 
@@ -166,7 +166,7 @@ async fn retained_context_guidance_expires_on_the_next_primary_request() {
             .last()
             .unwrap()
             .model_text()
-            .contains("\"request_local_guidance\":null")
+            .contains("<section name=\"request_local_guidance\" removed=\"true\"/>")
     );
 }
 
@@ -231,8 +231,8 @@ async fn retained_context_actual_compaction_and_reopen_require_a_fresh_baseline(
         &ExecutionController::new(None),
     );
     let update = bundle.request.messages.last().unwrap();
-    assert!(update.model_text().contains("\"reset\":true"));
-    assert!(update.model_text().contains("active_build_mode"));
+    assert!(update.model_text().starts_with("<runtime_context reset=\"true\">"));
+    assert!(update.model_text().contains("<section name=\"mode\">"));
     assert!(!update.model_text().contains("old_state"));
 }
 

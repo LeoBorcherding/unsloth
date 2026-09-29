@@ -1,12 +1,13 @@
-//! Request-local interaction modes for build runs.
+//! Turn modes: the Build submodes and Plan, their runtime contracts, and tool policy.
 
 pub(crate) mod acceptance;
 
+pub(crate) mod plan;
 pub mod prompts;
 
 pub mod router;
 pub mod spec;
-pub mod tool_policy;
+pub(crate) mod tool_policy;
 
 pub use spec::code_task_selection;
 

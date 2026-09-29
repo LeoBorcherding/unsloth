@@ -25,10 +25,14 @@ impl GuidanceQueue {
         self.push(RequestGuidance::StatusReminder);
     }
 
-    pub(super) fn push_goal_continuation(&mut self) {
-        self.push(RequestGuidance::Custom(
-            crate::goal::prompt::CONTINUE_GUIDANCE.to_string(),
-        ));
+    pub(super) fn push_goal_continuation(
+        &mut self,
+        record: &mimir_types::GoalRecord,
+        stalled: bool,
+    ) {
+        self.push(RequestGuidance::Custom(crate::goal::prompt::continuation(
+            record, stalled,
+        )));
     }
 
     /// Steering an interceptor returned when the turn tried to stop.

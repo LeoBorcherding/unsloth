@@ -242,7 +242,10 @@ async fn controller_goal_persistence_failure_still_reclaims_exited_children() {
     let Err(error) = result else {
         panic!("persistence should fail")
     };
-    assert!(error.contains("failed to persist goal command"), "{error}");
+    assert!(
+        error.to_string().contains("failed to persist goal command"),
+        "{error}"
+    );
     assert!(agent.upgrade().is_none());
     assert!(!runs.completion_is_pending(&id));
     controller.shutdown().await.unwrap();
@@ -269,7 +272,10 @@ async fn controller_goal_cleanup_failure_is_reported_and_retryable() {
     let Err(error) = result else {
         panic!("cleanup should time out")
     };
-    assert!(error.contains("Subagent retirement incomplete"), "{error}");
+    assert!(
+        error.to_string().contains("Subagent retirement incomplete"),
+        "{error}"
+    );
     assert!(agent.upgrade().is_some());
     let lease = controller.acquire_prompt().unwrap();
     lease.cancellation_token().cancel();

@@ -114,21 +114,8 @@ impl App {
             EventOutcome::ToolResultCompacted(compaction) => {
                 self.state.apply_tool_result_compaction(compaction.clone());
             }
-            EventOutcome::PlanSubmitted(plan) => {
-                self.handle_plan_proposal(
-                    plan.id,
-                    plan.session_id,
-                    mimir_memory::PlanNoticeKind::Submitted,
-                    document,
-                );
-            }
-            EventOutcome::PlanUpdated(plan) => {
-                self.handle_plan_proposal(
-                    plan.id,
-                    plan.session_id,
-                    mimir_memory::PlanNoticeKind::Updated,
-                    document,
-                );
+            EventOutcome::PlanProposed(plan) => {
+                self.handle_plan_proposal(plan.session_id, document);
             }
             EventOutcome::ModeSelected { selected, .. } => {
                 self.sync_input_mode_to_session_mode(selected.session_mode());
@@ -233,7 +220,6 @@ mod tests {
             turns: 1,
             tool_calls: Vec::new(),
             execution: mimir_agent::ExecutionController::new(None).finish(terminal_cause),
-
             goal_completion: None,
         }
     }
@@ -327,7 +313,7 @@ mod tests {
             TurnPart::Tool(tool) => tool,
             TurnPart::Text(_)
             | TurnPart::Thinking(_)
-            | TurnPart::PlanReady(_)
+            | TurnPart::Plan(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
@@ -409,309 +395,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_goal_keeps_earlier_answer_without_repeating_it() {
+    async fn accepted_finish_goal_renders_the_goal_card_live() {
         let mut app = app();
+        app.state.push_user("Add CSV export");
         app.state.begin_stream();
-        app.apply_text_delta(0, "ABC");
-        app.state.commit_assistant();
-        app.apply_text_delta(0, "Verification notes");
-        let mut output = output(StopReason::EndTurn);
-        output.message = mimir_types::Message::assistant("ABC");
-        output.goal_completion = Some(mimir_types::GoalCompletion {
-            outcome: "shipped".to_string(),
-            verification: "tests passed".to_string(),
-        });
-
-        app.handle_run_complete(None, &output);
-
-        assert_eq!(app.state.transcript.turns.len(), 2);
-        assert_eq!(app.state.transcript.turns[0].text_content(), "ABC");
-        assert_eq!(
-            app.state.transcript.turns[1].text_content(),
-            "Verification notes"
+        let presentation = ToolPresentation::new(
+            mimir_tools::ToolDisplayKind::Answer,
+            "Review goal completion",
         );
-        assert_goal_answer_rendered_once(&mut app);
-    }
-
-    fn delivery_goal() -> mimir_types::GoalContext {
-        let mut runtime = crate::goal::GoalRuntime::default();
-        let prepared = runtime
-            .prepare(mimir_agent::RunInput::new("Deliver the answer"), None, None)
-            .unwrap();
-        runtime.commit(prepared);
-        runtime.context().unwrap()
-    }
-
-    #[tokio::test]
-    async fn retained_goal_completion_preserves_finished_tool_card() {
-        use crate::runtime::controller::SessionUpdate;
-        use mimir_agent::RunEvent;
-        use mimir_memory::{SessionAppendItem, SessionAppendParent};
-        use mimir_types::{GoalCompletionProposal, GoalDeliverable, Message};
-
-        let mut app = app();
-        let session_id = app.session.config.id.clone();
-        app.memory
-            .checkpoint(
-                &session_id,
-                &[
-                    Message::user("Deliver the answer"),
-                    Message::assistant("ABC"),
-                ],
-                &[],
-            )
-            .await
-            .unwrap();
-        let goal = delivery_goal();
-        app.memory
-            .append_goal_changes(&session_id, &goal)
-            .await
-            .unwrap();
-        let projection = app.controller().projection().await.unwrap();
-        app.apply_session_projection(&projection);
-        app.state.begin_stream();
-        let presentation =
-            ToolPresentation::new(mimir_tools::ToolDisplayKind::Generic, "Finish goal");
-        let start = mimir_types::ToolInvocationStart {
-            tool_call_id: "finish".into(),
-            tool_name: mimir_tools::tool_names::FINISH_GOAL.into(),
-            input: serde_json::json!({"outcome":"shipped", "verification":"tests passed",
-                "deliverable":{"kind":"existing_assistant", "messages_back":1}}),
-            invocation: mimir_types::ToolInvocation {
-                id: "finish".into(),
-                start: presentation.clone(),
-            },
-        };
-        let mut call = start.message();
-        if let Some(mimir_types::MessageContent::Blocks(blocks)) = call.content_mut()
-            && let mimir_types::ContentBlock::ToolCall { invocation, .. } = &mut blocks[0]
-        {
-            *invocation = None;
-        }
-        let committed = app
-            .memory
-            .append_entries(
-                &session_id,
-                SessionAppendParent::Active,
-                &[SessionAppendItem::Message(call)],
-            )
-            .await
-            .unwrap();
-        let mut result = Message::tool_result(
+        let input = serde_json::json!({"checklist": [
+            {"requirement": "CSV export", "evidence": "cargo run -- export ok"}
+        ]});
+        app.state.start_tool(started(
             "finish",
             mimir_tools::tool_names::FINISH_GOAL,
-            "Ready for verification",
-            false,
-        );
-        let Message::ToolResult(saved) = &mut result else {
-            unreachable!()
-        };
-        saved.invocation_id = Some("finish".into());
-        saved.presentation = Some(presentation.clone());
-        app.memory
-            .append_entries(
-                &session_id,
-                SessionAppendParent::Active,
-                &[
-                    SessionAppendItem::ToolStarted(start.clone()),
-                    SessionAppendItem::Message(result),
-                ],
-            )
-            .await
-            .unwrap();
-        let terminal = finished(
-            "finish",
-            mimir_tools::tool_names::FINISH_GOAL,
-            "Ready for verification",
-            false,
+            &input,
             presentation.clone(),
+        ));
+        let mut tool = finished(
+            "finish",
+            mimir_tools::tool_names::FINISH_GOAL,
+            "Accepted.",
+            false,
+            presentation,
             None,
         );
-        for event in [
-            SessionEvent::Run(RunEvent::MessageCommitted {
-                entry_id: committed.entry_ids[0].clone(),
-            }),
-            SessionEvent::Tool(ToolEvent::Started {
-                invocation_id: "finish".into(),
-                name: start.tool_name,
-                id: start.tool_call_id,
-                input: start.input,
-                presentation,
-            }),
-            SessionEvent::Tool(ToolEvent::Finished(terminal)),
-        ] {
-            app.apply_session_update(Ok((
-                None,
-                SessionUpdate::Event {
-                    event: std::sync::Arc::new(event),
-                    kind: ActiveStreamKind::AgentTurn,
-                    plan: None,
-                },
-            )))
-            .await;
-        }
-        let checking = goal
+        let mut goal = crate::goal::GoalRuntime::default();
+        let prepared = goal
+            .prepare(mimir_agent::RunInput::new("Add CSV export"), None, None)
+            .unwrap();
+        goal.commit(prepared);
+        let record = goal
+            .context()
+            .unwrap()
             .controller
-            .propose(
+            .complete(
                 1,
-                GoalCompletionProposal {
-                    outcome: "shipped".into(),
-                    verification: "tests passed".into(),
-                    deliverable: Some(GoalDeliverable::ExistingAssistant { messages_back: 1 }),
+                mimir_types::GoalCompletion {
+                    checklist: vec![mimir_types::GoalRequirement {
+                        requirement: "CSV export".into(),
+                        evidence: "cargo run -- export ok".into(),
+                    }],
+                    limitations: None,
+                    completed_at: chrono::Utc::now().to_rfc3339(),
                 },
             )
             .unwrap();
-        app.memory
-            .accept_goal_completion(&session_id, &goal, checking.revision, None)
-            .await
-            .unwrap()
-            .unwrap();
-        let mut output = output(StopReason::EndTurn);
-        output.message = Message::assistant("ABC");
-        output.goal_completion = goal.controller.snapshot().unwrap().completion;
-        app.apply_session_update(Ok((
-            None,
-            SessionUpdate::Event {
-                event: std::sync::Arc::new(SessionEvent::Run(RunEvent::Complete(Box::new(output)))),
-                kind: ActiveStreamKind::AgentTurn,
-                plan: None,
-            },
-        )))
-        .await;
-        let tools: Vec<_> = app
-            .state
-            .transcript
-            .turns
-            .iter()
-            .flat_map(|turn| &turn.parts)
-            .filter_map(|part| {
-                if let TurnPart::Tool(tool) = part {
-                    Some(tool)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(
-            tools.len(),
-            1,
-            "completion must retain the admitted finish_goal card"
-        );
-        assert_eq!(tools[0].id, "finish");
-        assert_eq!(tools[0].status, ToolStatus::Done);
-        assert_goal_answer_rendered_once(&mut app);
+        tool.details[mimir_tools::goal::GOAL_DETAILS_KEY] = serde_json::to_value(&record).unwrap();
+        app.handle_tool_finished(&tool);
+
         for (width, height) in [(80, 24), (120, 40)] {
             let area = ratatui::layout::Rect::new(0, 0, width, height);
             let mut buffer = ratatui::buffer::Buffer::empty(area);
             crate::ui::render_app_for_test(&mut app, area, &mut buffer);
-            let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
-            assert!(rendered.contains("Finish goal"), "{rendered}");
-        }
-    }
-
-    #[tokio::test]
-    async fn held_goal_answer_is_rendered_once_from_durable_transcript() {
-        use crate::runtime::controller::SessionUpdate;
-        use mimir_agent::RunEvent;
-        use mimir_memory::{SessionAppendItem, SessionAppendParent};
-        use mimir_types::Message;
-
-        let mut app = app();
-        let session_id = app.session.config.id.clone();
-        app.memory
-            .checkpoint(&session_id, &[Message::user("Deliver the answer")], &[])
-            .await
-            .unwrap();
-        let projection = app.controller().projection().await.unwrap();
-        app.apply_session_projection(&projection);
-        app.state.begin_stream();
-        let goal = delivery_goal();
-        let checking = goal
-            .controller
-            .propose(
-                1,
-                mimir_types::GoalCompletionProposal {
-                    outcome: "shipped".into(),
-                    verification: "tests passed".into(),
-                    deliverable: Some(mimir_types::GoalDeliverable::FinalAnswer {
-                        text: "ABC".into(),
-                    }),
-                },
-            )
-            .unwrap();
-        let committed = app
-            .memory
-            .accept_goal_completion(
-                &session_id,
-                &goal,
-                checking.revision,
-                Some(&Message::assistant("ABC")),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        app.apply_session_update(Ok((
-            None,
-            SessionUpdate::Event {
-                event: std::sync::Arc::new(SessionEvent::Run(RunEvent::MessageCommitted {
-                    entry_id: committed.entry_ids.last().unwrap().clone(),
-                })),
-                kind: ActiveStreamKind::AgentTurn,
-                plan: None,
-            },
-        )))
-        .await;
-        // The controller may already have persisted a queued request before the
-        // frontend consumes this run's completion. It must not render that early.
-        app.memory
-            .append_entries(
-                &session_id,
-                SessionAppendParent::Active,
-                &[SessionAppendItem::Message(Message::user("next request"))],
-            )
-            .await
-            .unwrap();
-
-        let mut output = output(StopReason::EndTurn);
-        output.message = Message::assistant("ABC");
-        output.goal_completion = Some(mimir_types::GoalCompletion {
-            outcome: "shipped".to_string(),
-            verification: "tests passed".to_string(),
-        });
-        for _ in 0..2 {
-            app.apply_session_update(Ok((
-                None,
-                SessionUpdate::Event {
-                    event: std::sync::Arc::new(SessionEvent::Run(RunEvent::Complete(Box::new(
-                        output.clone(),
-                    )))),
-                    kind: ActiveStreamKind::AgentTurn,
-                    plan: None,
-                },
-            )))
-            .await;
-            assert_eq!(app.state.transcript.turns.len(), 2);
-            assert_eq!(app.state.transcript.turns[1].text_content(), "ABC");
-            assert_goal_answer_rendered_once(&mut app);
-        }
-        let projection = app.controller().projection().await.unwrap();
-        app.apply_session_projection(&projection);
-        assert_eq!(app.state.transcript.turns.len(), 3);
-        assert_goal_answer_rendered_once(&mut app);
-    }
-
-    fn assert_goal_answer_rendered_once(app: &mut App) {
-        for (width, height) in [(80, 24), (120, 40)] {
-            let area = ratatui::layout::Rect::new(0, 0, width, height);
-            let mut buffer = ratatui::buffer::Buffer::empty(area);
-            crate::ui::render_app_for_test(app, area, &mut buffer);
-            let rendered: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
-            assert_eq!(
-                rendered.matches("ABC").count(),
-                1,
-                "{width}x{height}: {rendered}"
+            let rendered: String = buffer
+                .content
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect();
+            assert!(
+                rendered.contains("Goal complete  Add CSV export"),
+                "{rendered}"
             );
-            assert!(!rendered.contains("closing response"));
+            assert!(rendered.contains("✓ CSV export"), "{rendered}");
+            assert!(rendered.contains("cargo run -- export ok"), "{rendered}");
         }
     }
 

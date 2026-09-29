@@ -423,6 +423,13 @@ pub fn connection_for_saved_model<SAuth: BuildHasher>(
         .resolve_model(provider_id, model, &auth)
         .map(Connection::native)
 }
+
+/// Each provider's registered models with the provider that serves them.
+type ProviderModels = Vec<(
+    mimir_provider::catalog::ModelDescriptor,
+    Arc<dyn mimir_provider::Provider>,
+)>;
+
 pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     session_config: &mut crate::session::SessionConfig,
     runtime_catalog: ModelProviderCatalog,
@@ -432,13 +439,7 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     let catalog = ModelProviderCatalog::scoped(runtime_catalog);
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
-    let mut providers: HashMap<
-        String,
-        Vec<(
-            mimir_provider::catalog::ModelDescriptor,
-            Arc<dyn mimir_provider::Provider>,
-        )>,
-    > = HashMap::new();
+    let mut providers: HashMap<String, ProviderModels> = HashMap::new();
     let mut rows = registry.available_model_rows(&auth);
     rows.retain(|row| {
         model_provider_is_enabled(&row.provider_id, credentials)

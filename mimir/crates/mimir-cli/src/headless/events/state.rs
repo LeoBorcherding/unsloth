@@ -1,17 +1,15 @@
-use std::path::PathBuf;
-
 use mimir_agent::{SessionMode, events::SessionEvent};
-use mimir_types::PlanProposal;
 
 use crate::{
-    events::{EventOutcome, EventRunState, EventRunStatsSummary, EventToolSummary, PlanEventState},
+    events::{EventOutcome, EventRunState, EventRunStatsSummary, EventToolSummary},
     plan::PlanDocument,
 };
 
 #[derive(Debug, Default)]
 pub(in crate::headless) struct RunState {
     run: EventRunState,
-    plan: PlanEventState,
+    /// The plan saved for the latest proposal; `None` when it was not saved.
+    plan: Option<PlanDocument>,
     cancel_requested: bool,
     completion: Option<mimir_types::StopReason>,
 }
@@ -20,7 +18,7 @@ impl RunState {
     pub(in crate::headless) fn new() -> Self {
         Self {
             run: EventRunState::new(),
-            plan: PlanEventState::default(),
+            plan: None,
             cancel_requested: false,
             completion: None,
         }
@@ -32,11 +30,11 @@ impl RunState {
         mode: SessionMode,
         plan_document: Option<PlanDocument>,
     ) {
-        self.run
-            .record_outcome(EventOutcome::from_event(event), mode);
-        if let Some(document) = plan_document {
-            self.plan.update(document);
+        let outcome = EventOutcome::from_event(event);
+        if matches!(outcome, EventOutcome::PlanProposed(_)) {
+            self.plan = plan_document;
         }
+        self.run.record_outcome(outcome, mode);
     }
 
     /// Receipt completion is authoritative even when presentation events lag,
@@ -91,12 +89,8 @@ impl RunState {
         self.run.mode()
     }
 
-    pub(in crate::headless) fn plan(&self) -> Option<&PlanProposal> {
-        self.plan.plan()
-    }
-
-    pub(in crate::headless) fn plan_path(&self) -> Option<&PathBuf> {
-        self.plan.plan_path()
+    pub(in crate::headless) fn plan(&self) -> Option<&PlanDocument> {
+        self.plan.as_ref()
     }
 
     pub(in crate::headless) fn error(&self) -> Option<&str> {

@@ -16,7 +16,7 @@ pub(super) fn guest_agent_brief(
 
 /// Profile-contribution adapter shared by the session and process mounts.
 ///
-/// Each scope owns an AgentProfileCatalog; contributions stay owned by the
+/// Each scope owns an `AgentProfileCatalog`; contributions stay owned by the
 /// guest (plugin, activation) identity, stay hidden until the activation's
 /// publication gate settles, and retire with exactly the admitted generation.
 pub(super) fn guest_agent_profile_contribution(

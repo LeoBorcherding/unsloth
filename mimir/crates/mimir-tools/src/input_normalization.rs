@@ -20,7 +20,6 @@ mod json;
 pub(crate) enum Policy {
     Schema,
     Edit,
-    FinishGoal,
 }
 
 /// Normalization passes before giving up. Every applied repair either
@@ -70,7 +69,6 @@ pub(crate) fn normalize(
         match policy {
             Policy::Schema => {}
             Policy::Edit => repair_edit_shape(&mut candidate, &mut repairs),
-            Policy::FinishGoal => repair_goal_deliverable(&mut candidate, &mut repairs),
         }
         let mut facts = ValidationFacts::default();
         for error in validator.iter_errors(&candidate) {
@@ -325,27 +323,6 @@ fn parse_single_file_fragment(fragment: &str, root_path: Option<&Value>) -> Opti
     };
     let object = file.as_object()?;
     (object.len() == 1 && object.get("edits").is_some_and(Value::is_array)).then(|| file.clone())
-}
-
-/// Only a sole prose deliverable has an unambiguous held-answer interpretation.
-/// Container-looking strings remain owned by schema-directed JSON decoding.
-fn repair_goal_deliverable(candidate: &mut Value, repairs: &mut Vec<String>) {
-    let Some(root) = candidate.as_object_mut() else {
-        return;
-    };
-    if root.contains_key("final_answer") || root.contains_key("existing_assistant") {
-        return;
-    }
-    let Some(Value::String(text)) = root.get("deliverable") else {
-        return;
-    };
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.starts_with(['{', '[']) || trimmed.starts_with("```") {
-        return;
-    }
-    let answer = serde_json::json!({"kind":"final_answer", "text":text});
-    root.insert("deliverable".into(), answer);
-    repairs.push("plain-text deliverable wrapped as final_answer; text preserved".into());
 }
 
 /// Native edit policy is captured by type identity in the pinned descriptor.

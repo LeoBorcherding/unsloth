@@ -4,8 +4,6 @@ use std::sync::Arc;
 use color_eyre::eyre::{Result, eyre};
 use mimir_agent::events::{RunEvent, SessionEvent, TreeEvent};
 use mimir_agent::{Agent, AgentStream, RunInput, SessionMode, TreeNavigationRequest};
-#[cfg(test)]
-use mimir_tools::PlanFileArtifact;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveStreamKind {
@@ -36,7 +34,6 @@ impl MimirSession {
 
     pub fn attach_agent(&mut self, agent: Arc<Agent>) {
         self.hard_cancel();
-        self.clear_plan_artifact();
         self.agent = Some(agent);
     }
 
@@ -152,19 +149,6 @@ impl MimirSession {
             .as_ref()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
         Ok(agent.active_session_leaf_target().await?)
-    }
-
-    pub fn clear_plan_artifact(&self) {
-        if let Some(agent) = &self.agent {
-            agent.clear_plan_file_artifact();
-        }
-    }
-
-    #[cfg(test)]
-    pub fn plan_artifact(&self) -> Option<PlanFileArtifact> {
-        self.agent
-            .as_ref()
-            .and_then(|agent| agent.plan_file_artifact())
     }
 
     pub const fn is_streaming(&self) -> bool {

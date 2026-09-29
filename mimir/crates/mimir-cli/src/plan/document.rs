@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use mimir_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionPlanLifecycle};
+use mimir_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
 use mimir_types::{PlanArtifactIdentity, PlanProposal};
 
 use super::markdown::sections_from_proposal;
@@ -38,7 +38,7 @@ impl PlanDocument {
         let proposal = proposal.normalized();
         color_eyre::eyre::ensure!(
             proposal.is_reviewable(),
-            "plan artifact '{}' requires non-empty proposal tabs and delivery stages with titles and bodies",
+            "plan artifact '{}' has no content",
             path.display()
         );
         let sections = sections_from_proposal(&proposal);
@@ -54,18 +54,17 @@ impl PlanDocument {
         })
     }
 
-    pub fn lifecycle(
-        &self,
-        status: PlanLifecycleStatus,
-        notice_kind: PlanNoticeKind,
-        source_tool_id: Option<String>,
-    ) -> SessionPlanLifecycle {
+    pub fn lifecycle(&self, status: PlanLifecycleStatus) -> SessionPlanLifecycle {
         SessionPlanLifecycle {
             artifact: self.identity(),
-            notice_kind,
             status,
-            source_tool_id,
+            fingerprint: self.fingerprint(),
         }
+    }
+
+    /// SHA-256 of the file content this document was read from or written as.
+    pub fn fingerprint(&self) -> String {
+        mimir_tools::file_context::sha256_hex(self.markdown.as_bytes())
     }
 
     pub fn identity(&self) -> PlanArtifactIdentity {

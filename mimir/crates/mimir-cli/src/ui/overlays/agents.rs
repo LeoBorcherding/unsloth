@@ -94,7 +94,8 @@ fn section_line(selected: AgentsSection) -> Line<'static> {
 fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer: &mut Buffer) {
     match &agents.run_mode {
         AgentsRunMode::List => {
-            let list_height = area.height.min(agents.runs.len().max(1) as u16).min(6);
+            let runs = u16::try_from(agents.runs.len()).unwrap_or(u16::MAX);
+            let list_height = area.height.min(runs.max(1)).min(6);
             let list_area = Rect::new(area.x, area.y, area.width, list_height);
             let rows = agents
                 .runs
@@ -120,47 +121,7 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 buffer,
             );
             if let Some(run) = agents.selected_run() {
-                let detail_y = list_area.bottom().saturating_add(1);
-                let activity_label = match run.status {
-                    crate::subagents::runs::SubagentRunStatus::Completed => "Result",
-                    crate::subagents::runs::SubagentRunStatus::Failed
-                    | crate::subagents::runs::SubagentRunStatus::Deadline => "Failure",
-                    _ => "Activity",
-                };
-
-                let detail = vec![
-                    detail_line(
-                        "Model",
-                        run.model.as_deref().unwrap_or("unknown (restored)"),
-                        area.width,
-                        false,
-                    ),
-                    detail_line(activity_label, &run.activity, area.width, false),
-                    detail_line(
-                        "Usage",
-                        &format!(
-                            "{} tokens · {} tools · {} turns",
-                            run.tokens, run.tool_uses, run.turns
-                        ),
-                        area.width,
-                        false,
-                    ),
-                    detail_line(
-                        "Run",
-                        &format!("{} · attempt {}", run.id, run.attempt),
-                        area.width,
-                        false,
-                    ),
-                ];
-                Paragraph::new(detail).render(
-                    Rect::new(
-                        area.x,
-                        detail_y,
-                        area.width,
-                        area.bottom().saturating_sub(detail_y),
-                    ),
-                    buffer,
-                );
+                render_run_detail(run, area, list_area.bottom(), buffer);
             }
         }
         AgentsRunMode::Actions {
@@ -198,6 +159,56 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
             );
         }
     }
+}
+
+/// The selected run's model, latest activity, usage, and identity below the list.
+fn render_run_detail(
+    run: &crate::subagents::runs::SubagentSnapshot,
+    area: Rect,
+    list_bottom: u16,
+    buffer: &mut Buffer,
+) {
+    let detail_y = list_bottom.saturating_add(1);
+    let activity_label = match run.status {
+        crate::subagents::runs::SubagentRunStatus::Completed => "Result",
+        crate::subagents::runs::SubagentRunStatus::Failed
+        | crate::subagents::runs::SubagentRunStatus::Deadline => "Failure",
+        _ => "Activity",
+    };
+
+    let detail = vec![
+        detail_line(
+            "Model",
+            run.model.as_deref().unwrap_or("unknown (restored)"),
+            area.width,
+            false,
+        ),
+        detail_line(activity_label, &run.activity, area.width, false),
+        detail_line(
+            "Usage",
+            &format!(
+                "{} tokens · {} tools · {} turns",
+                run.tokens, run.tool_uses, run.turns
+            ),
+            area.width,
+            false,
+        ),
+        detail_line(
+            "Run",
+            &format!("{} · attempt {}", run.id, run.attempt),
+            area.width,
+            false,
+        ),
+    ];
+    Paragraph::new(detail).render(
+        Rect::new(
+            area.x,
+            detail_y,
+            area.width,
+            area.bottom().saturating_sub(detail_y),
+        ),
+        buffer,
+    );
 }
 
 fn render_run_identity(agents: &AgentsOverlay, run_id: &str, area: Rect, buffer: &mut Buffer) {

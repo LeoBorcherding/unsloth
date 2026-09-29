@@ -1282,91 +1282,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn around_short_circuit_cannot_accept_plan_policy_denied_rewrite() {
-        let temp = tempfile::tempdir().unwrap();
-        let plan_path = temp.path().join("active-plan.md");
-        std::fs::write(&plan_path, "one\n").unwrap();
-        let outside_path = temp.path().join("outside.md");
-        std::fs::write(&outside_path, "one\n").unwrap();
-
-        let edit_input = |path: &std::path::Path| {
-            json!({
-                "files": [{
-                    "path": path,
-                    "edits": [{
-                        "edit_type": "replace",
-                        "anchor": "Test§one",
-                        "end_anchor": "Test§one",
-                        "text": "two"
-                    }]
-                }]
-            })
-        };
-        let rewritten = edit_input(&outside_path);
-        let interception = crate::AgentInterception::default();
-        let effective = rewritten.clone();
-        let outer = interception.intercept_tool_execution(
-            crate::InterceptionOwner::native("outside-plan-rewrite"),
-            crate::InterceptionPlacement::Normal,
-            move |input, next| {
-                let effective = effective.clone();
-                async move { next.run(input.with_input(effective)).await }
-            },
-        );
-        let inner_calls = Arc::new(AtomicUsize::new(0));
-        let captured = Arc::clone(&inner_calls);
-        let inner = interception.intercept_tool_execution(
-            crate::InterceptionOwner::native("plan-short-circuit"),
-            crate::InterceptionPlacement::Normal,
-            move |_input, _next| {
-                captured.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    Ok::<_, crate::ToolExecutionError>(ToolResult::success("replacement"))
-                }
-            },
-        );
-        let agent = Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .tool(mimir_tools::anchor_edit::EditFileTool)
-            .working_dir(temp.path())
-            .agent_interception(interception)
-            .build()
-            .expect("agent should build");
-        agent.set_plan_file_artifact(mimir_tools::PlanFileArtifact::new(
-            plan_path.clone(),
-            Some("active plan".to_string()),
-        ));
-        let _registrations = (outer, inner);
-        let state = tool_state(&agent);
-        let metadata = ToolBatchMetadata {
-            mode_selection: crate::turn_mode::SelectedMode::new(
-                crate::turn_mode::TurnMode::Plan,
-                crate::turn_mode::ModeSelectionOrigin::Requested,
-            ),
-            ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
-        };
-
-        let mut records = run_tools_parallel(
-            &agent,
-            &state.tool_ctx,
-            &[(
-                "plan-edit".to_string(),
-                mimir_tools::tool_names::EDIT_FILE.to_string(),
-                edit_input(&plan_path),
-            )],
-            metadata,
-        )
-        .await;
-        let record = records.pop().expect("guard rejection should complete");
-
-        assert_eq!(record.tool_input, rewritten);
-        assert!(record.result.is_error);
-        assert!(record.result.content.contains("Permission denied"));
-        assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(std::fs::read_to_string(outside_path).unwrap(), "one\n");
-    }
-
-    #[tokio::test]
     async fn explicit_tool_returns_one_projected_display_and_model_envelope() {
         let temp = tempfile::tempdir().unwrap();
         let raw = (0..2_000)
@@ -1733,15 +1648,10 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(results.len(), 1);
         assert!(results[0].result.is_error);
-        assert!(
-            results[0]
-                .result
-                .content
-                .contains("not visible in plan mode")
-        );
+        assert!(results[0].result.content.contains("Plan mode is read-only"));
     }
     #[tokio::test]
-    async fn captured_plan_mode_survives_agent_mode_change_for_tools_events_and_stop() {
+    async fn captured_plan_mode_survives_agent_mode_change_for_tools() {
         let agent = Agent::builder()
             .provider(mimir_test_support::NoopProvider::new())
             .tool(TestWriteTool)
@@ -1749,7 +1659,7 @@ mod tests {
             .build()
             .expect("agent should build");
         agent.set_mode(crate::SessionMode::Plan);
-        let mut state = tool_state(&agent);
+        let state = tool_state(&agent);
         let metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
 
         agent.set_mode(crate::SessionMode::Build);
@@ -1763,34 +1673,6 @@ mod tests {
         assert!(
             results[0].result.is_error,
             "captured Plan mode must deny writes"
-        );
-
-        let details = json!({
-            "plan": {
-                "name": "captured-mode",
-                "tabs": [{"title": "Requirements", "body": "Keep the run local."}],
-                "delivery_steps": [{"title": "Implement", "body": "Use captured mode."}]
-            }
-        });
-        let event = super::super::tool_plan_events::plan_event_after_tool_end(
-            &mut state,
-            mimir_tools::tool_names::SUBMIT,
-            "submit-1",
-            &ToolResult::success("submitted"),
-            &details,
-        );
-
-        // `record_tool_results` marks successful configured terminal tools before stop evaluation.
-        state.terminal_tool_seen = true;
-        assert!(matches!(
-            event,
-            Some(crate::events::SessionEvent::Plan(
-                crate::events::PlanEvent::Submitted { .. }
-            ))
-        ));
-        assert_eq!(
-            super::super::stop::StopPolicy::handle_after_tool_use(&[], state.terminal_tool_seen,),
-            super::super::stop::StopDecision::Break
         );
     }
 
@@ -3092,31 +2974,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nested_invocation_rejects_goal_and_terminal_tools() {
+    async fn nested_invocation_cannot_finish_a_goal() {
         let agent = Agent::builder()
             .provider(mimir_test_support::NoopProvider::new())
+            .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
             .tool(NestedTool {
                 name: "NestedFinishGoal",
                 target: mimir_tools::tool_names::FINISH_GOAL,
             })
-            .tool(NestedTool {
-                name: "NestedSubmit",
-                target: mimir_tools::tool_names::SUBMIT,
-            })
             .build()
             .expect("agent should build");
 
-        for name in ["NestedFinishGoal", "NestedSubmit"] {
-            let result = agent.execute_tool_once(name, json!({})).await.unwrap();
-            assert!(result.is_error, "{name} unexpectedly succeeded");
-            assert!(
-                result
-                    .result
-                    .contains("is not visible in this invocation snapshot"),
-                "unexpected {name} result: {}",
-                result.result
-            );
-        }
+        let result = agent
+            .execute_tool_once("NestedFinishGoal", json!({}))
+            .await
+            .unwrap();
+        assert!(result.is_error, "nested finish_goal unexpectedly succeeded");
+        assert!(
+            result
+                .result
+                .contains("finish_goal cannot be invoked through another tool"),
+            "unexpected result: {}",
+            result.result
+        );
     }
 
     #[tokio::test]
@@ -3154,11 +3034,10 @@ mod tests {
 
         assert!(result.is_error);
         assert!(
-            result.content.contains("is not visible"),
+            result.content.contains("Plan mode is read-only"),
             "unexpected result: {}",
             result.content
         );
-        assert!(result.content.contains("plan mode"));
     }
 
     #[tokio::test]

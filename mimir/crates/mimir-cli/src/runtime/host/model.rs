@@ -304,20 +304,17 @@ impl mimir_provider::catalog::ProviderFactory for GuestCatalogFactory {
                     return;
                 }
             }
-            let outcome = match execution.outcome.await {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    completion.finish(mimir_provider::CompletionOutcome {
-                        terminal: mimir_provider::CompletionTerminal::Failed(
-                            mimir_types::ProviderFailure::fatal(
-                                "guest provider dropped its outcome",
-                                None,
-                            ),
+            let Ok(outcome) = execution.outcome.await else {
+                completion.finish(mimir_provider::CompletionOutcome {
+                    terminal: mimir_provider::CompletionTerminal::Failed(
+                        mimir_types::ProviderFailure::fatal(
+                            "guest provider dropped its outcome",
+                            None,
                         ),
-                        usage: None,
-                    });
-                    return;
-                }
+                    ),
+                    usage: None,
+                });
+                return;
             };
             let usage = outcome
                 .usage

@@ -1171,6 +1171,106 @@ impl HistoryProcessor {
         })
     }
 
+    /// Clears the model's view of the conversation so `accepted_plan` is
+    /// implemented from a fresh context. The plan travels in the persisted
+    /// checkpoint message, so it outlives request-local guidance.
+    pub(crate) async fn process_plan_handoff(
+        &self,
+        agent: &Agent,
+        accepted_plan: &str,
+    ) -> Result<crate::HistoryCompressionOutcome> {
+        let trigger = SessionCompactionTrigger::PlanHandoff;
+        let snapshot = load_snapshot(memory(agent)?, agent.session_id()).await?;
+        let Some(source_boundary) = snapshot
+            .projected_entries
+            .iter()
+            .rev()
+            .find(|entry| !matches!(entry, mimir_memory::ProjectedSessionEntry::Compaction(_)))
+            .map(|entry| entry.entry_id().to_string())
+        else {
+            return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
+        };
+        let event_tx = agent.event_emitter().new_activity();
+        emit_checkpoint(
+            &event_tx,
+            trigger,
+            HistoryCheckpointPhase::Running,
+            None,
+            None,
+            false,
+        );
+        let compaction = SessionCompaction {
+            trigger,
+            source_revision: snapshot.revision(),
+            source_boundary,
+            usage: mimir_types::Usage::default(),
+            messages: vec![Message::user(format!(
+                "{PLAN_HANDOFF_NOTE}\n\n<accepted_plan>\n{}\n</accepted_plan>",
+                accepted_plan.trim()
+            ))],
+        };
+        let result = Self::commit(agent, &event_tx, compaction, None)
+            .await
+            .map(|projection| match projection {
+                Some(projection) => {
+                    finish_applied_checkpoint(agent, &event_tx, trigger, None, projection)
+                }
+                None => crate::HistoryCompressionOutcome::SessionChanged,
+            });
+        if let Err(error) = &result {
+            emit_checkpoint(
+                &event_tx,
+                trigger,
+                HistoryCheckpointPhase::Failed,
+                Some(error.to_string()),
+                None,
+                true,
+            );
+        }
+        result
+    }
+
+    /// Appends `compaction` if the session is still at its source revision and
+    /// installs the resulting model view. Reports a skip and returns `None`
+    /// when the session moved on first.
+    async fn commit(
+        agent: &Agent,
+        event_tx: &crate::SessionEventEmitter,
+        compaction: SessionCompaction,
+        diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
+    ) -> Result<Option<Arc<SessionProjectionSnapshot>>> {
+        let trigger = compaction.trigger;
+        let source_revision = compaction.source_revision.clone();
+        let outcome = memory(agent)?
+            .append_entries_if_revision(
+                agent.session_id(),
+                &source_revision,
+                &[SessionAppendItem::Compaction(compaction)],
+            )
+            .await
+            .map_err(MimirError::from)?;
+        if matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }) {
+            emit_checkpoint(
+                event_tx,
+                trigger,
+                HistoryCheckpointPhase::Skipped,
+                Some("session revision or active leaf changed".to_string()),
+                diagnostics,
+                true,
+            );
+            return Ok(None);
+        }
+        let projection = load_snapshot(memory(agent)?, agent.session_id()).await?;
+        agent
+            .conversation
+            .messages
+            .lock()
+            .clone_from(&projection.model_messages);
+        agent.restore_status_state(&projection.model_messages);
+        crate::runner::history::restore_session_projection(agent, &projection).await?;
+        Ok(Some(projection))
+    }
+
     async fn prepared_checkpoint(
         &self,
         agent: &Agent,
@@ -1300,40 +1400,20 @@ impl HistoryProcessor {
             if trigger == SessionCompactionTrigger::Automatic {
                 messages.extend(observation_messages);
             }
-            let entry = SessionAppendItem::Compaction(SessionCompaction {
+            let compaction = SessionCompaction {
                 trigger,
-                source_revision: source_revision.clone(),
+                source_revision,
                 source_boundary,
                 usage,
                 messages,
-            });
+            };
 
             cancellation.check()?;
 
-            let outcome = memory(agent)?
-                .append_entries_if_revision(agent.session_id(), &source_revision, &[entry])
-                .await
-                .map_err(MimirError::from)?;
-            if matches!(outcome, SessionRevisionAppendOutcome::Stale { .. }) {
-                emit_checkpoint(
-                    event_tx,
-                    trigger,
-                    HistoryCheckpointPhase::Skipped,
-                    Some("session revision or active leaf changed".to_string()),
-                    diagnostics,
-                    true,
-                );
+            let Some(projection) = Self::commit(agent, event_tx, compaction, diagnostics).await?
+            else {
                 return Ok(crate::HistoryCompressionOutcome::SessionChanged);
-            }
-            let projection = load_snapshot(memory(agent)?, agent.session_id()).await?;
-            agent
-                .conversation
-                .messages
-                .lock()
-                .clone_from(&projection.model_messages);
-            agent.restore_status_state(&projection.model_messages);
-            crate::runner::history::restore_session_projection(agent, &projection).await?;
-
+            };
             if let Some(sequence) = represented_observation_sequence {
                 agent
                     .runtime
@@ -1364,6 +1444,9 @@ impl HistoryProcessor {
         result
     }
 }
+
+/// The model-visible remainder of a conversation cleared for plan handoff.
+const PLAN_HANDOFF_NOTE: &str = "The earlier conversation was cleared so the accepted plan below can be implemented in a fresh context.";
 
 fn finish_applied_checkpoint(
     agent: &Agent,
@@ -2707,18 +2790,33 @@ fn semantic_user_turn(text: &str) -> SemanticUserTurn {
 }
 
 fn extract_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = text.find(&open)?.saturating_add(open.len());
-    let end = text[start..].find(&close)?.saturating_add(start);
-    Some(text[start..end].trim_matches('\n'))
+    tag_body(text, tag, opening_tag_ends(text, tag).first().copied()?)
 }
 
 fn extract_last_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = text.rfind(&open)?.saturating_add(open.len());
-    let end = text[start..].find(&close)?.saturating_add(start);
+    tag_body(text, tag, opening_tag_ends(text, tag).last().copied()?)
+}
+
+/// Offsets just past each `<tag>` or `<tag attr="…">` opening tag.
+fn opening_tag_ends(text: &str, tag: &str) -> Vec<usize> {
+    let open = format!("<{tag}");
+    text.match_indices(&open)
+        .filter_map(|(index, _)| {
+            let after = index + open.len();
+            let rest = &text[after..];
+            match rest.chars().next()? {
+                '>' => Some(after + 1),
+                ' ' => rest.find('>').map(|end| after + end + 1),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn tag_body<'a>(text: &'a str, tag: &str, start: usize) -> Option<&'a str> {
+    let end = text[start..]
+        .find(&format!("</{tag}>"))?
+        .saturating_add(start);
     Some(text[start..end].trim_matches('\n'))
 }
 
@@ -3431,6 +3529,33 @@ mod tests {
         .expect("measurement I/O failure must not fail successful compression");
 
         assert!(Arc::ptr_eq(&returned, &projection));
+    }
+
+    #[test]
+    fn plan_mode_user_turns_parse_like_build_turns() {
+        let mut facts = CheckpointFacts::default();
+        facts.ingest_user(
+            "<issue_description mode=\"plan\">\nPlan the migration\n</issue_description>",
+        );
+        facts.ingest_user("<issue_update mode=\"plan\">\nrevise stage 2\n</issue_update>");
+        facts.ingest_user(
+            "<issue_update mode=\"plan\">\n<real_time_follow_up>\nkeep the CLI flags\n</real_time_follow_up>\n</issue_update>",
+        );
+
+        let updates = facts.issue_updates(SessionCompactionTrigger::Automatic);
+
+        assert_eq!(
+            updates,
+            ["Plan the migration", "revise stage 2", "keep the CLI flags"]
+        );
+        assert!(matches!(
+            semantic_user_turn("<issue_description mode=\"plan\">\nx\n</issue_description>"),
+            SemanticUserTurn::Request(text) if text == "x"
+        ));
+        assert_eq!(
+            extract_last_tag("<t>a</t><t k=\"v\">b</t><tx>c</tx>", "t"),
+            Some("b")
+        );
     }
 
     #[test]

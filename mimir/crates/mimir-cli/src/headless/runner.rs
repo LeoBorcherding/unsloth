@@ -361,11 +361,16 @@ fn goal_json(record: &mimir_types::GoalRecord) -> Value {
         "phase": crate::goal::phase_label(record.phase),
         "cause": crate::goal::cause_label(record.cause),
         "reason": record.reason,
-        "checkFeedback": record.check_feedback,
+        "reviewGap": record.review_gap,
         "workTurns": record.work_rounds_started,
+        "startedAt": record.started_at,
         "timing": timing,
-        "proposal": record.proposal,
-        "completion": record.completion,
+        "completion": record.completion.as_ref().map(|completion| json!({
+            "checklist": completion.checklist,
+            "limitations": completion.limitations,
+            "completedAt": completion.completed_at,
+            "elapsedSeconds": crate::goal::elapsed_seconds(&record.started_at, &completion.completed_at),
+        })),
     })
 }
 
@@ -632,7 +637,7 @@ impl<'a> RunOutput<'a> {
             .iter()
             .find(|entry| entry.entry_id == entry_id)
         {
-            let text = message.display_text();
+            let text = mimir_types::proposed_plan::untagged(&message.display_text());
             if !text.is_empty() {
                 stdout.write_all(text.as_bytes())?;
                 if !text.ends_with('\n') {
@@ -646,8 +651,8 @@ impl<'a> RunOutput<'a> {
     }
 
     fn write_text_finish(&self, state: &RunState, stdout: &mut impl Write) -> Result<()> {
-        if let Some(path) = state.plan_path() {
-            writeln!(stdout, "Plan: {}", path.display())?;
+        if let Some(plan) = state.plan() {
+            writeln!(stdout, "Plan saved: {}", plan.path.display())?;
         }
         writeln!(stdout, "Trace: {}", self.session.trace_path().display())?;
         writeln!(stdout, "Session: {}", self.session.id)?;

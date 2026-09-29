@@ -122,6 +122,10 @@ fn session_commands() -> Vec<NativeCommand> {
     ]
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the TUI command table is declarative data"
+)]
 pub(crate) fn tui_commands() -> Vec<NativeCommand> {
     vec![
         native_command(

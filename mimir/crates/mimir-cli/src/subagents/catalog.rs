@@ -237,7 +237,7 @@ mod tests {
         [
             mimir_tools::tool_names::READ_FILE,
             mimir_tools::tool_names::GREP,
-            mimir_tools::tool_names::SUBMIT,
+            mimir_tools::tool_names::WRITE_FILE,
             mimir_tools::tool_names::SHELL,
             crate::mcp::TOOL_NAME,
         ]

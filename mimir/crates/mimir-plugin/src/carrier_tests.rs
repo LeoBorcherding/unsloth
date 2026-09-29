@@ -143,7 +143,6 @@ fn unused_observation_service() -> SessionObservationService {
 struct CarrierCatalogTool {
     contract: mimir_tools::ToolContract,
     permission: mimir_tools::PermissionLevel,
-    scope: mimir_tools::ToolUseScope,
     on_drop: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -171,11 +170,6 @@ impl CarrierCatalogTool {
                     mimir_tools::PermissionLevel::Execute
                 }
             },
-            scope: match descriptor.use_scope {
-                crate::tool_catalog::UseScope::AllModes => mimir_tools::ToolUseScope::AllModes,
-                crate::tool_catalog::UseScope::PlanOnly => mimir_tools::ToolUseScope::PlanOnly,
-                crate::tool_catalog::UseScope::GoalOnly => mimir_tools::ToolUseScope::GoalOnly,
-            },
             on_drop,
         }
     }
@@ -191,7 +185,6 @@ impl CarrierCatalogTool {
                 recovery: String::new(),
             },
             permission: mimir_tools::PermissionLevel::ReadOnly,
-            scope: mimir_tools::ToolUseScope::AllModes,
             on_drop: None,
         }
     }
@@ -217,10 +210,6 @@ impl mimir_tools::Tool for CarrierCatalogTool {
 
     fn permission_level(&self) -> mimir_tools::PermissionLevel {
         self.permission
-    }
-
-    fn use_scope(&self) -> mimir_tools::ToolUseScope {
-        self.scope
     }
 
     fn contract(&self) -> mimir_tools::ToolContract {
@@ -509,7 +498,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@4.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@5.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {

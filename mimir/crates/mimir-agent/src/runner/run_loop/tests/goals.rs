@@ -11,8 +11,11 @@ enum GoalProviderStep {
     },
     Tools(Vec<(&'static str, serde_json::Value)>),
     Error(&'static str),
-    Pending,
+    /// Never answers; notifies `reached` once the request arrives.
+    Pending(Arc<tokio::sync::Notify>),
+    /// Answers after `release`, notifying `reached` once the request arrives.
     GatedText {
+        reached: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
         text: &'static str,
     },
@@ -66,8 +69,16 @@ impl Provider for GoalScriptProvider {
             }
             GoalProviderStep::Tools(tools) => Ok(goal_tool_response(tools)),
             GoalProviderStep::Error(message) => Err(MimirError::Provider(message.to_string())),
-            GoalProviderStep::Pending => pending().await,
-            GoalProviderStep::GatedText { release, text } => {
+            GoalProviderStep::Pending(reached) => {
+                reached.notify_one();
+                pending().await
+            }
+            GoalProviderStep::GatedText {
+                reached,
+                release,
+                text,
+            } => {
+                reached.notify_one();
                 release.notified().await;
                 Ok(goal_text_response(
                     text,
@@ -109,11 +120,11 @@ fn goal_record() -> mimir_types::GoalRecord {
         phase: mimir_types::GoalPhase::Active,
         cause: mimir_types::GoalCause::Started,
         reason: None,
-        check_feedback: None,
+        review_gap: None,
         work_rounds_started: 1,
-        proposal: None,
         completion: None,
         requested_duration: None,
+        started_at: "2026-09-28T10:00:00Z".into(),
     }
 }
 
@@ -143,11 +154,33 @@ fn finish_step() -> GoalProviderStep {
     GoalProviderStep::Tools(vec![(
         mimir_tools::tool_names::FINISH_GOAL,
         serde_json::json!({
-            "outcome": "Delivered the change",
-            "verification": "Focused tests passed",
-            "deliverable": {"kind": "final_answer", "text": "ABC"}
+            "checklist": [
+                {"requirement": "Deliver the change", "evidence": "cargo test passed (12 tests)"}
+            ]
         }),
     )])
+}
+
+fn text_step(text: &'static str) -> GoalProviderStep {
+    GoalProviderStep::Text {
+        text,
+        usage: Usage::default(),
+    }
+}
+
+const REPORT: &str = "## Outcome\nThe change is delivered.";
+
+/// Everything the model saw in one request: instructions, retained context,
+/// and message text.
+fn request_text(request: &CompletionRequest) -> String {
+    let mut text = request.instructions.stable.clone().unwrap_or_default();
+    text.push('\n');
+    text.push_str(request.instructions.request_local.as_deref().unwrap_or_default());
+    for message in &request.messages {
+        text.push('\n');
+        text.push_str(&message.model_text());
+    }
+    text
 }
 
 fn verdict_step(verdict: &'static str, reason: &'static str) -> GoalProviderStep {
@@ -246,178 +279,106 @@ fn goal_tool_response(tools: Vec<(&'static str, serde_json::Value)>) -> Completi
 }
 
 #[tokio::test]
-async fn goal_runtime_accepts_and_returns_completion() {
+async fn goal_accept_requests_the_closing_report_then_ends_the_run() {
     let provider = GoalScriptProvider::new([
         finish_step(),
-        verdict_step("accept", "evidence is sufficient"),
-    ]);
-    let captured = provider.clone();
-    let agent = goal_agent(provider);
-    let (input, controller) = goal_input();
-
-    let output = run_agent(&agent, input)
-        .await
-        .expect("goal should complete");
-
-    assert_eq!(
-        controller.snapshot().unwrap().phase,
-        mimir_types::GoalPhase::Complete
-    );
-    assert_eq!(
-        output.goal_completion.unwrap().outcome,
-        "Delivered the change"
-    );
-    assert_eq!(
-        captured.requests().len(),
-        2,
-        "acceptance must not request another answer"
-    );
-    assert!(
-        captured
-            .requests()
-            .iter()
-            .all(|request| request.model == "claude-sonnet-4-6")
-    );
-}
-
-#[tokio::test]
-async fn goal_runtime_existing_answer_abc_is_retained_once() {
-    let provider = GoalScriptProvider::new([
-        GoalProviderStep::Text {
-            text: "ABC",
-            usage: Usage::default(),
-        },
-        GoalProviderStep::Tools(vec![(
-            mimir_tools::tool_names::FINISH_GOAL,
-            serde_json::json!({
-                "outcome": "Answered the request",
-                "verification": "The answer is ABC",
-                "deliverable": {"kind": "existing_assistant", "messages_back": 1}
-            }),
-        )]),
-        verdict_step("accept", "the selected answer satisfies the request"),
+        verdict_step("accept", "tests observed"),
+        text_step(REPORT),
     ]);
     let captured = provider.clone();
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    // Persisted history must keep the original message rather than append an
-    // acceptance-generated copy behind the finish tool result.
     let agent = Agent::builder()
         .provider(provider)
         .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
         .memory(memory.clone())
-        .session_id("existing-answer")
+        .session_id("goal-accept")
         .build()
         .unwrap();
-    let (input, _) = goal_input();
-    let output = run_agent(&agent, input).await.unwrap();
-    assert_eq!(output.text(), "ABC");
-    assert_eq!(captured.requests().len(), 3);
-    assert_eq!(output.execution.model_calls, 3);
-    let replay = memory.load("existing-answer").await.unwrap();
-    let answers = replay
-        .iter()
-        .filter(|message| message.role() == Role::Assistant && message.display_text() == "ABC")
-        .collect::<Vec<_>>();
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0], &output.message);
-    assert!(replay.last().unwrap().as_tool_result().is_some());
-    assert!(captured.requests()[2].messages[0].display_text().contains(
-        "Selected user-facing deliverable (retained or published verbatim on acceptance):\nABC"
-    ));
+    let (input, controller) = goal_input();
+
+    let output = run_agent(&agent, input).await.expect("goal should complete");
+
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 3, "work, review, closing report");
+    let review = requests[1].messages[0].display_text();
+    assert!(review.contains("1. Requirement: Deliver the change\n   Evidence: cargo test passed (12 tests)"));
+    assert!(request_text(&requests[2]).contains("Write your closing report to the user now"));
+    assert_eq!(output.text(), REPORT);
+    assert_eq!(output.stop_reason, StopReason::EndTurn);
+    let record = controller.snapshot().unwrap();
+    assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(record.cause, mimir_types::GoalCause::ReviewAccepted);
+    let completion = output.goal_completion.expect("completion is reported");
+    assert_eq!(completion.checklist[0].requirement, "Deliver the change");
+    let projection = memory
+        .project_session("goal-accept", mimir_memory::SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    let persisted = projection.goal.clone().expect("goal is persisted");
+    assert_eq!(persisted.phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(persisted.completion, Some(completion));
 }
 
 #[tokio::test]
-async fn goal_runtime_natural_end_turn_starts_another_tagged_work_round() {
+async fn goal_natural_stop_continues_with_a_plain_request() {
     let provider = GoalScriptProvider::new([
-        GoalProviderStep::Text {
-            text: "I inspected the task but have not finished it yet.",
-            usage: Usage::default(),
-        },
+        text_step("I inspected the task but have not finished it yet."),
         finish_step(),
         verdict_step("accept", "the continued work is verified"),
+        text_step(REPORT),
     ]);
     let captured = provider.clone();
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    let output = run_agent(&agent, input)
-        .await
-        .expect("natural stop should continue until verified completion");
-    let record = controller.snapshot().expect("goal state");
+    run_agent(&agent, input).await.expect("goal should complete");
 
+    let record = controller.snapshot().unwrap();
     assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
     assert_eq!(record.work_rounds_started, 2);
-    assert_eq!(
-        output.goal_completion.unwrap().outcome,
-        "Delivered the change"
-    );
-    assert!(captured.requests().iter().any(|request| {
-        crate::runner::retained_context::text(request).contains("[GOAL_CONTINUATION]")
-    }));
+    let requests = captured.requests();
+    let continued = request_text(&requests[1]);
+    assert!(continued.contains(crate::goal::prompt::CONTINUE_GUIDANCE));
+    assert!(!continued.contains("[GOAL"));
 }
 
 #[tokio::test]
-async fn goal_runtime_retry_continues_with_tagged_guidance_then_accepts() {
+async fn goal_gap_keeps_the_goal_active_until_the_gap_is_closed() {
     let provider = GoalScriptProvider::new([
         finish_step(),
-        verdict_step("retry", "show the focused regression"),
-        GoalProviderStep::Text {
-            text: "I will verify the regression",
-            usage: Usage::default(),
-        },
+        verdict_step("gap", "show the focused regression"),
+        text_step("I will verify the regression."),
         finish_step(),
         verdict_step("accept", "regression is now visible"),
+        text_step(REPORT),
     ]);
     let captured = provider.clone();
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    run_agent(&agent, input)
-        .await
-        .expect("retried goal should complete");
+    run_agent(&agent, input).await.expect("goal should complete");
 
-    assert_eq!(
-        controller.snapshot().unwrap().phase,
-        mimir_types::GoalPhase::Complete
-    );
     let requests = captured.requests();
-    assert_eq!(requests.len(), 5, "retry must not add a closing request");
-    assert_eq!(
-        agent
-            .conversation
-            .messages
-            .lock()
-            .iter()
-            .filter(|message| {
-                message.role() == Role::Assistant && message.display_text() == "ABC"
-            })
-            .count(),
-        1,
-        "rejected held answers must not be published"
-    );
-    for index in [2, 3] {
-        assert!(
-            crate::runner::retained_context::text(&requests[index])
-                .contains("show the focused regression")
-        );
-    }
+    assert_eq!(requests.len(), 6);
+    assert!(request_text(&requests[2]).contains("Not complete yet: show the focused regression"));
+    let retained = crate::runner::retained_context::text(&requests[2]);
+    assert!(retained.contains(r#""reviewGap":"show the focused regression""#), "{retained}");
+    assert!(request_text(&requests[3]).contains(
+        "The completion review is still waiting on: show the focused regression"
+    ));
     assert!(
         requests[4].messages[0]
             .display_text()
-            .contains("Previous check feedback:\nshow the focused regression")
+            .contains("Previous gap: show the focused regression")
     );
-    assert!(controller.snapshot().unwrap().check_feedback.is_none());
-    assert!(captured.requests().iter().any(|request| {
-        Some(crate::runner::retained_context::text(request))
-            .is_some_and(|text| {
-                text.contains("checkFeedback") && text.contains("show the focused regression")
-            })
-    }));
+    let record = controller.snapshot().unwrap();
+    assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(record.review_gap, None);
 }
 
 #[tokio::test]
-async fn goal_runtime_malformed_verdict_pauses_but_retains_verifier_cache_usage() {
-    let verifier_usage = Usage {
+async fn goal_review_failure_pauses_and_keeps_the_review_usage() {
+    let review_usage = Usage {
         input_tokens: 40,
         output_tokens: 3,
         cache_read_tokens: 31,
@@ -428,50 +389,54 @@ async fn goal_runtime_malformed_verdict_pauses_but_retains_verifier_cache_usage(
         finish_step(),
         GoalProviderStep::Text {
             text: "not-json",
-            usage: verifier_usage,
+            usage: review_usage,
         },
     ]);
+    let captured = provider.clone();
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    let output = run_agent(&agent, input)
-        .await
-        .expect("malformed verdict should settle");
-    let record = controller.snapshot().unwrap();
+    let output = run_agent(&agent, input).await.expect("failed review should settle");
 
+    let record = controller.snapshot().unwrap();
     assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
-    assert_eq!(
-        record.cause,
-        mimir_types::GoalCause::CompletionCheckUnavailable
-    );
+    assert_eq!(record.cause, mimir_types::GoalCause::ReviewUnavailable);
+    assert_eq!(captured.requests().len(), 2, "a paused goal ends the run");
     assert_eq!(output.usage.cache_read_tokens, 31);
+    assert!(output.tool_calls.iter().any(|call| call.is_error
+        && call.result.contains("the goal is paused until the user resumes it")));
 }
 
 #[tokio::test]
-async fn goal_runtime_verifier_cancellation_reports_cancelled_and_pauses() {
-    let provider = GoalScriptProvider::new([finish_step(), GoalProviderStep::Pending]);
+async fn goal_cancelled_during_review_pauses_the_goal() {
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let provider = GoalScriptProvider::new([
+        finish_step(),
+        GoalProviderStep::Pending(Arc::clone(&reached)),
+    ]);
     let agent = Arc::new(goal_agent(provider));
     let (input, controller) = goal_input();
     let mut stream = agent.run_stream(input);
-    wait_for_stream_event(&mut stream, "goal verifier", |event| {
-        matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
-    })
-    .await;
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the review should start");
 
     stream.control().cancel();
-    let output = wait_for_stream_completion(&mut stream, "cancelled goal verifier").await;
-    let record = controller.snapshot().unwrap();
+    loop {
+        if let SessionEvent::Run(RunEvent::Complete(_) | RunEvent::Error { .. }) =
+            next_stream_event(&mut stream, "cancelled review").await
+        {
+            break;
+        }
+    }
 
-    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    let record = controller.snapshot().unwrap();
     assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
-    assert_eq!(
-        record.cause,
-        mimir_types::GoalCause::CompletionCheckInterrupted
-    );
+    assert_eq!(record.cause, mimir_types::GoalCause::Manual);
 }
 
 #[tokio::test]
-async fn goal_runtime_provider_failure_durably_pauses_active_goal() {
+async fn goal_provider_failure_durably_pauses_active_goal() {
     let provider = GoalScriptProvider::new([GoalProviderStep::Error("provider unavailable")]);
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
@@ -488,7 +453,7 @@ async fn goal_runtime_provider_failure_durably_pauses_active_goal() {
 }
 
 #[tokio::test]
-async fn goal_runtime_finish_isolates_companion_calls_in_same_batch() {
+async fn goal_finish_runs_alone_in_its_batch() {
     let mutations = Arc::new(AtomicUsize::new(0));
     let provider = GoalScriptProvider::new([
         GoalProviderStep::Tools(vec![
@@ -496,13 +461,12 @@ async fn goal_runtime_finish_isolates_companion_calls_in_same_batch() {
             (
                 mimir_tools::tool_names::FINISH_GOAL,
                 serde_json::json!({
-                    "outcome": "Delivered the change",
-                    "verification": "Focused tests passed",
-                    "deliverable": {"kind": "final_answer", "text": "ABC"}
+                    "checklist": [{"requirement": "Deliver the change", "evidence": "tests passed"}]
                 }),
             ),
         ]),
         verdict_step("accept", "verified"),
+        text_step(REPORT),
     ]);
     let agent = Agent::builder()
         .provider(provider)
@@ -524,372 +488,137 @@ async fn goal_runtime_finish_isolates_companion_calls_in_same_batch() {
     assert!(output.tool_calls.iter().any(|call| {
         call.name == "goal_mutation"
             && call.is_error
-            && call
-                .result
-                .contains("finish_goal must be the only effective call")
+            && call.result.contains("finish_goal must be called alone")
     }));
 }
 
 #[tokio::test]
-async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
+async fn goal_edit_during_review_discards_the_stale_verdict() {
+    let reached = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let provider = GoalScriptProvider::new([
         finish_step(),
         GoalProviderStep::GatedText {
+            reached: Arc::clone(&reached),
             release: Arc::clone(&release),
             text: r#"{"verdict":"accept","reason":"stale"}"#,
         },
         finish_step(),
-        verdict_step("accept", "updated guidance is satisfied"),
+        verdict_step("accept", "the revised objective is verified"),
+        text_step(REPORT),
     ]);
     let captured = provider.clone();
     let agent = Arc::new(goal_agent(provider));
     let (input, controller) = goal_input();
-    controller
-        .change(1, |record| {
-            record.check_feedback = Some("verify the entry point".into());
-            Ok(())
-        })
-        .unwrap();
     let mut stream = agent.run_stream(input);
-    wait_for_stream_event(&mut stream, "pending goal verifier", |event| {
-        matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
-    })
-    .await;
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the review should start");
+
+    let reviewing = controller.snapshot().unwrap();
+    controller
+        .edit(reviewing.revision, "Deliver the revised change".to_string())
+        .unwrap();
+    release.notify_one();
+    let output = wait_for_stream_completion(&mut stream, "fresh completion after stale accept").await;
+
+    assert!(request_text(&captured.requests()[2]).contains("The goal changed during the review"));
+    assert!(output.goal_completion.is_some());
+    let record = controller.snapshot().unwrap();
+    assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(record.objective, "Deliver the revised change");
+}
+
+#[tokio::test]
+async fn goal_steering_waits_for_the_review_and_joins_the_report_request() {
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let provider = GoalScriptProvider::new([
+        finish_step(),
+        GoalProviderStep::GatedText {
+            reached: Arc::clone(&reached),
+            release: Arc::clone(&release),
+            text: r#"{"verdict":"accept","reason":"verified"}"#,
+        },
+        text_step(REPORT),
+    ]);
+    let captured = provider.clone();
+    let agent = Arc::new(goal_agent(provider));
+    let (input, controller) = goal_input();
+    let mut stream = agent.run_stream(input);
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the review should start");
 
     assert!(
         stream
             .control()
-            .steer(crate::RunInput::new("also preserve the public API"))
+            .steer(crate::RunInput::new("also mention the public API"))
     );
     release.notify_one();
-    let output = wait_for_stream_completion(&mut stream, "steered goal completion").await;
+    let output = wait_for_stream_completion(&mut stream, "steered completion").await;
 
-    assert!(output.goal_completion.is_some());
-    let requests = captured.requests();
-    assert!(
-        crate::runner::retained_context::text(&requests[2])
-            .contains("verify the entry point")
-    );
-    let recheck = requests[3].messages[0].display_text();
-    assert!(recheck.contains("Previous check feedback:\nverify the entry point"));
-    assert!(recheck.contains("also preserve the public API"));
-    assert_eq!(
-        controller.snapshot().unwrap().objective,
-        "Deliver the verified change"
-    );
+    assert_eq!(output.text(), REPORT);
     assert_eq!(
         controller.snapshot().unwrap().phase,
         mimir_types::GoalPhase::Complete
     );
-    assert!(captured.requests().iter().any(|request| {
-        request.messages.iter().any(|message| {
-            message.role() == Role::User
-                && message.model_text().contains("<real_time_follow_up>")
-                && message
-                    .display_text()
-                    .contains("also preserve the public API")
-        })
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2].messages.iter().any(|message| {
+        message.role() == Role::User
+            && message.model_text().contains("<real_time_follow_up>")
+            && message.display_text().contains("also mention the public API")
     }));
 }
 
 #[tokio::test]
-async fn goal_runtime_held_answer_is_published_once_with_durable_identity() {
-    let provider = GoalScriptProvider::new([finish_step(), verdict_step("accept", "verified")]);
-    let captured = provider.clone();
-    let directory = tempfile::tempdir().unwrap();
-    let memory = mimir_memory::JsonlSessionStore::new(directory.path());
-    let agent = Arc::new(
-        Agent::builder()
-            .provider(provider)
-            .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
-            .memory(memory)
-            .session_id("held-answer")
-            .build()
-            .unwrap(),
-    );
-    let (input, controller) = goal_input();
-    let mut stream = agent.run_stream(input);
-    let mut committed_ids = Vec::new();
-    let output = loop {
-        match stream.next().await.expect("completion should be published") {
-            SessionEvent::Run(RunEvent::MessageCommitted { entry_id }) => {
-                committed_ids.push(entry_id);
-            }
-            SessionEvent::Run(RunEvent::Complete(output)) => break output,
-            SessionEvent::Run(RunEvent::Error { message: error, .. }) => {
-                panic!("unexpected run failure: {error}");
-            }
-            _ => {}
-        }
-    };
-
-    assert_eq!(captured.requests().len(), 2);
-    assert_eq!(output.execution.model_calls, 2);
-    assert_eq!(output.stop_reason, StopReason::EndTurn);
-    assert_eq!(output.text(), "ABC");
-    assert_eq!(
-        controller.snapshot().unwrap().phase,
-        mimir_types::GoalPhase::Complete
-    );
-    assert!(captured.requests()[1].messages[0].display_text().contains(
-        "Selected user-facing deliverable (retained or published verbatim on acceptance):\nABC"
-    ));
-    let reopened = mimir_memory::JsonlSessionStore::new(directory.path());
-    let transcript = reopened.load_transcript("held-answer").await.unwrap();
-    let answers = transcript
-        .entries
-        .iter()
-        .filter(|entry| {
-            entry.message().is_some_and(|message| {
-                message.role() == Role::Assistant && message.display_text() == "ABC"
-            })
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0].message(), Some(&output.message));
-    assert_eq!(
-        committed_ids
-            .iter()
-            .filter(|id| id.as_str() == answers[0].id())
-            .count(),
-        1
-    );
-    let replay = reopened.load("held-answer").await.unwrap();
-    assert_eq!(replay.last(), Some(&output.message));
-    let projection = reopened
-        .project_session("held-answer", mimir_memory::SessionLeafTarget::Default)
-        .await
-        .unwrap();
-    assert_eq!(
-        projection.goal.as_ref().unwrap().phase,
-        mimir_types::GoalPhase::Complete
-    );
-}
-
-#[tokio::test]
-async fn goal_runtime_repairs_plain_report_then_verifies_and_publishes_it_once() {
-    let report = "# Review\n\nAll 10 PRs remain KEEP.\n\n| PR | Verdict |\n|---|---|\n| λ | KEEP |";
+async fn goal_rounds_without_work_pause_the_goal_and_real_tool_use_resets_the_count() {
+    let mutations = Arc::new(AtomicUsize::new(0));
     let provider = GoalScriptProvider::new([
+        text_step("Thinking about it."),
+        GoalProviderStep::Tools(vec![("goal_mutation", serde_json::json!({}))]),
+        text_step("Changed something."),
+        // Bookkeeping alone is not progress.
         GoalProviderStep::Tools(vec![(
-            mimir_tools::tool_names::FINISH_GOAL,
-            serde_json::json!({
-                "outcome":"reviewed","verification":"observed checks","deliverable":report
-            }),
+            mimir_tools::tool_names::UPDATE_STATUS,
+            serde_json::json!({}),
         )]),
-        verdict_step("accept", "report and evidence satisfy the goal"),
+        text_step("Only bookkeeping."),
+        text_step("Still thinking."),
+        text_step("Still thinking."),
     ]);
     let captured = provider.clone();
-    let agent = goal_agent(provider);
-    let (input, controller) = goal_input();
-    let output = run_agent(&agent, input).await.unwrap();
-    assert_eq!(output.text(), report);
-    assert_eq!(
-        controller.snapshot().unwrap().phase,
-        mimir_types::GoalPhase::Complete
-    );
-    let calls = &output.tool_calls;
-    assert_eq!(calls.len(), 1);
-    assert!(!calls[0].is_error);
-    assert_eq!(
-        calls[0]
-            .result
-            .matches("plain-text deliverable wrapped")
-            .count(),
-        1
-    );
-    let requests = captured.requests();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[1].messages[0].display_text().contains(report));
-    let history = agent.conversation.messages.lock();
-    assert_eq!(
-        history
-            .iter()
-            .filter(|message| message.role() == Role::Assistant && message.display_text() == report)
-            .count(),
-        1
-    );
-    let original = history
-        .iter()
-        .flat_map(Message::get_tool_call_blocks)
-        .find_map(|block| {
-            if let mimir_types::ContentBlock::ToolCall {
-                name, arguments, ..
-            } = block
-            {
-                (name == mimir_tools::tool_names::FINISH_GOAL).then_some(arguments)
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    assert_eq!(
-        original["deliverable"], report,
-        "execution repair must not rewrite the accepted provider history"
-    );
-}
-
-#[tokio::test]
-async fn goal_runtime_invalid_answer_selection_returns_concrete_feedback() {
-    let provider = GoalScriptProvider::new([
-        GoalProviderStep::Tools(vec![(
-            mimir_tools::tool_names::FINISH_GOAL,
-            serde_json::json!({
-                "outcome": "done", "verification": "checked",
-                "deliverable": {"kind": "existing_assistant", "messages_back": 0}
-            }),
-        )]),
-        finish_step(),
-        verdict_step("accept", "answer now supplied"),
-    ]);
-    let captured = provider.clone();
-    let agent = goal_agent(provider);
-    let (input, _) = goal_input();
-    let output = run_agent(&agent, input).await.unwrap();
-    assert_eq!(output.text(), "ABC");
-    let requests = captured.requests();
-    assert_eq!(requests.len(), 3);
-    assert!(
-        crate::runner::retained_context::text(&requests[1])
-            .contains("no answer text")
-    );
-}
-
-#[tokio::test]
-async fn goal_runtime_held_answer_append_failure_does_not_publish_or_acknowledge() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let agent = Agent::builder()
-        .provider(GoalScriptProvider::new([]))
-        .memory(memory.clone())
-        .session_id("answer-append-failure")
+        .provider(provider)
+        .tool(GoalMutationTool(Arc::clone(&mutations)))
+        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
         .build()
         .unwrap();
-    let record = goal_record();
-    let controller = mimir_types::GoalController::new(record.clone());
-    let goal = mimir_types::GoalContext::with_controller(record.id, None, controller.clone());
-    agent.runtime.tool_extensions.insert(goal.clone());
-    controller
-        .propose(
-            1,
-            mimir_types::GoalCompletionProposal {
-                outcome: "done".into(),
-                verification: "checked".into(),
-                deliverable: Some(mimir_types::GoalDeliverable::FinalAnswer { text: "ABC".into() }),
-            },
-        )
-        .unwrap();
-    agent.flush_goal_changes().await.unwrap();
-    let checking = controller.snapshot().unwrap();
-    let path = memory.session_path("answer-append-failure");
-    let saved = path.with_extension("saved");
-    std::fs::rename(&path, &saved).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    let answer = Message::assistant("ABC");
-    let result = history::commit_goal_completion(
-        &agent,
-        &agent.event_emitter(),
-        &goal,
-        checking.revision,
-        Some(&answer),
-    )
-    .await;
-    assert!(result.is_err());
-    assert!(agent.conversation.messages.lock().is_empty());
-    assert!(controller.pending_changes().is_empty());
-    assert_eq!(controller.snapshot().unwrap(), checking);
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&saved, &path).unwrap();
-    assert!(
-        history::commit_goal_completion(
-            &agent,
-            &agent.event_emitter(),
-            &goal,
-            checking.revision,
-            Some(&answer)
-        )
-        .await
-        .unwrap()
-    );
-    assert_eq!(
-        memory.load("answer-append-failure").await.unwrap(),
-        vec![answer]
-    );
-    assert!(controller.pending_changes().is_empty());
-}
-
-#[tokio::test]
-async fn goal_runtime_stale_accept_is_discarded_after_concurrent_edit() {
-    let release = Arc::new(tokio::sync::Notify::new());
-    let provider = GoalScriptProvider::new([
-        finish_step(),
-        GoalProviderStep::GatedText {
-            release: Arc::clone(&release),
-            text: r#"{"verdict":"accept","reason":"stale"}"#,
-        },
-        finish_step(),
-        verdict_step("accept", "fresh proposal verified"),
-    ]);
-    let agent = Arc::new(goal_agent(provider));
     let (input, controller) = goal_input();
-    let mut stream = agent.run_stream(input);
-    wait_for_stream_event(&mut stream, "pending stale accept", |event| {
-        matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
-    })
-    .await;
 
-    let checking = controller.snapshot().unwrap();
-    controller
-        .edit(checking.revision, "Deliver the revised change".to_string())
-        .unwrap();
-    release.notify_one();
+    run_agent(&agent, input).await.expect("a stalled goal pauses");
 
-    let output =
-        wait_for_stream_completion(&mut stream, "fresh completion after stale accept").await;
-    assert!(output.goal_completion.is_some());
+    let requests = captured.requests();
+    assert_eq!(requests.len(), 7);
+    let continuation = crate::goal::prompt::CONTINUE_GUIDANCE;
+    let stalled = crate::goal::prompt::STALLED_GUIDANCE;
+    assert!(request_text(&requests[1]).contains(continuation));
+    assert!(request_text(&requests[3]).contains(continuation));
+    assert!(request_text(&requests[5]).contains(continuation));
+    assert!(!request_text(&requests[5]).contains(stalled));
+    assert!(request_text(&requests[6]).contains(stalled));
     let record = controller.snapshot().unwrap();
-    assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
-    assert_eq!(record.objective, "Deliver the revised change");
+    assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
+    assert_eq!(record.cause, mimir_types::GoalCause::NoProgress);
 }
 
 #[tokio::test]
-async fn goal_runtime_stale_retry_is_discarded_after_concurrent_edit() {
-    let release = Arc::new(tokio::sync::Notify::new());
-    let provider = GoalScriptProvider::new([
-        finish_step(),
-        GoalProviderStep::GatedText {
-            release: Arc::clone(&release),
-            text: r#"{"verdict":"retry","reason":"stale gap"}"#,
-        },
-        finish_step(),
-        verdict_step("accept", "fresh proposal verified"),
-    ]);
-    let agent = Arc::new(goal_agent(provider));
-    let (input, controller) = goal_input();
-    let mut stream = agent.run_stream(input);
-    wait_for_stream_event(&mut stream, "pending stale retry", |event| {
-        matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
-    })
-    .await;
-
-    let checking = controller.snapshot().unwrap();
-    controller
-        .edit(checking.revision, "Deliver the revised change".to_string())
-        .unwrap();
-    release.notify_one();
-
-    let output =
-        wait_for_stream_completion(&mut stream, "fresh completion after stale retry").await;
-    assert!(output.goal_completion.is_some());
-    let record = controller.snapshot().unwrap();
-    assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
-    assert_eq!(record.objective, "Deliver the revised change");
-}
-
-#[tokio::test]
-async fn hidden_goal_resume_persists_and_completes_with_retained_feedback() {
+async fn resumed_goal_carries_the_open_review_gap() {
     let provider = GoalScriptProvider::new([
         finish_step(),
         verdict_step("accept", "entry point verified"),
+        text_step(REPORT),
     ]);
     let captured = provider.clone();
     let memory = mimir_memory::JsonlSessionStore::temporary();
@@ -897,30 +626,27 @@ async fn hidden_goal_resume_persists_and_completes_with_retained_feedback() {
         .provider(provider)
         .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
         .memory(memory.clone())
-        .session_id("hidden-goal-resume")
+        .session_id("resumed-goal")
         .build()
         .unwrap();
     let mut record = goal_record();
     record.phase = mimir_types::GoalPhase::Paused;
-    record.check_feedback = Some("verify the entry point".into());
+    record.review_gap = Some("verify the entry point".into());
     let controller = mimir_types::GoalController::restored(record.clone());
     controller.resume(1, None).unwrap();
     let input = RunInput::continue_task("").with_task_intent(TaskIntent::Goal {
         goal: mimir_types::GoalContext::with_controller(record.id, None, controller.clone()),
     });
-    let output = run_agent(&agent, input)
-        .await
-        .expect("hidden resume should persist and run");
+
+    let output = run_agent(&agent, input).await.expect("resumed goal should run");
+
     assert!(output.goal_completion.is_some());
     assert!(
         crate::runner::retained_context::text(&captured.requests()[0])
-            .contains("verify the entry point")
+            .contains(r#""reviewGap":"verify the entry point""#)
     );
     let projection = memory
-        .project_session(
-            "hidden-goal-resume",
-            mimir_memory::SessionLeafTarget::Default,
-        )
+        .project_session("resumed-goal", mimir_memory::SessionLeafTarget::Default)
         .await
         .unwrap();
     assert_eq!(

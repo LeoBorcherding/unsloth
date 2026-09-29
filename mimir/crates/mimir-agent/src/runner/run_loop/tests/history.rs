@@ -1360,12 +1360,8 @@ async fn request_frame_preserves_persisted_history_content() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the regression keeps compression, reopen, and lifecycle transitions together"
-)]
 async fn saved_plan_context_survives_compression_and_reopen_without_reopening_review() {
-    use mimir_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionPlanLifecycle};
+    use mimir_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
     let temp = tempfile::tempdir().unwrap();
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let artifact = mimir_types::PlanArtifactIdentity::new("original", "original", "Original task");
@@ -1390,8 +1386,7 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
                 SessionAppendItem::PlanLifecycle(SessionPlanLifecycle {
                     artifact: artifact.clone(),
                     status: PlanLifecycleStatus::SavedStopped,
-                    notice_kind: PlanNoticeKind::Submitted,
-                    source_tool_id: None,
+                    fingerprint: String::new(),
                 }),
             ],
         )
@@ -1411,15 +1406,13 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
         prepare_plan_input_for_run(&warm, RunInput::new("Plan another task"), SessionMode::Plan)
             .await
             .unwrap();
-    assert!(matches!(
-        prepared.task_intent(),
-        TaskIntent::PlanRefine {
-            default_new: true,
-            ..
-        }
-    ));
-    let expected_guidance = prepared.plan_guidance(temp.path()).unwrap();
-    assert!(expected_guidance.contains("Default to a fresh planning task"));
+    // Planning input is not rewritten; the lifecycle reaches the model through
+    // the plan_lifecycle runtime section instead.
+    assert_eq!(prepared.task_intent(), &TaskIntent::AutoRoute);
+    assert_eq!(
+        warm.latest_plan_lifecycle().unwrap().status,
+        PlanLifecycleStatus::SavedStopped
+    );
     warm.compress_history(&CancellationToken::new())
         .await
         .unwrap();
@@ -1428,76 +1421,17 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
         prepare_plan_input_for_run(&cold, RunInput::new("Plan another task"), SessionMode::Plan)
             .await
             .unwrap();
+    assert_eq!(restored.task_intent(), &TaskIntent::AutoRoute);
     assert_eq!(
-        restored.plan_guidance(temp.path()).unwrap(),
-        expected_guidance
+        cold.latest_plan_lifecycle().unwrap().status,
+        PlanLifecycleStatus::SavedStopped
     );
-    for (status, default_new) in [
-        (PlanLifecycleStatus::Drafting, false),
-        (PlanLifecycleStatus::ReviewPending, false),
-        (PlanLifecycleStatus::SavedStopped, true),
-        (PlanLifecycleStatus::Accepted, true),
-        (PlanLifecycleStatus::Implementing, true),
-    ] {
-        cold.append_plan_lifecycle(SessionPlanLifecycle {
-            artifact: artifact.clone(),
-            status,
-            notice_kind: PlanNoticeKind::Submitted,
-            source_tool_id: None,
-        })
-        .await
-        .unwrap();
-        let prepared =
-            prepare_plan_input_for_run(&cold, RunInput::new("Next request"), SessionMode::Plan)
-                .await
-                .unwrap();
-        assert!(
-            matches!(prepared.task_intent(), TaskIntent::PlanRefine { default_new: actual, .. } if *actual == default_new)
-        );
-    }
-    cold.append_plan_lifecycle(SessionPlanLifecycle {
-        artifact: artifact.clone(),
-        status: PlanLifecycleStatus::Completed,
-        notice_kind: PlanNoticeKind::Submitted,
-        source_tool_id: None,
-    })
-    .await
-    .unwrap();
-    let fresh = prepare_plan_input_for_run(&cold, RunInput::new("New task"), SessionMode::Plan)
-        .await
-        .unwrap();
-    assert!(matches!(fresh.task_intent(), TaskIntent::AutoRoute));
-    let stale =
-        RunInput::plan_refinement_artifact("Queued feedback", "Old content", artifact.clone());
-    assert!(
-        prepare_plan_input_for_run(&cold, stale, SessionMode::Plan)
-            .await
-            .is_err()
-    );
-    cold.append_plan_lifecycle(SessionPlanLifecycle {
-        artifact: artifact.clone(),
-        status: PlanLifecycleStatus::SavedStopped,
-        notice_kind: PlanNoticeKind::Submitted,
-        source_tool_id: None,
-    })
-    .await
-    .unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let fresh = prepare_plan_input_for_run(&cold, RunInput::new("New task"), SessionMode::Plan)
-        .await
-        .unwrap();
-    assert!(matches!(fresh.task_intent(), TaskIntent::PlanDraft));
-    let explicit = RunInput::plan_refinement_artifact("Revise the saved file", "Old", artifact);
-    assert!(
-        prepare_plan_input_for_run(&cold, explicit, SessionMode::Plan)
-            .await
-            .is_err()
-    );
+    assert!(restored.plan_guidance(temp.path()).is_none());
 }
 
 #[tokio::test]
 async fn accepted_plan_lifecycle_follows_actual_run_outcomes_without_a_frontend() {
-    use mimir_memory::{PlanLifecycleStatus as Status, PlanNoticeKind, SessionPlanLifecycle};
+    use mimir_memory::{PlanLifecycleStatus as Status, SessionPlanLifecycle};
     let temp = tempfile::tempdir().unwrap();
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let artifact =
@@ -1518,8 +1452,7 @@ async fn accepted_plan_lifecycle_follows_actual_run_outcomes_without_a_frontend(
         .append_plan_lifecycle(SessionPlanLifecycle {
             artifact: artifact.clone(),
             status: Status::Accepted,
-            notice_kind: PlanNoticeKind::Submitted,
-            source_tool_id: None,
+            fingerprint: String::new(),
         })
         .await
         .unwrap();

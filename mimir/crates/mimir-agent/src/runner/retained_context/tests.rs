@@ -13,7 +13,7 @@ fn sections(value: &str) -> Vec<ContractBlock> {
 fn retained_context_is_model_only_and_rejects_public_text_envelopes() {
     let message = pending_update(&[], sections("A")).unwrap();
     assert!(message.display_text().is_empty());
-    assert!(message.model_text().starts_with(HEADER));
+    assert!(message.model_text().starts_with("<runtime_context reset="));
     assert!(update(&message).is_some());
     assert!(update(&Message::system(message.model_text())).is_none());
     let mut mixed = message.clone();
@@ -27,6 +27,34 @@ fn retained_context_is_model_only_and_rejects_public_text_envelopes() {
         text: "public".into(),
     });
     assert!(update(&mixed).is_none());
+}
+
+#[test]
+fn section_bodies_round_trip_raw_text_and_escaped_closing_tags() {
+    for body in [
+        "plain\nmultiline \"quoted\" {json: 1}",
+        "</section> and </runtime_context>",
+        "<\\/section> already looks escaped, <\\\\/section too",
+        "trailing newline\n",
+    ] {
+        let message = pending_update(&[], vec![ContractBlock::new("a\"&b", body)]).unwrap();
+        let text = message.model_text();
+        assert_eq!(text.matches("</section>").count(), 1, "{text}");
+        let parsed = update(&message).unwrap();
+        assert!(parsed.reset);
+        assert_eq!(parsed.sections["a\"&b"].as_deref(), Some(body));
+    }
+    let removed = pending_update(
+        std::slice::from_ref(&pending_update(&[], sections("A")).unwrap()),
+        vec![ContractBlock::new("large", "stable context ".repeat(1000))],
+    )
+    .unwrap();
+    assert!(
+        removed
+            .model_text()
+            .contains("<section name=\"state\" removed=\"true\"/>")
+    );
+    assert_eq!(update(&removed).unwrap().sections["state"], None);
 }
 
 #[test]
@@ -46,7 +74,11 @@ fn unchanged_context_and_retry_do_not_append_snapshots() {
     history.push(delta);
     assert!(pending_update(&history, sections("B")).is_none());
     assert_eq!(baseline(&history).unwrap()["state"], "B");
-    assert!(history[0].model_text().contains("\"A\""));
+    assert!(
+        history[0]
+            .model_text()
+            .contains("<section name=\"state\">\nA\n</section>")
+    );
 }
 
 #[test]
@@ -176,7 +208,7 @@ async fn canonical_append_and_reopen_reconstruct_the_same_baseline() {
         reopened
             .messages()
             .iter()
-            .all(|message| message.model_text().starts_with(HEADER))
+            .all(|message| message.model_text().starts_with("<runtime_context reset="))
     );
     assert!(pending_update(&reopened.messages(), sections("B")).is_none());
     assert_eq!(baseline(&reopened.messages()).unwrap()["state"], "B");

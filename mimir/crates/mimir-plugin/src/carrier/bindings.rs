@@ -13,6 +13,7 @@ wasmtime::component::bindgen!({
         "mimir:sessions/session-control.[method]session.command": store,
         "mimir:sessions/session-control.[method]session.configure": store,
         "mimir:sessions/session-control.[method]session.decide-plan": store,
+        "mimir:sessions/session-control.[method]session.change-goal": store,
         "mimir:sessions/session-control.[method]session.attach-mcp": store,
         "mimir:sessions/session-control.[method]mcp-attachment.close": store,
         "mimir:commands/human-commands.[method]registration.close": store,

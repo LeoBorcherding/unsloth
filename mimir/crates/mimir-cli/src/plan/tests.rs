@@ -1,20 +1,52 @@
-use mimir_types::{PlanArtifactIdentity, PlanDeliveryStage, PlanProposal, PlanTab};
+use std::fmt::Write as _;
+
+use mimir_types::{PlanArtifactIdentity, PlanProposal};
 
 use super::frontmatter::{normalize_markdown, slug_for_prompt};
-use super::markdown::submitted_plan_markdown;
 use super::{PlanArtifactSnapshot, PlanDocument, PlanStore};
 
+/// The Markdown of a minimal proposed plan titled `name`.
+pub(crate) fn plan_markdown(name: &str) -> String {
+    format!(
+        "# {name}\n\n## Requirements\n\nShip the requested behavior.\n\n## Delivery Plan\n\n### 1. Verify\n\nImplement and run focused tests.\n"
+    )
+}
+
 pub(crate) fn proposal(name: &str) -> PlanProposal {
-    PlanProposal {
-        name: name.into(),
-        tabs: vec![PlanTab {
-            title: "Requirements".into(),
-            body: "Ship the requested behavior.".into(),
-        }],
-        delivery_steps: vec![PlanDeliveryStage {
-            title: "Verify".into(),
-            body: "Implement and run focused tests.".into(),
-        }],
+    PlanProposal::from_markdown(&plan_markdown(name)).unwrap()
+}
+
+/// Renders a structured plan as the Markdown a model would propose.
+pub(crate) fn markdown_for(plan: &PlanProposal) -> String {
+    let mut markdown = format!("# {}\n", plan.name);
+    for tab in &plan.tabs {
+        let _ = write!(markdown, "\n## {}\n\n{}\n", tab.title, tab.body);
+    }
+    if !plan.delivery_steps.is_empty() {
+        markdown.push_str("\n## Delivery Plan\n");
+        for (index, stage) in plan.delivery_steps.iter().enumerate() {
+            let _ = write!(
+                markdown,
+                "\n### {}. {}\n\n{}\n",
+                index + 1,
+                stage.title,
+                stage.body
+            );
+        }
+    }
+    markdown
+}
+
+/// The event the agent emits for a proposed plan.
+pub(crate) fn proposed(
+    id: impl Into<String>,
+    session_id: impl Into<String>,
+    plan: &PlanProposal,
+) -> mimir_agent::events::PlanEvent {
+    mimir_agent::events::PlanEvent::Proposed {
+        id: id.into(),
+        session_id: session_id.into(),
+        markdown: markdown_for(plan),
     }
 }
 
@@ -46,126 +78,52 @@ fn slug_uses_prompt_words() {
 }
 
 #[test]
-fn submitted_plan_markdown_uses_tabs_and_delivery_stages() {
-    let plan = proposal("Structured plan");
-    let markdown = submitted_plan_markdown(&plan);
-    assert!(markdown.contains("# Requirements\n\nShip the requested behavior."));
-    assert!(markdown.contains("# Delivery Plan\n1. Verify\n   Implement and run focused tests."));
-}
-
-#[test]
-fn repeated_tab_headings_normalize_without_rewriting_fenced_examples() {
-    let mut plan = proposal("Structured plan");
-    plan.tabs = vec![
-        PlanTab {
-            title: "Requirements".into(),
-            body: "# Feature Requirements\nShip it.\n\n```md\n# Example heading\n```".into(),
-        },
-        PlanTab {
-            title: "Technical Design".into(),
-            body: "Technical Design\nUpdate the renderer.".into(),
-        },
-        PlanTab {
-            title: "Testing".into(),
-            body: "Feature Testing\nRun focused tests.".into(),
-        },
-    ];
-    let markdown = submitted_plan_markdown(&plan);
-    assert!(markdown.contains("# Feature Requirements\n\nShip it."));
-    assert!(markdown.contains("```md\n# Example heading\n```"));
-    assert!(markdown.contains("# Technical Design\n\nUpdate the renderer."));
-    assert!(markdown.contains("# Feature Testing\n\nRun focused tests."));
-    let parsed = mimir_tools::submit::proposal_from_markdown(&markdown, &plan.name).unwrap();
-    assert_eq!(parsed.tabs.len(), 3);
-    assert_eq!(
-        parsed.tabs[0].body,
-        "Ship it.\n\n```md\n# Example heading\n```"
-    );
-}
-
-#[test]
-fn canonical_codec_preserves_nested_stage_bodies_and_display_titles() {
+fn proposed_markdown_round_trips_through_save_load_and_copy() {
     let temp = tempfile::tempdir().unwrap();
     let store = PlanStore::for_cwd(temp.path());
-    let body = "Implement the change.\n\n1. Nested task\n   Continuation\n\n```markdown\n1. Not a stage\n# Not a section\n```\n\n# Stage heading\n[Verify](https://example.com)";
-    let plan = PlanProposal {
-        name: "Long Exact Display Name".into(),
-        tabs: vec![PlanTab {
-            title: "Technical\nDesign".into(),
-            body: "Keep this example.\n\n```md\n# Not a section\n```".into(),
-        }],
-        delivery_steps: (1..=12)
-            .map(|index| PlanDeliveryStage {
-                title: format!("Build {index}\nand verify"),
-                body: body.into(),
-            })
-            .collect(),
-    };
-    let original = plan.clone();
-    let fresh = store.save_submitted("session-a", &plan).unwrap();
+    let body = "Implement the change.\n\n1. Nested task\n   Continuation\n\n```markdown\n### Not a stage\n## Not a section\n```\n\n[Verify](https://example.com)";
+    let stages = (1..=12)
+        .map(|index| format!("### {index}. Build {index}\n\n{body}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let markdown = format!(
+        "# Long Exact Display Name\n\n## Technical Design\n\nKeep this example.\n\n```md\n## Not a section\n```\n\n## Delivery Plan\n\n{stages}\n"
+    );
+    let fresh = store.save_proposed("session-a", &markdown).unwrap();
     let loaded = reload(&fresh);
     let copied = store.copy_for_session("session-b", &loaded).unwrap();
     let cold_copy = reload(&copied);
-    assert_eq!(
-        plan, original,
-        "serialization must not mutate structured values"
-    );
-    assert_eq!(
-        fresh.proposal, original,
-        "fresh/headless values must stay structured"
-    );
-    for document in [&loaded, &copied, &cold_copy] {
-        assert!(document.proposal.is_reviewable());
-        assert_eq!(document.proposal.tabs.len(), 1);
-        assert_eq!(document.proposal.tabs[0].title, "Technical Design");
-        assert_eq!(document.proposal.tabs[0].body, plan.tabs[0].body);
-        assert_eq!(document.proposal.delivery_steps.len(), 12);
-        for (index, stage) in document.proposal.delivery_steps.iter().enumerate() {
-            assert_eq!(stage.title, format!("Build {} and verify", index + 1));
+    assert_eq!(fresh.proposal, loaded.proposal);
+    for document in [&fresh, &loaded, &copied, &cold_copy] {
+        let plan = &document.proposal;
+        assert_eq!(plan.name, "Long Exact Display Name");
+        assert_eq!(plan.tabs.len(), 1);
+        assert_eq!(plan.tabs[0].title, "Technical Design");
+        assert_eq!(
+            plan.tabs[0].body,
+            "Keep this example.\n\n```md\n## Not a section\n```"
+        );
+        assert_eq!(plan.delivery_steps.len(), 12);
+        for (index, stage) in plan.delivery_steps.iter().enumerate() {
+            assert_eq!(stage.title, format!("Build {}", index + 1));
             assert_eq!(stage.body, body);
         }
-        assert_eq!(
-            crate::state::PlanReadyPreview::from_document(
-                document,
-                mimir_memory::PlanNoticeKind::Submitted
-            ),
-            crate::state::PlanReadyPreview::from_document(
-                &fresh,
-                mimir_memory::PlanNoticeKind::Submitted
-            )
-        );
-    }
-}
-
-#[test]
-fn canonical_codec_keeps_delivery_named_ordinary_tabs() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = PlanStore::for_cwd(temp.path());
-    for titles in [
-        vec!["Delivery Plan"],
-        vec!["Requirements", "Delivery Steps", "Delivery Plan"],
-    ] {
-        let mut plan = proposal("Display name");
-        plan.tabs = titles
+        let titles = document
+            .sections
             .iter()
-            .map(|title| PlanTab {
-                title: (*title).into(),
-                body: "Ordinary proposal content.".into(),
-            })
-            .collect();
-        let fresh = store.save_submitted("session-a", &plan).unwrap();
-        let loaded = reload(&fresh);
-        assert_eq!(loaded.proposal, plan);
+            .map(|section| section.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["Technical Design", "Delivery Plan"]);
     }
 }
 
 #[test]
-fn save_submitted_writes_session_scoped_plan_file() {
+fn save_proposed_writes_session_scoped_plan_file() {
     let temp = tempfile::tempdir().unwrap();
     let store = PlanStore::for_cwd(temp.path());
-    let plan = proposal("Structured plan");
-    let document = store.save_submitted("session-a", &plan).unwrap();
-    let other = store.save_submitted("session-b", &plan).unwrap();
+    let markdown = plan_markdown("Structured plan");
+    let document = store.save_proposed("session-a", &markdown).unwrap();
+    let other = store.save_proposed("session-b", &markdown).unwrap();
     assert!(document.slug.ends_with("-structured-plan"));
     assert_eq!(other.slug, format!("{}-2", document.slug));
     assert_eq!(
@@ -174,13 +132,11 @@ fn save_submitted_writes_session_scoped_plan_file() {
             .join(".mimir/plans")
             .join(format!("{}.md", document.slug))
     );
-    assert!(
-        document
-            .markdown
-            .starts_with("---\nsessionId: session-a\n---\n")
+    assert_eq!(
+        document.markdown,
+        format!("---\nsessionId: session-a\n---\n\n{markdown}")
     );
-    assert!(!document.markdown.contains("status:"));
-    assert_eq!(document.proposal, plan);
+    assert_eq!(document.proposal, proposal("Structured plan"));
     assert_eq!(document.sections.len(), 2);
     assert_eq!(document.sections[1].title, "Delivery Plan");
     assert_eq!(reload(&document).identity(), document.identity());
@@ -188,12 +144,16 @@ fn save_submitted_writes_session_scoped_plan_file() {
 }
 
 #[test]
-fn save_submitted_document_preserves_known_identity_and_rename() {
+fn save_revision_keeps_identity_and_path_and_adopts_the_new_title() {
     let temp = tempfile::tempdir().unwrap();
     let store = PlanStore::for_cwd(temp.path());
     let name = "Exact display name with Capitals and spaces, well beyond the sixty-four character filename limit";
-    let original = store.save_submitted("session-a", &proposal(name)).unwrap();
-    let collision = store.save_submitted("session-a", &proposal(name)).unwrap();
+    let original = store
+        .save_proposed("session-a", &plan_markdown(name))
+        .unwrap();
+    let collision = store
+        .save_proposed("session-a", &plan_markdown(name))
+        .unwrap();
     assert_eq!(collision.display_name(), name);
     let identity = PlanArtifactIdentity::new("stable-id-not-the-slug", &original.slug, name);
     let snapshot = store.artifact_snapshot("session-a", &identity);
@@ -202,7 +162,7 @@ fn save_submitted_document_preserves_known_identity_and_rename() {
     assert_eq!(PlanArtifactSnapshot::from_document(&loaded), snapshot);
     assert_eq!(reload(&collision).display_name(), name);
     let updated = store
-        .save_submitted_document(&loaded, &proposal("Renamed Exact Display Name"))
+        .save_revision(&loaded, &plan_markdown("Renamed Exact Display Name"))
         .unwrap();
     assert_eq!(updated.path, loaded.path);
     assert_eq!(updated.slug, loaded.slug);
@@ -224,9 +184,9 @@ fn fork_preserves_edited_raw_body_and_source_bytes() {
     let temp = tempfile::tempdir().unwrap();
     let store = PlanStore::for_cwd(temp.path());
     let document = store
-        .save_submitted("session-a", &proposal("Exact Display Name"))
+        .save_proposed("session-a", &plan_markdown("Exact Display Name"))
         .unwrap();
-    let edited = "---\nsessionId: session-a\n---\n\n# Requirements\n\nHand-edited  spacing.\n\n# Delivery Plan\n\n1. Build\n   Body with  spaces.\n\n   - nested\n     text\n";
+    let edited = "---\nsessionId: session-a\n---\n\n# Exact Display Name\n\n## Requirements\n\nHand-edited  spacing.\n\n## Delivery Plan\n\n1. Build\n   Body with  spaces.\n\n   - nested\n     text\n";
     std::fs::write(&document.path, edited).unwrap();
     let copied = store.copy_for_session("session-b", &document).unwrap();
     assert_eq!(std::fs::read_to_string(&document.path).unwrap(), edited);
@@ -237,11 +197,7 @@ fn fork_preserves_edited_raw_body_and_source_bytes() {
     assert_ne!(copied.identity().plan_id, document.identity().plan_id);
     assert_eq!(copied.display_name(), document.display_name());
     assert_eq!(reload(&copied).proposal, copied.proposal);
-    assert!(
-        mimir_tools::submit::proposal_from_markdown(&copied.markdown, &copied.display_name())
-            .unwrap()
-            .is_reviewable()
-    );
+    assert_eq!(copied.proposal.delivery_steps[0].title, "Build");
 }
 
 #[test]
@@ -249,20 +205,17 @@ fn load_is_read_only_and_distinguishes_availability_and_ownership() {
     let temp = tempfile::tempdir().unwrap();
     let store = PlanStore::for_cwd(temp.path());
     let document = store
-        .save_submitted("session-a", &proposal("Exact name"))
+        .save_proposed("session-a", &plan_markdown("Exact name"))
         .unwrap();
     let snapshot = PlanArtifactSnapshot::from_document(&document);
-    for body in [
-        "",
-        "headingless text",
-        "# Requirements\n\n# Delivery Plan\n1. Build\n   Body",
-        "# Delivery Plan\n1. Build\n   Body",
-        "# Requirements\nText\n# Delivery Plan\n1. Build",
-    ] {
+    for body in ["", "## Summary\n---"] {
         let markdown = normalize_markdown("session-a", body);
         std::fs::write(&document.path, &markdown).unwrap();
         let error = PlanStore::load_artifact(&snapshot).unwrap_err();
-        assert!(error.is_invalid_body(), "{body}: {error}");
+        assert!(
+            error.to_string().contains("invalid body"),
+            "{body}: {error}"
+        );
         assert!(error.to_string().contains(document.path.to_str().unwrap()));
         assert_eq!(std::fs::read_to_string(&document.path).unwrap(), markdown);
     }
@@ -277,7 +230,6 @@ fn load_is_read_only_and_distinguishes_availability_and_ownership() {
         )
         .unwrap();
         let error = PlanStore::load_artifact(&snapshot).unwrap_err();
-        assert!(!error.is_invalid_body());
         assert!(
             error
                 .to_string()
@@ -288,37 +240,14 @@ fn load_is_read_only_and_distinguishes_availability_and_ownership() {
     assert!(PlanStore::load_artifact(&snapshot).unwrap().is_none());
     std::fs::create_dir(&document.path).unwrap();
     let error = PlanStore::load_artifact(&snapshot).unwrap_err();
-    assert!(!error.is_invalid_body());
     assert!(error.to_string().contains("could not read file"));
 }
 
 #[test]
-fn current_authoring_repair_does_not_require_literal_delivery_heading() {
+fn empty_proposal_is_rejected_before_writing() {
     let temp = tempfile::tempdir().unwrap();
     let store = PlanStore::for_cwd(temp.path());
-    let document = store
-        .save_submitted("session-a", &proposal("Exact name"))
-        .unwrap();
-    std::fs::write(
-        &document.path,
-        normalize_markdown(
-            "session-a",
-            "# Requirements\nNeed it.\n# Implementation\n## Build\nImplement and verify.",
-        ),
-    )
-    .unwrap();
-    let loaded = reload(&document);
-    assert!(loaded.proposal.is_reviewable());
-    assert_eq!(loaded.proposal.delivery_steps[0].title, "Build");
-}
-
-#[test]
-fn invalid_structured_proposal_is_rejected_before_writing() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = PlanStore::for_cwd(temp.path());
-    let mut plan = proposal("Invalid plan");
-    plan.delivery_steps[0].body.clear();
-    assert!(store.save_submitted("session-a", &plan).is_err());
+    assert!(store.save_proposed("session-a", "## Summary\n---").is_err());
     assert!(!temp.path().join(".mimir/plans").exists());
 }
 

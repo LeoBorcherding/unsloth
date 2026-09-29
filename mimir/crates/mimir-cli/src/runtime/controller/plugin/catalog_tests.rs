@@ -98,6 +98,10 @@ fn session_catalog_matches_picker_availability_without_exposing_credentials() {
     tokio::runtime::Runtime::new().unwrap().block_on(exercise());
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one plugin catalog lifecycle is exercised end to end"
+)]
 async fn exercise() {
     let root = std::env::current_dir().unwrap();
     let store = ConfigStore::from_agent_dir(root.join("agent"));

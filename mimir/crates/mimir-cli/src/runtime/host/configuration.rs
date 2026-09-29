@@ -103,7 +103,7 @@ impl SessionHost {
             &credentials,
         )?;
         let (next_config, connection, agent, staged_subagents, mut warnings) = self
-            .prepare_agent_generation(runtime, next_config, effective.mode)
+            .prepare_agent_generation(runtime, next_config)
             .await
             .wrap_err("selected config is unavailable")?;
         if connection.provider_id() != provider || connection.model() != model {

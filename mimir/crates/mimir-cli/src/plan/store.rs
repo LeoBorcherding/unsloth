@@ -8,7 +8,6 @@ use super::document::PlanDocument;
 use super::frontmatter::{
     frontmatter_session_id, normalize_markdown, slug_for_prompt, timestamped_plan_slug,
 };
-use super::markdown::submitted_plan_markdown;
 
 #[derive(Debug, Clone)]
 pub struct PlanStore {
@@ -36,20 +35,21 @@ impl PlanStore {
         PlanArtifactSnapshot::from_identity(session_id, &self.root, identity)
     }
 
-    pub fn save_submitted(
+    /// Saves a new plan artifact from the model's proposed Markdown.
+    pub fn save_proposed(
         &self,
         session_id: &str,
-        plan: &PlanProposal,
+        markdown: &str,
     ) -> color_eyre::Result<PlanDocument> {
+        let plan = parse_proposal(markdown)?;
         let plan_slug = slug_for_prompt(&plan.name);
-        let scoped_slug =
-            self.available_submitted_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
+        let scoped_slug = self.available_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
         let path = self.path_for_slug(&scoped_slug);
         let identity = PlanArtifactIdentity::new(&scoped_slug, &scoped_slug, &plan.name);
-        self.save_submitted_at(session_id, identity, path, plan)
+        self.save_at(session_id, identity, path, markdown, plan)
     }
 
-    fn available_submitted_slug(&self, base_slug: &str) -> String {
+    fn available_slug(&self, base_slug: &str) -> String {
         if !self.path_for_slug(base_slug).exists() {
             return base_slug.to_string();
         }
@@ -62,18 +62,21 @@ impl PlanStore {
         unreachable!("unbounded suffix search should return before usize overflow");
     }
 
-    pub fn save_submitted_document(
+    /// Replaces the plan under review with a revised proposal at the same path.
+    pub fn save_revision(
         &self,
-        document: &PlanDocument,
-        plan: &PlanProposal,
+        current: &PlanDocument,
+        markdown: &str,
     ) -> color_eyre::Result<PlanDocument> {
-        self.save_submitted_at(
-            &document.session_id,
+        let plan = parse_proposal(markdown)?;
+        self.save_at(
+            &current.session_id,
             PlanArtifactIdentity {
                 display_name: plan.name.clone(),
-                ..document.identity()
+                ..current.identity()
             },
-            document.path.clone(),
+            current.path.clone(),
+            markdown,
             plan,
         )
     }
@@ -88,8 +91,7 @@ impl PlanStore {
             color_eyre::eyre::eyre!("plan artifact '{}' is missing", source.path.display())
         })?;
         let plan_slug = slug_for_prompt(&source.display_name());
-        let slug =
-            self.available_submitted_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
+        let slug = self.available_slug(&timestamped_plan_slug(&self.timestamp, &plan_slug));
         let identity = PlanArtifactIdentity::new(&slug, &slug, source.display_name());
         let document = PlanDocument::from_proposal(
             target_session_id.to_string(),
@@ -102,20 +104,21 @@ impl PlanStore {
         self.persist(document)
     }
 
-    fn save_submitted_at(
+    fn save_at(
         &self,
         session_id: &str,
         identity: PlanArtifactIdentity,
         path: PathBuf,
-        plan: &PlanProposal,
+        markdown: &str,
+        plan: PlanProposal,
     ) -> color_eyre::Result<PlanDocument> {
         let document = PlanDocument::from_proposal(
             session_id.to_string(),
             identity,
             path,
             None,
-            normalize_markdown(session_id, &submitted_plan_markdown(plan)),
-            plan.clone(),
+            normalize_markdown(session_id, markdown),
+            plan,
         )?;
         self.persist(document)
     }
@@ -131,24 +134,20 @@ impl PlanStore {
         artifact: &PlanArtifactSnapshot,
     ) -> Result<Option<PlanDocument>, PlanLoadError> {
         let path = artifact.path();
-        let fail = |reason: String, invalid_body| PlanLoadError {
+        let fail = |reason: String| PlanLoadError {
             path: path.to_path_buf(),
             reason,
-            invalid_body,
         };
         let markdown = match std::fs::read_to_string(path) {
             Ok(markdown) => markdown,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(fail(format!("could not read file: {error}"), false)),
+            Err(error) => return Err(fail(format!("could not read file: {error}"))),
         };
         if frontmatter_session_id(&markdown).as_deref() != Some(artifact.session_id()) {
-            return Err(fail("invalid session identity metadata".into(), false));
+            return Err(fail("invalid session identity metadata".into()));
         }
-        let mut proposal = mimir_tools::submit::proposal_from_markdown(
-            &markdown, &artifact.identity().display_name,
-        ).ok_or_else(|| fail("invalid body: requires non-empty proposal sections and delivery stages with titles and bodies".into(), true))?;
-        // Parser naming policy is model-facing; lifecycle names are authoritative here.
-        proposal.name.clone_from(&artifact.identity().display_name);
+        let proposal = PlanProposal::from_markdown(&markdown)
+            .ok_or_else(|| fail("invalid body: the plan has no content".into()))?;
         PlanDocument::from_proposal(
             artifact.session_id().to_string(),
             artifact.identity().clone(),
@@ -158,22 +157,15 @@ impl PlanStore {
             proposal,
         )
         .map(Some)
-        .map_err(|error| fail(format!("invalid body: {error}"), true))
+        .map_err(|error| fail(format!("invalid body: {error}")))
     }
 }
 
-/// Distinguishes an owned file with invalid content from an unusable artifact.
+/// Why an owned plan file could not be read as a plan.
 #[derive(Debug)]
 pub struct PlanLoadError {
     path: PathBuf,
     reason: String,
-    invalid_body: bool,
-}
-
-impl PlanLoadError {
-    pub fn is_invalid_body(&self) -> bool {
-        self.invalid_body
-    }
 }
 
 impl std::fmt::Display for PlanLoadError {
@@ -188,6 +180,11 @@ impl std::fmt::Display for PlanLoadError {
 }
 
 impl std::error::Error for PlanLoadError {}
+
+fn parse_proposal(markdown: &str) -> color_eyre::Result<PlanProposal> {
+    PlanProposal::from_markdown(markdown)
+        .ok_or_else(|| color_eyre::eyre::eyre!("the proposed plan has no content"))
+}
 
 fn file_modified_at(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path)

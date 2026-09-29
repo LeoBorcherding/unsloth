@@ -165,6 +165,22 @@ fn wrapped_unordered_list_continuation_aligns_under_item_text() {
 }
 
 #[test]
+fn soft_broken_list_and_quote_lines_keep_their_indent() {
+    let lines = render_markdown("- alpha\n  beta\n  - nested\n    more\n\n> one\n> two", 40);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered[..4],
+        ["• alpha", "  beta", "  • nested", "    more"],
+        "{rendered:#?}"
+    );
+    assert!(
+        rendered.ends_with(&["│ one".to_string(), "│ two".to_string()]),
+        "{rendered:#?}"
+    );
+}
+
+#[test]
 fn wrapped_ordered_list_item_is_separated_from_next_sibling() {
     let lines = render_markdown(
         "1. This item wraps onto another visible rendered line\n2. Next item",

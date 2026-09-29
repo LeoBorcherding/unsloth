@@ -1,67 +1,52 @@
-use mimir_tools::Tool;
+//! Mode policy for model-originated tool calls.
+//!
+//! Every mode and goal state sees the same tool definitions, so switching
+//! never changes the cached request prefix. The active mode is enforced here,
+//! when a call is made, before approval or command hooks run.
 
-use crate::{SessionMode, plan_worker::PlanWorker};
-use mimir_types::SelectedMode;
+use mimir_tools::{PermissionLevel, Tool, tool_names};
+use mimir_types::SessionMode;
 
-/// Returns whether the selected execution policy permits a model tool.
+/// Returns why the active mode refuses a model-originated call, if it does.
 #[must_use]
-pub fn model_visible_tool(
-    selection: &SelectedMode,
+pub(crate) fn model_denial(
+    mode: SessionMode,
+    goal_running: bool,
     tool: &dyn Tool,
-    has_existing_plan: bool,
-    active_goal: bool,
-) -> bool {
-    if !tool.is_available() {
-        return false;
+) -> Option<String> {
+    if mode == SessionMode::Plan {
+        if tool.name() == tool_names::UPDATE_STATUS {
+            return Some(
+                "Plan mode tracks no work status; the accepted plan's stages become the task list."
+                    .to_string(),
+            );
+        }
+        if tool.permission_level() == PermissionLevel::Write {
+            return Some(format!(
+                "Plan mode is read-only: '{}' cannot change files until the user approves the plan.",
+                tool.name()
+            ));
+        }
     }
-
-    let session_mode = selection.session_mode();
-    let scope = tool.use_scope();
-    if active_goal {
-        return session_mode == SessionMode::Build
-            && tool.name() != mimir_tools::tool_names::ASK_USER
-            && (scope == mimir_tools::ToolUseScope::GoalOnly || scope.visible_in_build_mode());
+    if goal_running && tool.name() == tool_names::ASK_USER {
+        return Some(
+            "The goal runs unattended: choose the most reasonable option, record it as an assumption for your final report, and continue."
+                .to_string(),
+        );
     }
-    if scope == mimir_tools::ToolUseScope::GoalOnly {
-        return false;
-    }
-    if session_mode == SessionMode::Build {
-        return scope.visible_in_build_mode();
-    }
-    if session_mode == SessionMode::Plan {
-        return PlanWorker::tool_visible(tool, has_existing_plan);
-    }
-    false
-}
-
-/// Returns whether a model-originated invocation is allowed for this request.
-#[must_use]
-pub fn model_tool_invocation_allowed(
-    selection: &SelectedMode,
-    tool: &dyn Tool,
-    has_existing_plan: bool,
-    active_goal: bool,
-) -> bool {
-    model_visible_tool(selection, tool, has_existing_plan, active_goal)
+    None
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::turn_mode::{BuildSubmode, ModeSelectionOrigin, TurnMode};
     use async_trait::async_trait;
-    use mimir_tools::{PermissionLevel, ToolContext, ToolResult, ToolUseScope, tool_names};
+    use mimir_tools::{ToolContext, ToolResult};
     use serde_json::Value;
 
     use super::*;
 
-    fn selected(mode: TurnMode) -> SelectedMode {
-        SelectedMode::new(mode, ModeSelectionOrigin::Requested)
-    }
-
     struct NamedTool {
         name: &'static str,
-        available: bool,
-        scope: ToolUseScope,
         permission: PermissionLevel,
     }
 
@@ -76,97 +61,44 @@ mod tests {
         fn permission_level(&self) -> PermissionLevel {
             self.permission
         }
-        fn use_scope(&self) -> ToolUseScope {
-            self.scope
-        }
-        fn is_available(&self) -> bool {
-            self.available
-        }
         async fn execute(&self, _input: Value, _ctx: &ToolContext) -> ToolResult {
             ToolResult::success("ok")
         }
     }
 
-    #[test]
-    fn visibility_matrix_covers_modes_availability_and_scope() {
-        for mode in [
-            TurnMode::Build(BuildSubmode::Chat),
-            TurnMode::Build(BuildSubmode::Code),
-            TurnMode::Plan,
-        ] {
-            for available in [false, true] {
-                for scope in [ToolUseScope::AllModes, ToolUseScope::PlanOnly] {
-                    let tool = NamedTool {
-                        name: tool_names::READ_FILE,
-                        permission: PermissionLevel::ReadOnly,
-                        available,
-                        scope,
-                    };
-                    let expected = available
-                        && match mode {
-                            TurnMode::Build(_) => scope == ToolUseScope::AllModes,
-                            TurnMode::Plan => true,
-                        };
-                    assert_eq!(
-                        model_visible_tool(&selected(mode), &tool, false, false),
-                        expected,
-                        "mode={mode:?}, available={available}, scope={scope:?}"
-                    );
-                }
-            }
-        }
+    fn tool(name: &'static str, permission: PermissionLevel) -> NamedTool {
+        NamedTool { name, permission }
     }
 
     #[test]
-    fn goal_only_tool_is_visible_only_in_active_build_goal() {
-        let tool = NamedTool {
-            name: tool_names::FINISH_GOAL,
-            available: true,
-            scope: ToolUseScope::GoalOnly,
-            permission: PermissionLevel::ReadOnly,
-        };
-        assert!(model_visible_tool(
-            &selected(TurnMode::Build(BuildSubmode::Code)),
-            &tool,
-            false,
-            true,
-        ));
-        assert!(!model_visible_tool(
-            &selected(TurnMode::Build(BuildSubmode::Code)),
-            &tool,
-            false,
-            false,
-        ));
-        assert!(!model_visible_tool(
-            &selected(TurnMode::Plan),
-            &tool,
-            false,
-            true,
-        ));
-    }
-
-    #[test]
-    fn active_goal_keeps_build_tools_and_status_with_goal_pause_for_user_decisions() {
-        let selection = selected(TurnMode::Build(BuildSubmode::Code));
-        for (name, scope, expected) in [
-            (tool_names::READ_FILE, ToolUseScope::AllModes, true),
-            (tool_names::SHELL, ToolUseScope::AllModes, true),
-            (tool_names::AGENT, ToolUseScope::AllModes, true),
-            (tool_names::FINISH_GOAL, ToolUseScope::GoalOnly, true),
-            (tool_names::UPDATE_STATUS, ToolUseScope::AllModes, true),
-            (tool_names::ASK_USER, ToolUseScope::AllModes, false),
+    fn plan_refuses_writes_and_status_but_keeps_investigation() {
+        for (candidate, refused) in [
+            (
+                tool(tool_names::READ_FILE, PermissionLevel::ReadOnly),
+                false,
+            ),
+            (tool(tool_names::SHELL, PermissionLevel::Execute), false),
+            (tool(tool_names::ASK_USER, PermissionLevel::None), false),
+            (tool(tool_names::EDIT_FILE, PermissionLevel::Write), true),
+            (tool(tool_names::WRITE_FILE, PermissionLevel::Write), true),
+            (tool(tool_names::UPDATE_STATUS, PermissionLevel::None), true),
         ] {
-            let tool = NamedTool {
-                name,
-                available: true,
-                scope,
-                permission: PermissionLevel::ReadOnly,
-            };
             assert_eq!(
-                model_visible_tool(&selection, &tool, false, true),
-                expected,
-                "{name}"
+                model_denial(SessionMode::Plan, false, &candidate).is_some(),
+                refused,
+                "{}",
+                candidate.name
             );
+            assert!(model_denial(SessionMode::Build, false, &candidate).is_none());
         }
+    }
+
+    #[test]
+    fn a_running_goal_refuses_only_questions_to_the_user() {
+        let ask = tool(tool_names::ASK_USER, PermissionLevel::None);
+        let reason = model_denial(SessionMode::Build, true, &ask).unwrap();
+        assert!(reason.contains("record it as an assumption"));
+        let status = tool(tool_names::UPDATE_STATUS, PermissionLevel::None);
+        assert!(model_denial(SessionMode::Build, true, &status).is_none());
     }
 }

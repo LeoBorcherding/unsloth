@@ -171,17 +171,11 @@ pub(super) fn guest_observation_event(
             }
         },
         SessionEvent::Plan(event) => match event {
-            PlanEvent::Submitted {
+            PlanEvent::Proposed {
                 id,
                 session_id,
-                plan,
-            } => guest::Event::PlanSubmitted(guest_plan(id, session_id, plan)),
-            PlanEvent::Updated {
-                id,
-                session_id,
-                plan,
-                ..
-            } => guest::Event::PlanUpdated(guest_plan(id, session_id, plan)),
+                markdown,
+            } => guest::Event::PlanProposed(guest_plan(id, session_id, markdown)),
         },
         SessionEvent::Turn(event) => match event {
             TurnEvent::ModeSelected {
@@ -407,12 +401,7 @@ pub(super) fn guest_observation_event(
                 turns: output.turns,
                 tool_calls: output.tool_calls.iter().map(guest_finished_tool).collect(),
                 execution: guest_execution_summary(&output.execution),
-                goal_completion: output.goal_completion.as_ref().map(|completion| {
-                    guest::GoalCompletion {
-                        outcome: completion.outcome.clone(),
-                        verification: completion.verification.clone(),
-                    }
-                }),
+                goal_completion: output.goal_completion.as_ref().map(guest_goal_completion),
             }),
         },
     }))
@@ -421,28 +410,65 @@ pub(super) fn guest_observation_event(
 pub(super) fn guest_plan(
     id: &str,
     session_id: &str,
-    plan: &mimir_types::PlanProposal,
+    markdown: &str,
 ) -> mimir_plugin::session_observation::Plan {
+    let plan = mimir_types::PlanProposal::from_markdown(markdown);
+    let (sections, stages) = plan.as_ref().map(guest_plan_parts).unwrap_or_default();
     mimir_plugin::session_observation::Plan {
         id: id.to_string(),
         session_id: session_id.to_string(),
-        name: plan.name.clone(),
-        tabs: plan
-            .tabs
+        name: plan.map(|plan| plan.name).unwrap_or_default(),
+        markdown: markdown.to_string(),
+        sections,
+        stages,
+    }
+}
+
+/// A plan's review sections and its Delivery stages, as every plugin surface
+/// reports them.
+pub(crate) fn guest_plan_parts(
+    plan: &mimir_types::PlanProposal,
+) -> (
+    Vec<mimir_plugin::session_observation::PlanSection>,
+    Vec<mimir_plugin::session_observation::PlanSection>,
+) {
+    (
+        guest_plan_sections(plan.tabs.iter().map(|tab| (&tab.title, &tab.body))),
+        guest_plan_sections(
+            plan.delivery_steps
+                .iter()
+                .map(|stage| (&stage.title, &stage.body)),
+        ),
+    )
+}
+
+fn guest_plan_sections<'a>(
+    sections: impl Iterator<Item = (&'a String, &'a String)>,
+) -> Vec<mimir_plugin::session_observation::PlanSection> {
+    sections
+        .map(
+            |(title, body)| mimir_plugin::session_observation::PlanSection {
+                title: title.clone(),
+                body: body.clone(),
+            },
+        )
+        .collect()
+}
+
+pub(crate) fn guest_goal_completion(
+    completion: &mimir_types::GoalCompletion,
+) -> mimir_plugin::session_observation::GoalCompletion {
+    mimir_plugin::session_observation::GoalCompletion {
+        checklist: completion
+            .checklist
             .iter()
-            .map(|tab| mimir_plugin::session_observation::PlanSection {
-                title: tab.title.clone(),
-                body: tab.body.clone(),
+            .map(|entry| mimir_plugin::session_observation::GoalRequirement {
+                requirement: entry.requirement.clone(),
+                evidence: entry.evidence.clone(),
             })
             .collect(),
-        delivery_steps: plan
-            .delivery_steps
-            .iter()
-            .map(|step| mimir_plugin::session_observation::PlanSection {
-                title: step.title.clone(),
-                body: step.body.clone(),
-            })
-            .collect(),
+        limitations: completion.limitations.clone(),
+        completed_at: completion.completed_at.clone(),
     }
 }
 
@@ -563,6 +589,7 @@ pub(super) fn guest_compaction_trigger(
     match trigger {
         mimir_memory::SessionCompactionTrigger::Automatic => "automatic",
         mimir_memory::SessionCompactionTrigger::Manual => "manual",
+        mimir_memory::SessionCompactionTrigger::PlanHandoff => "plan_handoff",
     }
 }
 
@@ -1021,23 +1048,13 @@ mod observation_parity_tests {
             mimir_plugin::session_observation::ThinkingKind::Summary
         );
 
-        let plan = guest_plan(
-            "tool",
-            "session",
-            &mimir_types::PlanProposal {
-                name: "cutover".to_string(),
-                tabs: vec![mimir_types::PlanTab {
-                    title: "Scope".to_string(),
-                    body: "Everything".to_string(),
-                }],
-                delivery_steps: vec![mimir_types::PlanDeliveryStage {
-                    title: "Ship".to_string(),
-                    body: "Verify".to_string(),
-                }],
-            },
-        );
-        assert_eq!(plan.tabs[0].body, "Everything");
-        assert_eq!(plan.delivery_steps[0].body, "Verify");
+        let markdown = "# cutover\n## Scope\nEverything\n## Delivery Plan\n### Ship\nVerify";
+        let plan = guest_plan("plan", "session", markdown);
+        assert_eq!(plan.name, "cutover");
+        assert_eq!(plan.markdown, markdown);
+        assert_eq!(plan.sections[0].body, "Everything");
+        assert_eq!(plan.stages[0].title, "Ship");
+        assert_eq!(plan.stages[0].body, "Verify");
 
         let finished = guest_finished_tool(&mimir_agent::FinishedTool {
             invocation_id: "read-invocation".into(),

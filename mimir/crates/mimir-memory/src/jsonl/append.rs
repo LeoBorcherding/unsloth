@@ -39,24 +39,6 @@ fn new_entry_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-// Declared after the session lock guard so cancellation rolls back the queued
-// acceptance before another goal flush can acquire that lock.
-struct UnpersistedGoalAcceptance<'a> {
-    controller: &'a mimir_types::GoalController,
-    checking: Option<mimir_types::GoalRecord>,
-    revision: u64,
-}
-
-impl Drop for UnpersistedGoalAcceptance<'_> {
-    fn drop(&mut self) {
-        if let Some(checking) = self.checking.take() {
-            self.controller
-                .rollback_unpersisted(self.revision, checking)
-                .expect("unpersisted acceptance must remain current or be cleared");
-        }
-    }
-}
-
 impl JsonlSessionStore {
     /// Persist and acknowledge every pending mutation in a goal controller.
     ///
@@ -83,57 +65,6 @@ impl JsonlSessionStore {
             .await?;
         context.controller.acknowledge_through(last_revision);
         Ok(())
-    }
-
-    /// Accept a checked goal and persist its held answer as one serialized batch.
-    /// Returns `None` when the checked revision is no longer current.
-    ///
-    /// # Errors
-    /// Returns an error if acceptance is invalid or the atomic append fails.
-    pub async fn accept_goal_completion(
-        &self,
-        session_id: &str,
-        context: &mimir_types::GoalContext,
-        checked_revision: u64,
-        held_answer: Option<&mimir_types::Message>,
-    ) -> std::result::Result<Option<SessionAppendOutcome>, crate::SessionAppendError> {
-        crate::validate_session_id(session_id).map_err(empty_append_error)?;
-        let session_lock = self.session_lock(session_id);
-        let _guard = session_lock.lock().await;
-        let Some(checking) = context.controller.snapshot().filter(|record| {
-            record.revision == checked_revision && record.phase == mimir_types::GoalPhase::Checking
-        }) else {
-            return Ok(None);
-        };
-        // No independently drainable acceptance exists before the lock. Clear
-        // may advance live state during I/O, but its flush must wait for this
-        // acceptance/answer batch and its acknowledgment or rollback.
-        let complete = match context.controller.accept(checked_revision) {
-            Ok(complete) => complete,
-            Err(_) if context.controller.snapshot().as_ref() != Some(&checking) => return Ok(None),
-            Err(error) => return Err(empty_append_error(MimirError::Config(error))),
-        };
-        let mut acceptance = UnpersistedGoalAcceptance {
-            controller: &context.controller,
-            checking: Some(checking),
-            revision: complete.revision,
-        };
-        let mut items = context
-            .controller
-            .pending_changes()
-            .into_iter()
-            .filter(|change| change.goal.revision <= complete.revision)
-            .map(SessionAppendItem::GoalChange)
-            .collect::<Vec<_>>();
-        if let Some(answer) = held_answer {
-            items.push(SessionAppendItem::Message(answer.clone()));
-        }
-        let outcome = self
-            .append_entries_for_locked_session(session_id, SessionAppendParent::Active, &items)
-            .await?;
-        context.controller.acknowledge_through(complete.revision);
-        acceptance.checking = None;
-        Ok(Some(outcome))
     }
 
     /// Append typed entries to a session transcript.

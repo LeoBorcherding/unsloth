@@ -589,6 +589,15 @@ impl SessionController {
         ))
     }
 
+    /// Whether the open session has a model agent to run work on.
+    pub(crate) async fn has_agent(&self) -> bool {
+        self.host
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|host| host.session().agent().is_some())
+    }
+
     pub(crate) fn subagents(&self) -> crate::subagents::runs::SubagentRuns {
         self.subagents
             .lock()
@@ -1087,10 +1096,7 @@ impl SessionController {
                         Err(PromptError::Failed("Mimir event stream ended without completion".into()))
                     };
                 };
-                let plan = if let SessionEvent::Plan(
-                    mimir_agent::events::PlanEvent::Submitted { id, .. }
-                    | mimir_agent::events::PlanEvent::Updated { id, .. },
-                ) = &event
+                let plan = if let SessionEvent::Plan(mimir_agent::events::PlanEvent::Proposed { id, .. }) = &event
                 {
                     host.observed_plan_document(id).await
                 } else { None };
@@ -1110,15 +1116,10 @@ impl SessionController {
                         {
                             return Ok(interaction_required_response(&record));
                         }
-                        let stop_reason = if output.goal_completion.is_some() {
-                            StopReason::EndTurn
-                        } else {
-                            terminal_reason(&output.stop_reason, prompt_mode)?
-                        };
-
                         if output.goal_completion.is_some() {
-                            return Ok(PromptOutcome::new(stop_reason));
+                            return Ok(PromptOutcome::new(StopReason::EndTurn));
                         }
+                        let stop_reason = terminal_reason(&output.stop_reason)?;
 
                         if prompt_mode == SessionMode::Plan {
                             let completions = host.finish_plan_turn().await.map_err(|error| {
@@ -1339,15 +1340,11 @@ fn interaction_required_response(record: &mimir_types::GoalRecord) -> PromptOutc
     }
 }
 
-fn terminal_reason(
-    reason: &mimir_types::StopReason,
-    mode: SessionMode,
-) -> Result<StopReason, String> {
+fn terminal_reason(reason: &mimir_types::StopReason) -> Result<StopReason, String> {
     match reason {
         mimir_types::StopReason::EndTurn | mimir_types::StopReason::StopSequence => {
             Ok(StopReason::EndTurn)
         }
-        mimir_types::StopReason::ToolUse if mode == SessionMode::Plan => Ok(StopReason::EndTurn),
         mimir_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
         mimir_types::StopReason::ContentFilter => Ok(StopReason::ContentFilter),
         mimir_types::StopReason::Cancelled => Ok(StopReason::Cancelled),

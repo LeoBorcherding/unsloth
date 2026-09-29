@@ -1,4 +1,4 @@
-package mimir:plugin@3.0.0;
+package mimir:plugin@4.0.0;
 
 world tui-callback {
     export mimir:tui/tui-input-handler@8.0.0;
@@ -21,10 +21,10 @@ world component {
     import mimir:agent/agent-handlers@4.0.0;
     import mimir:agent/agent-interception@4.0.0;
     import mimir:agents/agent-runtime@2.0.0;
-    import mimir:tool-catalog/tool-catalog@4.0.0;
-    import mimir:tools/tool-invocation@3.0.0;
-    import mimir:sessions/session-control@5.0.0;
-    import mimir:observations/session-observation@4.0.0;
+    import mimir:tool-catalog/tool-catalog@5.0.0;
+    import mimir:tools/tool-invocation@4.0.0;
+    import mimir:sessions/session-control@6.0.0;
+    import mimir:observations/session-observation@5.0.0;
     import mimir:model/model-runtime@4.0.0;
     import mimir:model-provider/provider-handlers@3.0.0;
     import mimir:model-provider/provider-catalog@3.0.0;
@@ -45,7 +45,7 @@ world component {
 
 world component-observer {
     include component;
-    export mimir:observations/session-observer@4.0.0;
+    export mimir:observations/session-observer@5.0.0;
 }
 
 /// The composed SDK authoring world. Selective exports still share one Activation.
@@ -57,7 +57,7 @@ world component-full {
     export mimir:tui/tui-input-handler@8.0.0;
 
     export mimir:tui/completion-handler@8.0.0;
-    export mimir:observations/session-observer@4.0.0;
+    export mimir:observations/session-observer@5.0.0;
     export mimir:commands/human-command-handler@3.0.0;
     export mimir:prompt/lazy-skill-handler@2.0.0;
     export mimir:agent/turn-input-handler@4.0.0;

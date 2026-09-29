@@ -120,6 +120,7 @@ pub(super) fn render_plan_view_control_area(
 fn plan_action_label(action: PlanAction, plan_view_open: bool) -> &'static str {
     match action {
         PlanAction::Implement => "Confirm and implement",
+        PlanAction::ImplementFresh => "Implement in a fresh context",
         PlanAction::SaveAndStop => "Save the plan and stop",
         PlanAction::ViewPlan if plan_view_open => "Back to the chat Ctrl+P",
         PlanAction::ViewPlan => "View entire plan Ctrl+P",
@@ -128,7 +129,10 @@ fn plan_action_label(action: PlanAction, plan_view_open: bool) -> &'static str {
 
 fn plan_action_description(action: PlanAction, plan_view_open: bool) -> Cow<'static, str> {
     match action {
-        PlanAction::Implement => Cow::Borrowed("Switch to Default and start coding."),
+        PlanAction::Implement => Cow::Borrowed("Keep this conversation and start building."),
+        PlanAction::ImplementFresh => {
+            Cow::Borrowed("Clear the conversation and build from the plan alone.")
+        }
         PlanAction::SaveAndStop => Cow::Borrowed("Save without starting implementation."),
         PlanAction::ViewPlan if plan_view_open => Cow::Borrowed("Return to inline review."),
         PlanAction::ViewPlan => Cow::Borrowed("Show every plan section."),

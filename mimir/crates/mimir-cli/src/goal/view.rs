@@ -56,7 +56,6 @@ impl GoalViewState {
                 GoalViewAction::Pause,
                 GoalViewAction::Clear,
             ],
-            GoalPhase::Checking => &[GoalViewAction::Pause, GoalViewAction::Clear],
             GoalPhase::Paused | GoalPhase::Blocked => &[
                 GoalViewAction::Resume,
                 GoalViewAction::Edit,

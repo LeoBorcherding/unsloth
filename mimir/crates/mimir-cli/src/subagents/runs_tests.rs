@@ -1311,7 +1311,6 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: mimir_agent::SessionMode::Build,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
@@ -1411,7 +1410,6 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: mimir_agent::SessionMode::Build,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
@@ -3083,17 +3081,16 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
         .iter()
         .filter(|message| matches!(message, mimir_types::Message::System(_)))
         .map(mimir_types::Message::model_text)
-        .filter(|text| text.starts_with("Host runtime context update (v1)."))
+        .filter_map(|text| mimir_test_support::runtime_context_update(&text))
         .collect::<Vec<_>>();
     assert_eq!(
         updates.len(),
         1,
         "first child request has one context baseline"
     );
-    let (_, json) = updates[0].split_once('\n').unwrap();
-    let context: serde_json::Value = serde_json::from_str(json).unwrap();
-    assert_eq!(context["reset"], true);
-    let mode = context["sections"]["active_build_mode"].as_str().unwrap();
+    let context = &updates[0];
+    assert!(context.reset);
+    let mode = context.sections["mode"].as_deref().unwrap();
     assert!(mode.contains("You are operating in [INVESTIGATE] mode."));
     assert!(!mode.contains("[CODE] - Code Mode"));
     let system = request.instructions.stable.as_deref().unwrap();

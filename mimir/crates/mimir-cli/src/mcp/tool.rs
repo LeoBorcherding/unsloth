@@ -5,7 +5,7 @@ use base64::Engine as _;
 use async_trait::async_trait;
 use mimir_tools::{
     PermissionLevel, Tool, ToolContext, ToolDisplayKind, ToolPresentation, ToolResult,
-    ToolRetryPolicy, ToolUseScope,
+    ToolRetryPolicy,
 };
 use mimir_types::{
     ContentBlock as ModelContentBlock, DisplayContent, ImageSource, bounded_display_content,
@@ -373,10 +373,6 @@ impl Tool for McpTool {
         PermissionLevel::Execute
     }
 
-    fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::AllModes
-    }
-
     fn is_available(&self) -> bool {
         !self.runtime.configured_names().is_empty()
     }
@@ -544,65 +540,13 @@ fn call_result(
                     display.push(DisplayContent::text("[invalid or oversized MCP audio]"));
                 }
             }
-            ContentBlock::Resource(resource) => match resource.resource {
-                ResourceContents::TextResourceContents {
-                    uri,
-                    mime_type,
-                    text: resource_text,
-                    ..
-                } => {
-                    text.push(format!(
-                        "Resource: {uri}\nContent-Type: {}\n\n{resource_text}",
-                        mime_type.as_deref().unwrap_or("text/plain")
-                    ));
-                    display.push(DisplayContent::ResourceText {
-                        uri: redact_text(&uri),
-                        mime_type: mime_type.map(|value| redact_text(&value)),
-                        text: redact_text(&resource_text),
-                    });
-                }
-                ResourceContents::BlobResourceContents {
-                    uri,
-                    mime_type,
-                    blob,
-                    ..
-                } => {
-                    text.push(format!(
-                        "Resource: {uri}\nContent-Type: {}\n\n[base64 data: {} characters]",
-                        mime_type.as_deref().unwrap_or("application/octet-stream"),
-                        blob.len()
-                    ));
-                    if valid_binary(&blob, mime_type.as_deref(), false).is_some() {
-                        if model_supports_vision
-                            && mime_type
-                                .as_deref()
-                                .is_some_and(|value| value.starts_with("image/"))
-                        {
-                            model_content.push(ModelContentBlock::Image {
-                                source: ImageSource::base64(
-                                    mime_type.clone().unwrap_or_default(),
-                                    blob.clone(),
-                                    None,
-                                ),
-                            });
-                        }
-                        display.push(DisplayContent::ResourceBlob {
-                            uri: redact_text(&uri),
-                            mime_type: mime_type.map(|value| redact_text(&value)),
-                            blob,
-                        });
-                    } else {
-                        display.push(DisplayContent::text(format!(
-                            "[invalid or oversized binary MCP resource: {}]",
-                            redact_text(&uri)
-                        )));
-                    }
-                }
-                _ => {
-                    text.push("[unsupported MCP resource content]".into());
-                    display.push(DisplayContent::text("[unsupported MCP resource content]"));
-                }
-            },
+            ContentBlock::Resource(resource) => push_embedded_resource(
+                resource.resource,
+                model_supports_vision,
+                &mut text,
+                &mut model_content,
+                &mut display,
+            ),
             ContentBlock::ResourceLink(resource) => {
                 text.push(format!(
                     "Resource: {}\nName: {}\n{}",
@@ -651,6 +595,76 @@ fn call_result(
         tool_result = tool_result.with_model_content(model_content);
     }
     tool_result
+}
+
+/// Converts one embedded MCP resource into the model text, model-visible image
+/// content when the model supports vision, and redacted display content.
+fn push_embedded_resource(
+    resource: ResourceContents,
+    model_supports_vision: bool,
+    text: &mut Vec<String>,
+    model_content: &mut Vec<ModelContentBlock>,
+    display: &mut Vec<DisplayContent>,
+) {
+    match resource {
+        ResourceContents::TextResourceContents {
+            uri,
+            mime_type,
+            text: resource_text,
+            ..
+        } => {
+            text.push(format!(
+                "Resource: {uri}\nContent-Type: {}\n\n{resource_text}",
+                mime_type.as_deref().unwrap_or("text/plain")
+            ));
+            display.push(DisplayContent::ResourceText {
+                uri: redact_text(&uri),
+                mime_type: mime_type.map(|value| redact_text(&value)),
+                text: redact_text(&resource_text),
+            });
+        }
+        ResourceContents::BlobResourceContents {
+            uri,
+            mime_type,
+            blob,
+            ..
+        } => {
+            text.push(format!(
+                "Resource: {uri}\nContent-Type: {}\n\n[base64 data: {} characters]",
+                mime_type.as_deref().unwrap_or("application/octet-stream"),
+                blob.len()
+            ));
+            if valid_binary(&blob, mime_type.as_deref(), false).is_some() {
+                if model_supports_vision
+                    && mime_type
+                        .as_deref()
+                        .is_some_and(|value| value.starts_with("image/"))
+                {
+                    model_content.push(ModelContentBlock::Image {
+                        source: ImageSource::base64(
+                            mime_type.clone().unwrap_or_default(),
+                            blob.clone(),
+                            None,
+                        ),
+                    });
+                }
+                display.push(DisplayContent::ResourceBlob {
+                    uri: redact_text(&uri),
+                    mime_type: mime_type.map(|value| redact_text(&value)),
+                    blob,
+                });
+            } else {
+                display.push(DisplayContent::text(format!(
+                    "[invalid or oversized binary MCP resource: {}]",
+                    redact_text(&uri)
+                )));
+            }
+        }
+        _ => {
+            text.push("[unsupported MCP resource content]".into());
+            display.push(DisplayContent::text("[unsupported MCP resource content]"));
+        }
+    }
 }
 
 fn valid_binary(data: &str, mime_type: Option<&str>, require_image: bool) -> Option<usize> {
@@ -764,7 +778,6 @@ mod tests {
         let tool = McpTool::new(McpRuntime::empty());
 
         assert_eq!(tool.permission_level(), PermissionLevel::Execute);
-        assert_eq!(tool.use_scope(), ToolUseScope::AllModes);
         assert!(tool.contract().usage.contains("unrestricted by Plan Mode"));
     }
 

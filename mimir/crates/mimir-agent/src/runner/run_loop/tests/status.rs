@@ -34,8 +34,6 @@ fn status_reminder_excludes_control_only_tools_from_substantive_work() {
     for name in [
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::ASK_USER,
-        mimir_tools::tool_names::SUBMIT,
-        mimir_tools::tool_names::INTERMEDIATE_ANSWER,
     ] {
         assert!(!is_substantive_tool_name(name), "{name}");
     }

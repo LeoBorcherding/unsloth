@@ -90,7 +90,7 @@ mod tests {
                         raw_arguments: None,
                         invocation: None,
                         id: "call-1".to_string(),
-                        name: "submit".to_string(),
+                        name: "shell".to_string(),
                         arguments: serde_json::json!({}),
                         provider_data: serde_json::Value::Null,
 
@@ -107,7 +107,7 @@ mod tests {
                     raw_arguments: None,
                     invocation: None,
                     id: "call-2".to_string(),
-                    name: "submit".to_string(),
+                    name: "shell".to_string(),
                     arguments: serde_json::json!({}),
                     provider_data: serde_json::Value::Null,
 

@@ -587,11 +587,11 @@ async fn plan_review_actions_render_above_prompt_editor() {
     app.state.plan.start_session("session-a");
     app.state
         .plan
-        .review_submitted_plan(crate::plan::tests::document(
+        .review_sample_plan(crate::plan::tests::document(
             ("plan", "plan", "Plan"),
             crate::plan::tests::proposal("Plan"),
         ));
-    let area = Rect::new(0, 0, 100, 10);
+    let area = Rect::new(0, 0, 100, 11);
     let mut buffer = Buffer::empty(area);
 
     let mut cache = PromptRenderCache::default();
@@ -605,18 +605,21 @@ async fn plan_review_actions_render_above_prompt_editor() {
     );
     assert!(row_is_blank(&buffer, area, 2));
     let implement_row = row_text(&buffer, area, 3);
-    let save_row = row_text(&buffer, area, 4);
-    let view_row = row_text(&buffer, area, 5);
+    let fresh_row = row_text(&buffer, area, 4);
+    let save_row = row_text(&buffer, area, 5);
+    let view_row = row_text(&buffer, area, 6);
     assert!(implement_row.starts_with("→ 1. Confirm and implement"));
-    assert!(implement_row.contains("Switch to Default and start coding."));
-    assert!(save_row.starts_with("  2. Save the plan and stop"));
+    assert!(implement_row.contains("Keep this conversation and start building."));
+    assert!(fresh_row.starts_with("  2. Implement in a fresh context"));
+    assert!(fresh_row.contains("Clear the conversation and build from the plan alone."));
+    assert!(save_row.starts_with("  3. Save the plan and stop"));
     assert!(save_row.contains("Save without starting implementation."));
-    assert!(view_row.starts_with("  3. View entire plan Ctrl+P"));
+    assert!(view_row.starts_with("  4. View entire plan Ctrl+P"));
     assert!(view_row.contains("Show every plan section."));
-    assert!(row_is_blank(&buffer, area, 6));
-    assert!(row_text(&buffer, area, 8).contains("> "));
-    assert!(!row_text(&buffer, area, 8).contains("Plan >"));
-    assert!(row_text(&buffer, area, 8).contains("What are we planning?"));
+    assert!(row_is_blank(&buffer, area, 7));
+    assert!(row_text(&buffer, area, 9).contains("> "));
+    assert!(!row_text(&buffer, area, 9).contains("Plan >"));
+    assert!(row_text(&buffer, area, 9).contains("What are we planning?"));
     // Only the selected action is on the accent bar; the prompt shows no cursor.
     for row in 0..area.height {
         let selected = row == 3;
@@ -636,7 +639,7 @@ async fn plan_review_action_highlight_only_shows_while_actions_are_focused() {
     app.state.plan.start_session("session-a");
     app.state
         .plan
-        .review_submitted_plan(crate::plan::tests::document(
+        .review_sample_plan(crate::plan::tests::document(
             ("plan", "plan", "Plan"),
             crate::plan::tests::proposal("Plan"),
         ));

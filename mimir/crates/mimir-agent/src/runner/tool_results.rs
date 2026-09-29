@@ -15,7 +15,6 @@ use super::{
     execution_state, history,
     tool_invocation::ToolExecutionResult,
     tool_output,
-    tool_plan_events::plan_event_after_tool_end,
     tool_result_guards::annotate_tool_error_counts,
     tool_state::ToolExecutionState,
 };
@@ -59,15 +58,6 @@ pub(super) async fn record_tool_results(
         for event in reductions {
             emit_completed_tool_event(agent, event_tx, event).await;
         }
-        if !finished.is_error
-            && agent
-                .runtime
-                .tools
-                .terminal_tool_names
-                .contains(&finished.name)
-        {
-            state.terminal_tool_seen = true;
-        }
         let model_content =
             match prepare_tool_result_content(agent, &mut execution.result, &finished.model_result)
             {
@@ -83,15 +73,6 @@ pub(super) async fn record_tool_results(
             .display_content
             .clone_from(&execution.result.display_content);
         completion_events.push(SessionEvent::Tool(ToolEvent::Finished(finished.clone())));
-        if let Some(event) = plan_event_after_tool_end(
-            state,
-            &finished.name,
-            &finished.id,
-            &execution.result,
-            &finished.details,
-        ) {
-            completion_events.push(event);
-        }
 
         result_blocks.push(Message::ToolResult(mimir_types::ToolResultMessage {
             tool_call_id: finished.id.clone(),

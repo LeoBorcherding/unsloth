@@ -9,9 +9,8 @@ use mimir_agent::{
     turn_mode::SelectedMode,
 };
 use mimir_tools::ToolPresentation;
-use mimir_types::{PlanProposal, StopReason, ThinkingKind, Usage};
+use mimir_types::{StopReason, ThinkingKind, Usage};
 
-use crate::plan::PlanDocument;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EventOutcome<'a> {
     UserRequestReady {
@@ -68,8 +67,7 @@ pub(crate) enum EventOutcome<'a> {
         style: &'a mimir_types::ToolRowStyle,
     },
     ToolResultCompacted(&'a ToolResultCompaction),
-    PlanSubmitted(PlanUpdate<'a>),
-    PlanUpdated(PlanUpdate<'a>),
+    PlanProposed(ProposedPlan<'a>),
     ModeSelected {
         selected: &'a SelectedMode,
 
@@ -231,26 +229,13 @@ impl<'a> EventOutcome<'a> {
 
     fn from_plan(event: &'a PlanEvent) -> Self {
         match event {
-            PlanEvent::Submitted {
-                id,
+            PlanEvent::Proposed {
                 session_id,
-                plan,
-            } => Self::PlanSubmitted(PlanUpdate {
-                artifact_path: None,
-                id,
+                markdown,
+                ..
+            } => Self::PlanProposed(ProposedPlan {
                 session_id,
-                plan,
-            }),
-            PlanEvent::Updated {
-                artifact_path,
-                id,
-                session_id,
-                plan,
-            } => Self::PlanUpdated(PlanUpdate {
-                artifact_path: Some(artifact_path),
-                id,
-                session_id,
-                plan,
+                markdown,
             }),
         }
     }
@@ -413,8 +398,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ToolProgress { .. }
             | Self::ToolStyled { .. }
             | Self::ToolResultCompacted(_)
-            | Self::PlanSubmitted(_)
-            | Self::PlanUpdated(_)
+            | Self::PlanProposed(_)
             | Self::ModeSelected { .. }
             | Self::InputAccepted { .. }
             | Self::SteeringApplied { .. }
@@ -447,11 +431,9 @@ pub(crate) struct ToolStarted<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct PlanUpdate<'a> {
-    pub(crate) artifact_path: Option<&'a std::path::Path>,
-    pub(crate) id: &'a str,
+pub(crate) struct ProposedPlan<'a> {
     pub(crate) session_id: &'a str,
-    pub(crate) plan: &'a PlanProposal,
+    pub(crate) markdown: &'a str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -601,8 +583,7 @@ impl EventRunState {
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::ToolStyled { .. }
             | EventOutcome::ToolResultCompacted(_)
-            | EventOutcome::PlanSubmitted(_)
-            | EventOutcome::PlanUpdated(_)
+            | EventOutcome::PlanProposed(_)
             | EventOutcome::InputAccepted { .. }
             | EventOutcome::SteeringApplied { .. }
             | EventOutcome::PluginNoticesDelivered(_)
@@ -820,8 +801,7 @@ impl EventRunStats {
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::ToolStyled { .. }
-            | EventOutcome::PlanSubmitted(_)
-            | EventOutcome::PlanUpdated(_)
+            | EventOutcome::PlanProposed(_)
             | EventOutcome::ModeSelected { .. }
             | EventOutcome::InputAccepted { .. }
             | EventOutcome::SteeringApplied { .. }
@@ -903,27 +883,6 @@ pub(crate) struct EventRunStatsSummary {
     pub(crate) final_output_length: usize,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct PlanEventState {
-    document: Option<PlanDocument>,
-}
-
-impl PlanEventState {
-    #[must_use]
-    pub(crate) fn plan(&self) -> Option<&PlanProposal> {
-        self.document.as_ref().map(|document| &document.proposal)
-    }
-
-    #[must_use]
-    pub(crate) fn plan_path(&self) -> Option<&std::path::PathBuf> {
-        self.document.as_ref().map(|document| &document.path)
-    }
-
-    pub(crate) fn update(&mut self, document: PlanDocument) {
-        self.document = Some(document);
-    }
-}
-
 #[must_use]
 pub(crate) fn context_snapshot_record(snapshot: &ContextSnapshot) -> serde_json::Value {
     serde_json::json!({
@@ -964,23 +923,17 @@ fn usize_to_u64(value: usize) -> u64 {
 mod tests {
     use mimir_agent::{
         AgentOutput,
-        events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent},
+        events::{RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent},
     };
     use mimir_tools::ToolPresentation;
     use mimir_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
     use serde_json::{Value, json};
-    use std::path::PathBuf;
 
     use super::*;
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the reducer contract is clearest as one ordered event-sequence test"
-    )]
     fn reducer_records_text_tool_plan_usage_and_completion_sequence() {
         let mut run_state = EventRunState::new();
-        let mut plan_state = PlanEventState::default();
         let plan = PlanProposal {
             name: "Cleanup".to_string(),
             tabs: vec![PlanTab {
@@ -1020,11 +973,11 @@ mod tests {
                 tool.details["anchor_count"] = json!(2);
                 tool
             })),
-            SessionEvent::Plan(PlanEvent::Submitted {
-                id: "plan-tool".to_string(),
-                session_id: "session-a".to_string(),
-                plan,
-            }),
+            SessionEvent::Plan(crate::plan::tests::proposed(
+                "plan-tool".to_string(),
+                "session-a".to_string(),
+                &plan,
+            )),
             SessionEvent::Usage(UsageEvent::Cumulative {
                 request: Usage::default(),
                 cumulative: Usage {
@@ -1052,7 +1005,6 @@ mod tests {
                 tool_calls: Vec::new(),
                 execution: mimir_agent::ExecutionController::new(None)
                     .finish(mimir_agent::ExecutionTerminalCause::Completed),
-
                 goal_completion: None,
             }))),
         ];
@@ -1061,24 +1013,7 @@ mod tests {
         for event in &events {
             let outcome = EventOutcome::from_event(event);
             run_state.record_outcome(outcome, SessionMode::Plan);
-            if let EventOutcome::PlanSubmitted(update) = outcome {
-                saw_plan = true;
-                plan_state.update(
-                    PlanDocument::from_proposal(
-                        "session-a".to_string(),
-                        mimir_types::PlanArtifactIdentity::new(
-                            "cleanup",
-                            "cleanup",
-                            &update.plan.name,
-                        ),
-                        PathBuf::from(".mimir/plans/cleanup.md"),
-                        None,
-                        "# Cleanup".to_string(),
-                        update.plan.clone(),
-                    )
-                    .unwrap(),
-                );
-            }
+            saw_plan |= matches!(outcome, EventOutcome::PlanProposed(_));
         }
 
         assert!(saw_plan);
@@ -1087,14 +1022,6 @@ mod tests {
         assert_eq!(run_state.tools().len(), 1);
         assert_eq!(run_state.tools()[0].name, "read_file");
         assert_eq!(run_state.tools()[0].duration_ms, 15);
-        assert_eq!(
-            plan_state.plan().expect("plan should be stored").name,
-            "Cleanup"
-        );
-        assert_eq!(
-            plan_state.plan_path().expect("plan path should be stored"),
-            &PathBuf::from(".mimir/plans/cleanup.md")
-        );
         assert_eq!(
             run_state
                 .usage()

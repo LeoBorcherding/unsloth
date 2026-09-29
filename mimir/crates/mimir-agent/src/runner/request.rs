@@ -18,8 +18,7 @@ use crate::{
     Agent, ExecutionController,
     contract::{AgentContractOptions, ContractBlock, RequestGuidance, render_agent_contract},
     events::{AgentControl, SessionEvent},
-    plan_worker::{PlanPromptContext, PlanWorker},
-    turn_mode::{SelectedMode, tool_policy as turn_tool_policy},
+    turn_mode::SelectedMode,
 };
 
 #[cfg(test)]
@@ -32,6 +31,9 @@ use super::{
 };
 #[cfg(test)]
 use crate::turn_mode::{BuildSubmode, TurnMode};
+
+/// Primary requests share one lane: modes and goals only append runtime context.
+const PRIMARY_CACHE_LANE: &str = "primary";
 
 pub(super) const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
 /// Same-request retries for a transient provider stream failure. A failed
@@ -140,22 +142,12 @@ pub(super) fn build_completion_request_with_prompt_context(
 ) -> Result<CompletionRequestBundle> {
     let model = super::resolved_model(agent);
 
-    let has_existing_plan = agent.runtime.tools.tool_runtime.plan_file().is_some();
-
-    let goal_phase = agent
-        .runtime
-        .tool_extensions
-        .get::<mimir_types::GoalContext>()
-        .and_then(|goal| goal.controller.snapshot())
-        .map(|record| record.phase);
-    let tool_snapshot = agent.tools.snapshot_where(|tool| {
-        model_visible_tool(selection, tool, has_existing_plan, goal_phase.is_some())
-    });
+    // Every mode and goal state sees the same definitions; the active mode is
+    // enforced when a call is made, so switching never changes the prefix.
+    let tool_snapshot = agent.tools.snapshot_where(mimir_tools::Tool::is_available);
     let tool_contracts = tool_snapshot
         .iter()
-        .map(|tool| {
-            PlanWorker::tool_contract(tool.descriptor().contract().clone(), has_existing_plan)
-        })
+        .map(|tool| tool.descriptor().contract().clone())
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
         &contract_options_for_turn(
@@ -170,17 +162,13 @@ pub(super) fn build_completion_request_with_prompt_context(
     );
     let model_selection = agent.model_selection(&model)?;
     let cache_policy = model_selection.model.cache_hints;
-    let lane = match selection.session_mode() {
-        crate::SessionMode::Build => "build",
-        crate::SessionMode::Plan => "plan",
-    };
     let cache_affinity = crate::cache_affinity::for_request(
         crate::cache_affinity::CacheIdentity {
             scope_id: agent.cache_scope_id(),
             session_id: agent.session_id(),
             provider_id: &model_selection.provider_id,
             model: &model_selection.model.id,
-            lane,
+            lane: PRIMARY_CACHE_LANE,
             stable_prompt_hash: &contract.request_shape.stable_prompt_hash,
             tool_schema_hash: &contract.request_shape.tool_schema_hash,
         },
@@ -251,10 +239,6 @@ pub(super) fn finalize_effective_model_request(
     let tool_hash = crate::cache_affinity::shape_hash(
         &serde_json::to_string(&bundle.request.tools).unwrap_or_default(),
     );
-    let lane = match agent.mode() {
-        crate::SessionMode::Build => "build",
-        crate::SessionMode::Plan => "plan",
-    };
     let policy = descriptor.cache_hints;
     bundle.request.options.cache_affinity = crate::cache_affinity::for_request(
         crate::cache_affinity::CacheIdentity {
@@ -262,7 +246,7 @@ pub(super) fn finalize_effective_model_request(
             session_id: agent.session_id(),
             provider_id: &bundle.model_selection.provider_id,
             model: &descriptor.id,
-            lane,
+            lane: PRIMARY_CACHE_LANE,
             stable_prompt_hash: &stable_hash,
             tool_schema_hash: &tool_hash,
         },
@@ -270,15 +254,6 @@ pub(super) fn finalize_effective_model_request(
     );
     bundle.request.options.prompt_cache_breakpoint = policy.prompt_cache_breakpoint;
     bundle.request.options.local_cache_prompt = policy.local_cache_prompt;
-}
-
-fn model_visible_tool(
-    selection: SelectedMode,
-    tool: &dyn mimir_tools::Tool,
-    has_existing_plan: bool,
-    active_goal: bool,
-) -> bool {
-    turn_tool_policy::model_visible_tool(&selection, tool, has_existing_plan, active_goal)
 }
 
 #[expect(
@@ -1115,19 +1090,15 @@ fn contract_options_for_turn(
                 .get::<mimir_types::GoalContext>()
                 && let Some(record) = task.controller.snapshot()
             {
-                let text = format!(
-                    "[GOAL_STATE]\n{}",
-                    serde_json::json!({
-                        "objective": record.objective,
-                        "phase": record.phase,
-                        "cause": record.cause,
-                        "reason": record.reason,
-                        "workTurn": record.work_rounds_started,
-                        "checkFeedback": record.check_feedback,
-                        "proposal": record.proposal,
-                        "completion": record.completion,
-                    })
-                );
+                let text = serde_json::json!({
+                    "objective": record.objective,
+                    "phase": record.phase,
+                    "cause": record.cause,
+                    "reason": record.reason,
+                    "round": record.work_rounds_started,
+                    "reviewGap": record.review_gap,
+                })
+                .to_string();
                 context.push(ContractBlock::new("goal_state", text));
             }
             context
@@ -1139,19 +1110,7 @@ fn contract_options_for_turn(
             .tool_extensions
             .get::<mimir_types::GoalContext>()
             .is_some(),
-        plan_context: plan_prompt_context(agent),
         request_guidance,
-    }
-}
-
-fn plan_prompt_context(agent: &Agent) -> PlanPromptContext {
-    PlanPromptContext {
-        existing_plan_path: agent
-            .runtime
-            .tools
-            .tool_runtime
-            .plan_file()
-            .map(|artifact| artifact.path().display().to_string()),
     }
 }
 
@@ -1167,7 +1126,6 @@ fn plan_lifecycle_context(agent: &Agent) -> Option<ContractBlock> {
         .collect::<String>();
     let path = lifecycle.artifact.path_in(&agent.runtime.tools.working_dir);
     let status = match lifecycle.status {
-        mimir_memory::PlanLifecycleStatus::Drafting => "drafting",
         mimir_memory::PlanLifecycleStatus::ReviewPending => "review_pending",
         mimir_memory::PlanLifecycleStatus::SavedStopped => "saved_stopped",
         mimir_memory::PlanLifecycleStatus::Accepted => "accepted",
@@ -1175,13 +1133,18 @@ fn plan_lifecycle_context(agent: &Agent) -> Option<ContractBlock> {
         mimir_memory::PlanLifecycleStatus::Completed => "completed",
         mimir_memory::PlanLifecycleStatus::Abandoned => "abandoned",
     };
-    Some(ContractBlock::new(
-        "plan_lifecycle",
-        format!(
-            "Artifact: {}\nName: {display_name}\nStatus: {status}",
-            path.display()
+    let mut text = format!(
+        "Artifact: {}\nName: {display_name}\nStatus: {status}",
+        path.display()
+    );
+    match std::fs::read(&path) {
+        Ok(content) if mimir_tools::file_context::sha256_hex(&content) == lifecycle.fingerprint => {}
+        Ok(_) => text.push_str(
+            "\nEdited: the user changed this file after it was last recorded. Read it before revising and keep their changes.",
         ),
-    ))
+        Err(_) => text.push_str("\nThe plan file is missing or unreadable."),
+    }
+    Some(ContractBlock::new("plan_lifecycle", text))
 }
 
 pub(super) fn merge_request_guidance(
@@ -1400,12 +1363,8 @@ mod tests {
         }
     }
 
-    fn planning_tools() -> Vec<Box<dyn mimir_tools::Tool>> {
-        vec![
-            Box::new(mimir_tools::status_update::StatusUpdateTool),
-            Box::new(mimir_tools::submit::SubmitTool),
-            Box::new(mimir_tools::intermediate_answer::IntermediateAnswerTool),
-        ]
+    fn status_tools() -> Vec<Box<dyn mimir_tools::Tool>> {
+        vec![Box::new(mimir_tools::status_update::StatusUpdateTool)]
     }
 
     fn coding_tools() -> Vec<Box<dyn mimir_tools::Tool>> {
@@ -1421,22 +1380,14 @@ mod tests {
         ]
     }
 
-    fn planning_agent() -> Agent {
-        Agent::builder()
-            .provider(mimir_test_support::NoopProvider::new())
-            .tools(planning_tools())
-            .build()
-            .expect("planning agent should build")
-    }
-
-    fn coding_planning_agent() -> Agent {
+    fn coding_agent_with_status() -> Agent {
         let mut tools = coding_tools();
-        tools.extend(planning_tools());
+        tools.extend(status_tools());
         Agent::builder()
             .provider(mimir_test_support::NoopProvider::new())
             .tools(tools)
             .build()
-            .expect("coding planning agent should build")
+            .expect("coding agent should build")
     }
 
     fn cache_agent(
@@ -1541,7 +1492,7 @@ mod tests {
         let request_local = super::super::retained_context::text(&request);
         assert!(request_local.contains("### ACTIVE MODE"));
         assert!(request_local.contains("### MODE WORKFLOW"));
-        assert!(request_local.contains("<response_format>"));
+        assert!(request_local.contains("### RESPONSE FORMAT"));
     }
 
     fn has_tool(request: &CompletionRequest, name: &str) -> bool {
@@ -1894,7 +1845,7 @@ mod tests {
         );
         assert!(
             Some(super::super::retained_context::text(&explore)).is_some_and(|context| {
-                context.contains("<execution_state>")
+                context.contains("0s elapsed")
                     && context.contains("0s elapsed; 1m 40s remaining")
                     && !context.contains("phase ")
             })
@@ -1906,6 +1857,41 @@ mod tests {
         );
         assert!(!super::super::retained_context::text(&validate).contains("turn"));
     }
+    #[tokio::test]
+    async fn plan_lifecycle_reports_files_edited_after_they_were_recorded() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .memory(mimir_memory::JsonlSessionStore::temporary())
+            .session_id("session-plan-edits")
+            .working_dir(temp.path())
+            .build()
+            .expect("agent should build");
+        let artifact = mimir_types::PlanArtifactIdentity::new("plan", "edited-plan", "Edited");
+        let path = artifact.path_in(temp.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "# Edited\n## Delivery Plan\n### 1. Ship\nDo it.").unwrap();
+        agent
+            .append_plan_lifecycle(mimir_memory::SessionPlanLifecycle {
+                artifact,
+                status: mimir_memory::PlanLifecycleStatus::ReviewPending,
+                fingerprint: mimir_tools::file_context::sha256_hex(&std::fs::read(&path).unwrap()),
+            })
+            .await
+            .expect("lifecycle should persist");
+        let context = || super::super::retained_context::text(&request_for(&agent));
+
+        assert!(!context().contains("Edited:"));
+        std::fs::write(
+            &path,
+            "# Edited\n## Delivery Plan\n### 1. Ship it well\nDo it.",
+        )
+        .unwrap();
+        assert!(context().contains("Edited: the user changed this file"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(context().contains("The plan file is missing or unreadable."));
+    }
+
     #[tokio::test]
     async fn authoritative_plan_lifecycle_is_request_local_in_build_and_plan_modes() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -1926,14 +1912,12 @@ mod tests {
             .append_plan_lifecycle(mimir_memory::SessionPlanLifecycle {
                 artifact: artifact.clone(),
 
-                notice_kind: mimir_memory::PlanNoticeKind::Submitted,
                 status: mimir_memory::PlanLifecycleStatus::ReviewPending,
-                source_tool_id: Some("submit-1".to_string()),
+                fingerprint: String::new(),
             })
             .await
-            .expect("submitted lifecycle should persist");
+            .expect("proposed lifecycle should persist");
 
-        assert!(agent.plan_file_artifact().is_none());
         for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
             let request = build_completion_request_with_guidance(
                 &agent,
@@ -1944,7 +1928,6 @@ mod tests {
             )
             .request;
             let request_local = super::super::retained_context::text(&request);
-            assert!(request_local.contains("[source: plan_lifecycle]"));
             assert!(request_local.contains(&format!(
                 "Artifact: {}",
                 artifact.path_in(temp.path()).display()
@@ -1957,9 +1940,8 @@ mod tests {
             .append_plan_lifecycle(mimir_memory::SessionPlanLifecycle {
                 artifact,
 
-                notice_kind: mimir_memory::PlanNoticeKind::Submitted,
                 status: mimir_memory::PlanLifecycleStatus::SavedStopped,
-                source_tool_id: None,
+                fingerprint: String::new(),
             })
             .await
             .expect("saved-and-stopped lifecycle should persist");
@@ -1967,9 +1949,8 @@ mod tests {
             .append_plan_lifecycle(mimir_memory::SessionPlanLifecycle {
                 artifact: mimir_types::PlanArtifactIdentity::new("invalid", "", "Invalid"),
 
-                notice_kind: mimir_memory::PlanNoticeKind::Submitted,
                 status: mimir_memory::PlanLifecycleStatus::Abandoned,
-                source_tool_id: None,
+                fingerprint: String::new(),
             })
             .await;
         assert!(failed.is_err());
@@ -1995,8 +1976,7 @@ mod tests {
                 ),
                 status: mimir_memory::PlanLifecycleStatus::SavedStopped,
 
-                notice_kind: mimir_memory::PlanNoticeKind::Submitted,
-                source_tool_id: None,
+                fingerprint: String::new(),
             })
             .await
             .expect("bounded lifecycle should persist");
@@ -2046,8 +2026,8 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_requests_keep_canonical_build_and_plan_tool_visibility() {
-        let agent = coding_planning_agent();
+    fn build_and_plan_requests_share_tools_prompt_and_cache_key() {
+        let agent = coding_agent_with_status();
         let execution = ExecutionController::new(None);
         let build = build_completion_request_with_guidance(
             &agent,
@@ -2068,25 +2048,16 @@ mod tests {
 
         assert!(!build.tools.is_empty());
         assert_eq!(build.options.tool_choice, mimir_provider::ToolChoice::Auto);
-        let plan_tools = plan
-            .tools
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>();
+        assert_eq!(plan.tools, build.tools);
+        assert_eq!(plan.instructions.stable, build.instructions.stable);
         assert_eq!(
-            plan_tools,
-            vec![
-                mimir_tools::tool_names::WEB_FETCH,
-                mimir_tools::tool_names::INTERMEDIATE_ANSWER,
-                mimir_tools::tool_names::READ_FILE,
-                mimir_tools::tool_names::GREP,
-                mimir_tools::tool_names::GLOB,
-                mimir_tools::tool_names::SHELL,
-                mimir_tools::tool_names::SUBMIT,
-                mimir_tools::tool_names::WEB_SEARCH,
-            ]
+            plan.options.cache_affinity.prompt_cache_key,
+            build.options.cache_affinity.prompt_cache_key
         );
-        assert!(super::super::retained_context::text(&plan).contains("<execution_state>"));
+        assert!(has_tool(&plan, mimir_tools::tool_names::EDIT_FILE));
+        let plan_context = super::super::retained_context::text(&plan);
+        assert!(plan_context.contains("You are operating in [PLAN] mode"));
+        assert!(!super::super::retained_context::text(&build).contains("[PLAN] mode"));
     }
 
     #[test]
@@ -2099,7 +2070,7 @@ mod tests {
             .build()
             .expect("goal request agent should build");
         let id = mimir_types::GoalId::new("goal-test");
-        let duration = mimir_types::GoalDuration::from_seconds(300);
+        let duration = mimir_types::GoalDuration::from_seconds(1_800);
         let controller = mimir_types::GoalController::restored(mimir_types::GoalRecord {
             id: id.clone(),
             revision: 7,
@@ -2107,11 +2078,11 @@ mod tests {
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::NaturalContinuation,
             reason: None,
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 2,
-            proposal: None,
             completion: None,
             requested_duration: duration,
+            started_at: "2026-09-28T10:00:00Z".into(),
         });
         agent
             .runtime
@@ -2144,28 +2115,15 @@ mod tests {
         assert_eq!(first.options.tool_choice, mimir_provider::ToolChoice::Auto);
         let local = super::super::retained_context::text(&first);
         for expected in [
-            "<goal_execution>",
-            "[GOAL_STATE]",
-            "Implement compact goal state",
+            "### ACTIVE GOAL",
+            "\"objective\":\"Implement compact goal state\"",
             "natural_continuation",
-            "\"workTurn\":2",
+            "\"round\":2",
         ] {
             assert!(local.contains(expected), "missing {expected}");
         }
-        for removed in [
-            "set_goal_plan",
-            "\"acceptance\"",
-            "pendingAmendments",
-            "checkpoint",
-        ] {
-            assert!(!local.contains(removed), "stale goal state: {removed}");
-        }
-
         controller
-            .change(7, |record| {
-                record.reason = Some("Waiting for a user decision".to_string());
-                Ok(())
-            })
+            .block(7, "Waiting for a user decision".to_string())
             .unwrap();
         let second = build_request();
         assert_eq!(
@@ -2218,10 +2176,8 @@ mod tests {
 
         assert_eq!(plain.instructions.stable, guided.instructions.stable);
         assert!(
-            Some(super::super::retained_context::text(&guided)).is_some_and(|context| {
-                context.contains("<request_local_guidance>")
-                    && context.contains("selected acceptance pack")
-            })
+            Some(super::super::retained_context::text(&guided))
+                .is_some_and(|context| { context.contains("selected acceptance pack") })
         );
         assert_eq!(
             plain.options.cache_affinity.prompt_cache_key,
@@ -2260,12 +2216,7 @@ mod tests {
 
         let chat_key = cache_key_for(&base, TurnMode::Build(BuildSubmode::Chat));
         let tools_key = cache_key_for(
-            &cache_agent(
-                "cache-a",
-                "model-a",
-                Some("project rules"),
-                planning_tools(),
-            ),
+            &cache_agent("cache-a", "model-a", Some("project rules"), status_tools()),
             TurnMode::Build(BuildSubmode::Code),
         );
         let prompt_key = cache_key_for(
@@ -2306,28 +2257,8 @@ mod tests {
     }
 
     #[test]
-    fn build_mode_request_excludes_plan_only_tools_and_plan_instructions() {
-        let agent = planning_agent();
-
-        let request = request_for(&agent);
-        let system = super::super::retained_context::text(&request);
-
-        assert!(!has_tool(&request, "submit_plan"));
-        assert!(!has_tool(&request, mimir_tools::tool_names::SUBMIT));
-        assert!(!has_tool(
-            &request,
-            mimir_tools::tool_names::INTERMEDIATE_ANSWER
-        ));
-        assert!(!system.contains("Planning only"));
-        assert!(!system.contains("call submit"));
-        assert!(system.contains("### MODE WORKFLOW"));
-        assert!(!system.contains("<COMMAND>"));
-        assert!(!system.contains("<UPDATE>"));
-    }
-
-    #[test]
     fn code_submode_request_allows_source_editing_tools() {
-        let agent = coding_planning_agent();
+        let agent = coding_agent_with_status();
 
         let request = request_for(&agent);
 
@@ -2341,7 +2272,7 @@ mod tests {
 
     #[test]
     fn every_build_workflow_exposes_the_same_build_tools() {
-        let agent = coding_planning_agent();
+        let agent = coding_agent_with_status();
         for submode in [
             BuildSubmode::Chat,
             BuildSubmode::Investigate,
@@ -2370,107 +2301,11 @@ mod tests {
                     submode.as_str()
                 );
             }
-            assert!(!has_tool(&request, mimir_tools::tool_names::SUBMIT));
             assert!(
                 super::super::retained_context::text(&request)
                     .contains("Tool availability is independent")
             );
         }
-    }
-
-    #[test]
-    fn plan_session_request_exposes_submit_and_intermediate_answer() {
-        let agent = planning_agent();
-        agent.set_mode(crate::SessionMode::Plan);
-
-        let request = request_for(&agent);
-        let system = request
-            .instructions
-            .stable
-            .as_deref()
-            .expect("plan mode should add system instructions");
-
-        assert!(!has_tool(&request, "submit_plan"));
-        assert!(has_tool(&request, mimir_tools::tool_names::SUBMIT));
-        assert!(has_tool(
-            &request,
-            mimir_tools::tool_names::INTERMEDIATE_ANSWER
-        ));
-        assert!(!has_tool(&request, mimir_tools::tool_names::UPDATE_STATUS));
-        assert!(system.contains("## Mode Contract"));
-        assert!(!system.contains("<mode_contract>"));
-        assert!(system.contains("You are operating in [PLAN] mode."));
-        assert!(system.contains("Call `submit` with `name`, `proposal`, and `delivery_plan`"));
-        assert!(system.contains("There are no mandatory question rounds"));
-        assert!(system.contains("exactly one terminal tool"));
-        assert!(!system.contains("submit_plan"));
-    }
-
-    #[test]
-    fn existing_plan_request_uses_artifact_prompt_with_empty_submit_schema() {
-        let agent = planning_agent();
-        agent.set_mode(crate::SessionMode::Plan);
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .set_plan_file(mimir_tools::PlanFileArtifact::new(
-                "/repo/.mimir/plans/session-plan.md",
-                Some("session-plan".into()),
-            ));
-
-        let request = request_for(&agent);
-        let system = request
-            .instructions
-            .stable
-            .as_deref()
-            .expect("plan mode should add system instructions");
-
-        assert!(system.contains("## SAVED-PLAN REFINEMENT"));
-        assert!(system.contains("/repo/.mimir/plans/session-plan.md"));
-        assert!(system.contains("call `submit` with an empty object: `{}`"));
-        assert!(system.contains("include_anchors=true"));
-        assert!(system.contains("bare tokens from visible current `Anchor§line`"));
-        assert!(system.contains("Do not pass `name`, `proposal`, or `delivery_plan`"));
-        assert!(system.contains("`intermediate_answer`"));
-        assert!(!system.contains("submit_plan"));
-        assert!(!has_tool(&request, "submit_plan"));
-        let submit = request
-            .tools
-            .iter()
-            .find(|tool| tool.name == mimir_tools::tool_names::SUBMIT)
-            .expect("existing plan request should expose submit");
-        assert_eq!(
-            submit.input_schema,
-            mimir_tools::submit::existing_plan_submit_schema()
-        );
-    }
-
-    #[test]
-    fn existing_plan_request_exposes_edit_file_for_plan_artifact() {
-        let agent = coding_planning_agent();
-        agent.set_mode(crate::SessionMode::Plan);
-
-        let request_without_plan = request_for(&agent);
-        assert!(!has_tool(
-            &request_without_plan,
-            mimir_tools::tool_names::EDIT_FILE
-        ));
-
-        agent
-            .runtime
-            .tools
-            .tool_runtime
-            .set_plan_file(mimir_tools::PlanFileArtifact::new(
-                "/repo/.mimir/plans/session-plan.md",
-                Some("session-plan".into()),
-            ));
-        let request_with_plan = request_for(&agent);
-
-        assert!(has_tool(
-            &request_with_plan,
-            mimir_tools::tool_names::EDIT_FILE
-        ));
     }
 
     #[test]

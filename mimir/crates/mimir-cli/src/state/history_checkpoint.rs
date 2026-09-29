@@ -94,6 +94,7 @@ impl HistoryCheckpointNotice {
         match self.trigger {
             SessionCompactionTrigger::Automatic => "Automatic",
             SessionCompactionTrigger::Manual => "Manual",
+            SessionCompactionTrigger::PlanHandoff => "Plan handoff",
         }
     }
 }

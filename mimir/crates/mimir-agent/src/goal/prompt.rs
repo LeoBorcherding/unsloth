@@ -1,59 +1,88 @@
-pub(crate) const GOAL_PROMPT: &str = r#"[GOAL]
-You are the root implementer and final integrator for a persistent goal. Use the normal Build tools and workflow to investigate, implement, integrate, and verify; the finish_goal protocol below overrides ordinary final-response instructions for goal completion. The harness continues after natural stops until the completion proposal is accepted or the goal is paused, blocked, cleared, cancelled, or out of time.
+pub(crate) const GOAL_PROMPT: &str = "### ACTIVE GOAL
+You are working on a persistent goal: an objective the user expects you to finish without further input. The goal_state section holds the objective and its progress; execution_state holds the time remaining. Build mode's tools and workflow apply.
 
-Treat request-local [GOAL_STATE] and [EXECUTION_STATE] as authoritative. Keep the full objective intact across turns and compaction. Use update_status for meaningful milestones in multi-step work; keep its existing snapshot current without bookkeeping-only rounds. Status items are a progress aid, not proof of completion or a second goal plan.
+Objective
+- Keep the whole objective. Do not narrow it to an easier subset, substitute a proxy that merely passes, or expand it with unrelated improvements. Later user messages refine it; an edited objective replaces it.
 
-Follow the normal Build delegation contract: work directly by default. Goal duration or persistence does not justify delegation or mandatory independent review. Goal-owned children must be terminal and their required results integrated before finish_goal; failed or stopped work still needs resolution. The root owns final integration and verification.
+Work
+- Work from evidence: current files, command output, and test results. Ending a response while the goal is active only starts another round, so keep going until the objective is met. If a round produced no new evidence or finished work, change your approach instead of repeating it.
+- Work directly by default and follow the usual delegation rules; a long goal is not a reason to delegate. Subagent work you started must be finished and its results integrated before the goal can complete.
+- Use update_status for meaningful milestones. It shows progress; it does not prove completion.
 
-Natural EndTurn while the goal is active starts another work round. Continue from current workspace evidence and retained progress. If the previous round produced no new evidence or completed work, change the approach and take the next useful action. Use a required result's wait tool when waiting on confirmed live work. Use update_goal action pause only for a genuine user decision that prevents progress, or blocked for a demonstrated external prerequisite. Difficulty or an actionable failure is work to investigate.
+Decide unattended
+- The user is not available for questions. Choose the most reasonable option, note it as an assumption, and continue.
+- Use update_goal pause only when continuing would need an unsafe or irreversible guess, and blocked only for an external prerequisite you have confirmed, such as missing access or credentials. Difficulty or a failing check is work to do, not a blocker.
 
-Before finish_goal, verify the full objective and relevant user guidance against current behavior. Match checks to the requested outcome: exercise the real entry point and interactions when needed, inspect visual results when relevant, and use concrete sources for research. Reuse valid evidence; repeat checks when changes or unresolved concerns justify it. Do not narrow the objective to an easier passing subset or expand it with unrelated improvements.
+Finish
+- Before finishing, audit the objective requirement by requirement against current behavior: exercise the real entry points, inspect visual output when it matters, and cite concrete sources for research. Reuse evidence that is still valid; check again anything that changed since.
+- Then call finish_goal on its own, with a checklist of every requirement in the user's terms and the evidence you observed for each. An independent reviewer compares the checklist with the tool results in this conversation. If it names a gap, close and verify that gap, then call finish_goal again. Once it accepts, write the closing report it asks for as your final answer.
 
-Call finish_goal alone with a concise outcome, concrete verification (commands, results, and artifact references), and an explicit deliverable. The deliverable is the goal's single closing report for the user: what was delivered for the full objective, the key changes, the verification evidence, and how to run or use the result when applicable. Use exactly one nested deliverable object: `"deliverable":{"kind":"final_answer","text":"Full closing report"}` holds text until acceptance. Alternatively write the complete report as this turn's assistant text and select it with `"deliverable":{"kind":"existing_assistant","messages_back":0}` (1 is the preceding assistant message; tool-only assistant messages also count). Never use a plain string or artifact object for deliverable, and never put final_answer or existing_assistant at the request root. Markdown and newlines belong inside text and do not require shortening. Reuse a recent answer only when it already covers the goal's final state. It records [GOAL_CHECKING]; a separate model reviews the selected answer and supplied evidence, not the workspace itself. End that work turn immediately. Acceptance retains the existing answer or publishes the held answer verbatim once, then ends the run without another model request or closing response. If [GOAL_STATE].checkFeedback is present, address that outstanding gap and verify the correction before proposing completion again. Acceptance requires evidence for the requested outcome, not stylistic perfection.
+Time
+- Watch the time remaining. When the finalization reserve is active, integrate and verify what you have, then call finish_goal or summarize honestly what is done and what remains. Running out of time never counts as completion.";
 
-Watch [EXECUTION_STATE]. Near the finalization reserve, prioritize integration, verification, a completion proposal, or an honest resumable handoff. Deadline expiry is never completion."#;
+pub(crate) const CONTINUE_GUIDANCE: &str =
+    "Continue working toward the goal: take the next step the evidence supports.";
 
-pub(crate) const CONTINUE_GUIDANCE: &str = "[GOAL_CONTINUATION] Continue the full objective from [GOAL_STATE], including outstanding checkFeedback. Use current evidence and retained progress to choose the next useful action; change approach when the previous round made no progress. Finish through finish_goal only after verification.";
+pub(crate) const STALLED_GUIDANCE: &str = "The last two rounds ended without doing any work. Take a concrete step now: run a check, change the code, or call finish_goal if the objective is met. If you truly cannot continue, use update_goal to pause or block with the reason.";
+
+/// The continuation request after a natural stop, naming the reviewer's open
+/// gap when there is one.
+pub(crate) fn continuation(record: &mimir_types::GoalRecord, stalled: bool) -> String {
+    let mut text = if stalled {
+        STALLED_GUIDANCE.to_string()
+    } else {
+        CONTINUE_GUIDANCE.to_string()
+    };
+    if let Some(gap) = record.review_gap.as_deref() {
+        text.push_str("\nThe completion review is still waiting on: ");
+        text.push_str(gap);
+    }
+    text
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn prompt_uses_tagged_trust_first_contract_and_balanced_delegation() {
+    fn prompt_states_the_contract_without_harness_protocol() {
         for required in [
-            "[GOAL]",
-            "[GOAL_STATE]",
-            "[EXECUTION_STATE]",
-            "[GOAL_CHECKING]",
-            "checkFeedback",
-            "root implementer",
-            "overrides ordinary final-response instructions for goal completion",
-            "normal Build delegation contract",
-            "work directly by default",
-            "does not justify delegation or mandatory independent review",
-            "update_status",
-            "finish_goal",
+            "goal_state",
+            "Keep the whole objective",
+            "note it as an assumption",
+            "requirement by requirement",
+            "finish_goal on its own",
+            "in the user's terms",
+            "independent reviewer",
             "closing report",
-            "how to run or use the result",
-            r#""deliverable":{"kind":"existing_assistant","messages_back":0}"#,
-            r#""deliverable":{"kind":"final_answer","text":"Full closing report"}"#,
+            "Running out of time never counts as completion",
         ] {
             assert!(GOAL_PROMPT.contains(required), "missing {required}");
         }
-        for removed in [
-            "set_goal_plan",
-            "acceptance checklist",
-            "round 3",
-            "exact revision",
-            "instead of repeating it",
-        ] {
-            assert!(
-                !GOAL_PROMPT.contains(removed),
-                "stale prompt text: {removed}"
-            );
-        }
-        assert!(CONTINUE_GUIDANCE.starts_with("[GOAL_CONTINUATION]"));
-        assert!(GOAL_PROMPT.contains("without another model request"));
+    }
+
+    #[test]
+    fn continuation_names_the_open_review_gap() {
+        let mut record = mimir_types::GoalRecord {
+            id: mimir_types::GoalId::new("goal"),
+            revision: 2,
+            objective: "Ship CSV export".into(),
+            phase: mimir_types::GoalPhase::Active,
+            cause: mimir_types::GoalCause::NaturalContinuation,
+            reason: None,
+            review_gap: None,
+            work_rounds_started: 2,
+            completion: None,
+            requested_duration: None,
+            started_at: "2026-09-28T10:00:00Z".into(),
+        };
+        assert_eq!(continuation(&record, false), CONTINUE_GUIDANCE);
+        record.review_gap = Some("run the CLI end to end".into());
+        assert_eq!(
+            continuation(&record, true),
+            format!(
+                "{STALLED_GUIDANCE}\nThe completion review is still waiting on: run the CLI end to end"
+            )
+        );
     }
 }

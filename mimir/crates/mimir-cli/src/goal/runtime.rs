@@ -65,19 +65,13 @@ impl GoalRuntime {
         let duration = record.requested_duration;
         let controller = GoalController::restored(record);
         if let Some(record) = controller.snapshot()
-            && matches!(record.phase, GoalPhase::Active | GoalPhase::Checking)
+            && record.phase == GoalPhase::Active
         {
-            let cause = if record.phase == GoalPhase::Checking {
-                GoalCause::CompletionCheckInterrupted
-            } else {
-                GoalCause::Restart
-            };
-            let reason = if record.phase == GoalPhase::Checking {
-                "Completion checking was interrupted by restart"
-            } else {
-                "Goal execution was interrupted by restart"
-            };
-            let _ = controller.pause(record.revision, cause, Some(reason.to_string()));
+            let _ = controller.pause(
+                record.revision,
+                GoalCause::Restart,
+                Some("Goal execution was interrupted by restart".to_string()),
+            );
         }
         self.active = Some(ActiveGoal {
             context: GoalContext::with_controller(id, duration, controller),
@@ -106,11 +100,11 @@ impl GoalRuntime {
             phase: GoalPhase::Active,
             cause: GoalCause::Started,
             reason: None,
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 1,
-            proposal: None,
             completion: None,
             requested_duration: duration,
+            started_at: chrono::Utc::now().to_rfc3339(),
         };
         let context = GoalContext::with_controller(id, duration, GoalController::new(record));
         Ok(prepared(
@@ -225,7 +219,7 @@ impl GoalRuntime {
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
-        if !record.phase.is_running() {
+        if record.phase != mimir_types::GoalPhase::Active {
             return Ok(());
         }
         active
@@ -308,7 +302,6 @@ fn execution_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_types::GoalCompletionProposal;
 
     #[test]
     fn creation_starts_active_and_uses_the_earlier_outer_window() {
@@ -343,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_check_restores_paused_and_resume_rechecks_proposal() {
+    fn restart_during_work_restores_paused_and_resume_keeps_the_review_gap() {
         let mut source = GoalRuntime::default();
         let prepared = source
             .prepare(RunInput::new("deliver"), None, None)
@@ -352,40 +345,41 @@ mod tests {
         let context = source.context().unwrap();
         context
             .controller
-            .propose(
-                1,
-                GoalCompletionProposal {
-                    outcome: "done".to_string(),
-                    verification: "tested".to_string(),
-                    deliverable: Some(mimir_types::GoalDeliverable::FinalAnswer {
-                        text: "done".to_string(),
-                    }),
-                },
-            )
+            .request_more_work(1, "run the CLI".to_string())
             .unwrap();
 
         let mut restored = GoalRuntime::default();
         restored.restore_projection(source.record());
-        assert_eq!(restored.record().unwrap().phase, GoalPhase::Paused);
+        let paused = restored.record().unwrap();
+        assert_eq!(paused.phase, GoalPhase::Paused);
+        assert_eq!(paused.cause, GoalCause::Restart);
         let resumed = restored.resume(None, None).unwrap();
         restored.commit(resumed.clone());
-        assert_eq!(restored.record().unwrap().phase, GoalPhase::Checking);
+        let record = restored.record().unwrap();
+        assert_eq!(record.phase, GoalPhase::Active);
+        assert_eq!(record.review_gap.as_deref(), Some("run the CLI"));
         assert!(resumed.input().visible_text().is_empty());
         assert_eq!(resumed.input().prompt_intent(), PromptIntent::Continue);
     }
 
     #[test]
-    fn explicit_edit_replaces_objective_and_invalidates_proposal() {
+    fn explicit_edit_replaces_objective_and_drops_the_review_gap() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
             .prepare(RunInput::new("deliver"), None, None)
             .unwrap();
         runtime.commit(prepared);
+        runtime
+            .context()
+            .unwrap()
+            .controller
+            .request_more_work(1, "run the CLI".to_string())
+            .unwrap();
         runtime.edit("deliver safely".to_string()).unwrap();
         let record = runtime.record().unwrap();
         assert_eq!(record.objective, "deliver safely");
         assert_eq!(record.cause, GoalCause::Edited);
-        assert!(record.proposal.is_none());
+        assert!(record.review_gap.is_none());
     }
 
     #[test]

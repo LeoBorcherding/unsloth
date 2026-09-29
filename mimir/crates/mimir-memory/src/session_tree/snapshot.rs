@@ -340,13 +340,10 @@ fn terminal_run(active_path: &[&SessionEntry]) -> Option<TerminalRun> {
 struct ObservationUnit {
     messages: Vec<Message>,
     valid: bool,
-    terminal: bool,
 }
 
 pub(super) fn observation_messages(entries: &[&SessionEntry]) -> Vec<Message> {
     const MAX_UNITS: usize = 2;
-
-    const PLAN_TERMINAL_TOOLS: [&str; 2] = ["submit", "intermediate_answer"];
 
     let messages = entries
         .iter()
@@ -370,9 +367,6 @@ pub(super) fn observation_messages(entries: &[&SessionEntry]) -> Vec<Message> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let terminal = calls
-            .iter()
-            .any(|(_, name)| PLAN_TERMINAL_TOOLS.contains(name));
         let mut unit_messages = vec![message.clone()];
         index = index.saturating_add(1);
         while let Some(Message::ToolResult(_)) = messages.get(index).copied() {
@@ -399,15 +393,10 @@ pub(super) fn observation_messages(entries: &[&SessionEntry]) -> Vec<Message> {
         units.push(ObservationUnit {
             messages: unit_messages,
             valid,
-            terminal,
         });
     }
 
-    let selected = &units[units.len().saturating_sub(MAX_UNITS)..];
-    if selected.last().is_some_and(|unit| unit.terminal) {
-        return Vec::new();
-    }
-    selected
+    units[units.len().saturating_sub(MAX_UNITS)..]
         .iter()
         .filter(|unit| unit.valid)
         .flat_map(|unit| unit.messages.clone())

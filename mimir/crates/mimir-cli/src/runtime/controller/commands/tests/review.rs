@@ -226,3 +226,76 @@ async fn goal_command_returns_exact_cancellable_request_id(resume: bool) {
     );
     controller.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn plugin_goal_control_matches_the_goal_command() {
+    let (_temp, controller) = controller(crate::runtime::SessionFrontend::Headless);
+    let session =
+        crate::runtime::controller::plugin::SessionAccess::Ambient(Arc::downgrade(&controller));
+    let start = |objective: &str, duration_seconds| {
+        api::GoalChange::Start(api::GoalStart {
+            objective: objective.into(),
+            duration_seconds,
+        })
+    };
+    assert!(matches!(
+        session.change_goal(start("ship it", None)).await,
+        Err(api::SessionError::Invalid(message)) if message.contains("connect a model")
+    ));
+    let started = prepare_goal_agent(&controller, false);
+    assert!(matches!(
+        session.change_goal(start("  ", None)).await,
+        Err(api::SessionError::Invalid(_))
+    ));
+    for too_short in [0, 60, 1_799] {
+        assert!(matches!(
+            session.change_goal(start("ship it", Some(too_short))).await,
+            Err(api::SessionError::Invalid(message)) if message.contains("at least 30 minutes")
+        ));
+    }
+    assert!(matches!(
+        session.change_goal(api::GoalChange::Pause).await,
+        Err(api::SessionError::Invalid(_))
+    ));
+
+    let id = session
+        .change_goal(start("old objective", Some(1_800)))
+        .await
+        .unwrap()
+        .expect("starting a goal admits a request");
+    let mut completion = controller.observe_request_completion(&id);
+    tokio::time::timeout(Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    assert!(matches!(
+        session.change_goal(start("another", None)).await,
+        Err(api::SessionError::Busy(_))
+    ));
+    assert_eq!(
+        session
+            .change_goal(api::GoalChange::Edit("new objective".into()))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        session.change_goal(api::GoalChange::Pause).await.unwrap(),
+        None
+    );
+    tokio::time::timeout(Duration::from_secs(3), completion.outcome())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let goal = session.status().await.unwrap().goal.expect("goal info");
+    assert_eq!(goal.objective, "new objective");
+    assert_eq!(goal.phase, api::GoalPhase::Paused);
+    assert_eq!(goal.cause, api::GoalCause::UserPaused);
+    assert!(goal.completion.is_none());
+    assert_eq!(
+        session.snapshot().await.unwrap().goal.map(|goal| goal.id),
+        Some(goal.id)
+    );
+    controller.shutdown().await.unwrap();
+}

@@ -156,16 +156,12 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
     let memory = app.memory.clone();
     let document = app
         .plan_store
-        .save_submitted(
+        .save_proposed(
             session_id,
-            &submitted_plan("streaming-markdown-performance-followup"),
+            &sample_plan_markdown("streaming-markdown-performance-followup"),
         )
         .expect("saved plan should write");
-    let lifecycle = document.lifecycle(
-        mimir_memory::PlanLifecycleStatus::SavedStopped,
-        mimir_memory::PlanNoticeKind::Submitted,
-        None,
-    );
+    let lifecycle = document.lifecycle(mimir_memory::PlanLifecycleStatus::SavedStopped);
     memory
         .append_entries(
             session_id,

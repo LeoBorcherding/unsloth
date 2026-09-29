@@ -33,6 +33,7 @@ pub(super) fn prepare(app: &mut App, area: Rect) -> PreparedGoalView {
     let lines = body_lines(
         app.goal_view().expect("goal view is open"),
         app.goal_timing(),
+        usize::from(body.width),
     );
     app.goal_view_mut()
         .expect("goal view is open")
@@ -105,11 +106,18 @@ pub(super) fn render(app: &App, prepared: &PreparedGoalView, buf: &mut Buffer) {
     .render(prepared.footer, buf);
 }
 
-fn body_lines(view: &GoalViewState, timing: Option<crate::goal::GoalTiming>) -> Vec<Line<'static>> {
+/// The view's rows wrapped to `width`, so scrolling counts what is drawn.
+/// Model-authored text passes through `terminal_text`.
+fn body_lines(
+    view: &GoalViewState,
+    timing: Option<crate::goal::GoalTiming>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    use crate::ui::terminal_text;
     let record = view.record();
     let mut lines = vec![
         Line::from(Span::styled(
-            record.objective.clone(),
+            terminal_text(&record.objective),
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
@@ -122,24 +130,10 @@ fn body_lines(view: &GoalViewState, timing: Option<crate::goal::GoalTiming>) -> 
         )),
     ];
     if let Some(reason) = &record.reason {
-        lines.push(Line::from(format!("Reason: {reason}")));
+        lines.push(Line::from(format!("Reason: {}", terminal_text(reason))));
     }
-    if let Some(feedback) = &record.check_feedback
-        && record.reason.as_ref() != Some(feedback)
-    {
-        lines.push(Line::from(format!("Completion feedback: {feedback}")));
-    }
-    if let Some(proposal) = &record.proposal {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "Completion check",
-            Style::default().fg(accent_color()),
-        )));
-        lines.push(Line::from(format!("Outcome: {}", proposal.outcome)));
-        lines.push(Line::from(format!(
-            "Verification: {}",
-            proposal.verification
-        )));
+    if let Some(gap) = &record.review_gap {
+        lines.push(Line::from(format!("Review gap: {}", terminal_text(gap))));
     }
     if let Some(completion) = &record.completion {
         lines.push(Line::from(""));
@@ -147,13 +141,30 @@ fn body_lines(view: &GoalViewState, timing: Option<crate::goal::GoalTiming>) -> 
             "Completed",
             Style::default().fg(accent_color()),
         )));
-        lines.push(Line::from(completion.outcome.clone()));
-        lines.push(Line::from(format!(
-            "Verification: {}",
-            completion.verification
-        )));
+        for entry in &completion.checklist {
+            lines.push(Line::from(format!(
+                "✓ {}",
+                terminal_text(&entry.requirement)
+            )));
+            lines.push(Line::from(format!("  {}", terminal_text(&entry.evidence))));
+        }
+        if let Some(limitations) = &completion.limitations {
+            lines.push(Line::from(format!(
+                "Limitations: {}",
+                terminal_text(limitations)
+            )));
+        }
     }
     lines
+        .iter()
+        .flat_map(|line| {
+            let indent = crate::ui::text::wrap::leading_whitespace(line);
+            crate::ui::text::wrap::adaptive_wrap_line(
+                line,
+                &crate::ui::text::wrap::WrapOptions::new(width.max(1)).subsequent_indent(indent),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -169,14 +180,14 @@ mod tests {
             phase: mimir_types::GoalPhase::Blocked,
             cause: mimir_types::GoalCause::Blocked,
             reason: Some("Needs credentials".to_string()),
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 2,
-            proposal: None,
             completion: None,
             requested_duration: None,
+            started_at: "2026-09-28T10:00:00Z".into(),
         });
 
-        let rendered = body_lines(&view, None)
+        let rendered = body_lines(&view, None, 80)
             .into_iter()
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
@@ -199,11 +210,11 @@ mod tests {
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 1,
-            proposal: None,
             completion: None,
             requested_duration: mimir_types::GoalDuration::from_seconds(1_800),
+            started_at: "2026-09-28T10:00:00Z".into(),
         });
 
         let rendered = body_lines(
@@ -211,6 +222,7 @@ mod tests {
             Some(crate::goal::GoalTiming::Remaining(
                 std::time::Duration::from_secs(90),
             )),
+            80,
         )
         .into_iter()
         .map(|line| line.to_string())
@@ -218,5 +230,47 @@ mod tests {
         .join("\n");
 
         assert!(rendered.contains("Timing: 1m remaining"));
+    }
+
+    #[test]
+    fn long_review_text_wraps_to_the_view_and_is_sanitized() {
+        let evidence = "cargo test passed ".repeat(8);
+        let view = GoalViewState::new(mimir_types::GoalRecord {
+            id: mimir_types::GoalId::new("goal-view-wrap"),
+            revision: 3,
+            objective: "Ship \u{1b}[31mexport".to_string(),
+            phase: mimir_types::GoalPhase::Complete,
+            cause: mimir_types::GoalCause::ReviewAccepted,
+            reason: None,
+            review_gap: None,
+            work_rounds_started: 2,
+            completion: Some(mimir_types::GoalCompletion {
+                checklist: vec![mimir_types::GoalRequirement {
+                    requirement: "Export writes CSV".into(),
+                    evidence: evidence.trim().to_string(),
+                }],
+                limitations: None,
+                completed_at: "2026-09-28T10:10:00Z".into(),
+            }),
+            requested_duration: None,
+            started_at: "2026-09-28T10:00:00Z".into(),
+        });
+
+        let rows = body_lines(&view, None, 40)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>();
+
+        assert!(
+            rows.iter().all(|row| row.chars().count() <= 40),
+            "{rows:#?}"
+        );
+        let evidence_rows = rows
+            .iter()
+            .filter(|row| row.contains("cargo test passed"))
+            .collect::<Vec<_>>();
+        assert!(evidence_rows.len() > 1, "evidence wraps: {rows:#?}");
+        assert!(evidence_rows.iter().all(|row| row.starts_with("  ")));
+        assert!(!rows.iter().any(|row| row.contains('\u{1b}')));
     }
 }

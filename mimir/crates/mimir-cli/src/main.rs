@@ -103,6 +103,10 @@ async fn run() -> color_eyre::Result<()> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "startup keeps interruption and owned-resource cleanup in one lifecycle"
+)]
 async fn run_tui(
     runtime: crate::runtime::RuntimeHost,
     project_trust_override: Option<bool>,

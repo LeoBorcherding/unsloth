@@ -2,7 +2,7 @@
 
 use super::{SessionController, SessionUpdate};
 use mimir_agent::{
-    HistoryCompressionOutcome, ObservationOwner,
+    Agent, HistoryCompressionOutcome, ObservationOwner, ObservationRegistration,
     events::{ContextEvent, SessionEvent},
 };
 use mimir_types::MimirError;
@@ -26,36 +26,7 @@ impl SessionController {
                 .agent()
                 .ok_or_else(|| MimirError::Config("no agent is connected".into()))?
         };
-        let updates = self.updates.clone();
-        let request_id = self
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .active_request
-            .clone();
-        let registration = agent.observation_broker().observe_matching(
-            ObservationOwner::native("manual-compression"),
-            |source, event| {
-                source.parent_agent_id.is_none()
-                    && matches!(
-                        event,
-                        SessionEvent::Context(
-                            ContextEvent::Checkpoint(_) | ContextEvent::Projection { .. }
-                        )
-                    )
-            },
-            move |observation| {
-                let _ = updates.send((
-                    request_id.clone(),
-                    SessionUpdate::Event {
-                        event: Arc::new(observation.event),
-                        kind: crate::session::ActiveStreamKind::AgentTurn,
-                        plan: None,
-                    },
-                ));
-                std::future::ready(Ok(()))
-            },
-        );
+        let registration = self.forward_checkpoint_events(&agent, "manual-compression");
         let result = agent.compress_history(token).await;
         registration.retire().await;
         // Applied checkpoints already emitted a public lifecycle and real usage.
@@ -82,5 +53,44 @@ impl SessionController {
             }
         }
         result
+    }
+
+    /// Forwards the root agent's checkpoint and projection events to
+    /// frontends while host-initiated compaction runs outside a run stream.
+    pub(super) fn forward_checkpoint_events(
+        &self,
+        agent: &Agent,
+        owner: &'static str,
+    ) -> ObservationRegistration {
+        let updates = self.updates.clone();
+        let request_id = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .active_request
+            .clone();
+        agent.observation_broker().observe_matching(
+            ObservationOwner::native(owner),
+            |source, event| {
+                source.parent_agent_id.is_none()
+                    && matches!(
+                        event,
+                        SessionEvent::Context(
+                            ContextEvent::Checkpoint(_) | ContextEvent::Projection { .. }
+                        )
+                    )
+            },
+            move |observation| {
+                let _ = updates.send((
+                    request_id.clone(),
+                    SessionUpdate::Event {
+                        event: Arc::new(observation.event),
+                        kind: crate::session::ActiveStreamKind::AgentTurn,
+                        plan: None,
+                    },
+                ));
+                std::future::ready(Ok(()))
+            },
+        )
     }
 }

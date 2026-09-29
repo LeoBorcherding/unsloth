@@ -122,30 +122,11 @@ async fn resume_alias_opens_sessions_overlay() {
 #[tokio::test]
 async fn inline_sessions_command_opens_sessions_overlay() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let session_config = SessionConfig {
-        id: "fresh-session".to_string(),
-        agent_dir: tempdir.path().join("agent"),
-        dir: tempdir.path().to_path_buf(),
-        cwd: PathBuf::from("/workspace/app"),
-        thinking_effort: crate::session::ThinkingEffort::default(),
-        classifier: None,
-
-        summary_model: None,
-        brainstorm_mode_enabled: true,
-        default_provider: None,
-        default_model: None,
-        hidden_models: std::collections::HashMap::new(),
-        custom_providers: std::collections::HashMap::new(),
-
-        model_catalog: Default::default(),
-        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
-        project_trusted: true,
-        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
-        subagents: crate::config::SubagentSettings::default(),
-
-        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
-        trace: crate::observability::AgentTraceSettings::disabled(),
-    };
+    let mut session_config =
+        SessionConfig::with_id(PathBuf::from("/workspace/app"), "fresh-session");
+    session_config.agent_dir = tempdir.path().join("agent");
+    session_config.dir = tempdir.path().to_path_buf();
+    session_config.trace = crate::observability::AgentTraceSettings::disabled();
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
@@ -217,34 +198,14 @@ async fn new_session_records_plugin_diagnostics_as_warnings_not_transcript() {
 async fn enter_on_session_resumes_active_branch_projection() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = std::env::current_dir().expect("current directory should be available");
-    let session_config = SessionConfig {
-        id: "fresh-session".to_string(),
-        agent_dir: tempdir.path().join("agent"),
-        dir: tempdir.path().to_path_buf(),
-        cwd: cwd.clone(),
-        thinking_effort: crate::session::ThinkingEffort::default(),
-        classifier: None,
-
-        summary_model: None,
-        brainstorm_mode_enabled: true,
-        default_provider: None,
-        default_model: None,
-        hidden_models: std::collections::HashMap::new(),
-        custom_providers: std::collections::HashMap::new(),
-
-        model_catalog: Default::default(),
-        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
-        project_trusted: true,
-        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
-        subagents: crate::config::SubagentSettings::default(),
-
-        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
-        trace: crate::observability::AgentTraceSettings::disabled(),
-    };
+    let mut session_config = SessionConfig::with_id(cwd.clone(), "fresh-session");
+    session_config.agent_dir = tempdir.path().join("agent");
+    session_config.dir = tempdir.path().to_path_buf();
+    session_config.trace = crate::observability::AgentTraceSettings::disabled();
     let content = [
         json!({
             "type": "session",
-            "version": 9,
+            "version": 10,
             "id": "session-a",
             "timestamp": "2026-06-08T10:00:00Z",
             "cwd": cwd
@@ -312,30 +273,10 @@ async fn enter_on_session_resumes_active_branch_projection() {
 async fn enter_on_session_resumes_persisted_active_leaf() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = std::env::current_dir().expect("current directory should be available");
-    let session_config = SessionConfig {
-        id: "fresh-session".to_string(),
-        agent_dir: tempdir.path().join("agent"),
-        dir: tempdir.path().to_path_buf(),
-        cwd,
-        thinking_effort: crate::session::ThinkingEffort::default(),
-        classifier: None,
-
-        summary_model: None,
-        brainstorm_mode_enabled: true,
-        default_provider: None,
-        default_model: None,
-        hidden_models: std::collections::HashMap::new(),
-        custom_providers: std::collections::HashMap::new(),
-
-        model_catalog: Default::default(),
-        default_project_trust: crate::trust::DefaultProjectTrust::Ask,
-        project_trusted: true,
-        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
-        subagents: crate::config::SubagentSettings::default(),
-
-        theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
-        trace: crate::observability::AgentTraceSettings::disabled(),
-    };
+    let mut session_config = SessionConfig::with_id(cwd, "fresh-session");
+    session_config.agent_dir = tempdir.path().join("agent");
+    session_config.dir = tempdir.path().to_path_buf();
+    session_config.trace = crate::observability::AgentTraceSettings::disabled();
     let memory =
         mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);

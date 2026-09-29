@@ -18,6 +18,7 @@ mod message;
 pub mod metrics;
 pub mod mode;
 mod plan;
+pub mod proposed_plan;
 mod runtime_context;
 mod session;
 mod stream;

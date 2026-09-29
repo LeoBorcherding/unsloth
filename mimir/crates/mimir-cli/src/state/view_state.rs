@@ -244,7 +244,7 @@ mod tests {
             ..ViewState::default()
         };
         let mut plan = PlanState::default();
-        plan.review_submitted_plan(plan_document());
+        plan.review_sample_plan(plan_document());
         let transcript = TranscriptState::default();
 
         assert_eq!(
@@ -266,7 +266,7 @@ mod tests {
     fn input_surface_prioritizes_user_request_over_plan_review() {
         let view = ViewState::default();
         let mut plan = PlanState::default();
-        plan.review_submitted_plan(plan_document());
+        plan.review_sample_plan(plan_document());
         let mut transcript = TranscriptState::default();
         transcript.start_tool(crate::state::ToolStartedUpdate::from_arguments(
             "ask-1",
@@ -296,7 +296,7 @@ mod tests {
             ..ViewState::default()
         };
         let mut plan = PlanState::default();
-        plan.review_submitted_plan(plan_document());
+        plan.review_sample_plan(plan_document());
         let transcript = TranscriptState::default();
 
         assert_eq!(
@@ -309,7 +309,7 @@ mod tests {
         let mut view = ViewState::default();
         view.begin_stream();
         let mut plan = PlanState::default();
-        plan.review_submitted_plan(plan_document());
+        plan.review_sample_plan(plan_document());
         plan.open_view();
         let transcript = TranscriptState::default();
 
@@ -338,7 +338,7 @@ mod tests {
         let view = ViewState::default();
         for focus in [PlanControlFocus::Actions, PlanControlFocus::Prompt] {
             let mut plan = PlanState::default();
-            plan.review_submitted_plan(plan_document());
+            plan.review_sample_plan(plan_document());
             plan.review_action_mut().unwrap().select_index(1);
             if focus == PlanControlFocus::Prompt {
                 plan.focus_control_prompt();

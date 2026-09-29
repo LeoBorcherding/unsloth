@@ -273,8 +273,8 @@ fn usage_query_service(
             let grant =
                 current_plugin_usage_grant(&config_store, &cwd, project_trusted, &plugin_id);
             let authorized = match (grant, request.scope) {
-                (PluginUsageGrant::Global, _) => true,
-                (PluginUsageGrant::CurrentSession, mimir_plugin::UsageScope::CurrentRoot) => true,
+                (PluginUsageGrant::Global, _)
+                | (PluginUsageGrant::CurrentSession, mimir_plugin::UsageScope::CurrentRoot) => true,
                 (PluginUsageGrant::Denied | PluginUsageGrant::CurrentSession, _) => false,
             };
             if !authorized {
@@ -313,14 +313,14 @@ fn usage_query_service(
                 .await
                 .map_err(|error| error.to_string())?;
             Ok(mimir_plugin::UsageQueryResponse {
-                totals: plugin_usage_totals(result.totals),
+                totals: plugin_usage_totals(&result.totals),
                 models: result
                     .models
                     .into_iter()
                     .map(|model| mimir_plugin::UsageModel {
                         provider: model.provider,
                         model: model.model,
-                        totals: plugin_usage_totals(model.totals),
+                        totals: plugin_usage_totals(&model.totals),
                     })
                     .collect(),
                 daily: result
@@ -337,7 +337,7 @@ fn usage_query_service(
     })
 }
 
-fn plugin_usage_totals(value: mimir_memory::UsageTotals) -> mimir_plugin::UsageTotals {
+fn plugin_usage_totals(value: &mimir_memory::UsageTotals) -> mimir_plugin::UsageTotals {
     mimir_plugin::UsageTotals {
         input_tokens: value.input_tokens,
         output_tokens: value.output_tokens,
@@ -920,7 +920,6 @@ impl SessionHost {
             let agent = match builder.build_parent(ParentAgentBuild {
                 connection,
                 classifier_connection: classifier_connection.as_ref(),
-                mode: request.mode,
                 trace_recorder: trace_recorder.clone(),
                 interactive: request.interactive,
                 session_memory: Arc::clone(&memory),
@@ -1288,7 +1287,6 @@ impl SessionHost {
         &mut self,
         runtime: &RuntimeHost,
         mut session_config: SessionConfig,
-        mode: SessionMode,
     ) -> Result<(
         SessionConfig,
         Connection,
@@ -1319,7 +1317,6 @@ impl SessionHost {
             &session_config,
             &connection,
             &credentials,
-            mode,
             &staged_subagents,
         )?;
         warnings.extend(agent_warnings);
@@ -1338,7 +1335,6 @@ impl SessionHost {
         session_config: &SessionConfig,
         connection: &Connection,
         credentials: &HashMap<String, ProviderCredential>,
-        mode: SessionMode,
         configured_subagents: &SubagentRuns,
     ) -> Result<(mimir_agent::Agent, Vec<String>)> {
         let mut warnings = Vec::new();
@@ -1377,7 +1373,6 @@ impl SessionHost {
         let agent = builder.build_parent(ParentAgentBuild {
             connection,
             classifier_connection: classifier_connection.as_ref(),
-            mode,
             trace_recorder,
             interactive: self.interactive,
             session_memory: Arc::clone(&self.memory),
@@ -1427,12 +1422,12 @@ impl SessionHost {
     }
 
     /// Waits for the persistence attempt associated with one observed plan event.
-    pub(crate) async fn observed_plan_document(&self, tool_id: &str) -> Option<PlanDocument> {
+    pub(crate) async fn observed_plan_document(&self, proposal_id: &str) -> Option<PlanDocument> {
         let receipt = self
             .event_persistence
             .lock()
             .await
-            .plan_outcome_receipt(tool_id);
+            .plan_outcome_receipt(proposal_id);
         receipt.await.unwrap_or(None)
     }
 

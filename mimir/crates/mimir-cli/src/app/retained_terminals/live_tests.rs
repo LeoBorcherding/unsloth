@@ -11,7 +11,7 @@ fn record(app: &mut App, input: &serde_json::Value, result: &mimir_tools::ToolRe
     } else {
         ToolStatus::Done
     };
-    tool.shell_execution = result.shell_execution.clone();
+    tool.shell_execution.clone_from(&result.shell_execution);
     tool.set_complete_output(result.content.clone());
     if let Some(turn) = app
         .state
@@ -78,6 +78,10 @@ fn capture(app: &mut App, stage: &str, running: bool) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one real-process session walks the empty, inspected, and idle-completion states in order"
+)]
 async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
     let mut app = App::new();
     let dir = tempfile::tempdir().unwrap();
@@ -155,7 +159,11 @@ async fn real_processes_inline_ps_empty_inspects_and_idle_completion() {
     let area = Rect::new(0, 0, 80, 36);
     let mut buffer = Buffer::empty(area);
     crate::ui::render_app_for_test(&mut app, area, &mut buffer);
-    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    let text: String = buffer
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
     assert!(text.contains("Plugin footer"));
     assert!(text.contains("2 background terminals running · /ps to view"));
     app.tui_broker().sync_owner(owner, vec![]).unwrap();

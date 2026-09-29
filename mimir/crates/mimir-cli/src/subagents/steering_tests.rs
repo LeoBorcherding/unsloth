@@ -233,7 +233,7 @@ async fn invalid_guidance_inputs_remain_contract_errors() {
         json!({"agent_id": "agent-known", "attempt": 0, "message": "fact"}),
         json!({"agent_id": "agent-known", "attempt": -1, "message": "fact"}),
         json!({"agent_id": "agent-known", "attempt": 1.5, "message": "fact"}),
-        json!({"agent_id": "agent-known", "attempt": 4294967296_u64, "message": "fact"}),
+        json!({"agent_id": "agent-known", "attempt": 4_294_967_296_u64, "message": "fact"}),
         json!({"agent_id": "agent-known", "attempt": 1, "message": "  "}),
         json!({"agent_id": "agent-unknown", "attempt": 1, "message": "fact"}),
         json!({"agent_id": "88787", "attempt": 1, "message": "fact"}),

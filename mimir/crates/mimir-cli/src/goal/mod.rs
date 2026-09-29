@@ -30,7 +30,7 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
     use std::fmt::Write as _;
 
     let mut text = format!(
-        "[GOAL]\n\n{}\n\nPhase: {}\nCause: {}\nWork turns: {}\nTiming: {}\n",
+        "Goal\n\n{}\n\nPhase: {}\nCause: {}\nWork turns: {}\nTiming: {}\n",
         record.objective,
         phase_label(record.phase),
         cause_label(record.cause),
@@ -40,13 +40,9 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
     if let Some(reason) = &record.reason {
         let _ = writeln!(text, "Reason: {reason}");
     }
-
-    if let Some(feedback) = &record.check_feedback
-        && record.reason.as_ref() != Some(feedback)
-    {
-        let _ = writeln!(text, "Completion feedback: {feedback}");
+    if let Some(gap) = &record.review_gap {
+        let _ = writeln!(text, "Review gap: {gap}");
     }
-
     if record.cause == mimir_types::GoalCause::Edited
         && matches!(
             record.phase,
@@ -55,20 +51,27 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
     {
         let _ = writeln!(text, "Next: /goal resume");
     }
-    if let Some(proposal) = &record.proposal {
-        let _ = writeln!(text, "Proposed outcome: {}", proposal.outcome);
-        let _ = writeln!(text, "Proposed verification: {}", proposal.verification);
-    }
     if let Some(completion) = &record.completion {
-        let _ = writeln!(text, "Completed: {}", completion.outcome);
-        let _ = writeln!(text, "Verification: {}", completion.verification);
+        let _ = writeln!(text, "Completed:");
+        for entry in &completion.checklist {
+            let _ = writeln!(text, "  ✓ {} — {}", entry.requirement, entry.evidence);
+        }
+        if let Some(limitations) = &completion.limitations {
+            let _ = writeln!(text, "Limitations: {limitations}");
+        }
     }
     text
 }
+/// Seconds from the goal's start to its completion, when both times parse.
+pub(crate) fn elapsed_seconds(started_at: &str, completed_at: &str) -> Option<u64> {
+    let started = chrono::DateTime::parse_from_rfc3339(started_at).ok()?;
+    let completed = chrono::DateTime::parse_from_rfc3339(completed_at).ok()?;
+    u64::try_from((completed - started).num_seconds()).ok()
+}
+
 pub(crate) const fn phase_label(phase: mimir_types::GoalPhase) -> &'static str {
     match phase {
         mimir_types::GoalPhase::Active => "Working",
-        mimir_types::GoalPhase::Checking => "Verifying",
         mimir_types::GoalPhase::Paused => "Paused",
         mimir_types::GoalPhase::Blocked => "Blocked",
         mimir_types::GoalPhase::Complete => "Complete",
@@ -82,18 +85,17 @@ pub(crate) const fn cause_label(cause: mimir_types::GoalCause) -> &'static str {
         mimir_types::GoalCause::Edited => "Objective edited",
         mimir_types::GoalCause::Resumed => "Resumed",
         mimir_types::GoalCause::NaturalContinuation => "Continuing work",
-        mimir_types::GoalCause::Checking => "Completion check",
-        mimir_types::GoalCause::CheckRejected => "Completion check rejected",
-        mimir_types::GoalCause::CheckAccepted => "Completion accepted",
+        mimir_types::GoalCause::ReviewGap => "Completion review found a gap",
+        mimir_types::GoalCause::ReviewAccepted => "Completion accepted",
         mimir_types::GoalCause::UserPaused => "Paused by user",
         mimir_types::GoalCause::UserInput => "Waiting for user input",
         mimir_types::GoalCause::Manual => "Stopped manually",
         mimir_types::GoalCause::TimeLimit => "Time limit reached",
+        mimir_types::GoalCause::NoProgress => "No progress",
         mimir_types::GoalCause::RuntimeFailure => "Runtime failure",
         mimir_types::GoalCause::Restart => "Interrupted by restart",
         mimir_types::GoalCause::Blocked => "Blocked",
-        mimir_types::GoalCause::CompletionCheckUnavailable => "Completion check unavailable",
-        mimir_types::GoalCause::CompletionCheckInterrupted => "Completion check interrupted",
+        mimir_types::GoalCause::ReviewUnavailable => "Completion review unavailable",
         mimir_types::GoalCause::Cleared => "Cleared",
     }
 }
@@ -174,7 +176,7 @@ pub(crate) fn band(record: &mimir_types::GoalRecord, timing: Option<GoalTiming>)
     format!("{prefix} · {slug}")
 }
 
-fn compact_duration(duration: std::time::Duration) -> String {
+pub(crate) fn compact_duration(duration: std::time::Duration) -> String {
     let seconds = duration.as_secs();
     if seconds >= 3_600 {
         format!("{}h{:02}m", seconds / 3_600, seconds % 3_600 / 60)
@@ -199,11 +201,11 @@ mod tests {
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 4,
-            proposal: None,
             completion: None,
             requested_duration: None,
+            started_at: "2026-09-28T10:00:00Z".into(),
         };
         let text = band(
             &record,
@@ -226,11 +228,11 @@ mod tests {
             phase: mimir_types::GoalPhase::Paused,
             cause: mimir_types::GoalCause::TimeLimit,
             reason: Some("Configured time limit elapsed".to_string()),
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 3,
-            proposal: None,
             completion: None,
             requested_duration: mimir_types::GoalDuration::from_seconds(1_800),
+            started_at: "2026-09-28T10:00:00Z".into(),
         };
 
         let text = render(&record);

@@ -58,9 +58,7 @@ pub(super) fn instruction_file(
 
 #[derive(Debug, Default)]
 pub(super) struct RecordedCompletionRequest {
-    pub(super) instructions: String,
     pub(super) tool_names: Vec<String>,
-    pub(super) submit_schema: Option<serde_json::Value>,
     pub(super) messages: Vec<Message>,
 }
 
@@ -87,20 +85,7 @@ impl mimir_provider::Provider for RecordingProvider {
         request: mimir_provider::CompletionRequest,
     ) -> mimir_types::Result<mimir_provider::CompletionStream> {
         let recorded = RecordedCompletionRequest {
-            instructions: [
-                request.instructions.stable.as_deref(),
-                request.instructions.request_local.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n\n"),
             tool_names: request.tools.iter().map(|tool| tool.name.clone()).collect(),
-            submit_schema: request
-                .tools
-                .iter()
-                .find(|tool| tool.name == mimir_tools::tool_names::SUBMIT)
-                .map(|tool| tool.input_schema.clone()),
             messages: request.messages,
         };
         *self
@@ -197,12 +182,11 @@ pub(super) fn cancelled_output() -> Box<mimir_agent::AgentOutput> {
         tool_calls: Vec::new(),
         execution: mimir_agent::ExecutionController::new(None)
             .finish(mimir_agent::ExecutionTerminalCause::UserCancelled),
-
         goal_completion: None,
     })
 }
 
-pub(super) fn submitted_plan(name: &str) -> PlanProposal {
+pub(super) fn sample_plan(name: &str) -> PlanProposal {
     PlanProposal {
         name: name.to_string(),
         tabs: vec![
@@ -212,8 +196,7 @@ pub(super) fn submitted_plan(name: &str) -> PlanProposal {
             },
             PlanTab {
                 title: "Technical Design".to_string(),
-                body: "Wire submitted plan proposals through crates/mimir-cli/src/app/mod.rs."
-                    .to_string(),
+                body: "Wire proposed plans through crates/mimir-cli/src/app/mod.rs.".to_string(),
             },
             PlanTab {
                 title: "Testing".to_string(),
@@ -223,7 +206,7 @@ pub(super) fn submitted_plan(name: &str) -> PlanProposal {
         delivery_steps: vec![
             PlanDeliveryStage {
                 title: "Tool metadata".to_string(),
-                body: "Persist the submitted plan in typed tool metadata.".to_string(),
+                body: "Persist the proposed plan as a plan artifact.".to_string(),
             },
             PlanDeliveryStage {
                 title: "Mimir save".to_string(),
@@ -231,6 +214,10 @@ pub(super) fn submitted_plan(name: &str) -> PlanProposal {
             },
         ],
     }
+}
+
+pub(super) fn sample_plan_markdown(name: &str) -> String {
+    crate::plan::tests::markdown_for(&sample_plan(name))
 }
 
 pub(super) fn in_progress_status(step: &str) -> mimir_tools::status_update::StatusItem {
@@ -309,7 +296,6 @@ pub(super) fn empty_agent_output() -> mimir_agent::AgentOutput {
         tool_calls: Vec::new(),
         execution: mimir_agent::ExecutionController::new(None)
             .finish(mimir_agent::ExecutionTerminalCause::Completed),
-
         goal_completion: None,
     }
 }
@@ -330,7 +316,7 @@ pub(super) async fn handle_observed_agent_event(app: &mut App, event: SessionEve
     agent.event_emitter().emit(event.clone());
     agent.observation_broker().drain().await;
     let plan = match &event {
-        SessionEvent::Plan(PlanEvent::Submitted { id, .. } | PlanEvent::Updated { id, .. }) => {
+        SessionEvent::Plan(PlanEvent::Proposed { id, .. }) => {
             app.controller()
                 .host_for_test()
                 .observed_plan_document(id)
@@ -399,6 +385,7 @@ pub(super) fn attach_recording_agent_with_memory(
 ) {
     let tool_view = crate::agent::tools::tool_view_for_agent(
         &app.controller().host_for_test().tool_catalog,
+        true,
         false,
         false,
         false,
@@ -509,27 +496,13 @@ pub(super) fn completed_subagent_snapshot(
     }
 }
 
-pub(super) fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &str) {
-    let artifact = app
-        .controller()
-        .host_for_test()
-        .session
-        .plan_artifact()
-        .expect("plan artifact should register on the agent runtime");
-    assert_eq!(artifact.path(), document.path.as_path());
-    assert_eq!(artifact.name(), Some(name));
-}
 pub(super) fn set_plan_lifecycle(app: &mut App, status: mimir_memory::PlanLifecycleStatus) {
     let document = app
         .state
         .plan
         .document()
         .expect("plan document should exist before setting lifecycle");
-    app.state.plan.set_lifecycle(document.lifecycle(
-        status,
-        mimir_memory::PlanNoticeKind::Submitted,
-        None,
-    ));
+    app.state.plan.set_lifecycle(document.lifecycle(status));
 }
 
 pub(super) fn transcript_with_plan_lifecycle(
@@ -549,7 +522,7 @@ pub(super) fn transcript_with_plan_lifecycle(
                 "plan".to_string(),
                 Some("root".to_string()),
                 "2026-06-24T12:00:01.000Z".to_string(),
-                document.lifecycle(status, mimir_memory::PlanNoticeKind::Submitted, None),
+                document.lifecycle(status),
             ),
         ],
         path: None,
@@ -582,9 +555,9 @@ pub(super) fn open_plan_review(app: &mut App) {
     app.state.plan.start_session("session-a");
     app.state
         .plan
-        .review_submitted_plan(crate::plan::tests::document(
+        .review_sample_plan(crate::plan::tests::document(
             ("ship-feature", "ship-feature", "ship-feature"),
-            submitted_plan("ship-feature"),
+            sample_plan("ship-feature"),
         ));
 }
 

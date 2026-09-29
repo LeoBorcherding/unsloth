@@ -633,18 +633,27 @@ impl App {
                 });
             self.sync_input_mode_to_session_mode(session_mode);
         }
-        self.sync_runtime_plan_artifact();
     }
 
     pub(super) fn refresh_status_from_session(&mut self) {
-        self.state.set_status_items(
-            self.session
-                .runtime_state
-                .as_ref()
-                .and_then(mimir_tools::ToolRuntimeState::get_status_update)
-                .map(|snapshot| snapshot.items)
-                .unwrap_or_default(),
-        );
+        let items = self
+            .session
+            .runtime_state
+            .as_ref()
+            .and_then(mimir_tools::ToolRuntimeState::get_status_update)
+            .map(|snapshot| snapshot.items)
+            .unwrap_or_default();
+        // The accepted plan's card shows its stages advancing.
+        if self.state.plan.lifecycle().is_some_and(|lifecycle| {
+            matches!(
+                lifecycle.status,
+                mimir_memory::PlanLifecycleStatus::Accepted
+                    | mimir_memory::PlanLifecycleStatus::Implementing
+            )
+        }) {
+            self.state.transcript.track_plan_progress(&items);
+        }
+        self.state.set_status_items(items);
     }
 }
 

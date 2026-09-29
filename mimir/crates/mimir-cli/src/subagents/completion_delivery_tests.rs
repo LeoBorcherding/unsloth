@@ -74,7 +74,6 @@ async fn parent_observes_completion_before_next_request_without_ending_run() {
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: SessionMode::Build,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -240,7 +239,6 @@ async fn wait_for_updates_returns_on_steering() {
             .build_parent(ParentAgentBuild {
                 connection: &connection,
                 classifier_connection: None,
-                mode: SessionMode::Build,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -391,7 +389,6 @@ async fn running_session_receives_notice_at_next_boundary() {
             .build_parent(ParentAgentBuild {
                 connection: &connection,
                 classifier_connection: None,
-                mode: SessionMode::Build,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(

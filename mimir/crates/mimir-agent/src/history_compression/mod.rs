@@ -121,4 +121,22 @@ impl Agent {
             .process_manual(self, cancel)
             .await
     }
+
+    /// Starts the model context over so `accepted_plan` is implemented in a
+    /// fresh context: the model keeps only the plan. The transcript keeps
+    /// everything. Call it while the agent is idle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session store is unavailable or the
+    /// checkpoint cannot be persisted.
+    pub async fn start_fresh_context(
+        &self,
+        accepted_plan: &str,
+    ) -> Result<HistoryCompressionOutcome> {
+        self.runtime
+            .history_compression
+            .process_plan_handoff(self, accepted_plan)
+            .await
+    }
 }

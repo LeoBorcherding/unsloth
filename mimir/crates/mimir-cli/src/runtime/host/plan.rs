@@ -16,24 +16,45 @@ impl SessionHost {
         if document.session_id != self.session_config.id {
             return Err(eyre!("plan belongs to another session"));
         }
-        let (status, input) = match decision {
-            PlanDecision::Implement => {
-                if !self.session.has_agent() {
-                    return Err(eyre!("connect a model before implementing the plan"));
-                }
-                (
-                    PlanLifecycleStatus::Accepted,
-                    Some(mimir_agent::RunInput::accepted_plan_artifact(
-                        document.markdown.clone(),
-                        mimir_agent::AcceptedPlanContext::CurrentSession,
-                        lifecycle.artifact.clone(),
-                    )),
-                )
-            }
-            PlanDecision::SaveAndStop => (PlanLifecycleStatus::SavedStopped, None),
+        let context = match decision {
+            PlanDecision::Implement => Some(mimir_agent::AcceptedPlanContext::CurrentSession),
+            PlanDecision::ImplementFresh => Some(mimir_agent::AcceptedPlanContext::FreshSession),
+            PlanDecision::SaveAndStop => None,
         };
-        lifecycle.status = status;
-        lifecycle.source_tool_id = None;
+        if context.is_some() && !self.session.has_agent() {
+            return Err(eyre!("connect a model before implementing the plan"));
+        }
+        let plan = crate::plan::strip_frontmatter(&document.markdown).trim();
+        if context == Some(mimir_agent::AcceptedPlanContext::FreshSession) {
+            let agent = self
+                .session
+                .agent()
+                .ok_or_else(|| eyre!("connect a model before implementing the plan"))?;
+            // Clear the context before recording the decision, so a failed
+            // handoff leaves the plan under review rather than accepted.
+            match agent.start_fresh_context(plan).await? {
+                mimir_agent::HistoryCompressionOutcome::Applied { .. } => {}
+                mimir_agent::HistoryCompressionOutcome::SessionChanged => {
+                    return Err(eyre!(
+                        "the session changed before the conversation could be cleared; choose again"
+                    ));
+                }
+                mimir_agent::HistoryCompressionOutcome::NoCompletedHistory
+                | mimir_agent::HistoryCompressionOutcome::TimeUnavailable => {
+                    return Err(eyre!("there is no conversation to clear"));
+                }
+            }
+        }
+        let input = context.map(|context| {
+            mimir_agent::RunInput::accepted_plan_artifact(plan, context, lifecycle.artifact.clone())
+        });
+        lifecycle.status = if context.is_some() {
+            PlanLifecycleStatus::Accepted
+        } else {
+            PlanLifecycleStatus::SavedStopped
+        };
+        // The decision is about the file as it is now, edits included.
+        lifecycle.fingerprint = document.fingerprint();
         if self.session.has_agent() {
             self.session
                 .append_plan_lifecycle(lifecycle.clone())
@@ -49,7 +70,6 @@ impl SessionHost {
                 )
                 .await?;
         }
-        self.session.clear_plan_artifact();
         Ok((lifecycle, input))
     }
 }

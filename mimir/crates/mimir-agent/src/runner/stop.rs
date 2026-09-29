@@ -40,19 +40,6 @@ impl StopPolicy {
         StopDecision::Break
     }
 
-    pub(super) fn handle_after_tool_use(
-        tool_calls: &[FinishedTool],
-        terminal_tool_seen: bool,
-    ) -> StopDecision {
-        if terminal_tool_seen {
-            return StopDecision::Break;
-        }
-        if tool_calls.is_empty() {
-            return StopDecision::Continue;
-        }
-        StopDecision::Continue
-    }
-
     pub(super) fn handle_max_tokens(&mut self, guidance: &mut GuidanceQueue) -> StopDecision {
         self.max_tokens_retries = self.max_tokens_retries.saturating_add(1);
         if self.max_tokens_retries > MAX_TOKENS_RETRY_LIMIT {

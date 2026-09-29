@@ -240,6 +240,10 @@ async fn offline_native_model_survives_session_switch_and_new_session() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the startup resolution needs a fully opened controller before the assertion"
+)]
 async fn opened_controller_config_retains_contributed_models_for_startup_resolution() {
     use crate::runtime::{RuntimeHost, SessionFrontend, SessionHostOpen};
     use mimir_provider::catalog::NativeProviderFactory;

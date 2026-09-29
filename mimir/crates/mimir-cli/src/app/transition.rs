@@ -296,7 +296,6 @@ impl App {
                 if model {
                     self.state.view.overlay = Overlay::None;
                 }
-                self.sync_runtime_plan_artifact();
                 self.refresh_agents_overlay();
             }
             Ok(TransitionResult::PlanDecision { result, .. }) => {

@@ -3,7 +3,7 @@ use ratatui::text::{Line, Span};
 use std::ops::Range;
 
 use super::RenderedSegment;
-use crate::state::{PlanReadyPreview, ShellTranscript, TextPart};
+use crate::state::{ShellTranscript, TextPart};
 use crate::ui::hyperlink::LinkedLine;
 
 use super::super::{
@@ -42,9 +42,6 @@ pub(super) enum TranscriptCell<'a> {
     PluginSnapshot {
         snapshot: &'a mimir_memory::PluginDisplaySnapshot,
     },
-    PlanReady {
-        preview: &'a PlanReadyPreview,
-    },
     Shell {
         transcript: &'a ShellTranscript,
     },
@@ -70,7 +67,6 @@ impl TranscriptCell<'_> {
             Self::System { content } => system_message_lines(content, width),
             Self::BranchSummary { content } => branch_summary_lines(content, width),
             Self::PluginSnapshot { snapshot } => plugin_snapshot_lines(snapshot, width),
-            Self::PlanReady { preview } => plan_ready_lines(preview, width),
             Self::Shell { transcript } => shell_transcript_lines(transcript, width),
             Self::Thinking {
                 content,
@@ -168,89 +164,6 @@ fn plugin_snapshot_lines(
         }
         lines.extend(linked.wrap(&options));
     }
-    lines
-}
-
-fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<LinkedLine> {
-    use crate::ui::text::width::{truncate_to_width, truncate_to_width_with_ellipsis};
-
-    let row = |prefix: &str, text: &str, style| {
-        let prefix = truncate_to_width(prefix, usize::from(width));
-        let remaining = usize::from(width).saturating_sub(Line::from(prefix.clone()).width());
-        let text = crate::plan::display_title(&crate::ui::terminal_text(text));
-        LinkedLine::from(Line::from(vec![
-            Span::styled(prefix, theme::block_border_style()),
-            Span::styled(truncate_to_width_with_ellipsis(&text, remaining), style),
-        ]))
-    };
-    let notice = match preview.notice_kind {
-        mimir_memory::PlanNoticeKind::Submitted => "Plan ready: ",
-        mimir_memory::PlanNoticeKind::Updated => "Plan updated: ",
-    };
-    let mut lines = vec![row(
-        ASSISTANT_MARKER,
-        &format!("{notice}{}", preview.name),
-        theme::tool_name_style(),
-    )];
-    if !preview.overview.is_empty() {
-        let overview = crate::plan::display_title(&crate::ui::terminal_text(&preview.overview));
-        let mut summary = LinkedLine::from(Line::styled(overview, theme::body_style())).wrap(
-            &WrapOptions::new(usize::from(width).max(1))
-                .initial_indent(ASSISTANT_CONTINUATION_MARKER)
-                .subsequent_indent(ASSISTANT_CONTINUATION_MARKER),
-        );
-        if summary.len() > 2 {
-            summary.truncate(2);
-            summary[1] = row(
-                ASSISTANT_CONTINUATION_MARKER,
-                &format!("{}…", summary[1].line.to_string().trim()),
-                theme::body_style(),
-            );
-        }
-        lines.extend(
-            summary
-                .into_iter()
-                .map(|line| line.truncate(usize::from(width))),
-        );
-        lines.push(Line::default().into());
-    }
-    lines.push(row(
-        ASSISTANT_CONTINUATION_MARKER,
-        "Delivery Plan",
-        theme::heading_style(2),
-    ));
-    for (index, stage) in preview.steps.iter().take(5).enumerate() {
-        lines.push(row(
-            ASSISTANT_CONTINUATION_MARKER,
-            &format!("{}. {}", index + 1, stage.title),
-            theme::body_style(),
-        ));
-        if !stage.body.is_empty() {
-            lines.push(row("     ", &stage.body, theme::muted_style()));
-        }
-    }
-    let omitted = preview
-        .total_steps
-        .saturating_sub(preview.steps.len().min(5));
-    if omitted > 0 {
-        lines.push(row(
-            ASSISTANT_CONTINUATION_MARKER,
-            &format!("… +{omitted} steps"),
-            theme::muted_style(),
-        ));
-    }
-    for note in preview.notes.iter().take(3) {
-        lines.push(row(
-            ASSISTANT_CONTINUATION_MARKER,
-            &format!("{}: {}", note.title, note.body),
-            theme::body_style(),
-        ));
-    }
-    lines.push(row(
-        ASSISTANT_CONTINUATION_MARKER,
-        "Ctrl+P to view full plan",
-        theme::muted_style(),
-    ));
     lines
 }
 
@@ -988,68 +901,6 @@ mod tests {
                 .map(|line| line.line)
                 .collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn plan_ready_preview_is_bounded_and_terminal_safe_at_every_width() {
-        for count in [1, 5, 7] {
-            let preview = PlanReadyPreview {
-                notice_kind: mimir_memory::PlanNoticeKind::Submitted,
-                name: "Structured plan".into(),
-                overview: format!(
-                    "Goal 界 e\u{301} {}\u{1b}[0m",
-                    "meaningful summary ".repeat(30)
-                ),
-                steps: (1..=count.min(5))
-                    .map(|index| mimir_types::PlanDeliveryStage {
-                        title: format!(
-                            "Build {index}\n and verify 界 e\u{301} {}\u{1b}[0m",
-                            "long title ".repeat(30)
-                        ),
-                        body: format!("Outcome {index} {}\u{1b}[0m", "bounded detail ".repeat(30)),
-                    })
-                    .collect(),
-                notes: vec![
-                    mimir_types::PlanTab {
-                        title: "Verification".into(),
-                        body: "Run tests.".into(),
-                    },
-                    mimir_types::PlanTab {
-                        title: "Risks".into(),
-                        body: "Review migration.".into(),
-                    },
-                ],
-                total_steps: count,
-            };
-            for width in [0, 1, 3, 4, 20, 40, 80, 120] {
-                let rendered = plan_ready_lines(&preview, width);
-                assert!(rendered.len() <= 8 + 2 * count.min(5) + usize::from(count > 5));
-                assert!(
-                    rendered
-                        .iter()
-                        .all(|line| line.line.width() <= usize::from(width))
-                );
-                let text = rendered
-                    .iter()
-                    .map(|line| line_text(&line.line))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                assert!(!text.contains('\u{1b}'));
-                assert!(!text.contains("Ctrl+T"));
-                assert!(!text.contains('─'));
-                if width >= 40 {
-                    assert!(text.contains("Plan ready: Structured plan"));
-                    assert!(text.contains("Delivery Plan"));
-                    assert!(text.contains("1. Build 1 and verify"));
-                    assert!(text.contains("Outcome 1"));
-                    assert!(text.contains("Goal 界"));
-                    assert!(text.contains("Verification: Run tests."));
-                    assert!(text.contains("Risks: Review migration."));
-                    assert!(text.contains("Ctrl+P to view full plan"));
-                    assert_eq!(text.contains("… +2 steps"), count == 7);
-                }
-            }
-        }
     }
 
     #[test]

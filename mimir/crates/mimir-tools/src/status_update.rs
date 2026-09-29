@@ -78,6 +78,17 @@ pub fn mark_status_boundary(message: &mut Message) {
     user.details[STATUS_BOUNDARY_DETAILS_KEY] = Value::Bool(true);
 }
 
+/// Attach a host-seeded snapshot to the user message that starts the work.
+pub fn attach_status_snapshot(message: &mut Message, snapshot: &StatusSnapshot) {
+    let Message::User(user) = message else {
+        return;
+    };
+    if !user.details.is_object() {
+        user.details = serde_json::json!({});
+    }
+    user.details[STATUS_SNAPSHOT_DETAILS_KEY] = serde_json::json!(snapshot);
+}
+
 /// Rebuild the latest status snapshot from session messages.
 #[must_use]
 pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapshot> {
@@ -99,14 +110,6 @@ pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapsho
         let Some(tool_result) = message.as_tool_result() else {
             continue;
         };
-        if tool_result.tool_name == crate::tool_names::SUBMIT
-            && !tool_result.is_error
-            && crate::submit::proposal_from_details(&tool_result.details).is_some()
-        {
-            latest = None;
-            continue;
-        }
-
         if tool_result.tool_name != crate::tool_names::UPDATE_STATUS {
             continue;
         }
@@ -821,52 +824,6 @@ mod tests {
         assert_eq!(status.items[0].active_form, "Finishing new task");
         assert_eq!(status.items[0].status, StatusItemStatus::Completed);
         assert!(status.items[0].blocked_by.is_empty());
-    }
-
-    #[test]
-    fn latest_status_from_messages_clears_after_structured_submit() {
-        let messages = vec![
-            Message::tool_result_with_details(
-                "status-1",
-                crate::tool_names::UPDATE_STATUS,
-                ToolResultContent::Text("ok".to_string()),
-                false,
-                serde_json::json!({
-                    "tool": crate::tool_names::UPDATE_STATUS,
-                    "items": [item(
-                        "Draft plan",
-                        "Drafting the plan",
-                        "in_progress",
-                        &[]
-                    )],
-                    "total": 1
-                }),
-            ),
-            Message::tool_result_with_details(
-                "plan-1",
-                crate::tool_names::SUBMIT,
-                ToolResultContent::Text("Plan submitted".to_string()),
-                false,
-                serde_json::json!({
-                    "tool": crate::tool_names::SUBMIT,
-                    "plan": {
-                        "name": "structured-plan",
-                        "tabs": [{
-                            "title": "Requirements",
-                            "body": "Review the structured submitted plan."
-                        }],
-                        "delivery_steps": [{
-                            "title": "Submit",
-                            "body": "End the active work status list."
-                        }]
-                    },
-                    "proposal_tabs": 1,
-                    "delivery_stages": 1
-                }),
-            ),
-        ];
-
-        assert!(latest_status_from_messages(&messages).is_none());
     }
 
     #[test]

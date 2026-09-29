@@ -16,7 +16,7 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const TREE_SESSION_VERSION: u8 = 9;
+pub(crate) const TREE_SESSION_VERSION: u8 = 10;
 
 pub use leaf::{SessionLeafTarget, SessionRevision, SessionRevisionLeaf};
 pub(crate) use parse::{parse_entry_line, parse_tree};
@@ -26,13 +26,13 @@ pub(crate) use projection::{branch_messages_after_common_ancestor, project_entri
 pub(crate) use schema::SessionEntryPayload;
 pub use schema::{
     MAX_PLUGIN_SNAPSHOT_LINES, MAX_PLUGIN_SNAPSHOT_SPANS, MAX_PLUGIN_SNAPSHOT_TEXT_BYTES,
-    PlanLifecycleStatus, PlanNoticeKind, PluginDisplaySnapshot, PluginSnapshotAnchor,
-    PluginSnapshotEmphasis, PluginSnapshotLine, PluginSnapshotSpan, PluginSnapshotTone,
-    PromptCommandImage, PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary,
-    SessionBranchSummaryRef, SessionCompaction, SessionCompactionMeasurement,
-    SessionCompactionMeasurementBasis, SessionCompactionRef, SessionCompactionTrigger,
-    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin,
-    SessionHeader, SessionPlanLifecycle, SessionPromptCommand, SessionRunLifecycle,
+    PlanLifecycleStatus, PluginDisplaySnapshot, PluginSnapshotAnchor, PluginSnapshotEmphasis,
+    PluginSnapshotLine, PluginSnapshotSpan, PluginSnapshotTone, PromptCommandImage,
+    PromptCommandStatus, RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef,
+    SessionCompaction, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
+    SessionCompactionRef, SessionCompactionTrigger, SessionEntry, SessionFileContextRecord,
+    SessionFileContextSource, SessionForkOrigin, SessionHeader, SessionPlanLifecycle,
+    SessionPromptCommand, SessionRunLifecycle,
 };
 pub(crate) use snapshot::session_usage;
 pub use snapshot::{

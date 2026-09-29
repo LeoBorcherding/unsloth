@@ -27,7 +27,6 @@ pub use history_compression::HistoryCompressionOutcome;
 mod images;
 mod output;
 mod plan_guidance;
-pub mod plan_worker;
 
 #[cfg(test)]
 mod catalog_test_support;
@@ -316,7 +315,6 @@ pub struct ToolExecutionRuntime {
     artifact_lifecycle: tokio::sync::Mutex<()>,
     in_flight_artifacts:
         parking_lot::Mutex<HashMap<PathBuf, runner::tool_output::InFlightArtifact>>,
-    terminal_tool_names: std::collections::BTreeSet<String>,
 }
 
 impl ToolExecutionRuntime {
@@ -350,12 +348,6 @@ impl ToolExecutionRuntime {
             tool_runtime: mimir_tools::ToolRuntimeState::new(),
             artifact_lifecycle: tokio::sync::Mutex::new(()),
             in_flight_artifacts: parking_lot::Mutex::new(HashMap::new()),
-            terminal_tool_names: [
-                mimir_tools::tool_names::SUBMIT.to_string(),
-                mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string(),
-            ]
-            .into_iter()
-            .collect(),
         })
     }
 
@@ -665,22 +657,6 @@ impl Agent {
             .unwrap_or_default()
     }
 
-    /// Record the saved plan artifact currently owned by this session.
-    pub fn set_plan_file_artifact(&self, artifact: mimir_tools::PlanFileArtifact) {
-        self.runtime.tools.tool_runtime.set_plan_file(artifact);
-    }
-
-    /// Return the saved plan artifact currently owned by this session.
-    #[must_use]
-    pub fn plan_file_artifact(&self) -> Option<mimir_tools::PlanFileArtifact> {
-        self.runtime.tools.tool_runtime.plan_file()
-    }
-
-    /// Clear the saved plan artifact currently owned by this session.
-    pub fn clear_plan_file_artifact(&self) {
-        self.runtime.tools.tool_runtime.clear_plan_file();
-    }
-
     /// Restore `update_status` state from persisted session messages.
     pub fn restore_status_state(&self, messages: &[Message]) {
         if let Some(snapshot) = mimir_tools::status_update::latest_status_from_messages(messages) {
@@ -746,13 +722,11 @@ impl Agent {
         let (control_tx, control_rx) = mpsc::channel(64);
         let (steering_tx, steering_rx) = mpsc::unbounded_channel();
 
-        let steering_gate = events::SteeringGate::with_boundary_signal(
-            self.runtime
-                .tool_extensions
-                .get::<mimir_tools::BoundarySignal>()
-                .map(|signal| signal.as_ref().clone()),
-        );
-        let runner_steering_gate = steering_gate.clone();
+        let steering_boundary = self
+            .runtime
+            .tool_extensions
+            .get::<mimir_tools::BoundarySignal>()
+            .map(|signal| signal.as_ref().clone());
         let cancellation = events::RunCancellation::default();
 
         let agent = Arc::clone(self);
@@ -765,7 +739,6 @@ impl Agent {
                 event_emitter.clone(),
                 control_rx,
                 steering_rx,
-                runner_steering_gate,
                 runner_cancel,
             ))
             .await;
@@ -790,7 +763,7 @@ impl Agent {
             control_tx,
             Some(steering_tx),
             Some(observation),
-            steering_gate,
+            steering_boundary,
             cancellation,
         )
     }
@@ -853,7 +826,7 @@ impl Agent {
             control_tx,
             None,
             Some(observation),
-            events::SteeringGate::default(),
+            None,
             cancellation,
         )
     }

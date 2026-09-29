@@ -5,7 +5,10 @@ use crate::{
     events::SessionEvent,
     turn_mode::{ModeSelectionOrigin, SelectedMode},
 };
-use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use mimir_tools::{
+    ToolDisplayKind, ToolOutputProfile, ToolPresentation,
+    goal::{GoalReviewError, GoalReviewPort, GoalReviewRequest},
+};
 use mimir_types::{Message, Result};
 
 use super::{
@@ -39,7 +42,15 @@ pub(super) async fn execute_tool_calls(
         .execution
         .grant()
         .map(|grant| mimir_tools::InvocationDeadline::new(grant.deadline));
-    let (results, nested_tool_calls) = run_tools_parallel_pinned(
+    let reviews = tool_use_blocks
+        .iter()
+        .any(|(_, name, _)| name == mimir_tools::tool_names::FINISH_GOAL)
+        .then(|| {
+            let (port, requests) = GoalReviewPort::channel();
+            state.tool_ctx.extensions.insert(port);
+            requests
+        });
+    let batch = run_tools_parallel_pinned(
         agent,
         &state.tool_ctx,
         &state.tool_snapshot,
@@ -52,8 +63,23 @@ pub(super) async fn execute_tool_calls(
 
             invocation_deadline,
         },
-    )
-    .await;
+    );
+    let (results, nested_tool_calls) = match reviews {
+        Some(requests) => {
+            let output = serve_goal_reviews(
+                agent,
+                run_context.execution,
+                event_tx,
+                &state.tool_ctx.cancel_token,
+                batch,
+                requests,
+            )
+            .await;
+            state.tool_ctx.extensions.remove::<GoalReviewPort>();
+            output
+        }
+        None => batch.await,
+    };
     run_context
         .execution
         .record_tool_calls(results.len().saturating_add(nested_tool_calls));
@@ -68,6 +94,44 @@ pub(super) async fn execute_tool_calls(
         results,
     )
     .await
+}
+
+/// Runs `finish_goal`'s completion reviews while its batch waits on them, so
+/// the review borrows the run's agent and budget without outliving the batch.
+async fn serve_goal_reviews<T>(
+    agent: &Agent,
+    execution: &ExecutionController,
+    event_tx: &crate::SessionEventEmitter,
+    cancel: &tokio_util::sync::CancellationToken,
+    batch: impl Future<Output = T>,
+    mut requests: tokio::sync::mpsc::UnboundedReceiver<GoalReviewRequest>,
+) -> T {
+    tokio::pin!(batch);
+    loop {
+        let request = tokio::select! {
+            output = &mut batch => return output,
+            Some(request) = requests.recv() => request,
+        };
+        let verdict = {
+            let review = crate::goal::review::review(agent, execution, event_tx, &request, cancel);
+            tokio::pin!(review);
+            tokio::select! {
+                output = &mut batch => return output,
+                verdict = &mut review => verdict,
+            }
+        };
+        let verdict = verdict.map_err(|error| {
+            if execution
+                .grant()
+                .is_some_and(|grant| tokio::time::Instant::now() >= grant.deadline)
+            {
+                GoalReviewError::TimeLimit
+            } else {
+                GoalReviewError::Failed(error.to_string())
+            }
+        });
+        let _ = request.reply.send(verdict);
+    }
 }
 
 pub(super) async fn execute_tool_once(

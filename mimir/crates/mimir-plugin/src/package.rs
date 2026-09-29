@@ -120,6 +120,7 @@ pub struct Package {
 
 impl Package {
     /// The manifest name, or the id when the package has none.
+    #[must_use]
     pub fn display_name(&self) -> &str {
         self.metadata.name.as_deref().unwrap_or(&self.id)
     }

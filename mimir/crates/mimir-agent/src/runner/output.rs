@@ -8,19 +8,16 @@ pub(super) fn finalize_output(
     turns: u32,
     tool_calls: Vec<FinishedTool>,
     execution: ExecutionSummary,
-    goal_answer: Option<Message>,
 ) -> AgentOutput {
-    let message = goal_answer.unwrap_or_else(|| {
-        agent
-            .conversation
-            .messages
-            .lock()
-            .iter()
-            .rev()
-            .find(|message| message.role() == Role::Assistant)
-            .cloned()
-            .unwrap_or_else(|| Message::assistant(""))
-    });
+    let message = agent
+        .conversation
+        .messages
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| message.role() == Role::Assistant)
+        .cloned()
+        .unwrap_or_else(|| Message::assistant(""));
     let goal_completion = agent
         .runtime
         .tool_extensions

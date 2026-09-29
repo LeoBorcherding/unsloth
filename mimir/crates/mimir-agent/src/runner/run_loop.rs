@@ -19,7 +19,7 @@ use super::{
     cancel::{self, ActiveRunGuard},
     context_events::{
         emit_agent_event, emit_projected_context_snapshot, emit_status, emit_turn_start,
-        record_auxiliary_usage_event, record_model_turn, record_pending_tool_model_turn,
+        record_auxiliary_usage_event, record_model_turn,
     },
     guidance::GuidanceQueue,
     history,
@@ -27,9 +27,9 @@ use super::{
     output::finalize_output,
     reference_context, request,
     run_lifecycle::{
-        RunLifecycleScope, complete_cancelled_before_turn, configure_plan_artifact_for_run,
-        prepare_plan_input_for_run, reconcile_interrupted_run, record_cancelled_turn_if_needed,
-        run_lifecycle_status, terminal_cause_for_error, terminal_cause_for_stop_reason,
+        RunLifecycleScope, complete_cancelled_before_turn, prepare_plan_input_for_run,
+        reconcile_interrupted_run, record_cancelled_turn_if_needed, run_lifecycle_status,
+        terminal_cause_for_error, terminal_cause_for_stop_reason,
     },
     stop::{StopDecision, StopPolicy},
     tool_pipeline,
@@ -37,6 +37,9 @@ use super::{
 };
 
 const POST_RUN_HISTORY_PREPARATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Goal rounds in a row without a tool call before the goal pauses; the round
+/// before the limit gets a firmer continuation request.
+const GOAL_IDLE_ROUND_LIMIT: u32 = 3;
 
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
@@ -44,14 +47,12 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
     let (_control_tx, control_rx) = mpsc::channel(64);
     let (_steering_tx, steering_rx) = mpsc::unbounded_channel();
 
-    let steering_gate = crate::events::SteeringGate::default();
     let result = Box::pin(run_agent_streaming(
         agent,
         input,
         event_tx.clone(),
         control_rx,
         steering_rx,
-        steering_gate,
         crate::events::RunCancellation::default(),
     ))
     .await;
@@ -106,8 +107,6 @@ pub async fn run_agent_streaming(
     event_tx: crate::SessionEventEmitter,
     mut control_rx: mpsc::Receiver<AgentControl>,
     mut steering_rx: mpsc::UnboundedReceiver<RunInput>,
-
-    steering_gate: crate::events::SteeringGate,
     cancellation: crate::events::RunCancellation,
 ) -> Result<AgentOutput> {
     let crate::events::RunCancellation {
@@ -196,7 +195,6 @@ pub async fn run_agent_streaming(
         &event_tx,
         &mut control_rx,
         &mut steering_rx,
-        steering_gate,
         &run_cancel,
         &graceful_cancel,
         tool_cancel,
@@ -289,8 +287,6 @@ async fn run_streaming_turns(
     event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
-
-    steering_gate: crate::events::SteeringGate,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     tool_cancel: CancellationToken,
@@ -305,7 +301,7 @@ async fn run_streaming_turns(
         return Err(MimirError::Cancelled);
     }
     if graceful_cancel.is_cancelled() {
-        return complete_cancelled_before_turn(agent, event_tx, input, execution).await;
+        return complete_cancelled_before_turn(agent, event_tx, execution).await;
     }
 
     let selection = select_mode_for_run(
@@ -324,21 +320,14 @@ async fn run_streaming_turns(
                 && !agent.runtime.cancel_token.is_cancelled()
                 && !run_cancel.is_cancelled() =>
         {
-            return complete_cancelled_before_turn(agent, event_tx, input, execution).await;
+            return complete_cancelled_before_turn(agent, event_tx, execution).await;
         }
         result => result?,
     };
     if status_boundary {
         agent.runtime.tools.tool_runtime.clear_status_update();
     }
-    let state = StreamingRunState::new(
-        agent,
-        input,
-        tool_cancel,
-        selection,
-        steering_gate,
-        prompt_context,
-    );
+    let state = StreamingRunState::new(agent, input, tool_cancel, selection, prompt_context);
     run_turn_loop(
         agent,
         event_tx,
@@ -367,29 +356,19 @@ async fn run_turn_loop(
     execution: &ExecutionController,
 ) -> Result<AgentOutput> {
     loop {
-        if settle_pending_goal_check(
+        if apply_pending_steering(
             agent,
             event_tx,
             steering_rx,
             run_cancel,
             graceful_cancel,
-            &mut state,
             execution,
+            state.selection.session_mode(),
         )
         .await?
-            == TurnAction::Break
         {
-            break;
+            state.goal_idle_rounds = 0;
         }
-        apply_pending_steering(
-            agent,
-            event_tx,
-            steering_rx,
-            run_cancel,
-            graceful_cancel,
-            execution,
-        )
-        .await?;
         let Some(turn) = prepare_next_turn(
             agent,
             event_tx,
@@ -418,17 +397,15 @@ async fn run_turn_loop(
         )
         .await?;
 
+        record_model_turn(agent, event_tx, turn, &response).await?;
         if response.stop_reason == StopReason::ToolUse {
-            record_pending_tool_model_turn(agent, event_tx, turn, &response).await?;
-        } else {
-            record_model_turn(
-                agent,
-                event_tx,
-                turn,
-                &response,
-                state.selection.session_mode(),
-            )
-            .await?;
+            state.plan_answer.reset();
+        } else if state.selection.session_mode() == SessionMode::Plan {
+            let id = format!("{}:{turn}", execution.provider_turn_id());
+            state
+                .plan_answer
+                .observe(agent, event_tx, &response, id)
+                .await;
         }
         if handle_stop_reason(agent, event_tx, &mut state, turn, &response, execution).await?
             == TurnAction::Break
@@ -441,6 +418,7 @@ async fn run_turn_loop(
                     run_cancel,
                     graceful_cancel,
                     execution,
+                    state.selection.session_mode(),
                 )
                 .await?
             {
@@ -459,299 +437,11 @@ async fn run_turn_loop(
         state.turn,
         state.tool_calls,
         execution.finish(terminal_cause),
-        state.goal_answer,
     );
     history::emit_session_saved(agent, event_tx);
     Ok(output)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "goal-check settlement keeps persistence and follow-up admission in one lifecycle operation"
-)]
-async fn settle_pending_goal_check(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
-    run_cancel: &CancellationToken,
-    graceful_cancel: &CancellationToken,
-    state: &mut StreamingRunState,
-    execution: &ExecutionController,
-) -> Result<TurnAction> {
-    let Some(goal) = agent
-        .runtime
-        .tool_extensions
-        .get::<mimir_types::GoalContext>()
-    else {
-        return Ok(TurnAction::ContinueImmediately);
-    };
-    let Some(record) = goal.controller.snapshot() else {
-        return Ok(TurnAction::ContinueImmediately);
-    };
-    if record.phase != mimir_types::GoalPhase::Checking {
-        return Ok(TurnAction::ContinueImmediately);
-    }
-    if record.proposal.is_none() {
-        goal.controller
-            .pause(
-                record.revision,
-                mimir_types::GoalCause::CompletionCheckUnavailable,
-                Some("Completion proposal is unavailable".to_string()),
-            )
-            .map_err(MimirError::Config)?;
-        agent.flush_goal_changes().await?;
-        return Ok(TurnAction::Break);
-    }
-
-    let resolved = crate::goal::verifier::resolve_deliverable(
-        record.proposal.as_ref().expect("proposal checked above"),
-        &agent.conversation.messages.lock(),
-    );
-    let deliverable = match resolved {
-        Ok(deliverable) => deliverable,
-        Err(reason) => {
-            match goal.controller.retry(record.revision, reason) {
-                Ok(_) => {}
-                Err(_) if !goal_check_is_current(goal.as_ref(), &record) => {
-                    return Ok(TurnAction::ContinueImmediately);
-                }
-                Err(error) => return Err(MimirError::Config(error)),
-            }
-            agent.flush_goal_changes().await?;
-            return Ok(TurnAction::ContinueImmediately);
-        }
-    };
-
-    emit_status(agent, event_tx, "checking goal completion").await;
-    let verification = crate::goal::verifier::verify(
-        agent,
-        execution,
-        event_tx,
-        &record,
-        &deliverable,
-        run_cancel,
-        graceful_cancel,
-    );
-    tokio::pin!(verification);
-    let verification = loop {
-        let selected = tokio::select! {
-            biased;
-            Some(message) = steering_rx.recv() => {
-                if preempt_goal_check_with_steering(
-                    agent,
-                    event_tx,
-                    steering_rx,
-                    goal.as_ref(),
-                    &record,
-                    message,
-                )
-                .await?
-                {
-                    return Ok(TurnAction::ContinueImmediately);
-                }
-                None
-            }
-            result = &mut verification => Some(result),
-        };
-        if let Some(result) = selected {
-            break result;
-        }
-    };
-    if let Ok(message) = steering_rx.try_recv()
-        && preempt_goal_check_with_steering(
-            agent,
-            event_tx,
-            steering_rx,
-            goal.as_ref(),
-            &record,
-            message,
-        )
-        .await?
-    {
-        return Ok(TurnAction::ContinueImmediately);
-    }
-
-    match verification {
-        Ok(verification) => {
-            if !goal_check_is_current(goal.as_ref(), &record) {
-                return Ok(TurnAction::ContinueImmediately);
-            }
-            match verification.verdict {
-                Ok(crate::goal::verifier::GoalVerdict::Accept) => {
-                    state.steering_gate.close();
-                    if let Ok(message) = steering_rx.try_recv() {
-                        let preempted = preempt_goal_check_with_steering(
-                            agent,
-                            event_tx,
-                            steering_rx,
-                            goal.as_ref(),
-                            &record,
-                            message,
-                        )
-                        .await?;
-                        if preempted {
-                            state.steering_gate.open();
-                            return Ok(TurnAction::ContinueImmediately);
-                        }
-                    }
-
-                    let held_answer = matches!(
-                        record
-                            .proposal
-                            .as_ref()
-                            .expect("checked proposal")
-                            .deliverable,
-                        Some(mimir_types::GoalDeliverable::FinalAnswer { .. })
-                    )
-                    .then_some(&deliverable);
-                    match history::commit_goal_completion(
-                        agent,
-                        event_tx,
-                        goal.as_ref(),
-                        record.revision,
-                        held_answer,
-                    )
-                    .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            state.steering_gate.open();
-                            return Ok(TurnAction::ContinueImmediately);
-                        }
-                        Err(error) => {
-                            state.steering_gate.open();
-                            return Err(error);
-                        }
-                    }
-                    state.goal_answer = Some(deliverable.clone());
-                    state.last_stop_reason = StopReason::EndTurn;
-                    emit_status(agent, event_tx, "goal complete").await;
-                    Ok(TurnAction::Break)
-                }
-                Ok(crate::goal::verifier::GoalVerdict::Retry(reason)) => {
-                    match goal.controller.retry(record.revision, reason.clone()) {
-                        Ok(_) => {}
-                        Err(_) if !goal_check_is_current(goal.as_ref(), &record) => {
-                            return Ok(TurnAction::ContinueImmediately);
-                        }
-                        Err(error) => return Err(MimirError::Config(error)),
-                    }
-                    agent.flush_goal_changes().await?;
-                    emit_status(agent, event_tx, "completion check requested more work").await;
-                    Ok(TurnAction::ContinueImmediately)
-                }
-                Err(error) => {
-                    pause_goal_check_after_error(
-                        agent,
-                        event_tx,
-                        goal.as_ref(),
-                        &record,
-                        error,
-                        state,
-                        execution,
-                    )
-                    .await
-                }
-            }
-        }
-        Err(error) => {
-            pause_goal_check_after_error(
-                agent,
-                event_tx,
-                goal.as_ref(),
-                &record,
-                error,
-                state,
-                execution,
-            )
-            .await
-        }
-    }
-}
-
-fn goal_check_is_current(
-    goal: &mimir_types::GoalContext,
-    checked: &mimir_types::GoalRecord,
-) -> bool {
-    goal.controller.snapshot().is_some_and(|current| {
-        current.revision == checked.revision && current.phase == mimir_types::GoalPhase::Checking
-    })
-}
-
-async fn preempt_goal_check_with_steering(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
-    goal: &mimir_types::GoalContext,
-    checked: &mimir_types::GoalRecord,
-    first: RunInput,
-) -> Result<bool> {
-    let mut messages = vec![first];
-    while let Ok(message) = steering_rx.try_recv() {
-        messages.push(message);
-    }
-    let messages = messages
-        .into_iter()
-        .filter(|message| !message.visible_text().trim().is_empty() || !message.images().is_empty())
-        .collect::<Vec<_>>();
-    if messages.is_empty() {
-        return Ok(false);
-    }
-
-    match goal.controller.change(checked.revision, |record| {
-        if record.phase != mimir_types::GoalPhase::Checking {
-            return Err("Only a checking goal can be preempted by guidance".to_string());
-        }
-        record.phase = mimir_types::GoalPhase::Active;
-        record.cause = mimir_types::GoalCause::UserInput;
-        record.reason = None;
-        record.proposal = None;
-        Ok(())
-    }) {
-        Ok(_) => agent.flush_goal_changes().await?,
-        Err(_) if !goal_check_is_current(goal, checked) => {}
-        Err(error) => return Err(MimirError::Config(error)),
-    }
-    apply_pending_steering_from(agent, event_tx, steering_rx, messages).await?;
-    emit_status(agent, event_tx, "completion check preempted by guidance").await;
-    Ok(true)
-}
-
-async fn pause_goal_check_after_error(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    goal: &mimir_types::GoalContext,
-    checked: &mimir_types::GoalRecord,
-    error: MimirError,
-    state: &mut StreamingRunState,
-    execution: &ExecutionController,
-) -> Result<TurnAction> {
-    let current = goal.controller.snapshot().ok_or_else(|| {
-        MimirError::Config("Goal state is unavailable after completion check".to_string())
-    })?;
-    if current.revision != checked.revision || current.phase != mimir_types::GoalPhase::Checking {
-        return Ok(TurnAction::ContinueImmediately);
-    }
-    let deadline = execution.snapshot().hard_deadline_reached;
-    let cause = if deadline {
-        mimir_types::GoalCause::TimeLimit
-    } else if matches!(error, MimirError::Cancelled) {
-        mimir_types::GoalCause::CompletionCheckInterrupted
-    } else {
-        mimir_types::GoalCause::CompletionCheckUnavailable
-    };
-    goal.controller
-        .pause(current.revision, cause, Some(error.to_string()))
-        .map_err(MimirError::Config)?;
-    agent.flush_goal_changes().await?;
-    if deadline {
-        state.last_stop_reason = StopReason::Deadline;
-    } else if matches!(error, MimirError::Cancelled) {
-        state.last_stop_reason = StopReason::Cancelled;
-    }
-    emit_status(agent, event_tx, "goal completion check paused").await;
-    Ok(TurnAction::Break)
-}
 async fn pause_goal_after_interruption(agent: &Agent, stop_reason: &StopReason) -> Result<()> {
     let (cause, reason) = match stop_reason {
         StopReason::Deadline => (mimir_types::GoalCause::TimeLimit, None),
@@ -791,7 +481,7 @@ async fn pause_running_goal(
     let Some(record) = task.controller.snapshot() else {
         return Ok(());
     };
-    if !record.phase.is_running() {
+    if record.phase != mimir_types::GoalPhase::Active {
         return Ok(());
     }
     task.controller
@@ -863,6 +553,8 @@ async fn emit_execution_error(
     .await;
 }
 
+/// Applies queued steering and boundary input, marked with the running
+/// mode (`run_mode`) rather than a mode the user switched to mid-run.
 async fn apply_pending_steering(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -870,6 +562,7 @@ async fn apply_pending_steering(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
+    run_mode: SessionMode,
 ) -> Result<bool> {
     // Read before draining: a signal racing with the drain stays pending.
     let boundary = agent
@@ -882,13 +575,12 @@ async fn apply_pending_steering(
             signal.mark_consumed(generation);
         }
     };
-    let applied = apply_pending_steering_from(agent, event_tx, steering_rx, Vec::new()).await?;
+    let applied = apply_queued_steering(agent, event_tx, steering_rx, run_mode).await?;
     let Some(source) = &agent.runtime.boundary_input_source else {
         consume();
         return Ok(applied);
     };
     agent.flush_goal_changes().await?;
-    // Poll only here, never in the goal verifier's guidance preemption path.
     // Check after awaits so an already-stopped run does not destructively claim work.
     if run_cancel.is_cancelled()
         || graceful_cancel.is_cancelled()
@@ -901,16 +593,17 @@ async fn apply_pending_steering(
     let Some(input) = input else {
         return Ok(applied);
     };
-    append_boundary_input(agent, event_tx, &input).await?;
+    append_boundary_input(agent, event_tx, &input, run_mode).await?;
     Ok(true)
 }
 
-async fn apply_pending_steering_from(
+async fn apply_queued_steering(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
-    mut inputs: Vec<RunInput>,
+    run_mode: SessionMode,
 ) -> Result<bool> {
+    let mut inputs = Vec::new();
     while let Ok(input) = steering_rx.try_recv() {
         inputs.push(input);
     }
@@ -921,7 +614,7 @@ async fn apply_pending_steering_from(
     emit_status(agent, event_tx, "applying guidance").await;
     for input in inputs {
         let input = input.realtime_follow_up();
-        append_boundary_input(agent, event_tx, &input).await?;
+        append_boundary_input(agent, event_tx, &input, run_mode).await?;
         emit_agent_event(
             agent,
             event_tx,
@@ -939,10 +632,12 @@ async fn append_boundary_input(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     input: &RunInput,
+    run_mode: SessionMode,
 ) -> Result<()> {
     let message = reference_context::user_message_for_input_with_prompt_context(
         agent,
         input,
+        run_mode,
         &agent.prompt_context.snapshot(),
         mimir_tools::prompt_context::SkillLoadContext::new(
             agent.runtime.cancel_token.clone(),
@@ -986,14 +681,14 @@ struct StreamingRunState {
     stop_policy: StopPolicy,
     tool_calls: Vec<FinishedTool>,
     last_stop_reason: StopReason,
-
-    goal_answer: Option<mimir_types::Message>,
-
-    steering_gate: crate::events::SteeringGate,
-
     goal_round_start_pending: bool,
+    /// Consecutive goal rounds that ended without a substantive tool call.
+    goal_idle_rounds: u32,
+    /// `tool_calls` length when the current goal round began.
+    goal_round_first_tool_call: usize,
     turn: u32,
     selection: SelectedMode,
+    plan_answer: super::plan_proposal::PlanAnswer,
 }
 
 impl StreamingRunState {
@@ -1002,12 +697,8 @@ impl StreamingRunState {
         input: &RunInput,
         tool_cancel: CancellationToken,
         selection: SelectedMode,
-
-        steering_gate: crate::events::SteeringGate,
-
         prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
     ) -> Self {
-        configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
         guidance.push_plan_intent(input, &agent.runtime.tools.working_dir);
 
@@ -1031,14 +722,12 @@ impl StreamingRunState {
             stop_policy: StopPolicy::new(),
             tool_calls: Vec::new(),
             last_stop_reason: StopReason::EndTurn,
-
-            goal_answer: None,
-
-            steering_gate,
-
             goal_round_start_pending: false,
+            goal_idle_rounds: 0,
+            goal_round_first_tool_call: 0,
             turn: 0,
             selection,
+            plan_answer: super::plan_proposal::PlanAnswer::default(),
         }
     }
 
@@ -1116,46 +805,25 @@ fn status_boundary_for_run(agent: &Agent, input: &RunInput) -> bool {
             .is_some_and(|record| record.cause == mimir_types::GoalCause::Started);
     }
     !input.visible_text().trim().is_empty()
-        && input_targets_build(agent, input)
+        && !input.targets_plan(agent.mode())
         && status_snapshot_kind(agent) == StatusSnapshotKind::Terminal
 }
 
-fn input_targets_build(agent: &Agent, input: &RunInput) -> bool {
-    match input.task_intent() {
-        TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. } => false,
-        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask | TaskIntent::Goal { .. } => true,
-        TaskIntent::Mode { mode } => mode.session_mode() == SessionMode::Build,
-        TaskIntent::AutoRoute => agent.mode() == SessionMode::Build,
-    }
-}
-
 fn status_tool_available(agent: &Agent, selection: SelectedMode) -> bool {
-    agent
-        .tools
-        .snapshot_where(|tool| {
-            tool.name() == mimir_tools::tool_names::UPDATE_STATUS
-                && crate::turn_mode::tool_policy::model_visible_tool(
-                    &selection,
-                    tool,
-                    false,
-                    agent
-                        .runtime
-                        .tool_extensions
-                        .get::<mimir_types::GoalContext>()
-                        .is_some(),
-                )
-        })
-        .get(mimir_tools::tool_names::UPDATE_STATUS)
-        .is_some()
+    selection.session_mode() == SessionMode::Build
+        && agent
+            .tools
+            .snapshot_where(|tool| {
+                tool.name() == mimir_tools::tool_names::UPDATE_STATUS && tool.is_available()
+            })
+            .get(mimir_tools::tool_names::UPDATE_STATUS)
+            .is_some()
 }
 
 fn is_substantive_tool_name(name: &str) -> bool {
     !matches!(
         name,
-        mimir_tools::tool_names::UPDATE_STATUS
-            | mimir_tools::tool_names::ASK_USER
-            | mimir_tools::tool_names::SUBMIT
-            | mimir_tools::tool_names::INTERMEDIATE_ANSWER
+        mimir_tools::tool_names::UPDATE_STATUS | mimir_tools::tool_names::ASK_USER
     )
 }
 
@@ -1386,7 +1054,7 @@ fn request_local_mode_selection(
     requested_mode: SessionMode,
 ) -> Option<(ModeCandidates, ModeSelectionOrigin)> {
     match input.task_intent() {
-        TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. } => Some((
+        TaskIntent::PlanDraft => Some((
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
@@ -1574,13 +1242,15 @@ async fn load_context_for_run(
     mimir_types::Usage,
     mimir_tools::prompt_context::PromptContextSnapshot,
 )> {
-    let status_boundary = status_boundary_for_run(agent, &input);
+    let stage_status = input.plan_stage_status();
+    let status_boundary = stage_status.is_none() && status_boundary_for_run(agent, &input);
     reconcile_interrupted_run(agent).await?;
     let starting_auxiliary_usage = agent.auxiliary_usage();
     let prompt_context = agent.prompt_context.snapshot();
     let mut user_message = reference_context::user_message_for_input_with_prompt_context(
         agent,
         &input,
+        agent.mode(),
         &prompt_context,
         mimir_tools::prompt_context::SkillLoadContext::new(
             run_cancel.clone(),
@@ -1590,7 +1260,11 @@ async fn load_context_for_run(
         ),
     )
     .await?;
-    if status_boundary {
+    if let Some(snapshot) = stage_status {
+        // The accepted plan's stages replace any earlier task list.
+        mimir_tools::status_update::attach_status_snapshot(&mut user_message, &snapshot);
+        agent.runtime.tools.tool_runtime.set_status_update(snapshot);
+    } else if status_boundary {
         mimir_tools::status_update::mark_status_boundary(&mut user_message);
     }
     agent
@@ -1767,12 +1441,33 @@ async fn handle_stop_reason_base(
                         state.last_stop_reason = StopReason::Deadline;
                         return Ok(TurnAction::Break);
                     }
+                    // Status updates and refused questions are not work.
+                    let idle = !state.tool_calls[state.goal_round_first_tool_call..]
+                        .iter()
+                        .any(|call| is_substantive_tool_name(&call.name));
+                    state.goal_idle_rounds = if idle { state.goal_idle_rounds + 1 } else { 0 };
+                    state.goal_round_first_tool_call = state.tool_calls.len();
+                    if state.goal_idle_rounds >= GOAL_IDLE_ROUND_LIMIT {
+                        task.controller
+                            .pause(
+                                record.revision,
+                                mimir_types::GoalCause::NoProgress,
+                                Some(format!(
+                                    "{GOAL_IDLE_ROUND_LIMIT} rounds in a row ended without doing any work"
+                                )),
+                            )
+                            .map_err(MimirError::Config)?;
+                        agent.flush_goal_changes().await?;
+                        return Ok(TurnAction::Break);
+                    }
                     state.goal_round_start_pending = true;
-                    state.guidance.push_goal_continuation();
+                    state.guidance.push_goal_continuation(
+                        &record,
+                        state.goal_idle_rounds + 1 >= GOAL_IDLE_ROUND_LIMIT,
+                    );
                     Ok(TurnAction::ContinueImmediately)
                 }
-                mimir_types::GoalPhase::Checking
-                | mimir_types::GoalPhase::Paused
+                mimir_types::GoalPhase::Paused
                 | mimir_types::GoalPhase::Blocked
                 | mimir_types::GoalPhase::Complete
                 | mimir_types::GoalPhase::Cleared => Ok(TurnAction::Break),
@@ -1815,11 +1510,6 @@ async fn handle_tool_use_stop(
     .await?;
     record_tool_batch_status(state, first_new_tool_call);
 
-    if StopPolicy::handle_after_tool_use(&state.tool_calls, state.tool_state.terminal_tool_seen)
-        == StopDecision::Break
-    {
-        return Ok(TurnAction::Break);
-    }
     if agent
         .runtime
         .tool_extensions
@@ -1830,7 +1520,6 @@ async fn handle_tool_use_stop(
                 record.phase,
                 mimir_types::GoalPhase::Paused
                     | mimir_types::GoalPhase::Blocked
-                    | mimir_types::GoalPhase::Complete
                     | mimir_types::GoalPhase::Cleared
             )
         })

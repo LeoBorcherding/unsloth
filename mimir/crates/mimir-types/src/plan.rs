@@ -437,13 +437,6 @@ pub enum TaskIntent {
     Mode { mode: TurnMode },
     /// Draft a plan in Plan Mode.
     PlanDraft,
-    /// Plan with a saved artifact available for related refinement.
-    PlanRefine {
-        artifact: PlanArtifactIdentity,
-        /// A closed review defaults to a new task unless revision is explicitly requested.
-        #[serde(default, skip_serializing_if = "is_false")]
-        default_new: bool,
-    },
     /// Implement the accepted saved plan artifact.
     PlanImplement {
         artifact: PlanArtifactIdentity,
@@ -451,7 +444,8 @@ pub enum TaskIntent {
     },
 }
 
-/// A structured implementation plan proposed by an agent.
+/// A plan parsed from a `<proposed_plan>` block: its name, review tabs, and
+/// ordered delivery stages.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlanProposal {
@@ -460,7 +454,7 @@ pub struct PlanProposal {
     pub delivery_steps: Vec<PlanDeliveryStage>,
 }
 
-/// A user-facing tab in a submitted plan proposal.
+/// A review tab of a proposed plan.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlanTab {
@@ -468,7 +462,7 @@ pub struct PlanTab {
     pub body: String,
 }
 
-/// A meaningful implementation stage in a submitted plan proposal.
+/// An implementation stage of a proposed plan.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlanDeliveryStage {
@@ -492,18 +486,19 @@ impl PlanProposal {
         self
     }
 
-    /// Whether this proposal is complete enough to present for review.
+    /// Whether this proposal is complete enough to present for review: a name
+    /// and at least one titled section or stage.
     #[must_use]
     pub fn is_reviewable(&self) -> bool {
         has_alphanumeric_content(&self.name)
-            && !self.tabs.is_empty()
-            && !self.delivery_steps.is_empty()
+            && (!self.tabs.is_empty() || !self.delivery_steps.is_empty())
             && self.tabs.iter().all(|tab| {
                 has_alphanumeric_content(&tab.title) && has_alphanumeric_content(&tab.body)
             })
-            && self.delivery_steps.iter().all(|stage| {
-                has_alphanumeric_content(&stage.title) && has_alphanumeric_content(&stage.body)
-            })
+            && self
+                .delivery_steps
+                .iter()
+                .all(|stage| has_alphanumeric_content(&stage.title))
     }
 }
 

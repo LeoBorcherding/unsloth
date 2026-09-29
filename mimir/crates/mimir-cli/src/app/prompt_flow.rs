@@ -65,11 +65,10 @@ impl App {
     }
 
     pub(super) fn start_agent_prompt(&mut self, prompt: SubmittedPrompt) {
-        if self.should_reload_plan_before_prompt()
-            && !self.reload_current_plan()
-            && self.state.plan.refinable_artifact().is_none()
-        {
-            return;
+        // A missing or broken plan file is reported; the prompt still runs,
+        // and the next proposal replaces the file.
+        if self.should_reload_plan_before_prompt() {
+            self.reload_current_plan();
         }
         let input = prompt.into_agent_input();
         self.start_agent_input(input);
@@ -110,7 +109,7 @@ impl App {
         self.subagent_wait_eligible = false;
         self.state.transcript.set_subagent_waiting(0);
         if self.state.is_plan_mode() {
-            self.state.plan.mark_submit_pending();
+            self.state.plan.mark_proposal_pending();
         }
         self.state.begin_parent_agent_execution();
         self.state.begin_stream();
@@ -376,8 +375,10 @@ impl App {
             (SessionCommand::Goal(command), Some(prompt)) => command
                 .start_objective()
                 .and_then(|objective| prompt.lower_command_argument(objective, ""))
-                .map(SubmittedPrompt::into_agent_input)
-                .unwrap_or_else(|| mimir_agent::RunInput::new("")),
+                .map_or_else(
+                    || mimir_agent::RunInput::new(""),
+                    SubmittedPrompt::into_agent_input,
+                ),
             (SessionCommand::Init { focus: Some(focus) }, Some(prompt)) => {
                 let template = init_run_input(Some(focus));
                 let prefix = template
@@ -489,7 +490,7 @@ impl App {
         self.subagent_wait_eligible = false;
         self.state.transcript.set_subagent_waiting(0);
         if self.state.is_plan_mode() {
-            self.state.plan.mark_submit_pending();
+            self.state.plan.mark_proposal_pending();
         }
         self.state.begin_parent_agent_execution();
         self.state.begin_stream();

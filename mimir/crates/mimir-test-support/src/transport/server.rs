@@ -447,7 +447,11 @@ impl Server {
                                         }
                                         () = wait_for_shutdown(&mut connection_shutdown) => {
                                             connection.as_mut().graceful_shutdown();
-                                            if let Err(error) = connection.await {
+                                            // A client that stopped reading after its terminal
+                                            // event is the same close as above, seen first here.
+                                            if let Err(error) = connection.await
+                                                && !error.is_incomplete_message()
+                                            {
                                                 error_state.record_error(format!("loopback connection shutdown failed: {error}"));
                                             }
                                         }

@@ -890,6 +890,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "steering, waiting, and cleanup barriers are checked across one child lifecycle"
+    )]
     async fn steering_preserves_children(waiting_for_results: bool, explicit_stop: bool) {
         use crate::subagents::runs::{CleanupBarrier, SubagentRunStatus, SubagentRuns};
         tokio::time::timeout(std::time::Duration::from_secs(3), async {

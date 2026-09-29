@@ -480,13 +480,12 @@ mod tests {
                     resolve_default: true,
                     mcp_servers: Vec::new(),
                     require_trace: false,
-                    tool_extensions: Default::default(),
+                    tool_extensions: mimir_tools::Extensions::default(),
                 },
                 false,
             )
             .await
-            .err()
-            .expect("opening requires credentials");
+            .expect_err("opening requires credentials");
         let ConfigurationError::Setup(report) = error else {
             panic!("expected typed setup error");
         };

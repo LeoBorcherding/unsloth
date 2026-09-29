@@ -136,9 +136,8 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
         SessionEntryPayload::RunLifecycle(run_lifecycle("run-1", RunLifecycleStatus::Completed)),
         SessionEntryPayload::PlanLifecycle(SessionPlanLifecycle {
             artifact: PlanArtifactIdentity::new("plan-1", "active", "Active plan"),
-            notice_kind: PlanNoticeKind::Submitted,
             status: PlanLifecycleStatus::ReviewPending,
-            source_tool_id: Some("tool-1".into()),
+            fingerprint: String::new(),
         }),
         SessionEntryPayload::GoalChange(mimir_types::GoalChange {
             goal: mimir_types::GoalRecord {
@@ -148,11 +147,11 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
                 phase: mimir_types::GoalPhase::Active,
                 cause: mimir_types::GoalCause::Started,
                 reason: None,
-                check_feedback: None,
+                review_gap: None,
                 work_rounds_started: 1,
-                proposal: None,
                 completion: None,
                 requested_duration: None,
+                started_at: "2026-09-28T10:00:00Z".into(),
             },
         }),
         SessionEntryPayload::PluginSnapshot(PluginDisplaySnapshot {
@@ -381,28 +380,24 @@ fn errored_run_accepts_provider_and_generic_causes_only() {
 }
 
 #[test]
-fn plan_lifecycle_notice_kind_is_required_and_round_trips_exactly() {
-    for notice_kind in [PlanNoticeKind::Submitted, PlanNoticeKind::Updated] {
-        let lifecycle = SessionPlanLifecycle {
-            artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "Plan 1"),
-            notice_kind,
-            status: PlanLifecycleStatus::ReviewPending,
-            source_tool_id: Some("submit-1".to_string()),
-        };
-        let value = serde_json::to_value(&lifecycle).expect("plan lifecycle should serialize");
-        assert_eq!(
-            serde_json::from_value::<SessionPlanLifecycle>(value.clone())
-                .expect("complete plan lifecycle should deserialize"),
-            lifecycle
-        );
-
-        let mut missing_notice = value;
-        missing_notice
-            .as_object_mut()
-            .expect("plan lifecycle fixture must be an object")
-            .remove("noticeKind");
-        assert!(serde_json::from_value::<SessionPlanLifecycle>(missing_notice).is_err());
-    }
+fn plan_lifecycle_fingerprint_is_required_and_round_trips_exactly() {
+    let lifecycle = SessionPlanLifecycle {
+        artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "Plan 1"),
+        status: PlanLifecycleStatus::ReviewPending,
+        fingerprint: "sha".to_string(),
+    };
+    let value = serde_json::to_value(&lifecycle).expect("plan lifecycle should serialize");
+    assert_eq!(
+        serde_json::from_value::<SessionPlanLifecycle>(value.clone())
+            .expect("complete plan lifecycle should deserialize"),
+        lifecycle
+    );
+    let mut missing = value;
+    missing
+        .as_object_mut()
+        .expect("plan lifecycle fixture must be an object")
+        .remove("fingerprint");
+    assert!(serde_json::from_value::<SessionPlanLifecycle>(missing).is_err());
 }
 
 fn plan_lifecycle_entry(
@@ -416,10 +411,8 @@ fn plan_lifecycle_entry(
         format!("2026-06-24T12:00:{id}.000Z"),
         SessionPlanLifecycle {
             artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "plan 1"),
-
-            notice_kind: PlanNoticeKind::Submitted,
             status,
-            source_tool_id: Some("tool-1".to_string()),
+            fingerprint: String::new(),
         },
     )
 }
@@ -706,25 +699,6 @@ fn terminal_plan_lifecycle_clears_active_plan() {
         .plan_lifecycle
         .is_none()
     );
-}
-
-#[test]
-fn plan_lifecycle_refinement_states_match_the_harness_contract() {
-    for status in [
-        PlanLifecycleStatus::Drafting,
-        PlanLifecycleStatus::ReviewPending,
-        PlanLifecycleStatus::SavedStopped,
-        PlanLifecycleStatus::Accepted,
-    ] {
-        assert!(status.is_refinable(), "{status:?} should be refinable");
-    }
-    for status in [
-        PlanLifecycleStatus::Implementing,
-        PlanLifecycleStatus::Completed,
-        PlanLifecycleStatus::Abandoned,
-    ] {
-        assert!(!status.is_refinable(), "{status:?} should not be refinable");
-    }
 }
 
 #[test]
@@ -1447,9 +1421,8 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
     let plan = SessionPlanLifecycle {
         artifact: PlanArtifactIdentity::new("secret-plan-id", "active", "active plan"),
 
-        notice_kind: PlanNoticeKind::Submitted,
         status: PlanLifecycleStatus::ReviewPending,
-        source_tool_id: Some("secret-tool-id".to_string()),
+        fingerprint: String::new(),
     };
     let pending = SessionPromptCommand {
         command_id: "secret-command-id".to_string(),
@@ -1762,20 +1735,6 @@ fn observation_tail_rejects_parallel_tool_exchange_with_mismatched_result_name()
         ])
         .is_empty()
     );
-}
-
-#[test]
-fn newest_plan_terminal_observation_disables_the_entire_tail() {
-    for terminal in ["submit", "intermediate_answer"] {
-        assert!(
-            selected_observations(vec![
-                Message::assistant("earlier"),
-                tool_call_message(&[("terminal", terminal)]),
-                Message::tool_result("terminal", terminal, "done", false),
-            ])
-            .is_empty()
-        );
-    }
 }
 
 #[test]

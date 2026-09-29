@@ -128,12 +128,16 @@ interface session-observation {
         artifact-strategy: option<string>,
     }
     record plan-section { title: string, body: string }
+    /// A plan the model proposed in Plan mode, parsed from its Markdown: `#`
+    /// names it, each `##` is a section, and each `###` under the Delivery
+    /// section is a stage.
     record plan {
         id: string,
         session-id: string,
         name: string,
-        tabs: list<plan-section>,
-        delivery-steps: list<plan-section>,
+        markdown: string,
+        sections: list<plan-section>,
+        stages: list<plan-section>,
     }
     record selected-mode { mode: string, origin: string }
     record mode-selected { selected: selected-mode, previous: option<string> }
@@ -246,7 +250,13 @@ interface session-observation {
     record model-attempt-reset { turn: u32 }
     record model-retry { attempt: u32, max-attempts: u32, delay-ms: u64, retry-after-ms: option<u64>, reason: string }
     record run-error { message: string }
-    record goal-completion { outcome: string, verification: string }
+    record goal-requirement { requirement: string, evidence: string }
+    /// The checklist an independent review accepted when the goal completed.
+    record goal-completion {
+        checklist: list<goal-requirement>,
+        limitations: option<string>,
+        completed-at: string,
+    }
     record run-complete {
         stop-reason: string,
         message: message,
@@ -272,8 +282,7 @@ interface session-observation {
         tool-output-delta(tool-output),
         tool-progress(tool-progress),
         tool-result-compacted(tool-compaction),
-        plan-submitted(plan),
-        plan-updated(plan),
+        plan-proposed(plan),
         mode-selected(mode-selected),
 
         input-accepted(input-accepted),

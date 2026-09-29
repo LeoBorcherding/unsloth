@@ -39,15 +39,19 @@ pub(super) async fn user_message_for_input(
     user_message_for_input_with_prompt_context(
         agent,
         input,
+        agent.mode(),
         &prompt_context,
         mimir_tools::prompt_context::SkillLoadContext::unbounded(),
     )
     .await
 }
 
+/// The model-visible user turn for `input`, marked for Plan mode when it
+/// targets Plan under `run_mode`.
 pub(super) async fn user_message_for_input_with_prompt_context(
     agent: &crate::Agent,
     input: &RunInput,
+    run_mode: mimir_types::SessionMode,
     prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
     load_context: mimir_tools::prompt_context::SkillLoadContext,
 ) -> Result<Message> {
@@ -66,12 +70,13 @@ pub(super) async fn user_message_for_input_with_prompt_context(
     } else {
         resolve_model_context(agent, input, prompt_context, load_context).await?
     };
-    user_message_with_model_context(agent, input, &model_context)
+    user_message_with_model_context(agent, input, run_mode, &model_context)
 }
 
 pub(super) fn user_message_with_model_context(
     agent: &crate::Agent,
     input: &RunInput,
+    run_mode: mimir_types::SessionMode,
     model_context: &str,
 ) -> Result<Message> {
     let role_context = input
@@ -90,7 +95,7 @@ pub(super) fn user_message_with_model_context(
     let base_limit = MAX_DELEGATED_USER_CONTEXT_CHARS
         .saturating_sub(role_chars)
         .saturating_sub(1);
-    let mut text = input.model_text();
+    let mut text = input.model_text(input.targets_plan(run_mode));
     if !model_context.is_empty() {
         if !text.is_empty() {
             text.push('\n');
@@ -867,7 +872,8 @@ mod tests {
 
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
-        let message = user_message_with_model_context(&agent, &input, "").expect("message");
+        let message =
+            user_message_with_model_context(&agent, &input, agent.mode(), "").expect("message");
 
         assert_eq!(message.display_text(), "about sun actually");
         assert_eq!(
@@ -1128,7 +1134,8 @@ mod tests {
             ImageSource::local_path(path.to_string_lossy().into_owned(), None),
         ));
 
-        let message = user_message_with_model_context(&agent, &input, "").expect("message");
+        let message =
+            user_message_with_model_context(&agent, &input, agent.mode(), "").expect("message");
         let Some(MessageContent::Blocks(blocks)) = message.content() else {
             panic!("user message should use content blocks");
         };

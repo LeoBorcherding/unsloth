@@ -10,7 +10,7 @@ use mimir_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
 };
 use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use mimir_tools::{PermissionLevel, ToolUseScope};
+use mimir_tools::PermissionLevel;
 use mimir_types::{StopReason, StreamEvent, Usage};
 
 use tokio::sync::{Notify, mpsc};
@@ -28,7 +28,7 @@ use crate::subagents::definition::{
 use super::{
     MimirAgentBuilder, ParentAgentBuild, reasoning_options_for_connection,
     tools::{
-        catalog_installed_tool_names, catalog_model_visible_tool_names, session_tool_catalog,
+        catalog_available_tool_names, catalog_installed_tool_names, session_tool_catalog,
         tool_view_for_agent,
     },
 };
@@ -101,6 +101,7 @@ fn tool_view_for_test(
     let tools = session_tool_catalog(session, runs, crate::mcp::McpRuntime::empty());
     tool_view_for_agent(
         &tools.catalog,
+        true,
         interactive,
         model_supports_images,
         has_subagents,
@@ -334,7 +335,6 @@ async fn rebuilt_agent_trace_follows_queued_session_observations() {
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: mimir_agent::SessionMode::Build,
             trace_recorder: Some(trace_recorder),
             interactive: false,
             session_memory: std::sync::Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -463,7 +463,6 @@ fn build_summary_parent_and_child(
         .build_parent(ParentAgentBuild {
             connection: parent_connection,
             classifier_connection: None,
-            mode: mimir_agent::SessionMode::Build,
             trace_recorder: None,
             interactive: false,
             session_memory: std::sync::Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -756,7 +755,7 @@ async fn explicit_summary_model_does_not_replace_active_turn_providers() {
     assert!(summary_requests.is_empty());
 }
 
-fn tools_include_skill_status_and_submission_contracts() {
+fn tools_include_skill_and_status_contracts() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let tools = mimir_tools(&session);
 
@@ -770,56 +769,26 @@ fn tools_include_skill_status_and_submission_contracts() {
             .iter()
             .any(|tool| tool.name() == mimir_tools::tool_names::UPDATE_STATUS)
     );
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool.name() == mimir_tools::tool_names::SUBMIT)
-    );
-    assert!(
-        tools
-            .iter()
-            .any(|tool| tool.name() == mimir_tools::tool_names::INTERMEDIATE_ANSWER)
-    );
 }
 
-fn broad_code_discovery_tools_are_available_in_plan_mode() {
-    let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let tools = mimir_tools(&session);
-
-    assert!(tools.iter().any(|tool| {
-        tool.name() == mimir_tools::tool_names::GREP
-            && tool.descriptor().use_scope() == ToolUseScope::AllModes
-    }));
-    assert!(tools.iter().any(|tool| {
-        tool.name() == mimir_tools::tool_names::GLOB
-            && tool.descriptor().use_scope() == ToolUseScope::AllModes
-    }));
-}
-
-fn plan_mode_trace_available_tools_include_shell_tool() {
+fn model_visible_tools_do_not_depend_on_the_session_mode() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     let tools = tool_view_for_test(&session, true, false, true, None);
 
     let installed = catalog_installed_tool_names(&tools);
-    assert!(installed.contains(&mimir_tools::tool_names::SHELL.to_string()));
-
-    let available_tools = catalog_model_visible_tool_names(mimir_agent::SessionMode::Plan, &tools);
-    assert!(available_tools.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
-    assert!(!available_tools.contains(&"submit_plan".to_string()));
-    assert!(available_tools.contains(&mimir_tools::tool_names::SUBMIT.to_string()));
-    assert!(available_tools.contains(&mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
-    assert!(available_tools.contains(&mimir_tools::tool_names::SHELL.to_string()));
-}
-
-fn build_mode_visible_tools_include_source_edit_tools() {
-    let tmp = tempfile::tempdir().unwrap();
-    let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let tools = tool_view_for_test(&session, true, false, true, None);
-
-    let available_tools = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
-    assert!(available_tools.contains(&mimir_tools::tool_names::WRITE_FILE.to_string()));
-    assert!(available_tools.contains(&mimir_tools::tool_names::EDIT_FILE.to_string()));
+    let visible = catalog_available_tool_names(&tools);
+    assert_eq!(visible, installed);
+    for name in [
+        mimir_tools::tool_names::READ_FILE,
+        mimir_tools::tool_names::SHELL,
+        mimir_tools::tool_names::WRITE_FILE,
+        mimir_tools::tool_names::EDIT_FILE,
+        mimir_tools::tool_names::UPDATE_GOAL,
+        mimir_tools::tool_names::FINISH_GOAL,
+    ] {
+        assert!(visible.contains(&name.to_string()), "{name}");
+    }
 }
 
 fn parent_toolset_installs_mimir_subagent_tools() {
@@ -959,10 +928,8 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         mimir_tools::tool_names::WEB_FETCH,
         mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
-        mimir_tools::tool_names::SUBMIT,
         mimir_tools::tool_names::UPDATE_GOAL,
         mimir_tools::tool_names::FINISH_GOAL,
-        mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         mimir_tools::tool_names::ASK_USER,
         mimir_tools::tool_names::SKILL,
     ]
@@ -987,15 +954,21 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     assert_eq!(vision_names, expected_vision);
 }
 
-fn subagent_build_catalog_excludes_plan_only_tools() {
+fn subagent_catalog_excludes_goal_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let tools = tool_view_for_test(&session, false, false, false, None);
-    let visible = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
+    let runs = crate::subagents::runs::SubagentRuns::new(
+        session.id.clone(),
+        session.subagents.max_concurrent,
+        |_| {},
+    );
+    let tools = session_tool_catalog(&session, runs, crate::mcp::McpRuntime::empty());
+    let child = tool_view_for_agent(&tools.catalog, false, false, false, false, None, false);
+    let visible = catalog_available_tool_names(&child);
 
     assert!(visible.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
     assert!(visible.contains(&mimir_tools::tool_names::WRITE_FILE.to_string()));
-    assert!(!visible.contains(&mimir_tools::tool_names::SUBMIT.to_string()));
-    assert!(!visible.contains(&mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
+    assert!(!visible.contains(&mimir_tools::tool_names::UPDATE_GOAL.to_string()));
+    assert!(!visible.contains(&mimir_tools::tool_names::FINISH_GOAL.to_string()));
 }
 
 fn mimir_tool_contract_tiers_have_exact_membership() {
@@ -1026,7 +999,6 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         mimir_tools::tool_names::WEB_FETCH,
         mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
-        mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         mimir_tools::tool_names::UPDATE_GOAL,
         mimir_tools::tool_names::ASK_USER,
         mimir_tools::tool_names::SKILL,
@@ -1043,7 +1015,6 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         WAIT_FOR_UPDATES_TOOL_NAME,
         mimir_tools::tool_names::EDIT_FILE,
         mimir_tools::tool_names::SHELL,
-        mimir_tools::tool_names::SUBMIT,
     ]
     .into_iter()
     .map(str::to_string)
@@ -1055,22 +1026,14 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
 
 #[test]
 fn agent_tool_contract_matrix() {
-    let cases: [(&str, fn()); 9] = [
+    let cases: [(&str, fn()); 7] = [
         (
-            "tools_include_skill_status_and_submission_contracts",
-            tools_include_skill_status_and_submission_contracts,
+            "tools_include_skill_and_status_contracts",
+            tools_include_skill_and_status_contracts,
         ),
         (
-            "broad_code_discovery_tools_are_available_in_plan_mode",
-            broad_code_discovery_tools_are_available_in_plan_mode,
-        ),
-        (
-            "plan_mode_trace_available_tools_include_shell_tool",
-            plan_mode_trace_available_tools_include_shell_tool,
-        ),
-        (
-            "build_mode_visible_tools_include_source_edit_tools",
-            build_mode_visible_tools_include_source_edit_tools,
+            "model_visible_tools_do_not_depend_on_the_session_mode",
+            model_visible_tools_do_not_depend_on_the_session_mode,
         ),
         (
             "parent_toolset_installs_mimir_subagent_tools",
@@ -1085,8 +1048,8 @@ fn agent_tool_contract_matrix() {
             mimir_tool_catalog_names_match_product_contract_and_vision_capability,
         ),
         (
-            "subagent_build_catalog_excludes_plan_only_tools",
-            subagent_build_catalog_excludes_plan_only_tools,
+            "subagent_catalog_excludes_goal_tools",
+            subagent_catalog_excludes_goal_tools,
         ),
         (
             "mimir_tool_contract_tiers_have_exact_membership",

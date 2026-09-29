@@ -293,17 +293,17 @@ async fn required_events_use_the_no_drop_broker() {
     context_events::emit_required_agent_event(
         &agent,
         &event_tx,
-        SessionEvent::Plan(PlanEvent::Submitted {
+        SessionEvent::Plan(PlanEvent::Proposed {
             id: "plan-1".to_string(),
             session_id: "session-1".to_string(),
-            plan: expected_plan_proposal(),
+            markdown: "# Plan".to_string(),
         }),
     )
     .await
     .expect("broker acceptance is infallible");
     agent.observation_broker().drain().await;
 
-    assert_eq!(&*observed.lock().unwrap(), &["plan_submitted"]);
+    assert_eq!(&*observed.lock().unwrap(), &["plan_proposed"]);
 }
 
 #[tokio::test]

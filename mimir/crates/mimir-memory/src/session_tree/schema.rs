@@ -853,7 +853,6 @@ where
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanLifecycleStatus {
-    Drafting,
     ReviewPending,
     SavedStopped,
     Accepted,
@@ -868,23 +867,6 @@ impl PlanLifecycleStatus {
     pub const fn is_active(self) -> bool {
         !matches!(self, Self::Completed | Self::Abandoned)
     }
-
-    /// Returns whether this plan may be refined in Plan Mode.
-    #[must_use]
-    pub const fn is_refinable(self) -> bool {
-        matches!(
-            self,
-            Self::Drafting | Self::ReviewPending | Self::SavedStopped | Self::Accepted
-        )
-    }
-}
-
-/// User-facing identity of a persisted plan review notice.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanNoticeKind {
-    Submitted,
-    Updated,
 }
 
 /// Persisted active-plan lifecycle entry.
@@ -893,10 +875,10 @@ pub enum PlanNoticeKind {
 #[serde(rename_all = "camelCase")]
 pub struct SessionPlanLifecycle {
     pub artifact: PlanArtifactIdentity,
-
-    pub notice_kind: PlanNoticeKind,
     pub status: PlanLifecycleStatus,
-    pub source_tool_id: Option<String>,
+    /// SHA-256 of the artifact as this entry recorded it; different file
+    /// content means the file was edited afterwards.
+    pub fingerprint: String,
 }
 
 /// Borrowed branch summary fields from a session entry.
@@ -916,6 +898,8 @@ pub struct SessionBranchSummaryRef<'a> {
 pub enum SessionCompactionTrigger {
     Automatic,
     Manual,
+    /// The user chose to implement an accepted plan in a fresh context.
+    PlanHandoff,
 }
 
 /// Borrowed fields from an applied compaction.

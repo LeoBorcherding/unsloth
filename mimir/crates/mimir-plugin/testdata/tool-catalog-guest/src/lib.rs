@@ -6,7 +6,7 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin/component@3.0.0;
+            include mimir:plugin/component@4.0.0;
             export mimir:agent/turn-input-handler@4.0.0;
             export mimir:agent/tool-execution-handler@4.0.0;
         }
@@ -112,7 +112,6 @@ fn descriptor(name: &str) -> tool_catalog::Descriptor {
         examples: vec![r#"{"value":"example"}"#.into()],
         recovery: "Retry with a string value.".into(),
         permission_level: tool_catalog::PermissionLevel::ReadOnly,
-        use_scope: tool_catalog::UseScope::AllModes,
         presentation,
     }
 }

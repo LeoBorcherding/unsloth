@@ -46,8 +46,6 @@ struct BuilderRuntimeSettings {
     boundary_input_source: Option<Arc<dyn Fn() -> Option<crate::RunInput> + Send + Sync>>,
 
     tool_extensions: mimir_tools::Extensions,
-
-    terminal_tool_names: std::collections::BTreeSet<String>,
 }
 
 struct BuilderIntegrations {
@@ -97,13 +95,6 @@ impl Default for AgentBuilder {
                 boundary_input_source: None,
 
                 tool_extensions: mimir_tools::Extensions::default(),
-
-                terminal_tool_names: [
-                    mimir_tools::tool_names::SUBMIT.to_string(),
-                    mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string(),
-                ]
-                .into_iter()
-                .collect(),
             },
             integrations: BuilderIntegrations {
                 memory: None,
@@ -559,14 +550,12 @@ impl AgentBuilder {
         let tools = if let Some(tools) = self.runtime.tools {
             tools
         } else {
-            let mut tools = crate::ToolExecutionRuntime::new(
+            Arc::new(crate::ToolExecutionRuntime::new(
                 working_dir,
                 &session_id,
                 self.runtime.tool_output_artifact_dir,
                 self.integrations.memory.clone(),
-            )?;
-            tools.terminal_tool_names = self.runtime.terminal_tool_names;
-            Arc::new(tools)
+            )?)
         };
 
         let observation_agent_id = self

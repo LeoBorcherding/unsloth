@@ -9,12 +9,10 @@ pub struct PlanWorkflow {
 pub enum PlanWorkflowPhase {
     #[default]
     Idle,
-    Drafting,
-    SubmitPending,
     ReviewPending {
         chooser: PlanActionChooser,
     },
-    ReviewRefinementPending {
+    RevisionPending {
         chooser: PlanActionChooser,
     },
 }
@@ -25,40 +23,37 @@ pub struct PlanActionChooser {
     selected: usize,
 }
 
-/// User-visible actions for a submitted plan.
+/// User-visible actions for a proposed plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanAction {
     Implement,
+    ImplementFresh,
     SaveAndStop,
     ViewPlan,
 }
 
 const PLAN_ACTIONS: &[PlanAction] = &[
     PlanAction::Implement,
+    PlanAction::ImplementFresh,
     PlanAction::SaveAndStop,
     PlanAction::ViewPlan,
 ];
 
 impl PlanWorkflow {
-    pub(super) fn begin_drafting(&mut self) {
-        self.phase = PlanWorkflowPhase::Drafting;
-    }
-
     pub(super) fn finish_planning(&mut self) {
         self.phase = PlanWorkflowPhase::Idle;
     }
 
-    pub(super) fn mark_submit_pending(&mut self) {
+    /// A planning run started: feedback on a plan under review revises it and
+    /// keeps its chooser for when the run ends without a new proposal.
+    pub(super) fn mark_proposal_pending(&mut self) {
         self.phase = match &self.phase {
-            PlanWorkflowPhase::ReviewPending { chooser } => {
-                PlanWorkflowPhase::ReviewRefinementPending {
-                    chooser: chooser.clone(),
-                }
+            PlanWorkflowPhase::ReviewPending { chooser } => PlanWorkflowPhase::RevisionPending {
+                chooser: chooser.clone(),
+            },
+            PlanWorkflowPhase::Idle | PlanWorkflowPhase::RevisionPending { .. } => {
+                PlanWorkflowPhase::Idle
             }
-            PlanWorkflowPhase::Idle
-            | PlanWorkflowPhase::Drafting
-            | PlanWorkflowPhase::SubmitPending
-            | PlanWorkflowPhase::ReviewRefinementPending { .. } => PlanWorkflowPhase::SubmitPending,
         };
     }
 
@@ -68,8 +63,8 @@ impl PlanWorkflow {
         };
     }
 
-    pub(super) fn restore_review_pending_after_refinement(&mut self) -> bool {
-        let PlanWorkflowPhase::ReviewRefinementPending { chooser } = &self.phase else {
+    pub(super) fn restore_review_after_revision(&mut self) -> bool {
+        let PlanWorkflowPhase::RevisionPending { chooser } = &self.phase else {
             return false;
         };
         self.phase = PlanWorkflowPhase::ReviewPending {
@@ -79,7 +74,7 @@ impl PlanWorkflow {
     }
 
     pub(super) fn finish_review_finalization(&mut self) {
-        if !self.restore_review_pending_after_refinement() {
+        if !self.restore_review_after_revision() {
             self.mark_review_pending();
         }
     }
@@ -87,7 +82,6 @@ impl PlanWorkflow {
     /// Restores transient review controls from durable session lifecycle state.
     pub(super) fn restore_lifecycle(&mut self, status: mimir_memory::PlanLifecycleStatus) {
         match status {
-            mimir_memory::PlanLifecycleStatus::Drafting => self.begin_drafting(),
             mimir_memory::PlanLifecycleStatus::ReviewPending
             | mimir_memory::PlanLifecycleStatus::Accepted => self.restore_review_lifecycle(),
             mimir_memory::PlanLifecycleStatus::SavedStopped
@@ -100,14 +94,10 @@ impl PlanWorkflow {
     fn restore_review_lifecycle(&mut self) {
         self.phase = match &self.phase {
             PlanWorkflowPhase::ReviewPending { chooser }
-            | PlanWorkflowPhase::ReviewRefinementPending { chooser } => {
-                PlanWorkflowPhase::ReviewPending {
-                    chooser: chooser.clone(),
-                }
-            }
-            PlanWorkflowPhase::Idle
-            | PlanWorkflowPhase::Drafting
-            | PlanWorkflowPhase::SubmitPending => PlanWorkflowPhase::ReviewPending {
+            | PlanWorkflowPhase::RevisionPending { chooser } => PlanWorkflowPhase::ReviewPending {
+                chooser: chooser.clone(),
+            },
+            PlanWorkflowPhase::Idle => PlanWorkflowPhase::ReviewPending {
                 chooser: PlanActionChooser::new(),
             },
         };
@@ -125,10 +115,7 @@ impl PlanWorkflow {
     pub const fn review_action(&self) -> Option<&PlanActionChooser> {
         match &self.phase {
             PlanWorkflowPhase::ReviewPending { chooser } => Some(chooser),
-            PlanWorkflowPhase::Idle
-            | PlanWorkflowPhase::Drafting
-            | PlanWorkflowPhase::SubmitPending
-            | PlanWorkflowPhase::ReviewRefinementPending { .. } => None,
+            PlanWorkflowPhase::Idle | PlanWorkflowPhase::RevisionPending { .. } => None,
         }
     }
 
@@ -136,10 +123,7 @@ impl PlanWorkflow {
     pub fn review_action_mut(&mut self) -> Option<&mut PlanActionChooser> {
         match &mut self.phase {
             PlanWorkflowPhase::ReviewPending { chooser } => Some(chooser),
-            PlanWorkflowPhase::Idle
-            | PlanWorkflowPhase::Drafting
-            | PlanWorkflowPhase::SubmitPending
-            | PlanWorkflowPhase::ReviewRefinementPending { .. } => None,
+            PlanWorkflowPhase::Idle | PlanWorkflowPhase::RevisionPending { .. } => None,
         }
     }
 }

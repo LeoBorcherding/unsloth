@@ -33,7 +33,7 @@ impl App {
             return;
         }
         self.mark_agent_turn_cancelled();
-        self.restore_plan_review_after_refinement_failure();
+        self.state.plan.restore_review_after_revision();
         self.subagent_wait_eligible = false;
         self.state.transcript.set_subagent_waiting(0);
         self.state.fail_stream(message);
@@ -73,12 +73,6 @@ impl App {
         self.state.view.finish_stream();
         if let Some(error) = overlay_error {
             self.restore_tree_overlay_after_operation(error);
-        }
-    }
-
-    fn restore_plan_review_after_refinement_failure(&mut self) {
-        if self.state.plan.restore_review_pending_after_refinement() {
-            self.sync_runtime_plan_artifact();
         }
     }
 }

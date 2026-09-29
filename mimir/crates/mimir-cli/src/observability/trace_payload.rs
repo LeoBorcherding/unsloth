@@ -198,30 +198,16 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
 
 fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
     match event {
-        PlanEvent::Submitted {
+        PlanEvent::Proposed {
             id,
             session_id,
-            plan,
+            markdown,
         } => (
-            "plan_submitted",
+            "plan_proposed",
             json!({
                 "id": id,
                 "session_id": session_id,
-                "plan": plan,
-            }),
-        ),
-        PlanEvent::Updated {
-            artifact_path,
-            id,
-            session_id,
-            plan,
-        } => (
-            "plan_updated",
-            json!({
-                "artifact_path": artifact_path,
-                "id": id,
-                "session_id": session_id,
-                "plan": plan,
+                "markdown": markdown,
             }),
         ),
     }

@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +27,7 @@ pub struct ShellState {
 #[derive(Clone, Default)]
 pub struct ToolRuntimeState {
     pub(crate) web: Arc<crate::web::WebState>,
-    planning: Arc<parking_lot::Mutex<PlanningRuntimeState>>,
+    status_update: Arc<parking_lot::Mutex<Option<status_update::StatusSnapshot>>>,
     shell_state: Arc<parking_lot::Mutex<ShellState>>,
 
     shell_execution_sequence: Arc<AtomicU64>,
@@ -49,48 +48,9 @@ fn trim_workspace_facts<T>(facts: &mut Vec<T>) {
 }
 
 #[derive(Default)]
-struct PlanningRuntimeState {
-    status_update: Option<status_update::StatusSnapshot>,
-    plan_file: Option<PlanFileArtifact>,
-}
-
-#[derive(Default)]
 struct RuntimeObservations {
     sequence: u64,
     values: Vec<RuntimeObservation>,
-}
-
-/// The saved plan artifact currently owned by a planning session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanFileArtifact {
-    path: PathBuf,
-    name: Option<String>,
-}
-
-impl PlanFileArtifact {
-    /// Creates a saved plan artifact reference.
-    #[must_use]
-    pub fn new(path: impl Into<PathBuf>, name: Option<String>) -> Self {
-        Self {
-            path: path.into(),
-            name: name.and_then(|name| {
-                let name = name.trim().to_string();
-                (!name.is_empty()).then_some(name)
-            }),
-        }
-    }
-
-    /// Returns the artifact path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Returns the display/fallback plan name, when known.
-    #[must_use]
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
 }
 
 struct AskUserPending {
@@ -324,34 +284,18 @@ impl ToolRuntimeState {
 
     /// Replaces the status snapshot.
     pub fn set_status_update(&self, snapshot: status_update::StatusSnapshot) {
-        self.planning.lock().status_update = Some(snapshot);
+        *self.status_update.lock() = Some(snapshot);
     }
 
     /// Returns the status snapshot.
     #[must_use]
     pub fn get_status_update(&self) -> Option<status_update::StatusSnapshot> {
-        self.planning.lock().status_update.clone()
+        self.status_update.lock().clone()
     }
 
     /// Clears the status snapshot.
     pub fn clear_status_update(&self) {
-        self.planning.lock().status_update = None;
-    }
-
-    /// Records the saved plan file for this planning runtime.
-    pub fn set_plan_file(&self, artifact: PlanFileArtifact) {
-        self.planning.lock().plan_file = Some(artifact);
-    }
-
-    /// Returns the saved plan file for this planning runtime.
-    #[must_use]
-    pub fn plan_file(&self) -> Option<PlanFileArtifact> {
-        self.planning.lock().plan_file.clone()
-    }
-
-    /// Clears the saved plan file for a planning session.
-    pub fn clear_plan_file(&self) {
-        self.planning.lock().plan_file = None;
+        *self.status_update.lock() = None;
     }
 
     /// Reconciles model-visible line anchors for a file in this session.

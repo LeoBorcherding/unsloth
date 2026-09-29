@@ -22,7 +22,6 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         &input,
         CancellationToken::new(),
         active_code_selection(),
-        crate::events::SteeringGate::default(),
         agent.prompt_context.snapshot(),
     );
     let mut goal = StreamingRunState::new(
@@ -30,7 +29,6 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         &input,
         CancellationToken::new(),
         active_code_selection(),
-        crate::events::SteeringGate::default(),
         agent.prompt_context.snapshot(),
     );
 
@@ -342,7 +340,7 @@ async fn accepted_plan_intent_is_retained_system_context() {
         &agent,
         RunInput::accepted_plan_artifact(
             "# Plan\nShip the typed plan protocol",
-            crate::AcceptedPlanContext::CurrentSession,
+            crate::AcceptedPlanContext::FreshSession,
             mimir_types::PlanArtifactIdentity::new("typed-plan", "typed-plan", "typed plan"),
         ),
     )
@@ -360,15 +358,19 @@ async fn accepted_plan_intent_is_retained_system_context() {
             .contains("base")
     );
     assert!(requests[0].instructions.request_local.is_none());
-    assert!(system.contains("The user accepted the saved plan"));
-    assert!(system.contains("[CURRENT_SESSION_PLAN]\n# Plan\nShip the typed plan protocol"));
+    assert!(system.contains("implemented in this fresh context"));
+    assert!(system.contains("Plan file: "));
+    assert!(
+        !system.contains("Ship the typed plan protocol"),
+        "the handoff checkpoint carries the plan, not expiring guidance"
+    );
     assert!(system.contains("You are operating in [CODE] mode."));
     assert!(!system.contains("Selected-mode set"));
     assert!(agent.messages().iter().any(|message| {
         matches!(message, Message::System(_))
             && message
                 .model_text()
-                .contains("Ship the typed plan protocol")
+                .contains("implemented in this fresh context")
     }));
 }
 
@@ -1069,7 +1071,6 @@ async fn admitted_tool_use_executes_and_continues() {
         &RunInput::new("ordinary tool use"),
         CancellationToken::new(),
         active_code_selection(),
-        crate::events::SteeringGate::default(),
         agent.prompt_context.snapshot(),
     );
 

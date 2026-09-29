@@ -229,7 +229,7 @@ impl App {
                 self.handle_user_request_action(action);
             }
             UiAction::PlanReview(action) => {
-                self.handle_plan_review_action(action).await;
+                self.handle_plan_review_action(action);
             }
             UiAction::PlanView(action) => {
                 self.handle_plan_view_action(action);

@@ -5,7 +5,7 @@
 interface session-control {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:agent/agent-types@4.0.0.{message};
-    use mimir:observations/session-observation@4.0.0.{observation, question-option, question, user-request};
+    use mimir:observations/session-observation@5.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
     use mimir:input/types@1.0.0.{input, delivery};
     use mimir:commands/human-commands@3.0.0.{descriptor};
 
@@ -73,14 +73,68 @@ interface session-control {
         id: string,
         status: request-status,
     }
-    enum plan-status { drafting, review-pending, saved-stopped, accepted, implementing, completed, abandoned }
-    enum plan-decision { implement, save-and-stop }
+    enum plan-status { review-pending, saved-stopped, accepted, implementing, completed, abandoned }
+    /// Implement continues this conversation; implement-fresh first clears the
+    /// model's context so the plan is implemented from the plan alone.
+    enum plan-decision { implement, implement-fresh, save-and-stop }
     record plan-artifact {
         id: string,
         name: string,
         path: string,
         markdown: string,
+        sections: list<plan-section>,
+        stages: list<plan-section>,
         status: plan-status,
+    }
+    enum goal-phase { active, paused, blocked, complete, cleared }
+    /// Why the goal is in its phase.
+    enum goal-cause {
+        started,
+        edited,
+        resumed,
+        natural-continuation,
+        /// The completion review found a gap; the goal keeps working.
+        review-gap,
+        review-accepted,
+        user-paused,
+        user-input,
+        manual,
+        time-limit,
+        /// Consecutive rounds ended without doing any work.
+        no-progress,
+        runtime-failure,
+        restart,
+        blocked,
+        /// The completion review could not run.
+        review-unavailable,
+        cleared,
+    }
+    /// The session's goal.
+    record goal-info {
+        id: string,
+        objective: string,
+        phase: goal-phase,
+        cause: goal-cause,
+        reason: option<string>,
+        /// The completion review's open gap, until it is closed.
+        review-gap: option<string>,
+        work-turns: u32,
+        started-at: string,
+        completion: option<goal-completion>,
+    }
+    record goal-start {
+        objective: string,
+        /// Absent for an unbounded goal.
+        duration-seconds: option<u64>,
+    }
+    variant goal-change {
+        start(goal-start),
+        /// Replaces the objective; a paused goal stays paused.
+        edit(string),
+        pause,
+        /// Optionally sets a new time budget in seconds.
+        resume(option<u64>),
+        clear,
     }
     /// Hard tail bounds, trimming whole tool exchanges rather than exceeding N.
     /// Bytes sum individually JSON-encoded native messages, not tokens or WIT
@@ -108,6 +162,7 @@ interface session-control {
         /// Effective session catalog; reading it never loads skill bodies.
         skills: list<skill-description>,
         plan: option<plan-artifact>,
+        goal: option<goal-info>,
         user-request: option<user-request>,
     }
     /// Session state without messages, skills, or plan bodies. Prefer it to
@@ -117,6 +172,7 @@ interface session-control {
         configuration: configuration,
         active-request: option<string>,
         requests: list<request-info>,
+        goal: option<goal-info>,
         user-request: option<user-request>,
     }
     record completion {
@@ -225,9 +281,13 @@ interface session-control {
         steer: func(text: string) -> result<_, session-error>;
         /// Changes made while running apply to the next prompt.
         configure: async func(context: borrow<call-context>, change: configuration-change) -> result<configuration, session-error>;
-        /// Act on the named current plan while idle. Implement returns an
-        /// accepted request id; save-and-stop returns none. Both select Build.
+        /// Act on the named current plan while idle. Implement and
+        /// implement-fresh return an accepted request id; save-and-stop
+        /// returns none. All select Build.
         decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, session-error>;
+        /// Start, edit, pause, resume or clear the session's goal, as `/goal`
+        /// does. Start and resume return the accepted request id.
+        change-goal: async func(context: borrow<call-context>, change: goal-change) -> result<option<string>, session-error>;
         /// Only the named pending request can be answered.
         answer: func(request-id: string, answers: list<answer>) -> result<_, session-error>;
         /// True only when this call newly cancels the named admitted request.

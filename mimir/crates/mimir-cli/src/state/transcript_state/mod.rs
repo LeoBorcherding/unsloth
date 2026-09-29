@@ -19,7 +19,7 @@ use mimir_types::{SubagentRunPresentation, ThinkingKind};
 #[cfg(test)]
 use super::conversation::turns_from_transcript_target;
 use super::{
-    PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
+    ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         SubagentAnimationOwner, SubagentToolInput, TextPart, ThinkingPart, ToolFinishRestoration,
         ToolInput, ToolStartedUpdate, decode_tool_finish_restoration, deliver_subagent_result,
@@ -1070,12 +1070,25 @@ impl TranscriptState {
         }
     }
 
-    pub(crate) fn show_plan_ready(&mut self, preview: PlanReadyPreview) {
-        if self.progressing.is_empty() {
-            self.push_turn(TurnRole::Assistant, vec![TurnPart::PlanReady(preview)]);
-        } else {
-            self.progressing.parts.push(TurnPart::PlanReady(preview));
-            self.mark_progressing_changed();
+    /// Marks the latest committed plan card's stages from the task list.
+    pub(crate) fn track_plan_progress(&mut self, items: &[mimir_tools::status_update::StatusItem]) {
+        let Some((index, card)) =
+            self.turns
+                .iter_mut()
+                .enumerate()
+                .rev()
+                .find_map(|(index, turn)| {
+                    turn.parts.iter_mut().rev().find_map(|part| match part {
+                        TurnPart::Plan(card) if card.complete => Some((index, card)),
+                        _ => None,
+                    })
+                })
+        else {
+            return;
+        };
+        if card.track(items) {
+            self.mark_turn_render_changed(index);
+            self.mark_transcript_changed();
         }
     }
 
@@ -1143,7 +1156,7 @@ impl TranscriptState {
             return false;
         }
 
-        let parts = self.progressing.take_parts();
+        let parts = super::conversation::split_plan_blocks(self.progressing.take_parts());
         self.mark_progressing_changed();
         if parts.is_empty() {
             return false;
@@ -1155,8 +1168,33 @@ impl TranscriptState {
         });
 
         self.push_turn_render_version();
+        self.supersede_earlier_plan_cards();
         self.mark_transcript_changed();
         true
+    }
+
+    /// Marks every complete plan card before the latest one as superseded.
+    fn supersede_earlier_plan_cards(&mut self) {
+        let mut latest_seen = false;
+        let mut changed = Vec::new();
+        for (index, turn) in self.turns.iter_mut().enumerate().rev() {
+            for part in turn.parts.iter_mut().rev() {
+                let TurnPart::Plan(card) = part else {
+                    continue;
+                };
+                if !card.complete {
+                    continue;
+                }
+                if latest_seen && !card.superseded {
+                    card.superseded = true;
+                    changed.push(index);
+                }
+                latest_seen = true;
+            }
+        }
+        for index in changed {
+            self.mark_turn_render_changed(index);
+        }
     }
 
     pub(crate) fn append_work_duration_to_latest_assistant(
@@ -1264,6 +1302,7 @@ impl TranscriptState {
 
     fn replace_history_turns(&mut self, turns: Vec<Turn>) {
         self.turns = turns;
+        self.supersede_earlier_plan_cards();
         self.details = false;
         self.progressing.clear();
         self.model_attempt_checkpoint = None;
@@ -1388,7 +1427,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
     turn.parts.iter().any(|part| match part {
         TurnPart::Text(text) => !text.trim().is_empty(),
         TurnPart::Tool(tool) => !tool.presentation.quiet || tool.status == ToolStatus::Error,
-        TurnPart::PlanReady(_) => true,
+        TurnPart::Plan(_) => true,
         TurnPart::Thinking(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
@@ -1710,7 +1749,7 @@ impl ProgressingTranscript {
                         && !thinking.is_negligible()
                 }
                 TurnPart::Tool(_)
-                | TurnPart::PlanReady(_)
+                | TurnPart::Plan(_)
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
                 | TurnPart::Checkpoint(_)

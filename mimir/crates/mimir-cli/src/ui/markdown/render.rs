@@ -558,8 +558,15 @@ impl RenderState {
     fn handle_break(&mut self) {
         if self.table.is_some() {
             self.push_text("\n");
-        } else {
-            self.flush_line();
+            return;
+        }
+        self.flush_line();
+        // The next line continues the same block, so it keeps the quote bar
+        // and hangs under the list item's text.
+        self.push_quote_prefix();
+        if let Some(item) = self.current_list_item() {
+            self.spans
+                .push(Span::raw(" ".repeat(item.continuation_indent)));
         }
     }
 
@@ -704,6 +711,26 @@ fn markdown_options() -> Options {
 
 pub fn render_markdown(text: &str, width: u16) -> Vec<LinkedLine> {
     render_markdown_with_links(text, width, hyperlink::hides_destination())
+}
+
+/// One line of inline Markdown (code spans, emphasis, links) as styled spans,
+/// with `base` under each span's own style. For short model-authored text
+/// such as titles.
+pub(crate) fn render_inline(text: &str, base: Style) -> Line<'static> {
+    let spans = render_markdown_with_links(text, u16::MAX, true)
+        .into_iter()
+        .find(|line| line.line.width() > 0)
+        .map(|line| line.line.spans)
+        .unwrap_or_default();
+    Line::from(
+        spans
+            .into_iter()
+            .map(|span| {
+                let style = base.patch(span.style);
+                span.style(style)
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn render_markdown_with_links(text: &str, width: u16, hide_destinations: bool) -> Vec<LinkedLine> {

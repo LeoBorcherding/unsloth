@@ -29,10 +29,10 @@ pub(crate) use conversation::ThinkingPart;
 pub(crate) use conversation::turns_from_messages;
 pub(crate) use conversation::{
     DirectShellMessageDetails, SubagentAnimationOwner, SubagentToolInput, ToolStartedUpdate,
-    shell_transcript_output,
+    shell_transcript_output, split_plan_blocks,
 };
 pub use conversation::{
-    PlanReadyPreview, PluginNoticeRow, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,
+    PlanCard, PluginNoticeRow, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,
     ToolContextVisibilityState, ToolStatus, Turn, TurnPart, TurnRole,
 };
 pub use history_checkpoint::{HistoryCheckpointNotice, HistoryCheckpointState};

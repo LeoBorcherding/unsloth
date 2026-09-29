@@ -153,19 +153,27 @@ fn render_header(app: &App, area: Rect, buf: &mut Buffer) {
         return;
     }
 
+    let style = Style::default()
+        .fg(accent_color())
+        .bg(app_bg())
+        .add_modifier(Modifier::BOLD);
     let title = app.state.plan.document().map_or_else(
-        || "Plan Mode".to_string(),
-        |document| format!("Plan · {}", document.display_name()),
+        || Line::from(Span::styled("Plan Mode", style)),
+        |document| {
+            let mut title = Line::from(Span::styled("Plan · ", style));
+            title.spans.extend(
+                crate::ui::markdown::render_inline(
+                    &crate::ui::terminal_text(&document.display_name()),
+                    style,
+                )
+                .spans,
+            );
+            title
+        },
     );
-    Paragraph::new(Line::from(Span::styled(
-        title,
-        Style::default()
-            .fg(accent_color())
-            .bg(app_bg())
-            .add_modifier(Modifier::BOLD),
-    )))
-    .alignment(Alignment::Center)
-    .render(Rect::new(area.x, area.y, area.width, 1), buf);
+    Paragraph::new(title)
+        .alignment(Alignment::Center)
+        .render(Rect::new(area.x, area.y, area.width, 1), buf);
 
     if area.height > 1 {
         Paragraph::new(tab_line(app, area.width)).render(
@@ -190,7 +198,7 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
     tab_strip(&app.state.plan, width).map_or_else(
         || {
             Line::from(Span::styled(
-                "No submitted plan yet",
+                "No plan proposed yet",
                 Style::default().fg(subtle_color()).bg(app_bg()),
             ))
         },
@@ -203,7 +211,7 @@ fn body_lines(app: &App, width: u16) -> Arc<[LinkedLine]> {
     let Some(document) = plan.document() else {
         return vec![
             Line::from(Span::styled(
-                "No submitted plan yet",
+                "No plan proposed yet",
                 Style::default().fg(subtle_color()).bg(app_bg()),
             ))
             .into(),
@@ -415,31 +423,5 @@ mod tests {
         assert_eq!(buffer[(16, 1)].bg, app_bg());
         assert!(!row_text(&buffer, area, 10).contains("Back to the chat Ctrl+P"));
         assert!(row_text(&buffer, area, 11).contains("Back to the chat Ctrl+P"));
-    }
-
-    #[tokio::test]
-    async fn plan_view_body_omits_repeated_tab_title() {
-        let mut app = App::new();
-        app.state.plan.start_session("session-a");
-        let mut proposal = crate::plan::tests::proposal("ship-feature");
-        proposal.tabs.push(mimir_types::PlanTab {
-            title: "Technical Design".into(),
-            body: "## Technical Design\nUpdate Formatter".into(),
-        });
-        app.state
-            .plan
-            .set_document(test_document("session-a", "ship-feature", proposal));
-        app.state.plan.select_tab(1);
-        app.state.plan.open_view();
-        let area = Rect::new(0, 0, 80, 12);
-        let mut buffer = Buffer::empty(area);
-
-        let prepared = prepare_plan_view(&mut app, area);
-        render_plan_view(&app, &prepared, &mut buffer);
-
-        let first_body_row = row_text(&buffer, area, 3);
-        assert!(row_text(&buffer, area, 1).contains("Technical Design"));
-        assert!(first_body_row.contains("Update Formatter"));
-        assert!(!first_body_row.contains("Technical Design"));
     }
 }

@@ -60,7 +60,7 @@ impl PlanState {
         }) {
             self.workflow.restore_lifecycle(lifecycle.status);
         } else {
-            self.workflow.begin_drafting();
+            self.workflow.finish_planning();
         }
     }
 
@@ -68,12 +68,12 @@ impl PlanState {
         self.workflow.finish_planning();
     }
 
-    pub fn mark_submit_pending(&mut self) {
-        self.workflow.mark_submit_pending();
+    pub fn mark_proposal_pending(&mut self) {
+        self.workflow.mark_proposal_pending();
     }
 
-    pub fn restore_review_pending_after_refinement(&mut self) -> bool {
-        self.workflow.restore_review_pending_after_refinement()
+    pub fn restore_review_after_revision(&mut self) -> bool {
+        self.workflow.restore_review_after_revision()
     }
 
     pub fn finish_review_finalization(&mut self) -> bool {
@@ -115,18 +115,7 @@ impl PlanState {
         let Some(document) = self.document() else {
             return;
         };
-        let source_tool_id = self
-            .lifecycle
-            .as_ref()
-            .and_then(|lifecycle| lifecycle.source_tool_id.clone());
-
-        let notice_kind = self
-            .lifecycle
-            .as_ref()
-            .map_or(mimir_memory::PlanNoticeKind::Submitted, |lifecycle| {
-                lifecycle.notice_kind
-            });
-        self.lifecycle = Some(document.lifecycle(status, notice_kind, source_tool_id));
+        self.lifecycle = Some(document.lifecycle(status));
     }
 
     pub fn restore_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {
@@ -145,7 +134,7 @@ impl PlanState {
     }
 
     #[cfg(test)]
-    pub fn review_submitted_plan(&mut self, document: PlanDocument) {
+    pub fn review_sample_plan(&mut self, document: PlanDocument) {
         if !self.set_document(document) {
             return;
         }
@@ -218,14 +207,10 @@ impl PlanState {
         self.session.track_artifact(artifact);
     }
 
-    pub(crate) fn mark_unavailable(&mut self, diagnostic: String, invalid_body: bool) -> bool {
+    pub(crate) fn mark_unavailable(&mut self, diagnostic: String) -> bool {
         self.rendered_section.get_mut().take();
         self.view_open = false;
-        self.session.mark_unavailable(diagnostic, invalid_body)
-    }
-
-    pub(crate) fn refinable_artifact(&self) -> Option<&PlanArtifactSnapshot> {
-        self.session.refinable_artifact()
+        self.session.mark_unavailable(diagnostic)
     }
 
     pub fn set_document(&mut self, document: PlanDocument) -> bool {
@@ -384,10 +369,10 @@ mod tests {
         assert_eq!(chooser.selected_action(), PlanAction::ViewPlan);
     }
 
-    fn submitted_plan_moves_to_inline_review_pending() {
+    fn proposed_plan_moves_to_inline_review_pending() {
         let mut state = PlanState::default();
 
-        state.review_submitted_plan(crate::plan::tests::document(
+        state.review_sample_plan(crate::plan::tests::document(
             ("plan-id", "plan", "Plan"),
             crate::plan::tests::proposal("Plan"),
         ));
@@ -399,7 +384,7 @@ mod tests {
 
     fn review_transitions_track_implementation() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(crate::plan::tests::document(
+        state.review_sample_plan(crate::plan::tests::document(
             ("plan-id", "plan", "Plan"),
             crate::plan::tests::proposal("Plan"),
         ));
@@ -410,18 +395,18 @@ mod tests {
         assert!(!state.review_is_pending());
     }
 
-    fn review_refinement_hides_actions_then_restores_previous_choice() {
+    fn review_revision_hides_actions_then_restores_previous_choice() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(crate::plan::tests::document(
+        state.review_sample_plan(crate::plan::tests::document(
             ("plan-id", "plan", "Plan"),
             crate::plan::tests::proposal("Plan"),
         ));
         state
             .review_action_mut()
             .expect("review action should exist")
-            .select_index(1);
+            .select_index(2);
 
-        state.mark_submit_pending();
+        state.mark_proposal_pending();
 
         assert!(!state.review_is_pending());
         assert!(state.review_action().is_none());
@@ -430,27 +415,27 @@ mod tests {
             Some(mimir_memory::PlanLifecycleStatus::ReviewPending)
         );
 
-        assert!(state.restore_review_pending_after_refinement());
+        assert!(state.restore_review_after_revision());
 
         assert!(state.review_is_pending());
         assert_eq!(
             state.selected_review_action(),
             Some(PlanAction::SaveAndStop)
         );
-        assert!(!state.restore_review_pending_after_refinement());
+        assert!(!state.restore_review_after_revision());
     }
 
     fn restoring_review_lifecycle_preserves_existing_choice() {
         let mut state = PlanState::default();
-        state.review_submitted_plan(crate::plan::tests::document(
+        state.review_sample_plan(crate::plan::tests::document(
             ("plan-id", "plan", "Plan"),
             crate::plan::tests::proposal("Plan"),
         ));
         state
             .review_action_mut()
             .expect("review action should exist")
-            .select_index(1);
-        state.mark_submit_pending();
+            .select_index(2);
+        state.mark_proposal_pending();
 
         let lifecycle = state
             .lifecycle()
@@ -474,16 +459,16 @@ mod tests {
                 chooser_defaults_to_implementation_and_wraps,
             ),
             (
-                "submitted_plan_moves_to_inline_review_pending",
-                submitted_plan_moves_to_inline_review_pending,
+                "proposed_plan_moves_to_inline_review_pending",
+                proposed_plan_moves_to_inline_review_pending,
             ),
             (
                 "review_transitions_track_implementation",
                 review_transitions_track_implementation,
             ),
             (
-                "review_refinement_hides_actions_then_restores_previous_choice",
-                review_refinement_hides_actions_then_restores_previous_choice,
+                "review_revision_hides_actions_then_restores_previous_choice",
+                review_revision_hides_actions_then_restores_previous_choice,
             ),
             (
                 "restoring_review_lifecycle_preserves_existing_choice",
@@ -502,7 +487,7 @@ mod tests {
     fn current_document_tracks_artifact_and_clearing_resets_state() {
         let mut state = PlanState::default();
         let modified_at = SystemTime::UNIX_EPOCH;
-        state.review_submitted_plan(
+        state.review_sample_plan(
             PlanDocument::from_proposal(
                 "session-a".into(),
                 mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),
@@ -532,7 +517,7 @@ mod tests {
     fn session_change_clears_live_plan_artifact() {
         let mut state = PlanState::default();
         state.start_session("session-a");
-        state.review_submitted_plan(
+        state.review_sample_plan(
             PlanDocument::from_proposal(
                 "session-a".into(),
                 mimir_types::PlanArtifactIdentity::new("plan-id", "plan", "Plan"),

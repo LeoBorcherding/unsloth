@@ -1222,7 +1222,7 @@ mod tests {
         app.state.plan.start_session("session-a");
         app.state
             .plan
-            .review_submitted_plan(crate::plan::tests::document(
+            .review_sample_plan(crate::plan::tests::document(
                 ("ship-feature", "ship-feature", "ship-feature"),
                 crate::plan::tests::proposal("ship-feature"),
             ));

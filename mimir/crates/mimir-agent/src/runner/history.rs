@@ -75,49 +75,6 @@ pub(super) fn emit_session_saved(agent: &Agent, event_tx: &crate::SessionEventEm
     });
     event_tx.emit(event);
 }
-/// Accept and publish through the store's serialized goal transaction. Existing
-/// answers are already durable and must not receive another message identity.
-pub(super) async fn commit_goal_completion(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    goal: &mimir_types::GoalContext,
-    checked_revision: u64,
-    held_answer: Option<&Message>,
-) -> Result<bool> {
-    if let Some(memory) = &agent.integrations.memory {
-        let Some(outcome) = memory
-            .accept_goal_completion(agent.session_id(), goal, checked_revision, held_answer)
-            .await
-            .map_err(MimirError::from)?
-        else {
-            return Ok(false);
-        };
-        if held_answer.is_some() {
-            let entry_id = outcome.entry_ids.last().expect("held answer was appended");
-            event_tx.emit(SessionEvent::Run(crate::RunEvent::MessageCommitted {
-                entry_id: entry_id.clone(),
-            }));
-        }
-    } else {
-        let complete = match goal.controller.accept(checked_revision) {
-            Ok(complete) => complete,
-            Err(_)
-                if goal
-                    .controller
-                    .snapshot()
-                    .is_none_or(|record| record.revision != checked_revision) =>
-            {
-                return Ok(false);
-            }
-            Err(error) => return Err(MimirError::Config(error)),
-        };
-        goal.controller.acknowledge_through(complete.revision);
-    }
-    if let Some(answer) = held_answer {
-        agent.conversation.messages.lock().push(answer.clone());
-    }
-    Ok(true)
-}
 
 pub(super) async fn append_messages_with_outcome(
     agent: &Agent,
@@ -420,17 +377,13 @@ mod tests {
                 },
             };
             if pending_tools {
-                super::super::context_events::record_pending_tool_model_turn(
-                    &agent, &emitter, 1, &response,
-                )
-                .await
-                .unwrap();
+                super::super::context_events::record_model_turn(&agent, &emitter, 1, &response)
+                    .await
+                    .unwrap();
             } else {
-                super::super::context_events::record_model_response(
-                    &agent, &emitter, "noop", &response,
-                )
-                .await
-                .unwrap();
+                super::super::context_events::record_model_response(&agent, &emitter, &response)
+                    .await
+                    .unwrap();
             }
             let memory = agent.integrations.memory.as_ref().unwrap();
             // Advance the journal with identical text before the consumer drains it.

@@ -1,13 +1,13 @@
-//! Persistent goal lifecycle and completion-proposal tools.
+//! Persistent goal lifecycle tools and the reviewed completion handshake.
 
 use async_trait::async_trait;
-use mimir_types::{GoalCause, GoalCompletionProposal, GoalContext};
+use mimir_types::{GoalCause, GoalCompletion, GoalContext, GoalPhase, GoalRecord, GoalRequirement};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation,
-    ToolResult, ToolRetryPolicy, ToolUseScope,
+    ToolResult, ToolRetryPolicy,
 };
 
 fn rejected(message: impl Into<String>) -> ToolResult {
@@ -16,12 +16,14 @@ fn rejected(message: impl Into<String>) -> ToolResult {
 
 #[expect(
     clippy::result_large_err,
-    reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+    reason = "the missing-goal case is returned directly as the tool's rejection result"
 )]
 fn goal(ctx: &ToolContext) -> Result<std::sync::Arc<GoalContext>, ToolResult> {
     ctx.extensions
         .get::<GoalContext>()
-        .ok_or_else(|| rejected("This tool is only available for an active goal"))
+        .ok_or_else(|| rejected(
+            "No goal is active. Goal tools apply only to a /goal run; finish ordinary work, including an accepted plan, with a normal answer.",
+        ))
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -59,10 +61,6 @@ impl Tool for UpdateGoalTool {
         PermissionLevel::None
     }
 
-    fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::GoalOnly
-    }
-
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
@@ -78,7 +76,7 @@ impl Tool for UpdateGoalTool {
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Pause only for one genuine user decision, or block on one concrete external prerequisite. Never use either for difficulty or an actionable failure.",
+            "Only during a /goal run, shown by the goal_execution runtime section. Pause it when continuing would need an unsafe or irreversible guess; block it on a confirmed external prerequisite such as missing access. Never use either for difficulty or an actionable failure.",
         )
     }
 
@@ -107,12 +105,12 @@ impl Tool for UpdateGoalTool {
         };
         match result {
             Ok(record) => {
-                let tag = match input.action {
-                    UpdateGoalAction::Pause => "[GOAL_PAUSED]",
-                    UpdateGoalAction::Blocked => "[GOAL_BLOCKED]",
+                let state = match input.action {
+                    UpdateGoalAction::Pause => "paused",
+                    UpdateGoalAction::Blocked => "blocked",
                 };
-                ToolResult::success(format!("{tag} {message}"))
-                    .with_metadata(json!({"goalId": record.id.as_str(), "phase": record.phase}))
+                ToolResult::success(format!("Goal {state}: {message}"))
+                    .with_metadata(json!({ GOAL_DETAILS_KEY: record }))
             }
             Err(error) => rejected(error),
         }
@@ -122,10 +120,85 @@ impl Tool for UpdateGoalTool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FinishGoalInput {
-    outcome: String,
-    verification: String,
-    deliverable: mimir_types::GoalDeliverable,
+    checklist: Vec<GoalRequirement>,
+    #[serde(default)]
+    limitations: Option<String>,
 }
+
+/// The completion review's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalVerdict {
+    Accept,
+    /// One concrete gap between the objective and the evidence.
+    Gap(String),
+}
+
+/// Why the completion review returned no verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalReviewError {
+    /// The run's time ran out during the review.
+    TimeLimit,
+    Failed(String),
+}
+
+impl std::fmt::Display for GoalReviewError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimeLimit => formatter.write_str("the run reached its time limit"),
+            Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+/// A completion review that the runner performs while `finish_goal` waits.
+pub struct GoalReviewRequest {
+    pub goal: GoalRecord,
+    pub checklist: Vec<GoalRequirement>,
+    pub limitations: Option<String>,
+    pub reply: tokio::sync::oneshot::Sender<Result<GoalVerdict, GoalReviewError>>,
+}
+
+/// The tool's end of the review channel. The runner inserts it into a batch's
+/// extensions and serves each request inside that batch's own await.
+#[derive(Clone)]
+pub struct GoalReviewPort(tokio::sync::mpsc::UnboundedSender<GoalReviewRequest>);
+
+impl GoalReviewPort {
+    #[must_use]
+    pub fn channel() -> (
+        Self,
+        tokio::sync::mpsc::UnboundedReceiver<GoalReviewRequest>,
+    ) {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        (Self(sender), receiver)
+    }
+
+    async fn review(
+        &self,
+        goal: GoalRecord,
+        checklist: Vec<GoalRequirement>,
+        limitations: Option<String>,
+    ) -> Result<GoalVerdict, GoalReviewError> {
+        let (reply, verdict) = tokio::sync::oneshot::channel();
+        self.0
+            .send(GoalReviewRequest {
+                goal,
+                checklist,
+                limitations,
+                reply,
+            })
+            .map_err(|_| GoalReviewError::Failed("the completion review is not running".into()))?;
+        verdict.await.map_err(|_| {
+            GoalReviewError::Failed("the completion review ended without a verdict".into())
+        })?
+    }
+}
+
+/// Result details key holding the goal record after a completion review.
+pub const GOAL_DETAILS_KEY: &str = "goal";
+
+/// Once the review accepts, the model's final answer is the goal's report.
+const CLOSING_REPORT_REQUEST: &str = "The completion review accepted every requirement; the goal is complete. Write your closing report to the user now, as your final answer in Markdown:\n## Outcome\nWhat now works, in a sentence or two.\n## What changed\nBy area, naming the key files, and commits if you made any.\n## Verification\nThe commands or checks you ran and what they showed.\n## Decisions and assumptions\nChoices you made without the user.\n## Limitations and follow-ups\nAnything incomplete, risky, or worth doing next; say so plainly when there is nothing.\nReport only what the work shows.";
 
 type IncompleteChildren = std::sync::Arc<dyn Fn(&mimir_types::GoalId) -> Vec<String> + Send + Sync>;
 
@@ -150,7 +223,8 @@ impl Tool for FinishGoalTool {
     }
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(ToolDisplayKind::Answer, "Check goal completion")
+        ToolPresentation::new(ToolDisplayKind::Answer, "Review goal completion")
+            .with_running_title("Reviewing goal completion")
             .with_preview(crate::ToolPreviewPolicy::Compact)
     }
 
@@ -158,55 +232,47 @@ impl Tool for FinishGoalTool {
         PermissionLevel::None
     }
 
-    fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::GoalOnly
-    }
-
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "outcome": {"type": "string", "minLength": 1},
-                "verification": {"type": "string", "minLength": 1},
-                "deliverable": {
-                    "description": "Tagged report selection: {kind: final_answer, text: report} or {kind: existing_assistant, messages_back: 0}.",
-                    "oneOf": [
-                        {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "kind": {"type": "string", "const": "existing_assistant"},
-                                "messages_back": {"type": "integer", "minimum": 0, "maximum": u32::MAX}
-                            },
-                            "required": ["kind", "messages_back"]
+                "checklist": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Every requirement of the objective, in the user's terms, each with the evidence that shows it is met.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "requirement": {"type": "string", "minLength": 1},
+                            "evidence": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Observed results: commands and their output, tests, files, or sources."
+                            }
                         },
-                        {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "kind": {"type": "string", "const": "final_answer"},
-                                "text": {"type": "string", "minLength": 1}
-                            },
-                            "required": ["kind", "text"]
-                        }
-                    ]
+                        "required": ["requirement", "evidence"]
+                    }
+                },
+                "limitations": {
+                    "type": "string",
+                    "description": "Known gaps or caveats that do not block the objective."
                 }
             },
-            "required": ["outcome", "verification", "deliverable"]
+            "required": ["checklist"]
         })
     }
 
     fn contract(&self) -> ToolContract {
         crate::explicit_contract(
             self,
-            "Submit the goal's closing report for evidence-based completion verification.",
-            "Call alone after verifying the full objective. Required fields are outcome, verification, and deliverable. deliverable is a tagged object: {kind: final_answer, text: report} holds the complete report for verbatim publication on acceptance; {kind: existing_assistant, messages_back: 0} selects the assistant text accompanying this call. messages_back counts every assistant message, including tool-only messages; 1 selects the preceding assistant message. Select an existing answer only if it already covers the final state. The report must say what was delivered, key changes, verification evidence, and how to use the result when relevant. Acceptance ends the run without another closing response; a retry provides a concrete gap.",
+            "Only during a /goal run, shown by the goal_execution runtime section: ask an independent reviewer to confirm the goal is complete. Ordinary requests and accepted plans end with a normal answer instead.",
+            "Call alone, after verifying the whole objective. List every requirement of the objective in the user's terms with the evidence you observed for it. The reviewer checks each entry against the tool results in the conversation. On acceptance the goal completes and you write the closing report; otherwise the result names one gap to close before calling again.",
             &[
-                r#"{"outcome":"Completed the task","verification":"Commands and observed results","deliverable":{"kind":"final_answer","text":"Full closing report, including limitations."}}"#,
-                r#"{"outcome":"Completed the task","verification":"Commands and observed results","deliverable":{"kind":"existing_assistant","messages_back":0}}"#,
+                r#"{"checklist":[{"requirement":"`mimir export` writes CSV","evidence":"cargo run -- export --format csv wrote out.csv; header and 3 rows checked"},{"requirement":"Existing JSON export unchanged","evidence":"cargo test export:: passed (14 tests)"}]}"#,
             ],
-            "Put kind and text/messages_back inside deliverable. Do not put final_answer or existing_assistant at the request root. A report string belongs in deliverable.text, not directly in deliverable. Markdown and newlines are supported in text; encode them as normal JSON string content. An artifact path is evidence, not a substitute for the closing report. Schema errors occur before verification; correct the shape without shortening or rewriting the report.",
+            "Evidence must come from observed results, not intentions. When the result names a gap, fix and verify it before calling again.",
         )
     }
 
@@ -215,16 +281,25 @@ impl Tool for FinishGoalTool {
             Ok(input) => input,
             Err(error) => return rejected(format!("Invalid finish_goal input: {error}")),
         };
-        let outcome = input.outcome.trim().to_string();
-        let verification = input.verification.trim().to_string();
-        if outcome.is_empty() || verification.is_empty() {
-            return rejected("outcome and verification must not be empty");
-        }
-        if let mimir_types::GoalDeliverable::FinalAnswer { text } = &input.deliverable
-            && text.trim().is_empty()
+        let checklist = input
+            .checklist
+            .into_iter()
+            .map(|entry| GoalRequirement {
+                requirement: entry.requirement.trim().to_string(),
+                evidence: entry.evidence.trim().to_string(),
+            })
+            .collect::<Vec<_>>();
+        if checklist.is_empty()
+            || checklist
+                .iter()
+                .any(|entry| entry.requirement.is_empty() || entry.evidence.is_empty())
         {
-            return rejected("final_answer text must not be empty");
+            return rejected("checklist needs at least one requirement, each with evidence");
         }
+        let limitations = input
+            .limitations
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
         let goal = match goal(ctx) {
             Ok(goal) => goal,
             Err(result) => return result,
@@ -239,20 +314,66 @@ impl Tool for FinishGoalTool {
         let Some(record) = goal.controller.snapshot() else {
             return rejected("Goal state is unavailable");
         };
-        match goal.controller.propose(
-            record.revision,
-            GoalCompletionProposal {
-                outcome,
-                verification,
-                deliverable: Some(input.deliverable),
-            },
-        ) {
-            Ok(record) => ToolResult::success("Completion proposal recorded for verification.")
-                .with_model_guidance(
-                    "[GOAL_CHECKING] End this work turn now; do not call more tools. The selected deliverable is published verbatim as the final answer on acceptance; there is no later closing response to fill gaps.",
-                )
-                .with_metadata(json!({"goalId": record.id.as_str(), "phase": record.phase})),
-            Err(error) => rejected(error),
+        if record.phase != GoalPhase::Active {
+            return rejected("finish_goal requires an active goal");
+        }
+        let Some(port) = ctx.extensions.get::<GoalReviewPort>() else {
+            return rejected("The completion review is unavailable for this call");
+        };
+        let verdict = tokio::select! {
+            biased;
+            () = ctx.cancel_token.cancelled() => return ToolResult::error("Cancelled"),
+            verdict = port.review(record.clone(), checklist.clone(), limitations.clone()) => verdict,
+        };
+        if verdict.is_err() && ctx.cancel_token.is_cancelled() {
+            return ToolResult::error("Cancelled");
+        }
+        let applied = match &verdict {
+            Ok(GoalVerdict::Accept) => goal.controller.complete(
+                record.revision,
+                GoalCompletion {
+                    checklist,
+                    limitations,
+                    completed_at: chrono::Utc::now().to_rfc3339(),
+                },
+            ),
+            Ok(GoalVerdict::Gap(gap)) => goal
+                .controller
+                .request_more_work(record.revision, gap.clone()),
+            Err(GoalReviewError::TimeLimit) => {
+                goal.controller
+                    .pause(record.revision, GoalCause::TimeLimit, None)
+            }
+            Err(GoalReviewError::Failed(error)) => goal.controller.pause(
+                record.revision,
+                GoalCause::ReviewUnavailable,
+                Some(error.clone()),
+            ),
+        };
+        let record = match applied {
+            Ok(record) => record,
+            Err(error) => {
+                return rejected(format!("The goal changed during the review: {error}"));
+            }
+        };
+        // The transcript renders an accepted goal's card from this record.
+        let metadata = json!({ GOAL_DETAILS_KEY: record });
+        match verdict {
+            Ok(GoalVerdict::Accept) => ToolResult::success("Accepted.")
+                .with_model_guidance(CLOSING_REPORT_REQUEST)
+                .with_metadata(metadata),
+            Ok(GoalVerdict::Gap(gap)) => ToolResult::success(format!(
+                "Not complete yet: {gap}\nClose this gap and verify it, then call finish_goal again."
+            ))
+            .with_metadata(metadata),
+            Err(GoalReviewError::TimeLimit) => ToolResult::error(
+                "The run reached its time limit during the completion review; the goal is paused.",
+            )
+            .with_metadata(metadata),
+            Err(GoalReviewError::Failed(error)) => ToolResult::error(format!(
+                "The completion review could not run ({error}); the goal is paused until the user resumes it."
+            ))
+            .with_metadata(metadata),
         }
     }
 }
@@ -260,7 +381,7 @@ impl Tool for FinishGoalTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_types::{GoalController, GoalDuration, GoalId, GoalPhase, GoalRecord};
+    use mimir_types::{GoalController, GoalDuration, GoalId};
 
     fn record() -> GoalRecord {
         GoalRecord {
@@ -270,11 +391,11 @@ mod tests {
             phase: GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 1,
-            proposal: None,
             completion: None,
-            requested_duration: GoalDuration::from_seconds(300),
+            requested_duration: GoalDuration::from_seconds(1_800),
+            started_at: "2026-09-28T10:00:00Z".to_string(),
         }
     }
 
@@ -290,78 +411,150 @@ mod tests {
         (ctx, goal)
     }
 
-    #[tokio::test]
-    async fn pause_and_block_are_semantic_transitions_without_revisions() {
-        let (ctx, goal) = context();
-        let paused = UpdateGoalTool
-            .execute(
-                json!({"action": "pause", "message": "Choose the public format"}),
-                &ctx,
-            )
-            .await;
-        assert!(!paused.is_error, "{}", paused.content);
-        assert!(paused.content.starts_with("[GOAL_PAUSED]"));
-        assert_eq!(goal.controller.snapshot().unwrap().phase, GoalPhase::Paused);
-        assert!(paused.content.find("revision").is_none());
+    const CHECKLIST: &str =
+        r#"{"checklist":[{"requirement":"Ship it","evidence":"cargo test passed"}]}"#;
+
+    /// Serves one review with `verdict` and returns the request it saw.
+    fn serve(
+        ctx: &crate::ToolContext,
+        verdict: Result<GoalVerdict, GoalReviewError>,
+    ) -> tokio::task::JoinHandle<Option<GoalReviewRequest>> {
+        let (port, mut requests) = GoalReviewPort::channel();
+        ctx.extensions.insert(port);
+        tokio::spawn(async move {
+            let mut request = requests.recv().await?;
+            let reply = std::mem::replace(&mut request.reply, tokio::sync::oneshot::channel().0);
+            let _ = reply.send(verdict);
+            Some(request)
+        })
     }
 
     #[tokio::test]
-    async fn finish_records_a_proposal_but_does_not_complete() {
-        let (ctx, goal) = context();
-        let result = FinishGoalTool::new(|_| Vec::new())
-            .execute(
-                json!({"outcome": "Implemented it", "verification": "Focused tests passed", "deliverable": {"kind": "final_answer", "text": "ABC"}}),
-                &ctx,
-            )
-            .await;
-        assert!(!result.is_error, "{}", result.content);
-        assert_eq!(
-            result.content,
-            "Completion proposal recorded for verification."
-        );
-        let guidance = result
-            .model_guidance
-            .as_deref()
-            .expect("model-only guidance");
-        assert!(guidance.starts_with("[GOAL_CHECKING]"));
-        assert!(guidance.contains("do not call more tools"));
-        assert!(guidance.contains("no later closing response"));
-        let record = goal.controller.snapshot().unwrap();
-        assert_eq!(record.phase, GoalPhase::Checking);
-        assert!(record.proposal.is_some());
-        assert!(record.completion.is_none());
-    }
-
-    #[tokio::test]
-    async fn finish_requires_exactly_one_nonempty_deliverable() {
-        for deliverable in [
-            Value::Null,
-            json!({"kind": "final_answer", "text": "  "}),
-            json!({"kind": "final_answer", "text": "ABC", "messages_back": 0}),
-            json!({"kind": "existing_assistant", "messages_back": -1}),
-            json!({"kind": "existing_assistant", "messages_back": 0, "text": "ABC"}),
+    async fn update_goal_pauses_or_blocks_the_active_goal() {
+        for (action, phase) in [
+            ("pause", GoalPhase::Paused),
+            ("blocked", GoalPhase::Blocked),
         ] {
             let (ctx, goal) = context();
-            let result = FinishGoalTool::new(|_| Vec::new())
+            let result = UpdateGoalTool
                 .execute(
-                    json!({
-                        "outcome": "done", "verification": "checked", "deliverable": deliverable
-                    }),
+                    json!({"action": action, "message": "Choose the public format"}),
                     &ctx,
                 )
                 .await;
-            assert!(result.is_error);
-            assert_eq!(goal.controller.snapshot().unwrap().phase, GoalPhase::Active);
+            assert!(!result.is_error, "{}", result.content);
+            assert!(result.content.ends_with(": Choose the public format"));
+            assert_eq!(goal.controller.snapshot().unwrap().phase, phase);
         }
     }
 
     #[tokio::test]
-    async fn finish_rejects_active_goal_children() {
+    async fn accepted_review_completes_the_goal_and_asks_for_the_report() {
         let (ctx, goal) = context();
-        let result = FinishGoalTool::new(|_| vec!["agent-1".to_string()])
-            .execute(json!({"outcome": "done", "verification": "checked", "deliverable": {"kind": "existing_assistant", "messages_back": 1}}), &ctx)
+        let reviewer = serve(&ctx, Ok(GoalVerdict::Accept));
+        let result = FinishGoalTool::new(|_| Vec::new())
+            .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let guidance = result.model_guidance.as_deref().unwrap();
+        for section in [
+            "## Outcome",
+            "## What changed",
+            "## Verification",
+            "## Decisions and assumptions",
+            "## Limitations and follow-ups",
+        ] {
+            assert!(guidance.contains(section), "{section}");
+        }
+        let request = reviewer.await.unwrap().unwrap();
+        assert_eq!(request.goal.objective, "Deliver the change");
+        assert_eq!(request.checklist[0].evidence, "cargo test passed");
+        let record = goal.controller.snapshot().unwrap();
+        assert_eq!(record.phase, GoalPhase::Complete);
+        assert_eq!(record.completion.unwrap().checklist, request.checklist);
+    }
+
+    #[tokio::test]
+    async fn a_review_gap_keeps_the_goal_active_and_a_failed_or_timed_out_review_pauses_it() {
+        let (ctx, goal) = context();
+        serve(&ctx, Ok(GoalVerdict::Gap("Run the CLI entry point".into())));
+        let result = FinishGoalTool::new(|_| Vec::new())
+            .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
+            .await;
+        assert!(!result.is_error);
+        assert!(result.content.contains("Run the CLI entry point"));
+        let record = goal.controller.snapshot().unwrap();
+        assert_eq!(record.phase, GoalPhase::Active);
+        assert_eq!(
+            record.review_gap.as_deref(),
+            Some("Run the CLI entry point")
+        );
+
+        for (error, cause) in [
+            (
+                GoalReviewError::Failed("provider offline".into()),
+                GoalCause::ReviewUnavailable,
+            ),
+            (GoalReviewError::TimeLimit, GoalCause::TimeLimit),
+        ] {
+            let (ctx, goal) = context();
+            serve(&ctx, Err(error));
+            let result = FinishGoalTool::new(|_| Vec::new())
+                .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
+                .await;
+            assert!(result.is_error);
+            let record = goal.controller.snapshot().unwrap();
+            assert_eq!(record.phase, GoalPhase::Paused);
+            assert_eq!(record.cause, cause);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stale_verdict_does_not_override_a_concurrent_edit() {
+        let (ctx, goal) = context();
+        let (port, mut requests) = GoalReviewPort::channel();
+        ctx.extensions.insert(port);
+        let controller = goal.controller.clone();
+        tokio::spawn(async move {
+            let request = requests.recv().await.unwrap();
+            let current = controller.snapshot().unwrap();
+            controller
+                .edit(current.revision, "A new objective".into())
+                .unwrap();
+            let _ = request.reply.send(Ok(GoalVerdict::Accept));
+        });
+        let result = FinishGoalTool::new(|_| Vec::new())
+            .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
             .await;
         assert!(result.is_error);
+        assert!(result.content.contains("changed during the review"));
         assert_eq!(goal.controller.snapshot().unwrap().phase, GoalPhase::Active);
+    }
+
+    #[tokio::test]
+    async fn invalid_checklists_children_and_missing_reviewers_are_rejected_before_review() {
+        for input in [
+            json!({}),
+            json!({"checklist": []}),
+            json!({"checklist": [{"requirement": " ", "evidence": "x"}]}),
+            json!({"checklist": [{"requirement": "x", "evidence": ""}]}),
+            json!({"checklist": [{"requirement": "x", "evidence": "y"}], "unexpected": true}),
+        ] {
+            let (ctx, goal) = context();
+            let result = FinishGoalTool::new(|_| Vec::new())
+                .execute(input, &ctx)
+                .await;
+            assert!(result.is_error);
+            assert_eq!(goal.controller.snapshot().unwrap().phase, GoalPhase::Active);
+        }
+        let (ctx, _) = context();
+        let children = FinishGoalTool::new(|_| vec!["agent-1".to_string()])
+            .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
+            .await;
+        assert!(children.content.contains("agent-1"));
+        let unreviewed = FinishGoalTool::new(|_| Vec::new())
+            .execute(serde_json::from_str(CHECKLIST).unwrap(), &ctx)
+            .await;
+        assert!(unreviewed.content.contains("review is unavailable"));
     }
 }

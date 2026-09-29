@@ -150,8 +150,6 @@ fn nonempty_goal(
     })
 }
 
-const MIN_GOAL_DURATION_SECONDS: u64 = 30 * 60;
-
 fn parse_goal_duration(token: &str) -> Result<GoalDuration, SessionCommandParseError> {
     let (amount, multiplier) = match token.as_bytes().split_last() {
         Some((b'm', amount)) => (amount, 60),
@@ -165,7 +163,6 @@ fn parse_goal_duration(token: &str) -> Result<GoalDuration, SessionCommandParseE
         .ok_or_else(invalid_goal_duration)?;
     let seconds = amount
         .checked_mul(multiplier)
-        .filter(|seconds| *seconds >= MIN_GOAL_DURATION_SECONDS)
         .and_then(GoalDuration::from_seconds)
         .ok_or_else(invalid_goal_duration)?;
     Ok(seconds)

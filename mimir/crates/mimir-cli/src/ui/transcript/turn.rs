@@ -1,4 +1,5 @@
 use crate::ui::hyperlink::LinkedLine;
+use mimir_types::proposed_plan;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::state::{ToolStatus, Turn, TurnPart, TurnRole};
@@ -50,6 +51,7 @@ pub(super) fn parts_output_mode(
 #[derive(Debug, Default, Clone)]
 pub(super) struct PartsRenderCache {
     assistant_markdown: StreamingAssistantMessageCache,
+    plan_stages: super::plan_card::StageRows,
     configuration: Option<(u16, ToolOutputMode, bool, u64)>,
     blocks: HashMap<usize, CachedBlock>,
 }
@@ -72,6 +74,7 @@ impl PartsRenderCache {
         if let Some((old_width, old_mode, old_details, old_theme)) = self.configuration {
             if old_width != width || old_details != details || old_theme != configuration.3 {
                 self.blocks.clear();
+                self.plan_stages = super::plan_card::StageRows::default();
             } else if old_mode != mode {
                 self.blocks
                     .retain(|_, block| parts_output_mode(&block.source, mode).is_none());
@@ -195,7 +198,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<LinkedLine> {
             }
             TurnPart::Thinking(_)
             | TurnPart::Tool(_)
-            | TurnPart::PlanReady(_)
+            | TurnPart::Plan(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
@@ -435,14 +438,25 @@ fn render_part_segments(
             }
             let part_segments = match part {
                 TurnPart::Text(content) if render_active_text => {
-                    let cell = TranscriptCell::Assistant {
-                        content: content.content(),
-                    };
-                    match live_cache.as_deref_mut() {
-                        Some(cache) => cell
-                            .display_line_segments_streaming(width, &mut cache.assistant_markdown),
-                        None => vec![RenderedSegment::from(cell.display_lines(width))],
+                    let content = proposed_plan::without_partial_tag(content.content());
+                    if has_plan_block(content) {
+                        let stages = live_cache
+                            .as_deref_mut()
+                            .map(|cache| &mut cache.plan_stages);
+                        plan_text_segments(content, width, stages)
+                    } else {
+                        let cell = TranscriptCell::Assistant { content };
+                        match live_cache.as_deref_mut() {
+                            Some(cache) => cell.display_line_segments_streaming(
+                                width,
+                                &mut cache.assistant_markdown,
+                            ),
+                            None => vec![RenderedSegment::from(cell.display_lines(width))],
+                        }
                     }
+                }
+                TurnPart::Text(content) if has_plan_block(content.content()) => {
+                    plan_text_segments(content.content(), width, None)
                 }
                 TurnPart::Text(content) => vec![RenderedSegment::from(
                     TranscriptCell::Assistant {
@@ -478,9 +492,13 @@ fn render_part_segments(
                     TranscriptCell::PluginSnapshot { snapshot }.display_lines(width),
                 )],
                 TurnPart::Tool(tool) => vec![tool_lines(tool, width, output_mode)],
-                TurnPart::PlanReady(preview) => vec![RenderedSegment::from(
-                    TranscriptCell::PlanReady { preview }.display_lines(width),
-                )],
+                TurnPart::Plan(card) => {
+                    vec![RenderedSegment::from(super::plan_card::plan_card_lines(
+                        card,
+                        width,
+                        &mut super::plan_card::StageRows::default(),
+                    ))]
+                }
                 TurnPart::WorkDuration(duration) => {
                     vec![RenderedSegment::from(work_duration_lines(*duration, width))]
                 }
@@ -664,6 +682,40 @@ fn plugin_notice_lines(
         })
         .collect::<Vec<_>>()
         .into()
+}
+
+fn has_plan_block(content: &str) -> bool {
+    content.contains(proposed_plan::OPEN_TAG)
+}
+
+/// Answer text still carrying a plan block (while it streams) renders like
+/// its committed form: prose, then the card. `stages` keeps the rows of stages
+/// already written, so each frame renders only the one still streaming.
+fn plan_text_segments(
+    content: &str,
+    width: u16,
+    stages: Option<&mut super::plan_card::StageRows>,
+) -> Vec<RenderedSegment> {
+    let parts = crate::state::split_plan_blocks(vec![TurnPart::Text(content.to_string().into())]);
+    let mut fresh = super::plan_card::StageRows::default();
+    let stages = stages.unwrap_or(&mut fresh);
+    let mut segments = Vec::new();
+    for part in &parts {
+        let lines = match part {
+            TurnPart::Text(text) => TranscriptCell::Assistant {
+                content: text.content(),
+            }
+            .display_lines(width),
+            TurnPart::Plan(card) => super::plan_card::plan_card_lines(card, width, stages),
+            _ => Vec::new(),
+        };
+        if lines.is_empty() {
+            continue;
+        }
+        push_segment_gap_if_needed(&mut segments);
+        segments.push(RenderedSegment::from(lines));
+    }
+    segments
 }
 
 fn push_rendered_part(

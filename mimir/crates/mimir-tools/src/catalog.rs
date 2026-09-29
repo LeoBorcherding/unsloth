@@ -11,7 +11,7 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::{PermissionLevel, Tool, ToolContract, ToolUseScope};
+use crate::{PermissionLevel, Tool, ToolContract};
 
 /// Stable provenance for one catalog contribution owner.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -65,7 +65,6 @@ pub struct ToolDescriptor {
     validator: Arc<jsonschema::Validator>,
     normalization: crate::input_normalization::Policy,
     permission_level: PermissionLevel,
-    use_scope: ToolUseScope,
 }
 
 impl PartialEq for ToolDescriptor {
@@ -73,7 +72,6 @@ impl PartialEq for ToolDescriptor {
         self.normalization == other.normalization
             && self.contract == other.contract
             && self.permission_level == other.permission_level
-            && self.use_scope == other.use_scope
     }
 }
 
@@ -100,14 +98,11 @@ impl ToolDescriptor {
                 == std::any::TypeId::of::<crate::anchor_edit::EditFileTool>()
             {
                 crate::input_normalization::Policy::Edit
-            } else if tool.type_id() == std::any::TypeId::of::<crate::goal::FinishGoalTool>() {
-                crate::input_normalization::Policy::FinishGoal
             } else {
                 crate::input_normalization::Policy::Schema
             },
             contract,
             permission_level: tool.permission_level(),
-            use_scope: tool.use_scope(),
         })
     }
 
@@ -147,11 +142,6 @@ impl ToolDescriptor {
     #[must_use]
     pub const fn permission_level(&self) -> PermissionLevel {
         self.permission_level
-    }
-
-    #[must_use]
-    pub const fn use_scope(&self) -> ToolUseScope {
-        self.use_scope
     }
 }
 
@@ -209,9 +199,9 @@ pub enum ToolCatalogError {
         owner: ToolOwner,
     },
     InvalidDescriptor(String),
+    /// A replacement changed the permission category of the tool it replaces.
     PolicyFloor {
         name: String,
-        reason: &'static str,
     },
 }
 
@@ -249,10 +239,10 @@ impl fmt::Display for ToolCatalogError {
             Self::InvalidDescriptor(reason) => {
                 write!(formatter, "invalid tool descriptor: {reason}")
             }
-            Self::PolicyFloor { name, reason } => {
+            Self::PolicyFloor { name } => {
                 write!(
                     formatter,
-                    "replacement for `{name}` weakens its policy floor: {reason}"
+                    "replacement for `{name}` changes its permission category"
                 )
             }
         }
@@ -331,19 +321,14 @@ impl ToolFilterContribution {
     }
 }
 
-#[derive(Clone, Copy)]
-struct SlotFloor {
-    permission_level: PermissionLevel,
-    use_scope: ToolUseScope,
-}
-
 struct ToolEntry {
     owner: ToolOwner,
     generation: ToolGeneration,
     descriptor: ToolDescriptor,
     tool: Arc<dyn Tool>,
     predecessor: Option<ToolGeneration>,
-    floor: SlotFloor,
+    /// The slot's permission category; replacements must keep it.
+    floor: PermissionLevel,
     gate: Arc<LeaseGate>,
 }
 
@@ -553,10 +538,7 @@ impl ToolCatalogBatch {
         for (mutation, generation) in self.mutations.into_iter().zip(generations) {
             let (descriptor, tool, predecessor, floor, predecessor_pin) = match mutation {
                 StagedToolMutation::Add { descriptor, tool } => {
-                    let floor = SlotFloor {
-                        permission_level: descriptor.permission_level,
-                        use_scope: descriptor.use_scope,
-                    };
+                    let floor = descriptor.permission_level;
                     (descriptor, tool, None, floor, None)
                 }
                 StagedToolMutation::Takeover {
@@ -938,30 +920,15 @@ fn live_predecessor(
 
 fn validate_floor(
     name: &str,
-    floor: SlotFloor,
+    floor: PermissionLevel,
     descriptor: &ToolDescriptor,
 ) -> Result<(), ToolCatalogError> {
-    if descriptor.permission_level != floor.permission_level {
+    if descriptor.permission_level != floor {
         return Err(ToolCatalogError::PolicyFloor {
             name: name.to_string(),
-            reason: "permission category",
-        });
-    }
-    if !scope_is_subset(descriptor.use_scope, floor.use_scope) {
-        return Err(ToolCatalogError::PolicyFloor {
-            name: name.to_string(),
-            reason: "mode scope",
         });
     }
     Ok(())
-}
-
-const fn scope_is_subset(candidate: ToolUseScope, floor: ToolUseScope) -> bool {
-    match floor {
-        ToolUseScope::AllModes => true,
-        ToolUseScope::PlanOnly => matches!(candidate, ToolUseScope::PlanOnly),
-        ToolUseScope::GoalOnly => matches!(candidate, ToolUseScope::GoalOnly),
-    }
 }
 
 /// Immutable consumer view. Additional filters can only deny catalog entries.
@@ -1280,77 +1247,20 @@ mod tests {
     use crate::{ToolContext, ToolResult};
 
     #[test]
-    fn goal_report_repair_is_native_bounded_and_preserves_the_report() {
+    fn finish_goal_examples_satisfy_its_schema() {
         let descriptor =
             ToolDescriptor::from_tool(&crate::goal::FinishGoalTool::new(|_| vec![])).unwrap();
-        for text in ["See the closing report in the final answer.".to_string(), "# Report\n\n| PR | Verdict |\n|---|---|\n| λ | KEEP |\n\nBraces { }, \"quotes\", \\ and JSON-looking text: [1,2]".repeat(100)] {
-            let original = serde_json::json!({"outcome":"done","verification":"observed checks","deliverable":text});
-            let (effective, repairs) = descriptor.normalize_input(original.clone());
-            assert_eq!(effective["deliverable"], serde_json::json!({"kind":"final_answer","text":text}));
-            assert_eq!(original["deliverable"], text);
-            assert_eq!(repairs.len(), 1);
-            assert!(descriptor.validate_input(&effective).is_ok());
-            assert_eq!(descriptor.normalize_input(effective.clone()), (effective, vec![]));
-        }
-        let impostor = ToolDescriptor::from_tool(&NamedTool::new("finish_goal", "plugin")).unwrap();
-        assert_eq!(
-            impostor.normalization,
-            crate::input_normalization::Policy::Schema
-        );
-        let oversized = serde_json::json!({"outcome":"done","verification":"checked","deliverable":"x".repeat(1024 * 1024)});
-        assert_eq!(
-            descriptor.normalize_input(oversized.clone()),
-            (oversized, vec![])
-        );
-    }
-
-    #[test]
-    fn goal_rejections_teach_the_shape_without_parsing_prose_or_echoing_reports() {
-        let descriptor =
-            ToolDescriptor::from_tool(&crate::goal::FinishGoalTool::new(|_| vec![])).unwrap();
-        for fields in [
-            serde_json::json!({"deliverable":"report","final_answer":"different report"}),
-            serde_json::json!({"existing_assistant":0}),
-            serde_json::json!({"deliverable":{"artifact_path":"REPORT.md","report":"text"}}),
-            serde_json::json!({"deliverable":["report"]}),
-            serde_json::json!({"deliverable":"{\"kind\":\"final_answer\",\"text\":\"truncated"}),
-            serde_json::json!({"deliverable":""}),
-        ] {
-            let mut input = serde_json::json!({"outcome":"done","verification":"checked"});
-            input
-                .as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
-            assert_eq!(
-                descriptor.normalize_input(input.clone()),
-                (input.clone(), vec![])
-            );
-            let error = descriptor.validate_input(&input).unwrap_err();
-            assert!(error.contains("Canonical example:"));
-            assert!(error.contains(r#""deliverable":{"kind":"final_answer""#));
-            assert!(!error.contains("JSON parsing failed"));
-            assert!(error.len() < 1100);
-        }
-        let input = serde_json::json!({"outcome":"done","verification":"checked","deliverable":"private report text".repeat(1000)});
-        let error = descriptor.validate_input(&input).unwrap_err();
-        assert!(error.contains("kind: \"final_answer\""));
-        assert!(!error.contains("private report"));
         for example in &descriptor.contract().examples {
             descriptor
                 .validate_input(&serde_json::from_str(example).unwrap())
                 .unwrap();
         }
-        let encoded = serde_json::json!({"outcome":"done","verification":"checked","deliverable":r#"{"kind":"final_answer","text":"report"}"#});
-        let (effective, repairs) = descriptor.normalize_input(encoded);
-        assert_eq!(effective["deliverable"]["text"], "report");
-        assert_eq!(repairs.len(), 1);
     }
 
     struct NamedTool {
         name: &'static str,
         value: &'static str,
         permission: PermissionLevel,
-        scope: ToolUseScope,
         drop_signal: Option<DropSignal>,
 
         available: Option<Arc<AtomicBool>>,
@@ -1370,7 +1280,6 @@ mod tests {
                 name,
                 value,
                 permission: PermissionLevel::ReadOnly,
-                scope: ToolUseScope::AllModes,
                 drop_signal: None,
 
                 available: None,
@@ -1396,10 +1305,6 @@ mod tests {
 
         fn permission_level(&self) -> PermissionLevel {
             self.permission
-        }
-
-        fn use_scope(&self) -> ToolUseScope {
-            self.scope
         }
 
         fn is_available(&self) -> bool {
@@ -1430,7 +1335,6 @@ mod tests {
             name,
             value,
             permission: PermissionLevel::ReadOnly,
-            scope: ToolUseScope::AllModes,
             drop_signal: None,
             available: Some(available),
         })
@@ -1754,12 +1658,10 @@ mod tests {
         let catalog = ToolCatalog::new();
         let mut original = NamedTool::new("write", "original");
         original.permission = PermissionLevel::Write;
-        original.scope = ToolUseScope::PlanOnly;
         let original = catalog.add(owner("host"), Arc::new(original)).unwrap();
 
         let mut weaker_permission = NamedTool::new("write", "replacement");
         weaker_permission.permission = PermissionLevel::ReadOnly;
-        weaker_permission.scope = ToolUseScope::PlanOnly;
         assert!(matches!(
             catalog.takeover(
                 owner("guest"),
@@ -1776,7 +1678,6 @@ mod tests {
         ] {
             let mut changed_category = NamedTool::new("write", "replacement");
             changed_category.permission = permission;
-            changed_category.scope = ToolUseScope::PlanOnly;
             assert!(matches!(
                 catalog.takeover(
                     owner("guest"),
@@ -1799,17 +1700,5 @@ mod tests {
                 Err(ToolCatalogError::PolicyFloor { .. })
             ));
         }
-
-        let mut broader_scope = NamedTool::new("write", "replacement");
-        broader_scope.permission = PermissionLevel::Write;
-        broader_scope.scope = ToolUseScope::AllModes;
-        assert!(matches!(
-            catalog.takeover(
-                owner("guest"),
-                original.generation(),
-                Arc::new(broader_scope)
-            ),
-            Err(ToolCatalogError::PolicyFloor { .. })
-        ));
     }
 }

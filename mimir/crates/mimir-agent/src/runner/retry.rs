@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Agent, ExecutionController, SessionMode, events::AgentControl};
+use crate::{Agent, ExecutionController, events::AgentControl};
 
 use super::{context_events::record_completed_model_turn, request};
 #[derive(Clone, Copy)]
@@ -72,7 +72,6 @@ pub(super) async fn handle_failed_provider_attempt(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
-    session_mode: SessionMode,
     model: &str,
     retry_count: &mut u32,
     stream_retry_count: &mut u32,
@@ -81,7 +80,7 @@ pub(super) async fn handle_failed_provider_attempt(
 ) -> Result<RetryRequest> {
     if error.is_context_limit() || retry_plan.is_none() {
         let failed_response = request::provider_error_response(model, &error);
-        record_completed_model_turn(agent, event_tx, turn, &failed_response, session_mode).await?;
+        record_completed_model_turn(agent, event_tx, turn, &failed_response).await?;
         return Err(error);
     }
     let retry_plan = retry_plan.expect("retry plan checked above");

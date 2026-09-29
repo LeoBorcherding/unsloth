@@ -7,7 +7,7 @@ use mimir_types::{Message, Result, StopReason, ToolResultContent, Usage};
 
 use super::history;
 use crate::{
-    Agent, SessionMode,
+    Agent,
     context_analyzer::ContextAnalysis,
     events::{
         ContextEvent, ContextSnapshot, RunEvent, SessionEvent, ToolResultStats, TurnEvent,
@@ -271,16 +271,6 @@ pub(super) async fn emit_required_agent_event(
 pub(super) async fn record_model_response(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    model: &str,
-    response: &CompletionResponse,
-) -> Result<Usage> {
-    record_model_response_as_distinct_turn(agent, event_tx, model, response).await
-}
-
-pub(super) async fn record_model_response_as_distinct_turn(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    _model: &str,
     response: &CompletionResponse,
 ) -> Result<Usage> {
     let turn_usage = response.usage.clone();
@@ -307,42 +297,16 @@ pub(super) async fn record_model_response_as_distinct_turn(
     Ok(cumulative)
 }
 
-pub(super) async fn record_pending_tool_model_turn(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    turn: u32,
-    response: &CompletionResponse,
-) -> Result<Usage> {
-    // Commit the original assistant response before tool admission. Effective tool
-    // inputs are recorded separately by admission, never by rewriting this entry.
-    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let cumulative = record_model_response(agent, event_tx, model, response).await?;
-    emit_projected_context_snapshot(agent, event_tx, turn).await;
-    emit_turn_complete(
-        agent,
-        event_tx,
-        turn,
-        &response.stop_reason,
-        &response.usage,
-    )
-    .await?;
-    Ok(cumulative)
-}
+/// Commits the original assistant response. A tool-use response is committed
+/// before tool admission; effective tool inputs are recorded separately by
+/// admission, never by rewriting this entry.
 pub(super) async fn record_completed_model_turn(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     turn: u32,
     response: &CompletionResponse,
-    session_mode: SessionMode,
 ) -> Result<Usage> {
-    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let cumulative = if session_mode == SessionMode::Plan {
-        // Plan submissions and intermediate answers should remain visible as separate
-        // assistant turns in the transcript.
-        record_model_response_as_distinct_turn(agent, event_tx, model, response).await?
-    } else {
-        record_model_response(agent, event_tx, model, response).await?
-    };
+    let cumulative = record_model_response(agent, event_tx, response).await?;
 
     emit_projected_context_snapshot(agent, event_tx, turn).await;
     emit_turn_complete(
@@ -362,9 +326,7 @@ pub(super) async fn record_cancelled_model_turn(
     turn: u32,
     response: &CompletionResponse,
 ) -> Result<Usage> {
-    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
-    let cumulative =
-        record_model_response_as_distinct_turn(agent, event_tx, model, response).await?;
+    let cumulative = record_model_response(agent, event_tx, response).await?;
     emit_turn_complete(
         agent,
         event_tx,
@@ -381,13 +343,12 @@ pub(super) async fn record_model_turn(
     event_tx: &crate::SessionEventEmitter,
     turn: u32,
     response: &CompletionResponse,
-    session_mode: SessionMode,
 ) -> Result<Usage> {
     if response.stop_reason == StopReason::Cancelled {
         return record_cancelled_model_turn(agent, event_tx, turn, response).await;
     }
 
-    record_completed_model_turn(agent, event_tx, turn, response, session_mode).await
+    record_completed_model_turn(agent, event_tx, turn, response).await
 }
 
 pub(super) fn current_message_count(agent: &Agent) -> usize {

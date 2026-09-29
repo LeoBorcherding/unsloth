@@ -58,8 +58,15 @@ pub(super) fn render_composer_status(app: &App, area: Rect, buf: &mut Buffer) {
     let gap = usize::from(right_width > 0);
     let left_width = usize::from(area.width).saturating_sub(right_width.saturating_add(gap));
 
-    Paragraph::new(Line::from(truncate_spans_to_width(lifecycle, left_width)))
-        .render(Rect::new(area.x, area.y, left_width as u16, 1), buf);
+    Paragraph::new(Line::from(truncate_spans_to_width(lifecycle, left_width))).render(
+        Rect::new(
+            area.x,
+            area.y,
+            u16::try_from(left_width).unwrap_or(area.width),
+            1,
+        ),
+        buf,
+    );
     if right_width > 0 {
         let x = area
             .right()

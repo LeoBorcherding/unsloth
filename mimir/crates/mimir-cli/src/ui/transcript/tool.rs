@@ -81,6 +81,11 @@ pub(super) fn tool_lines(
     {
         return render::answered_user_request_lines(tool, response, width).into();
     }
+    if tool.status == ToolStatus::Done
+        && let Some(goal) = &tool.completed_goal
+    {
+        return super::goal_card::goal_card_lines(goal, width).into();
+    }
     if tool_is_groupable_subagent(tool) {
         return grouped_subagent_lines(&[tool], width, output_mode);
     }

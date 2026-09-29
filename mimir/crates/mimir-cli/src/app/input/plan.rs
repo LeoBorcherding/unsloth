@@ -12,7 +12,7 @@ impl App {
         }
     }
 
-    pub(super) async fn handle_plan_review_action(&mut self, action: PlanReviewInputAction) {
+    pub(super) fn handle_plan_review_action(&mut self, action: PlanReviewInputAction) {
         if !self.state.plan.review_is_pending() {
             return;
         }

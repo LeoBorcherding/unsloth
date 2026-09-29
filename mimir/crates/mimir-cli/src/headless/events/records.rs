@@ -9,6 +9,17 @@ use crate::{
 
 use super::super::{mode_name, path_string};
 use super::state::RunState;
+use crate::plan::PlanDocument;
+
+fn plan_json(plan: &PlanDocument) -> Value {
+    json!({
+        "name": plan.display_name(),
+        "path": path_string(&plan.path),
+        "markdown": crate::plan::strip_frontmatter(&plan.markdown).trim(),
+        "sections": plan.proposal.tabs,
+        "stages": plan.proposal.delivery_steps,
+    })
+}
 
 #[expect(
     clippy::too_many_lines,
@@ -134,15 +145,9 @@ pub(in crate::headless) fn event_record(
             "artifact_path": &compaction.artifact_path,
             "artifact_strategy": &compaction.artifact_strategy,
         }),
-        EventOutcome::PlanSubmitted(plan) => json!({
-            "event": "plan_submitted",
-            "name": &plan.plan.name,
-            "plan_path": state.plan_path().map(path_string),
-        }),
-        EventOutcome::PlanUpdated(plan) => json!({
-            "event": "plan_updated",
-            "name": &plan.plan.name,
-            "plan_path": state.plan_path().map(path_string),
+        EventOutcome::PlanProposed(_) => json!({
+            "event": "plan_proposed",
+            "plan": state.plan().map(plan_json),
         }),
         EventOutcome::ModeSelected {
             selected,
@@ -365,8 +370,12 @@ pub(in crate::headless) fn summary_record(
         "mode": mode_name(mode),
         "provider": connection.display_label(),
         "trace_path": path_string(session.trace_path()),
-        "plan_path": state.plan_path().map(path_string),
-        "plan": state.plan(),
+        "plan": state.plan().map(plan_json),
+        "goal_completion": output.and_then(|output| output.goal_completion.as_ref()).map(|completion| json!({
+            "checklist": completion.checklist,
+            "limitations": completion.limitations,
+            "completed_at": completion.completed_at,
+        })),
         "output_text": final_text,
         "usage": state.usage(),
         "turns": turns,

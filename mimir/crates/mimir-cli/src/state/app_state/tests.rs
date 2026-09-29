@@ -19,7 +19,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         TurnPart::Tool(tool) => tool,
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
-        | TurnPart::PlanReady(_)
+        | TurnPart::Plan(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
@@ -478,6 +478,10 @@ fn replace_history_transcript_restores_compaction_entries() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the live lifecycle and its persisted projection are compared in one scenario"
+)]
 fn lifecycle_and_persisted_projection_share_one_checkpoint_notice() {
     let mut state = AppState::new();
     for phase in [

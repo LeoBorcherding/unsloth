@@ -2,88 +2,80 @@
 
 use std::fmt::Write as _;
 
+use mimir_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
 use mimir_types::{AcceptedPlanContext, TaskIntent};
 
-const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str =
-    "[system] The user accepted the saved plan. Implement it now.";
-const CURRENT_SESSION_PLAN_HEADER: &str = "[CURRENT_SESSION_PLAN]";
+const CURRENT_SESSION_ACCEPTED_PLAN_PREFIX: &str = "The user accepted the plan you proposed. Implement it now. The plan file holds the approved version: read it first if the proposal is no longer visible above or plan_lifecycle says the user edited it.";
 const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
-    "A previous agent produced the plan below to accomplish the user's task. ",
-    "Implement the plan in a fresh context. Treat the plan as the source of ",
-    "user intent, re-read files as needed, and carry the work through ",
+    "The user accepted the plan above and cleared the earlier conversation so ",
+    "it can be implemented in this fresh context. Treat the plan as the source ",
+    "of user intent, re-read files as needed, and carry the work through ",
     "implementation and verification."
 );
-const FRESH_SESSION_PLAN_HEADER: &str = "[FRESH_SESSION_PLAN]";
-const PLAN_REFINEMENT_PREFIX: &str = concat!(
-    "[system] A saved plan is available as context. Follow the user's effective request: ",
-    "related feedback refines this artifact; a clearly unrelated or explicitly new planning ",
-    "task requires a new structured submit and must leave this artifact unchanged. ",
-    "For refinement, the file is the source of truth: preserve valid decisions and call submit without parameters after any ",
-    "anchored edits. For a side question, call intermediate_answer without changing the plan. ",
-    "Before edit_file, read the plan file with include_anchors=true unless current anchors ",
-    "for the exact lines are already visible."
-);
-const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
+const CONTINUING_PLAN_PREFIX: &str =
+    "You are implementing the accepted plan. Apply this update to that work.";
+const ACCEPTED_PLAN_EXECUTION_RULES: &str = "How to carry out the plan:
+- Treat the accepted plan as the primary execution guide and reviewed design.
+- Execute the Delivery Plan stages in order; do not skip or reorder dependent stages. Run independent stages together only when the plan or the user authorizes it and their ownership is isolated.
+- The stages are loaded into the update_status task list under the titles below; keep those titles. Mark a stage in_progress when you start it and completed once its verification passes; mark it failed or cancelled with a reason when it cannot finish. Avoid bookkeeping-only rounds.
+- Do not edit the plan file to track progress. Edit it only when the user explicitly asks to revise the plan.";
 
-[ACCEPTED_PLAN_EXECUTION_RULES]
-Treat the accepted plan file as the primary execution guide and reviewed design artifact.
-- Execute the `# Delivery Plan` according to its declared ordering and dependencies.
-- Do not skip or reorder dependent stages. Run independent stages together only when the accepted plan or user authorizes concurrency and their ownership is safely isolated.
-- Do not edit the accepted plan file just to track implementation progress; `update_status` is the live work-status surface during implementation.
-- When `update_status` is available, initialize and refresh its complete snapshot from the accepted Delivery Plan stages: completed stages as `completed`, work actually running as `in_progress`, not-yet-started or queued stages as `pending`, unsuccessful stages as `failed`, and abandoned stages as `cancelled`.
-- One `in_progress` item is normal for direct work. Use multiple only while independent stages are actually concurrent; before advancing a direct stage, mark it terminal and the next stage `in_progress` in the same snapshot.
-- Edit the accepted plan file only when the user explicitly asks to revise the plan itself; otherwise modify project files according to the plan.";
+/// The accepted plan's Delivery Plan stages as a pending task list, seeded
+/// when implementation starts so progress is tracked per stage.
+pub(crate) fn stage_status(
+    intent: &TaskIntent,
+    plan_markdown: Option<&str>,
+) -> Option<StatusSnapshot> {
+    let TaskIntent::PlanImplement { .. } = intent else {
+        return None;
+    };
+    let plan = mimir_types::PlanProposal::from_markdown(plan_markdown?)?;
+    let items = plan
+        .delivery_steps
+        .into_iter()
+        .map(|stage| StatusItem {
+            active_form: stage.title.clone(),
+            step: stage.title,
+            status: StatusItemStatus::Pending,
+            blocked_by: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    (!items.is_empty()).then_some(StatusSnapshot {
+        analysis: None,
+        items,
+        next_step: None,
+    })
+}
 
 pub(crate) fn render(
     intent: &TaskIntent,
     plan_markdown: Option<&str>,
     cwd: &std::path::Path,
 ) -> Option<String> {
-    match intent {
-        TaskIntent::PlanRefine {
-            artifact,
-            default_new,
-        } => {
-            let current_plan_markdown = plan_markdown.unwrap_or_default();
-            let mut guidance = String::from(PLAN_REFINEMENT_PREFIX);
-            guidance.push_str(if *default_new {
-                "\nThe previous review is closed (saved/stopped or accepted for implementation). Default to a fresh planning task. Reuse this file only when the user explicitly asks to revise this saved plan."
-            } else {
-                "\nThis plan is awaiting review. Related feedback continues its review; submission alone does not close it. A clearly new task still creates a new artifact."
-            });
-            let _ = write!(
-                guidance,
-                "\n\nCurrent plan file: {}",
-                artifact.path_in(cwd).display()
-            );
-            let _ = write!(guidance, "\n\nCurrent saved plan:\n{current_plan_markdown}");
-            Some(guidance)
+    let TaskIntent::PlanImplement { artifact, context } = intent else {
+        return None;
+    };
+    // The plan itself is already in the conversation: above the answer that
+    // proposed it, or in the checkpoint that started a fresh context.
+    let mut guidance = match (plan_markdown, context) {
+        (Some(_), AcceptedPlanContext::CurrentSession) => {
+            CURRENT_SESSION_ACCEPTED_PLAN_PREFIX.to_string()
         }
-        TaskIntent::PlanImplement { artifact, context } => {
-            let plan_markdown = plan_markdown.unwrap_or_default();
-            let (prefix, header) = match context {
-                AcceptedPlanContext::CurrentSession => (
-                    CURRENT_SESSION_ACCEPTED_PLAN_PREFIX,
-                    CURRENT_SESSION_PLAN_HEADER,
-                ),
-                AcceptedPlanContext::FreshSession => (
-                    FRESH_SESSION_ACCEPTED_PLAN_PREFIX,
-                    FRESH_SESSION_PLAN_HEADER,
-                ),
-            };
-            let mut guidance = format!("{prefix}\n\n{header}\n{plan_markdown}");
-            let _ = write!(
-                guidance,
-                "\n\n[ACCEPTED_PLAN_FILE]\n{}",
-                artifact.path_in(cwd).display()
-            );
-            guidance.push_str(ACCEPTED_PLAN_EXECUTION_RULES);
-            Some(guidance)
+        (Some(_), AcceptedPlanContext::FreshSession) => {
+            FRESH_SESSION_ACCEPTED_PLAN_PREFIX.to_string()
         }
-        TaskIntent::AutoRoute
-        | TaskIntent::CodeTask
-        | TaskIntent::Goal { .. }
-        | TaskIntent::Mode { .. }
-        | TaskIntent::PlanDraft => None,
+        (None, _) => CONTINUING_PLAN_PREFIX.to_string(),
+    };
+    let _ = write!(
+        guidance,
+        "\n\nPlan file: {}\n\n{ACCEPTED_PLAN_EXECUTION_RULES}",
+        artifact.path_in(cwd).display()
+    );
+    if let Some(stages) = stage_status(intent, plan_markdown) {
+        guidance.push_str("\n\nStages:");
+        for (index, item) in stages.items.iter().enumerate() {
+            let _ = write!(guidance, "\n{}. {}", index + 1, item.step);
+        }
     }
+    Some(guidance)
 }

@@ -21,7 +21,6 @@ use crate::session::SessionConfig;
 use crate::subagents::runs::{SubagentBuildRequest, SubagentRuns};
 
 use mimir_agent::{
-    SessionMode,
     profiles::{AgentMcpScope, AgentToolFilter},
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
@@ -31,7 +30,7 @@ use std::{path::Path, sync::Arc};
 #[cfg(test)]
 use self::tools::session_tool_catalog;
 use self::tools::{
-    catalog_installed_tool_names, catalog_model_visible_tool_names, tool_view_for_agent,
+    catalog_available_tool_names, catalog_installed_tool_names, tool_view_for_agent,
 };
 
 #[derive(Clone)]
@@ -228,7 +227,6 @@ impl MimirAgentBuilder {
         self.build(AgentBuild {
             connection: request.connection,
             classifier_connection: request.classifier_connection,
-            mode: request.mode,
             trace_recorder: request.trace_recorder,
             interactive: request.interactive,
             session_memory: request.session_memory,
@@ -269,7 +267,6 @@ impl MimirAgentBuilder {
         self.build(AgentBuild {
             connection: &launch.connection,
             classifier_connection: None,
-            mode: SessionMode::Build,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(JsonlSessionStore::with_cwd(
@@ -312,7 +309,6 @@ impl MimirAgentBuilder {
 pub(crate) struct ParentAgentBuild<'a> {
     pub(crate) connection: &'a Connection,
     pub(crate) classifier_connection: Option<&'a Connection>,
-    pub(crate) mode: SessionMode,
     pub(crate) trace_recorder: Option<AgentTraceRecorder>,
     pub(crate) interactive: bool,
     pub(crate) session_memory: Arc<JsonlSessionStore>,
@@ -322,7 +318,6 @@ pub(crate) struct ParentAgentBuild<'a> {
 struct AgentBuild<'a> {
     connection: &'a Connection,
     classifier_connection: Option<&'a Connection>,
-    mode: SessionMode,
     trace_recorder: Option<AgentTraceRecorder>,
     interactive: bool,
     session_memory: Arc<JsonlSessionStore>,
@@ -350,7 +345,6 @@ impl MimirAgentBuilder {
         let AgentBuild {
             connection,
             classifier_connection,
-            mode,
             trace_recorder,
             interactive,
             session_memory,
@@ -407,6 +401,7 @@ impl MimirAgentBuilder {
                     .is_some());
         let tool_view = tool_view_for_agent(
             catalog,
+            root,
             can_ask_user,
             capabilities.vision,
             has_subagents,
@@ -414,7 +409,7 @@ impl MimirAgentBuilder {
             mcp_enabled,
         );
         let installed_tool_names = catalog_installed_tool_names(&tool_view);
-        let available_tools = catalog_model_visible_tool_names(mode, &tool_view);
+        let available_tools = catalog_available_tool_names(&tool_view);
         let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
         let mut builder = mimir_agent::Agent::builder()

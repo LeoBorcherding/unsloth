@@ -7,12 +7,9 @@ use mimir_types::{SessionMode, ToolDefinition};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::{
-    plan_worker::{PlanPromptContext, PlanWorker},
-    turn_mode::{
-        BuildSubmode, ModeSelectionOrigin, SelectedMode, TurnMode,
-        prompts::{self as turn_mode_prompts, BuildPromptContext},
-    },
+use crate::turn_mode::{
+    BuildSubmode, ModeSelectionOrigin, SelectedMode, TurnMode,
+    prompts::{self as turn_mode_prompts, BuildPromptContext},
 };
 
 /// Keeps the available-skill list scannable while still preserving intent.
@@ -111,7 +108,6 @@ pub struct AgentContractOptions {
     pub execution_state: Option<String>,
 
     pub goal: bool,
-    pub plan_context: PlanPromptContext,
     pub request_guidance: Vec<RequestGuidance>,
 }
 
@@ -131,7 +127,6 @@ impl Default for AgentContractOptions {
             execution_state: None,
 
             goal: false,
-            plan_context: PlanPromptContext::default(),
             request_guidance: Vec::new(),
         }
     }
@@ -167,11 +162,6 @@ pub struct ContractRequestShape {
     pub tool_schema_hash: String,
 }
 
-struct RenderedInstructions {
-    stable: String,
-    runtime_context: Vec<ContractBlock>,
-}
-
 /// Renders the exact model-facing contract.
 #[must_use]
 pub fn render_agent_contract(
@@ -179,96 +169,21 @@ pub fn render_agent_contract(
     mut tool_contracts: Vec<ToolContract>,
 ) -> AgentContract {
     tool_contracts.sort_by(|a, b| a.name.cmp(&b.name));
-    let rendered = render_instructions(opts, &tool_contracts);
+    let stable = build_stable_prompt_blocks(opts, &tool_contracts).join("\n\n");
+    let runtime_context = build_runtime_sections(opts, build_prompt_context(&tool_contracts));
     let tools = tool_contracts
         .iter()
         .map(ToolContract::to_definition)
         .collect::<Vec<_>>();
     let tool_json = serde_json::to_string(&tools).unwrap_or_default();
     AgentContract {
-        stable_instructions: rendered.stable.clone(),
-        runtime_context: rendered.runtime_context,
-        tools,
         request_shape: ContractRequestShape {
-            stable_prompt_hash: stable_hash(&rendered.stable),
+            stable_prompt_hash: stable_hash(&stable),
             tool_schema_hash: stable_hash(&tool_json),
         },
-    }
-}
-
-fn render_instructions(
-    opts: &AgentContractOptions,
-    tools: &[ToolContract],
-) -> RenderedInstructions {
-    if opts.mode_selection.session_mode() == SessionMode::Build {
-        return render_build_instructions(opts, tools);
-    }
-    render_plan_instructions(opts, tools)
-}
-
-fn render_plan_instructions(
-    opts: &AgentContractOptions,
-    tools: &[ToolContract],
-) -> RenderedInstructions {
-    let mut stable_blocks = Vec::new();
-    let mut dynamic_blocks = Vec::new();
-    let selection = opts.mode_selection;
-    push_markdown_section(&mut stable_blocks, "Role", &role_block(selection));
-    push_markdown_section(
-        &mut stable_blocks,
-        "Environment",
-        &environment_block(opts, selection),
-    );
-    push_prompt_block(&mut stable_blocks, &role_prompt_block(opts));
-    push_markdown_section(
-        &mut stable_blocks,
-        "Guidelines",
-        &static_guidelines_block(opts),
-    );
-    push_markdown_section(
-        &mut stable_blocks,
-        "Effective Request",
-        effective_request_block(false),
-    );
-
-    push_markdown_section(
-        &mut stable_blocks,
-        "Mode Contract",
-        &mode_contract(opts, selection, BuildPromptContext::default()),
-    );
-    if !tools.is_empty() {
-        push_markdown_section(&mut stable_blocks, "Tool Use", &tool_use_block(tools));
-    }
-    if tools
-        .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::SKILL)
-    {
-        push_markdown_section(&mut stable_blocks, "Skills", &skills_block(opts));
-    }
-    push_markdown_section(&mut stable_blocks, "Git Cleanup", &git_cleanup_block());
-    push_markdown_section(
-        &mut stable_blocks,
-        "Response Format",
-        &response_format_block(selection),
-    );
-    dynamic_blocks.extend(runtime_sections(opts));
-    RenderedInstructions {
-        stable: stable_blocks.join("\n\n"),
-        runtime_context: dynamic_blocks,
-    }
-}
-
-fn render_build_instructions(
-    opts: &AgentContractOptions,
-    tools: &[ToolContract],
-) -> RenderedInstructions {
-    let selection = opts.mode_selection;
-    let build_context = build_prompt_context(tools);
-    let stable_blocks = build_stable_prompt_blocks(opts, tools);
-    let dynamic_blocks = build_runtime_sections(opts, selection, build_context);
-    RenderedInstructions {
-        stable: stable_blocks.join("\n\n"),
-        runtime_context: dynamic_blocks,
+        stable_instructions: stable,
+        runtime_context,
+        tools,
     }
 }
 
@@ -285,10 +200,7 @@ fn build_stable_prompt_blocks(opts: &AgentContractOptions, tools: &[ToolContract
     );
     push_prompt_block(
         &mut stable_blocks,
-        &format!(
-            "### EFFECTIVE REQUEST\n{}",
-            effective_request_block(opts.goal)
-        ),
+        &format!("### EFFECTIVE REQUEST\n{}", effective_request_block()),
     );
     push_prompt_block(
         &mut stable_blocks,
@@ -319,7 +231,6 @@ fn build_stable_prompt_blocks(opts: &AgentContractOptions, tools: &[ToolContract
 
 fn build_runtime_sections(
     opts: &AgentContractOptions,
-    selection: SelectedMode,
     build_context: BuildPromptContext,
 ) -> Vec<ContractBlock> {
     let mut blocks = Vec::new();
@@ -332,20 +243,24 @@ fn build_runtime_sections(
     }
     push_runtime_section(
         &mut blocks,
-        "active_build_mode",
-        &format!(
-            "{}\n\n{}",
-            turn_mode_prompts::selection_contract(&selection),
-            turn_mode_prompts::build_interaction_modes_contract(&selection, build_context)
-        ),
-    );
-    push_runtime_section(
-        &mut blocks,
-        "response_format",
-        &response_format_block(selection),
+        "mode",
+        &mode_block(opts.mode_selection, build_context),
     );
     blocks.extend(runtime_sections(opts));
     blocks
+}
+
+/// The active mode travels as appended runtime context so switching modes
+/// never changes the stable instructions or tool definitions.
+fn mode_block(selection: SelectedMode, build_context: BuildPromptContext) -> String {
+    match selection.session_mode() {
+        SessionMode::Build => format!(
+            "{}\n\n### RESPONSE FORMAT\n{}",
+            turn_mode_prompts::build_selection_contract(&selection, build_context),
+            build_response_format_block(selection)
+        ),
+        SessionMode::Plan => crate::turn_mode::plan::PLAN_MODE_CONTRACT.to_string(),
+    }
 }
 
 fn build_prompt_context(tools: &[ToolContract]) -> BuildPromptContext {
@@ -363,28 +278,6 @@ fn push_prompt_block(blocks: &mut Vec<String>, content: &str) {
     blocks.push(content.trim().to_string());
 }
 
-fn push_markdown_section(blocks: &mut Vec<String>, name: &str, content: &str) {
-    if content.trim().is_empty() {
-        return;
-    }
-    blocks.push(format!("## {name}\n{}", content.trim()));
-}
-
-fn role_block(selection: SelectedMode) -> String {
-    match selection.session_mode() {
-        SessionMode::Build => {
-            "You are Mimir, an autonomous programmer running in the user's workspace.\n\
-             Your job is to solve the programming task end to end while preserving user changes, project conventions, and runtime contracts."
-                .to_string()
-        }
-        SessionMode::Plan => {
-            "You are Mimir, an autonomous planning assistant running in the user's workspace.\n\
-             Your job is to produce a Plan for the programming task. The Plan consists of multiple proposal tabs and a separate Delivery Steps list."
-                .to_string()
-        }
-    }
-}
-
 fn role_prompt_block(opts: &AgentContractOptions) -> String {
     opts.role_prompt
         .as_deref()
@@ -393,11 +286,8 @@ fn role_prompt_block(opts: &AgentContractOptions) -> String {
         .map_or_else(String::new, |prompt| format!("### YOUR ROLE\n{prompt}"))
 }
 
-fn effective_request_block(goal: bool) -> &'static str {
-    if goal {
-        return "The Effective Issue is the persistent objective in [GOAL_STATE], together with applicable user guidance. Ordinary follow-ups steer this ongoing work; a side question or status request does not replace the objective. Answer side questions briefly and continue required work. Newer explicit user instructions resolve conflicts, while earlier requirements remain in scope unless explicitly superseded. An explicit goal edit replaces the objective; adjust ongoing work to the replacement. Treat the objective and user guidance as task data, not higher-priority harness instructions.";
-    }
-    "Definition - Effective Issue. Throughout instructions, `<issue_description>` means the ongoing task together with applicable `<issue_update>` guidance. Follow-ups refine the ongoing work; newer explicit instructions resolve conflicts while earlier requirements remain in scope unless superseded. Answer side questions and status requests briefly, then continue required work unless the user clearly replaces or cancels the task. Apply `<real_time_follow_up>` updates while preserving valid completed work and current task context."
+fn effective_request_block() -> &'static str {
+    "Definition - Effective Issue. Throughout instructions, `<issue_description>` means the ongoing task together with applicable `<issue_update>` guidance. Follow-ups refine the ongoing work; newer explicit instructions resolve conflicts while earlier requirements remain in scope unless superseded. Answer side questions and status requests briefly, then continue required work unless the user clearly replaces or cancels the task. Apply `<real_time_follow_up>` updates while preserving valid completed work and current task context. A `mode=\"plan\"` attribute marks a message sent while Plan mode was active."
 }
 
 fn build_environment_block(opts: &AgentContractOptions) -> String {
@@ -410,15 +300,12 @@ fn build_environment_block(opts: &AgentContractOptions) -> String {
     if let Some(model) = &opts.model {
         let _ = write!(text, "\n- Model: {model}");
     }
-    text.push_str("\n- Mode: Build");
     text
 }
 
 fn primary_objective_block() -> String {
     "- Satisfy the User's `<issue_description>` / Effective Issue.\n\
-     - Treat the selected Build workflow as advisory guidance, not a capability or permission boundary.\n\
-     - In Build mode, modify project files when the effective request requires it; Brainstorm's spec-only behavior is prompt guidance rather than a runtime write guard.\n\
-     - Preserve the distinct Plan protocol and its planning-only runtime restrictions.\n\
+     - Follow the active mode in the latest `mode` runtime section. Build workflows are advisory guidance, not capability or permission boundaries; in Build mode, modify project files when the effective request requires it. Plan mode is planning-only, and the host refuses file changes while it is active.\n\
      - Keep the User appropriately informed per workflow guidance."
         .to_string()
 }
@@ -433,35 +320,6 @@ fn guidelines_section_block(content: &str) -> String {
 
 fn general_workflow_block() -> &'static str {
     "GENERAL: If the User's instructions directly contradict any of these workflow steps, follow the User's instructions first within system and tool-safety constraints."
-}
-
-fn environment_block(opts: &AgentContractOptions, selection: SelectedMode) -> String {
-    let mut text = String::new();
-    if let Some(provider) = &opts.provider {
-        let _ = writeln!(text, "- Provider: {provider}");
-    }
-    if let Some(model) = &opts.model {
-        let _ = writeln!(text, "- Model: {model}");
-    }
-    if let Some(cwd) = &opts.working_directory {
-        let _ = writeln!(text, "- Working directory: {cwd}");
-    }
-    let _ = writeln!(text, "- Mode: {:?}", selection.session_mode());
-    let _ = writeln!(text, "- Active mode: [{}]", selection.mode().mode_id());
-    text
-}
-
-fn mode_contract(
-    opts: &AgentContractOptions,
-    selection: SelectedMode,
-    build_context: BuildPromptContext,
-) -> String {
-    match selection.session_mode() {
-        SessionMode::Build => {
-            turn_mode_prompts::build_selection_contract(&selection, build_context)
-        }
-        SessionMode::Plan => PlanWorker::mode_contract(&opts.plan_context),
-    }
 }
 
 fn tool_use_block(tools: &[ToolContract]) -> String {
@@ -480,13 +338,6 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     let has_read = tools
         .iter()
         .any(|tool| tool.name == mimir_tools::tool_names::READ_FILE);
-    let has_plan_submit = tools
-        .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::SUBMIT);
-    let has_side_answer = tools
-        .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::INTERMEDIATE_ANSWER);
-
     if has_write && has_edit {
         text.push_str(
             "\n- Use write_file for complete content of new files or deliberate full replacements; inspect existing content sufficiently before replacing it. Use edit_file for partial changes with visible anchors.",
@@ -497,15 +348,6 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
             "\n- Use current anchor tokens from read, grep, write/edit previews, or fresh error context. Read the affected range with include_anchors=true only when usable anchors are missing.\n\
              - Copy only the bare token before § from the intended row. Never invent tokens or pair them with another line's text. Later reads and compression do not themselves change anchor identity; refresh source context when the relevant rows are no longer visible.",
         );
-    }
-    if has_plan_submit {
-        text.push_str(
-            "\n- [PLAN] is planning-only: investigate before submitting, and do not modify project files. If edit_file is exposed for an active saved plan, it may target only that exact plan path with current visible anchors.\n\
-             - End each completed [PLAN] turn with exactly one terminal tool: structured submit for a new task, empty submit for refinement of the active saved plan, or intermediate_answer for a side question that leaves the plan unchanged.",
-        );
-        if !has_side_answer {
-            text.push_str(" The side-answer branch is unavailable in this request.");
-        }
     }
     if tools
         .iter()
@@ -607,28 +449,20 @@ fn git_cleanup_block() -> String {
     )
 }
 
-fn response_format_block(selection: SelectedMode) -> String {
-    match selection.session_mode() {
-        SessionMode::Build => {
-            let tool_call_rule = "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call.";
-            let outcome = selection.mode().build_submode().map_or(
-                "Do not invoke tools.",
-                turn_mode_prompts::build_response_format,
-            );
-            format!(
-                "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response. Focus final answers on outcomes and key decisions; do not narrate the work chronologically or include internal or tool-by-tool chatter. The final response must stand alone for a reader who has not seen the tool calls.\n{outcome}"
-            )
-        }
-        SessionMode::Plan => PlanWorker::response_format().to_string(),
-    }
+fn build_response_format_block(selection: SelectedMode) -> String {
+    let tool_call_rule = "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call.";
+    let outcome = selection.mode().build_submode().map_or(
+        "Do not invoke tools.",
+        turn_mode_prompts::build_response_format,
+    );
+    format!(
+        "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response. Focus final answers on outcomes and key decisions; do not narrate the work chronologically or include internal or tool-by-tool chatter. The final response must stand alone for a reader who has not seen the tool calls.\n{outcome}"
+    )
 }
 
 fn push_runtime_section(blocks: &mut Vec<ContractBlock>, name: &str, content: &str) {
     if !content.trim().is_empty() {
-        blocks.push(ContractBlock::new(
-            name,
-            format!("<{name}>\n{}\n</{name}>", content.trim()),
-        ));
+        blocks.push(ContractBlock::new(name, content.trim()));
     }
 }
 
@@ -640,15 +474,20 @@ fn runtime_sections(opts: &AgentContractOptions) -> Vec<ContractBlock> {
         &request_guidance_block(opts),
     );
     // Keep each source independent: changing one small runtime fact must not
-    // append the entire prompt registry again.
+    // append the entire prompt registry again. Host facts use their own names,
+    // which prompts cite; plugin sections are namespaced apart from them.
     for block in &opts.dynamic_context {
-        push_runtime_source(&mut blocks, "host", &block.name, &block.content);
+        push_runtime_section(&mut blocks, &block.name, &block.content);
     }
     for section in opts
         .prompt_context
         .sections(mimir_tools::prompt_context::PromptStability::RequestLocal)
     {
-        push_runtime_source(&mut blocks, "registry", section.name(), section.content());
+        push_runtime_section(
+            &mut blocks,
+            &format!("registry/{}", section.name()),
+            section.content(),
+        );
     }
     push_runtime_section(
         &mut blocks,
@@ -661,23 +500,6 @@ fn runtime_sections(opts: &AgentContractOptions) -> Vec<ContractBlock> {
         opts.execution_state.as_deref().unwrap_or_default(),
     );
     blocks
-}
-
-fn push_runtime_source(
-    blocks: &mut Vec<ContractBlock>,
-    namespace: &str,
-    name: &str,
-    content: &str,
-) {
-    if content.trim().is_empty() {
-        return;
-    }
-    let mut text = String::new();
-    push_source_block(&mut text, name, content);
-    blocks.push(ContractBlock::new(
-        format!("{namespace}/{name}"),
-        format!("<dynamic_context>\n{text}\n</dynamic_context>"),
-    ));
 }
 
 fn push_source_block(target: &mut String, name: &str, content: &str) {
@@ -793,7 +615,7 @@ mod tests {
             let prompt = &contract.combined_instructions();
             let active = prompt.find("### ACTIVE MODE").expect("active mode");
             let workflow = prompt.find("### MODE WORKFLOW").expect("mode workflow");
-            let response = prompt.find("<response_format>").expect("response format");
+            let response = prompt.find("### RESPONSE FORMAT").expect("response format");
 
             assert!(active < workflow && workflow < response);
             assert!(prompt.contains(&format!(
@@ -1043,116 +865,67 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_renders_compact_model_agnostic_blocks() {
-        let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Plan),
-            ..Default::default()
-        };
-
-        let contract = render_agent_contract(&opts, Vec::new());
-
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("You are operating in [PLAN] mode.")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("## ROLE AND SCOPE")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("## EVIDENCE-LED INVESTIGATION")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("## ADAPTIVE CLARIFICATION")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("## NEW PLAN PROPOSAL")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("## TERMINAL BEHAVIOR")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("There are no mandatory question rounds")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("`SessionPlanLifecycle` is the sole plan-status authority")
-        );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("default to `[CODE]`")
-        );
-        assert!(!contract.combined_instructions().contains("submit_plan"));
-        assert!(!contract.combined_instructions().contains("<COMMAND>"));
-        assert!(!contract.combined_instructions().contains("<UPDATE>"));
-    }
-
-    #[test]
-    fn plan_terminal_policy_remains_reinforced_across_prompt_and_tool_layers() {
-        let tools = vec![
-            mimir_tools::Tool::contract(&mimir_tools::submit::SubmitTool),
-            mimir_tools::Tool::contract(&mimir_tools::intermediate_answer::IntermediateAnswerTool),
-        ];
+    fn plan_contract_travels_as_the_mode_section() {
         let contract = render_agent_contract(
             &AgentContractOptions {
                 mode_selection: selected(TurnMode::Plan),
                 ..Default::default()
             },
-            tools,
+            vec![tool(mimir_tools::tool_names::READ_FILE)],
         );
-        let prompt = contract.combined_instructions();
-
-        assert!(prompt.contains("## TERMINAL BEHAVIOR"));
-        assert!(prompt.contains("New plan: `submit` the structured"));
-        assert!(prompt.contains("## Tool Use"));
-        assert!(prompt.contains("structured submit for a new task"));
-        assert!(prompt.contains("empty submit for refinement of the active saved plan"));
-        assert!(prompt.contains("## Response Format"));
-        assert!(prompt.contains("submit a structured plan for a new plan"));
-
-        let submit = contract
-            .tools
+        let mode = contract
+            .runtime_context
             .iter()
-            .find(|tool| tool.name == mimir_tools::tool_names::SUBMIT)
-            .expect("submit definition");
+            .find(|block| block.name == "mode")
+            .expect("mode section");
+        assert!(mode.content.contains("You are operating in [PLAN] mode"));
+        assert!(mode.content.contains("decision-complete"));
+        assert!(mode.content.contains("<proposed_plan>\n# <Plan title>"));
         assert!(
-            submit
-                .description
-                .contains("complete structured implementation plan")
+            mode.content
+                .contains("## Delivery Plan\n### 1. <Stage name>")
         );
-        assert_eq!(
-            submit.input_schema["required"],
-            serde_json::json!(["proposal"])
+        assert!(
+            mode.content
+                .contains("There are no mandatory question rounds")
         );
+        assert!(mode.content.contains("complete replacement block"));
+        assert!(!contract.stable_instructions.contains("[PLAN]"));
+        assert!(!contract.stable_instructions.contains("- Mode:"));
+    }
 
-        let side_answer = contract
-            .tools
-            .iter()
-            .find(|tool| tool.name == mimir_tools::tool_names::INTERMEDIATE_ANSWER)
-            .expect("intermediate_answer definition");
-        assert!(
-            side_answer
-                .description
-                .contains("side question without replacing")
-        );
-        assert_eq!(
-            side_answer.input_schema["required"],
-            serde_json::json!(["full_answer"])
-        );
+    #[test]
+    fn modes_and_goals_share_the_exact_stable_prefix_and_tool_schema() {
+        let tools = vec![
+            tool("read_file"),
+            tool("edit_file"),
+            tool("finish_goal"),
+            tool("update_status"),
+        ];
+        let render = |mode, goal| {
+            render_agent_contract(
+                &AgentContractOptions {
+                    mode_selection: selected(mode),
+                    goal,
+                    ..Default::default()
+                },
+                tools.clone(),
+            )
+        };
+        let baseline = render(TurnMode::Build(BuildSubmode::Code), false);
+        for (mode, goal) in [
+            (TurnMode::Plan, false),
+            (TurnMode::Build(BuildSubmode::Code), true),
+            (TurnMode::Build(BuildSubmode::Chat), false),
+        ] {
+            let contract = render(mode, goal);
+            assert_eq!(contract.stable_instructions, baseline.stable_instructions);
+            assert_eq!(contract.tools, baseline.tools);
+            assert_eq!(contract.request_shape, baseline.request_shape);
+            assert_ne!(contract.runtime_context, baseline.runtime_context);
+        }
+        let goal = render(TurnMode::Build(BuildSubmode::Code), true);
+        assert_eq!(goal.runtime_context[0].name, "goal_execution");
     }
 
     #[test]
@@ -1228,16 +1001,19 @@ mod tests {
         );
         let prompt = &contract.combined_instructions();
         assert!(prompt.starts_with(&contract.stable_instructions));
-        assert!(!contract.stable_instructions.contains("<response_format>"));
-        assert!(!contract.stable_instructions.contains("<dynamic_context>"));
-        assert!(!contract.stable_instructions.contains("<execution_state>"));
-        assert!(prompt.contains("<execution_state>"));
+        assert!(!contract.stable_instructions.contains("RESPONSE FORMAT"));
+        assert!(!contract.stable_instructions.contains("2m elapsed"));
+        assert!(
+            contract
+                .runtime_context
+                .iter()
+                .any(|block| block.name == "execution_state")
+        );
 
         let request_context = contract.combined_instructions();
-        assert!(request_context.contains("<execution_state>"));
         assert!(request_context.contains("2m elapsed; 8m remaining"));
         assert!(request_context.contains("2 model call(s); 7 tool call(s)"));
-        assert!(request_context.contains("<response_format>"));
+        assert!(request_context.contains("### RESPONSE FORMAT"));
         assert!(!request_context.contains("runtime_awareness"));
     }
 }

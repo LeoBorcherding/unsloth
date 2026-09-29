@@ -135,7 +135,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         TurnPart::Tool(tool) => tool,
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
-        | TurnPart::PlanReady(_)
+        | TurnPart::Plan(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
@@ -326,46 +326,6 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
         ToolStatus::Done
     );
     assert!(matches!(transcript.turns[0].parts[2], TurnPart::Text(_)));
-}
-
-#[test]
-fn plan_ready_preserves_resubmission_input_and_owns_the_canonical_name() {
-    let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::Plan, "Submit plan");
-    transcript.start_tool(started(
-        "plan-1",
-        mimir_tools::tool_names::SUBMIT,
-        &serde_json::json!({}),
-        presentation.clone(),
-    ));
-    transcript.finish_tool(&finished(
-        "plan-1",
-        mimir_tools::tool_names::SUBMIT,
-        "submitted",
-        false,
-        presentation,
-    ));
-    assert!(transcript.commit_assistant());
-
-    let original = tool_part(&transcript.turns[0].parts[0]).clone();
-    transcript.show_plan_ready(PlanReadyPreview {
-        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
-        name: "apodex-research-backend".to_string(),
-        overview: "Deliver the requested change.".into(),
-        steps: vec![mimir_types::PlanDeliveryStage {
-            title: "Ship it".into(),
-            body: "Verify and deliver.".into(),
-        }],
-        notes: vec![],
-        total_steps: 1,
-    });
-
-    assert_eq!(tool_part(&transcript.turns[0].parts[0]), &original);
-    assert!(matches!(
-        transcript.turns[1].parts.as_slice(),
-        [TurnPart::PlanReady(preview)] if preview.name == "apodex-research-backend"
-            && preview.steps[0].title == "Ship it" && preview.total_steps == 1
-    ));
 }
 
 #[test]
@@ -2057,4 +2017,40 @@ fn repeated_terminal_retrievals_keep_one_completion_without_an_automatic_notice(
         run, "Result",
     ));
     assert_eq!(transcript.progressing_parts().len(), 3);
+}
+
+#[test]
+fn only_the_latest_plan_card_is_current_live_and_after_restore() {
+    let plan = |name: &str| {
+        format!(
+            "<proposed_plan>\n# {name}\n## Delivery Plan\n### 1. Build\nDo it.\n</proposed_plan>"
+        )
+    };
+    let cards = |transcript: &TranscriptState| {
+        transcript
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .filter_map(|part| match part {
+                TurnPart::Plan(card) => Some(card.superseded),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let messages = vec![
+        Message::user("plan it"),
+        Message::assistant(plan("First")),
+        Message::user("revise"),
+        Message::assistant(plan("Second")),
+    ];
+    let mut transcript = TranscriptState::default();
+    transcript.replace_history(&messages);
+    assert_eq!(cards(&transcript), [true, false]);
+
+    transcript.apply_stream_event(&StreamEvent::TextDelta {
+        index: 0,
+        text: plan("Third"),
+    });
+    assert!(transcript.commit_assistant());
+    assert_eq!(cards(&transcript), [true, true, false]);
 }

@@ -11,7 +11,7 @@ use mimir_plugin::{
 use mimir_runtime::UseGate;
 use mimir_tools::{
     PermissionLevel, PinnedTool, Tool, ToolCatalog, ToolContext, ToolContract, ToolPresentation,
-    ToolResult, ToolUseScope,
+    ToolResult,
 };
 use serde_json::Value;
 
@@ -93,7 +93,6 @@ struct GuestTool {
     callback: GuestAgentInterceptorCallback,
     contract: ToolContract,
     permission_level: PermissionLevel,
-    use_scope: ToolUseScope,
     presentation: ToolPresentation,
     guest: GuestInterceptor,
     gate: UseGate,
@@ -136,11 +135,6 @@ impl GuestTool {
                 mimir_plugin::tool_catalog::PermissionLevel::Write => PermissionLevel::Write,
                 mimir_plugin::tool_catalog::PermissionLevel::Execute => PermissionLevel::Execute,
             },
-            use_scope: match descriptor.use_scope {
-                mimir_plugin::tool_catalog::UseScope::AllModes => ToolUseScope::AllModes,
-                mimir_plugin::tool_catalog::UseScope::PlanOnly => ToolUseScope::PlanOnly,
-                mimir_plugin::tool_catalog::UseScope::GoalOnly => ToolUseScope::GoalOnly,
-            },
             presentation,
             guest,
             gate,
@@ -168,10 +162,6 @@ impl Tool for GuestTool {
 
     fn permission_level(&self) -> PermissionLevel {
         self.permission_level
-    }
-
-    fn use_scope(&self) -> ToolUseScope {
-        self.use_scope
     }
 
     fn is_available(&self) -> bool {

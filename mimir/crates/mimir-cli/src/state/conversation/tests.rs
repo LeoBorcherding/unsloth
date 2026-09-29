@@ -20,11 +20,11 @@ fn recorded_result(
     message
 }
 
-fn invocation(id: &str, start: ToolPresentation) -> Option<mimir_types::ToolInvocation> {
-    Some(mimir_types::ToolInvocation {
+fn invocation(id: &str, start: ToolPresentation) -> mimir_types::ToolInvocation {
+    mimir_types::ToolInvocation {
         id: id.to_string(),
         start,
-    })
+    }
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         TurnPart::Tool(tool) => tool,
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
-        | TurnPart::PlanReady(_)
+        | TurnPart::Plan(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
@@ -139,7 +139,7 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
         | TurnPart::Tool(_)
-        | TurnPart::PlanReady(_)
+        | TurnPart::Plan(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Checkpoint(_)
         | TurnPart::SubagentNotice(_)
@@ -258,7 +258,7 @@ fn turns_from_messages_restores_structured_mcp_invocation() {
             id: "mcp-1".to_string(),
             name: crate::mcp::TOOL_NAME.to_string(),
             arguments,
-            invocation: invocation("mcp-1", presentation.clone()),
+            invocation: Some(invocation("mcp-1", presentation.clone())),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
@@ -277,6 +277,74 @@ fn turns_from_messages_restores_structured_mcp_invocation() {
     assert_eq!(tool.presentation.summary.as_deref(), Some("ue-mcp.project"));
     assert!(!tool.presentation.title.contains("get_status"));
     assert_eq!(tool.presentation.display_kind, ToolDisplayKind::Mcp);
+}
+
+fn completed_goal_record() -> mimir_types::GoalRecord {
+    mimir_types::GoalRecord {
+        id: mimir_types::GoalId::new("goal-card"),
+        revision: 4,
+        objective: "Add CSV export".into(),
+        phase: mimir_types::GoalPhase::Complete,
+        cause: mimir_types::GoalCause::ReviewAccepted,
+        reason: None,
+        review_gap: None,
+        work_rounds_started: 2,
+        completion: Some(mimir_types::GoalCompletion {
+            checklist: vec![mimir_types::GoalRequirement {
+                requirement: "CSV export".into(),
+                evidence: "cargo run -- export ok".into(),
+            }],
+            limitations: None,
+            completed_at: "2026-09-28T10:05:00Z".into(),
+        }),
+        requested_duration: None,
+        started_at: "2026-09-28T10:00:00Z".into(),
+    }
+}
+
+fn finish_goal_messages(is_error: bool, goal: &mimir_types::GoalRecord) -> Vec<Message> {
+    let presentation = ToolPresentation::new(ToolDisplayKind::Answer, "Review goal completion");
+    let mut details = serde_json::Value::Null;
+    ToolOutputProfile::Generic.write_to_details(&mut details);
+    persisted_projection("Accepted.", "Accepted.", None).write_to_details(&mut details);
+    details["duration_ms"] = serde_json::json!(0);
+    details["transcript_group_id"] = serde_json::json!("tool-round-test");
+    details[mimir_tools::goal::GOAL_DETAILS_KEY] = serde_json::to_value(goal).unwrap();
+    vec![
+        Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            raw_arguments: None,
+            id: "finish-1".to_string(),
+            name: mimir_tools::tool_names::FINISH_GOAL.to_string(),
+            arguments: serde_json::json!({"checklist": goal.completion.as_ref().map(|c| &c.checklist)}),
+            invocation: Some(invocation("finish-1", presentation.clone())),
+            provider_data: serde_json::Value::Null,
+            provider_metadata: mimir_types::ProviderMetadata::default(),
+        }]),
+        recorded_result(
+            "finish-1",
+            mimir_tools::tool_names::FINISH_GOAL,
+            ToolResultContent::Text("Accepted.".to_string()),
+            is_error,
+            details,
+            Some(presentation),
+        ),
+    ]
+}
+
+#[test]
+fn accepted_finish_goal_restores_as_the_goal_card() {
+    let goal = completed_goal_record();
+    let turns = turns_from_messages(&finish_goal_messages(false, &goal));
+    let tool = tool_part(&turns[0].parts[0]);
+    assert_eq!(tool.completed_goal.as_deref(), Some(&goal));
+
+    let failed = turns_from_messages(&finish_goal_messages(true, &goal));
+    assert!(tool_part(&failed[0].parts[0]).completed_goal.is_none());
+    let mut active = goal.clone();
+    active.phase = mimir_types::GoalPhase::Active;
+    active.completion = None;
+    let gap = turns_from_messages(&finish_goal_messages(false, &active));
+    assert!(tool_part(&gap[0].parts[0]).completed_goal.is_none());
 }
 
 #[test]
@@ -326,7 +394,7 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
             id: "ask-1".to_string(),
             name: mimir_tools::tool_names::ASK_USER.to_string(),
             arguments,
-            invocation: invocation("ask-1", presentation.clone()),
+            invocation: Some(invocation("ask-1", presentation.clone())),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
@@ -355,11 +423,11 @@ fn turns_from_messages_restores_dangling_mcp_invocation_as_interrupted() {
         raw_arguments: None,
         id: "mcp-1".to_string(),
         name: crate::mcp::TOOL_NAME.to_string(),
-        invocation: invocation(
+        invocation: Some(invocation(
             "mcp-1",
             ToolPresentation::new(ToolDisplayKind::Mcp, "Call MCP tool")
                 .with_summary("ue-mcp.project"),
-        ),
+        )),
         arguments: serde_json::json!({
             "action": "call_tool",
             "server": "ue-mcp",
@@ -399,10 +467,10 @@ fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
         id: "read-1".to_string(),
         name: mimir_tools::tool_names::READ_FILE.to_string(),
         arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
-        invocation: invocation(
+        invocation: Some(invocation(
             "read-1",
             ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/lib.rs"),
-        ),
+        )),
         provider_data: serde_json::Value::Null,
         provider_metadata: mimir_types::ProviderMetadata::default(),
     }])]);
@@ -413,60 +481,6 @@ fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
         tool.output(),
         Some("Tool interrupted before completion.".into())
     );
-}
-
-#[test]
-fn restored_plan_receipts_preserve_invocation_input_and_presentation() {
-    use mimir_tools::Tool as _;
-    use serde_json::json;
-
-    for input in [
-        json!({}),
-        json!({"name": ""}),
-        json!({"name": " Original display name "}),
-    ] {
-        let presentation = mimir_tools::submit::SubmitTool.presentation(&input);
-        let mut details = json!({
-            "plan": crate::plan::tests::proposal("canonical-plan-name"),
-            "duration_ms": 0,
-            "transcript_group_id": "tool-round-test",
-        });
-        ToolOutputProfile::Generic.write_to_details(&mut details);
-        let mut projection = persisted_projection("submitted", "submitted", None);
-        projection.reductions.clear();
-        projection.retention.failure = mimir_agent::ToolFailureFacts {
-            is_error: false,
-            retry_policy: "none".into(),
-            critical_lines: vec![],
-        };
-        projection.write_to_details(&mut details);
-        let messages = vec![
-            Message::assistant_blocks(vec![ContentBlock::ToolCall {
-                raw_arguments: None,
-                id: "plan-1".into(),
-                name: mimir_tools::tool_names::SUBMIT.into(),
-                arguments: input.clone(),
-                invocation: invocation("plan-1", presentation.clone()),
-                provider_data: serde_json::Value::Null,
-                provider_metadata: mimir_types::ProviderMetadata::default(),
-            }]),
-            recorded_result(
-                "plan-1",
-                mimir_tools::tool_names::SUBMIT,
-                ToolResultContent::Text("submitted".into()),
-                false,
-                details,
-                Some(presentation.clone()),
-            ),
-        ];
-        let original = messages.clone();
-        let turns = turns_from_messages(&messages);
-        let tool = tool_part(&turns[0].parts[0]);
-        assert_eq!(tool.status, ToolStatus::Done);
-        assert_eq!(tool.input.plan_name.as_deref(), input["name"].as_str());
-        assert_eq!(tool.presentation, presentation);
-        assert_eq!(messages, original);
-    }
 }
 
 #[tokio::test]
@@ -481,13 +495,13 @@ async fn mid_round_tree_selection_restores_completed_parallel_tool_statuses() {
                 id: id.to_string(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({ "paths": [format!("{id}.rs")] }),
-                invocation: invocation(
+                invocation: Some(invocation(
                     id,
                     ToolPresentation::new(
                         ToolDisplayKind::FileRead,
                         format!("Read files: {id}.rs"),
                     ),
-                ),
+                )),
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             })
@@ -552,10 +566,10 @@ fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
             id: "read-1".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
-            invocation: invocation(
+            invocation: Some(invocation(
                 "read-1",
                 ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/lib.rs"),
-            ),
+            )),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
@@ -582,10 +596,10 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             id: "read-1".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/a.rs"] }),
-            invocation: invocation(
+            invocation: Some(invocation(
                 "read-1",
                 ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/a.rs"),
-            ),
+            )),
             provider_data: serde_json::Value::Null,
 
             provider_metadata: mimir_types::ProviderMetadata::default(),
@@ -608,10 +622,10 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             id: "read-2".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/b.rs"] }),
-            invocation: invocation(
+            invocation: Some(invocation(
                 "read-2",
                 ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/b.rs"),
-            ),
+            )),
             provider_data: serde_json::Value::Null,
 
             provider_metadata: mimir_types::ProviderMetadata::default(),
@@ -729,10 +743,10 @@ fn projection_messages(mut details: serde_json::Value, model_text: &str) -> Vec<
             id: "tool-1".to_string(),
             name: mimir_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "cargo test" }),
-            invocation: invocation(
+            invocation: Some(invocation(
                 "tool-1",
                 ToolPresentation::new(ToolDisplayKind::Shell, "Run command: cargo test"),
-            ),
+            )),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
@@ -885,7 +899,7 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
             id: "glob-1".to_string(),
             name: mimir_tools::tool_names::GLOB.to_string(),
             arguments: serde_json::json!({ "path": "src", "pattern": "*.rs" }),
-            invocation: invocation("glob-1", presentation.clone()),
+            invocation: Some(invocation("glob-1", presentation.clone())),
             provider_data: serde_json::Value::Null,
 
             provider_metadata: mimir_types::ProviderMetadata::default(),
@@ -921,10 +935,10 @@ fn tool_input_keeps_structured_status_preview() {
         raw_arguments: None,
         id: "status-1".to_string(),
         name: mimir_tools::tool_names::UPDATE_STATUS.to_string(),
-        invocation: invocation(
+        invocation: Some(invocation(
             "status-1",
             ToolPresentation::new(ToolDisplayKind::Status, "Update status"),
-        ),
+        )),
         arguments: serde_json::json!({
             "items": [
                 {"step": "Inspect Python package", "active_form": "Inspecting the Python package", "status": "in_progress", "blocked_by": []}
@@ -1098,7 +1112,7 @@ fn typed_completion_updates_the_existing_background_launch() {
                 raw_arguments: None,
                 id: "launch-call".to_string(),
                 name: "agent".to_string(),
-                invocation: invocation("launch-call", launch_presentation.clone()),
+                invocation: Some(invocation("launch-call", launch_presentation.clone())),
                 arguments: serde_json::json!({
                     "agent": "explore",
                     "brief": {"objective": "Trace auth"},
@@ -1143,7 +1157,7 @@ fn typed_completion_updates_the_existing_background_launch() {
     reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
 )]
 fn restored_continuation_completion_updates_the_latest_attempt() {
-    fn details(run: mimir_types::SubagentRunPresentation) -> serde_json::Value {
+    fn details(run: &mimir_types::SubagentRunPresentation) -> serde_json::Value {
         let mut details = serde_json::Value::Null;
         let output = if run.status == mimir_types::SubagentRunStatus::Completed {
             "completed"
@@ -1191,11 +1205,11 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 raw_arguments: None,
                 id: "launch-call".to_string(),
                 name: "agent".to_string(),
-                invocation: invocation(
+                invocation: Some(invocation(
                     "launch-call",
                     ToolPresentation::new(ToolDisplayKind::Agent, "Trace auth callers")
                         .with_subagent(initial.clone()),
-                ),
+                )),
                 arguments: serde_json::json!({
                     "operation": {"kind": "launch", "agent": "explore"},
                     "brief": {"objective": "Trace auth"},
@@ -1210,7 +1224,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 "agent",
                 ToolResultContent::Text("completed".to_string()),
                 false,
-                details(initial.clone()),
+                details(&initial),
                 Some(
                     ToolPresentation::new(ToolDisplayKind::Agent, "Trace auth callers")
                         .with_subagent(initial.clone()),
@@ -1221,11 +1235,11 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 raw_arguments: None,
                 id: "continue-call".to_string(),
                 name: "agent".to_string(),
-                invocation: invocation(
+                invocation: Some(invocation(
                     "continue-call",
                     ToolPresentation::new(ToolDisplayKind::Agent, "Verify restore path")
                         .with_subagent(continued.clone()),
-                ),
+                )),
                 arguments: serde_json::json!({
                     "operation": {"kind": "continue", "handle": "agent-42"},
                     "brief": {"objective": "Verify restore"},
@@ -1240,7 +1254,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 "agent",
                 ToolResultContent::Text("running".to_string()),
                 false,
-                details(continued.clone()),
+                details(&continued),
                 Some(
                     ToolPresentation::new(ToolDisplayKind::Agent, "Verify restore path")
                         .with_subagent(continued.clone()),
@@ -1253,11 +1267,11 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 id: "get-result".to_string(),
                 name: "get_subagent_result".to_string(),
                 arguments: serde_json::json!({"agent_id": "agent-42"}),
-                invocation: invocation(
+                invocation: Some(invocation(
                     "get-result",
                     ToolPresentation::new(ToolDisplayKind::Agent, "Check agent result")
                         .with_subagent(completed.clone()),
-                ),
+                )),
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
@@ -1266,7 +1280,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 "get_subagent_result",
                 ToolResultContent::Text("completed".into()),
                 false,
-                details(completed.clone()),
+                details(&completed),
                 Some(
                     ToolPresentation::new(ToolDisplayKind::Agent, "Check agent result")
                         .with_subagent(completed.clone()),
@@ -1400,7 +1414,7 @@ fn restored_completion_does_not_attach_to_unidentified_launches() {
 }
 
 #[test]
-fn plan_ready_lifecycle_renders_saved_artifact() {
+fn readable_plan_lifecycle_adds_no_transcript_row() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let plan_root = tempdir.path().join(".mimir").join("plans");
     std::fs::create_dir_all(&plan_root).expect("plan root should be created");
@@ -1413,9 +1427,8 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
     let lifecycle = SessionPlanLifecycle {
         artifact: mimir_types::PlanArtifactIdentity::new("plan", "plan", "Ship plan"),
 
-        notice_kind: mimir_memory::PlanNoticeKind::Updated,
         status: PlanLifecycleStatus::ReviewPending,
-        source_tool_id: Some("plan-1".to_string()),
+        fingerprint: String::new(),
     };
 
     let turns = turns_from_display_items_with_artifact_root(
@@ -1428,33 +1441,18 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
         Some(&plan_root),
     );
 
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].role, TurnRole::Assistant);
-    let TurnPart::PlanReady(preview) = &turns[0].parts[0] else {
-        panic!("saved artifact should render a plan-ready preview");
-    };
-    assert_eq!(preview.name, "Ship plan");
-
-    assert_eq!(preview.notice_kind, mimir_memory::PlanNoticeKind::Updated);
-    assert_eq!(
-        preview
-            .steps
-            .iter()
-            .map(|step| step.title.as_str())
-            .collect::<Vec<_>>(),
-        ["Ship it"]
-    );
-    assert_eq!(preview.total_steps, 1);
+    // The plan renders from the answer that proposed it; a readable artifact
+    // adds no transcript row.
+    assert!(turns.is_empty());
 }
 
 #[test]
-fn plan_ready_lifecycle_renders_missing_artifact_error() {
+fn plan_lifecycle_renders_missing_artifact_error() {
     let lifecycle = SessionPlanLifecycle {
         artifact: mimir_types::PlanArtifactIdentity::new("missing", "missing", "Missing plan"),
 
-        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
         status: PlanLifecycleStatus::ReviewPending,
-        source_tool_id: None,
+        fingerprint: String::new(),
     };
 
     let turns = turns_from_display_items_with_artifact_root(
@@ -1476,7 +1474,7 @@ fn plan_ready_lifecycle_renders_missing_artifact_error() {
 }
 
 #[test]
-fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
+fn plan_lifecycle_renders_corrupt_artifact_error() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let plan_root = tempdir.path().join(".mimir").join("plans");
     std::fs::create_dir_all(&plan_root).expect("plan root should be created");
@@ -1487,16 +1485,15 @@ fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
             "invalid session identity metadata",
         ),
         (
-            "---\nsessionId: session-a\n---\ninvalid body",
+            "---\nsessionId: session-a\n---\n## Summary\n---",
             "invalid body",
         ),
     ] {
         std::fs::write(&path, markdown).expect("corrupt plan should be written");
         let lifecycle = SessionPlanLifecycle {
             artifact: mimir_types::PlanArtifactIdentity::new("durable-id", "plan", "Old plan"),
-            notice_kind: mimir_memory::PlanNoticeKind::Submitted,
             status: PlanLifecycleStatus::ReviewPending,
-            source_tool_id: None,
+            fingerprint: String::new(),
         };
         let turns = turns_from_display_items_with_artifact_root(
             "session-a",
@@ -1517,7 +1514,7 @@ fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
             turns[0]
                 .parts
                 .iter()
-                .all(|part| !matches!(part, TurnPart::PlanReady(_)))
+                .all(|part| !matches!(part, TurnPart::Plan(_)))
         );
     }
 }
@@ -1559,4 +1556,30 @@ fn plugin_snapshot_replays_at_its_original_turn_and_part_anchor() {
     assert!(matches!(turns[1].parts[0], TurnPart::Text(_)));
     assert!(matches!(turns[1].parts[1], TurnPart::PluginSnapshot(_)));
     assert_eq!(turns[2].text_content(), "after dashboard");
+}
+
+#[test]
+fn a_plan_cut_by_the_output_limit_reopens_as_one_card() {
+    let turns = turns_from_messages(&[
+        Message::user("plan it"),
+        Message::assistant("Plan below.\n<proposed_plan>\n# Ship\n## Delivery Plan\n### 1. Bu"),
+        Message::user_blocks(vec![ContentBlock::ModelContext {
+            text: "<runtime_context reset=\"false\">\n</runtime_context>".to_string(),
+        }]),
+        Message::assistant("ild\nDo it.\n</proposed_plan>\nDone."),
+    ]);
+
+    assert_eq!(turns.len(), 2, "{turns:#?}");
+    let cards = turns[1]
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            TurnPart::Plan(card) => Some(card),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].complete);
+    assert!(cards[0].markdown.contains("### 1. Build\nDo it."));
+    assert!(!turns[1].text_content().contains("</proposed_plan>"));
 }

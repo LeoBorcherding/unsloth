@@ -326,6 +326,20 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         })?;
         session.decide_plan(plan_id, decision).await
     }
+
+    async fn change_goal(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        change: wit::GoalChange,
+    ) -> Result<Option<String>, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.change_goal(change).await
+    }
     async fn snapshot(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

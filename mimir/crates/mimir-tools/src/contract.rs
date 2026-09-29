@@ -178,11 +178,6 @@ pub trait Tool: Send + Sync + std::any::Any {
         PermissionLevel::None
     }
 
-    /// Returns which session modes may expose this tool to the model.
-    fn use_scope(&self) -> ToolUseScope {
-        ToolUseScope::AllModes
-    }
-
     /// Returns whether this tool can be used in the current environment.
     fn is_available(&self) -> bool {
         true
@@ -215,34 +210,11 @@ pub enum PermissionLevel {
     Execute,
 }
 
-// ─── Tool use scopes ────────────────────────────────────────────────────────
-
-/// Declares which execution contexts may expose a tool to the model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolUseScope {
-    /// Visible in build and plan modes.
-    AllModes,
-    /// The tool is only visible while plan mode is active.
-    PlanOnly,
-    /// The tool is only visible while a build-mode goal is active.
-    GoalOnly,
-}
-
-impl ToolUseScope {
-    /// Returns whether this scope can be exposed during normal build turns.
-    #[must_use]
-    pub const fn visible_in_build_mode(self) -> bool {
-        matches!(self, Self::AllModes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         file_read::ReadFileTool, glob_tool::GlobTool, grep_tool::GrepTool, shell::ShellTool,
-        submit::SubmitTool,
     };
 
     #[test]
@@ -252,7 +224,6 @@ mod tests {
             ShellTool.contract(),
             GrepTool.contract(),
             GlobTool.contract(),
-            SubmitTool.contract(),
         ];
 
         for contract in contracts {

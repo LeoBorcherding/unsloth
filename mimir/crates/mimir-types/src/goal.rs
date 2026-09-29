@@ -28,9 +28,13 @@ impl GoalId {
 pub struct GoalDuration(u64);
 
 impl GoalDuration {
+    /// The shortest time budget a goal accepts.
+    pub const MIN_SECONDS: u64 = 30 * 60;
+
+    /// A budget of `seconds`, or `None` below [`Self::MIN_SECONDS`].
     #[must_use]
     pub const fn from_seconds(seconds: u64) -> Option<Self> {
-        if seconds == 0 {
+        if seconds < Self::MIN_SECONDS {
             None
         } else {
             Some(Self(seconds))
@@ -52,7 +56,6 @@ impl GoalDuration {
 #[serde(rename_all = "snake_case")]
 pub enum GoalPhase {
     Active,
-    Checking,
     Paused,
     Blocked,
     Complete,
@@ -64,11 +67,6 @@ impl GoalPhase {
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Complete | Self::Cleared)
     }
-
-    #[must_use]
-    pub const fn is_running(self) -> bool {
-        matches!(self, Self::Active | Self::Checking)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -78,48 +76,42 @@ pub enum GoalCause {
     Edited,
     Resumed,
     NaturalContinuation,
-    Checking,
-    CheckRejected,
-    CheckAccepted,
+    /// The completion review found a gap; the goal keeps working.
+    ReviewGap,
+    /// The completion review accepted the goal.
+    ReviewAccepted,
     UserPaused,
     UserInput,
     Manual,
     TimeLimit,
-
+    /// Consecutive rounds ended without doing any work.
+    NoProgress,
     RuntimeFailure,
     Restart,
     Blocked,
-    CompletionCheckUnavailable,
-    CompletionCheckInterrupted,
+    /// The completion review could not run.
+    ReviewUnavailable,
     Cleared,
 }
 
-/// The exact user-facing answer submitted for goal verification.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum GoalDeliverable {
-    /// Select an existing assistant message, counting backwards from the
-    /// assistant message that called `finish_goal` (zero selects that message).
-    ExistingAssistant { messages_back: u32 },
-    /// Hold this answer until acceptance; then publish it verbatim once.
-    FinalAnswer { text: String },
-}
-
+/// One requirement of the objective, in the user's terms, with the evidence
+/// that shows it is met.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct GoalCompletionProposal {
-    pub outcome: String,
-    pub verification: String,
-    /// Unselected answers remain readable but require a new completion proposal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deliverable: Option<GoalDeliverable>,
+pub struct GoalRequirement {
+    pub requirement: String,
+    pub evidence: String,
 }
 
+/// The reviewed checklist that completed a goal.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GoalCompletion {
-    pub outcome: String,
-    pub verification: String,
+    pub checklist: Vec<GoalRequirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limitations: Option<String>,
+    /// RFC 3339 time the review accepted the goal.
+    pub completed_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -131,13 +123,15 @@ pub struct GoalRecord {
     pub phase: GoalPhase,
     pub cause: GoalCause,
     pub reason: Option<String>,
-    /// Latest completion-check gap, retained until the objective changes or completes.
+    /// The latest completion review's open gap, kept until it is resolved or
+    /// the objective changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub check_feedback: Option<String>,
+    pub review_gap: Option<String>,
     pub work_rounds_started: u32,
-    pub proposal: Option<GoalCompletionProposal>,
     pub completion: Option<GoalCompletion>,
     pub requested_duration: Option<GoalDuration>,
+    /// RFC 3339 time the goal started.
+    pub started_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -188,15 +182,9 @@ impl GoalController {
             .clone()
     }
 
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if goal state is unavailable, the revision is stale, or `mutate` rejects the proposed change.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the goal controller mutex is poisoned.
-    pub fn change(
+    /// Applies `mutate` to the goal at `expected_revision`; every transition
+    /// goes through here so stale revisions are rejected in one place.
+    fn change(
         &self,
         expected_revision: u64,
         mutate: impl FnOnce(&mut GoalRecord) -> Result<(), String>,
@@ -249,13 +237,12 @@ impl GoalController {
             }
             let remains_stopped = matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked);
             record.objective = objective;
-            record.check_feedback = None;
+            record.review_gap = None;
             if !remains_stopped {
                 record.phase = GoalPhase::Active;
                 record.reason = None;
             }
             record.cause = GoalCause::Edited;
-            record.proposal = None;
             record.completion = None;
             Ok(())
         })
@@ -264,7 +251,7 @@ impl GoalController {
     ///
     /// # Errors
     ///
-    /// Returns an error for unavailable state, a stale revision, or a goal that is neither active nor checking.
+    /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
     pub fn pause(
         &self,
         expected_revision: u64,
@@ -272,8 +259,8 @@ impl GoalController {
         reason: Option<String>,
     ) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
-            if !record.phase.is_running() {
-                return Err("Only active or checking goals can be paused".to_string());
+            if record.phase != GoalPhase::Active {
+                return Err("Only an active goal can be paused".to_string());
             }
             record.phase = GoalPhase::Paused;
             record.cause = cause;
@@ -311,11 +298,7 @@ impl GoalController {
             if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) {
                 return Err("Only a paused or blocked goal can be resumed".to_string());
             }
-            record.phase = if record.proposal.is_some() {
-                GoalPhase::Checking
-            } else {
-                GoalPhase::Active
-            };
+            record.phase = GoalPhase::Active;
             record.cause = GoalCause::Resumed;
             record.reason = None;
             record.requested_duration = duration;
@@ -323,70 +306,45 @@ impl GoalController {
         })
     }
 
+    /// Completes the goal with the reviewed checklist.
     ///
     /// # Errors
     ///
     /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
-    pub fn propose(
+    pub fn complete(
         &self,
         expected_revision: u64,
-        proposal: GoalCompletionProposal,
+        completion: GoalCompletion,
     ) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if record.phase != GoalPhase::Active {
-                return Err("finish_goal requires an active goal".to_string());
-            }
-            record.phase = GoalPhase::Checking;
-            record.cause = GoalCause::Checking;
-            record.reason = None;
-            record.proposal = Some(proposal);
-            record.completion = None;
-            Ok(())
-        })
-    }
-
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for unavailable state, a stale revision, or a goal without a checking phase and completion proposal.
-    pub fn accept(&self, expected_revision: u64) -> Result<GoalRecord, String> {
-        self.change(expected_revision, |record| {
-            if record.phase != GoalPhase::Checking {
-                return Err("Only a checking goal can be accepted".to_string());
-            }
-            let proposal = record
-                .proposal
-                .clone()
-                .ok_or_else(|| "Completion proposal is unavailable".to_string())?;
-            if proposal.deliverable.is_none() {
-                return Err("Completion deliverable is unavailable".to_string());
+                return Err("Only an active goal can complete".to_string());
             }
             record.phase = GoalPhase::Complete;
-            record.cause = GoalCause::CheckAccepted;
-            record.check_feedback = None;
+            record.cause = GoalCause::ReviewAccepted;
             record.reason = None;
-            record.completion = Some(GoalCompletion {
-                outcome: proposal.outcome,
-                verification: proposal.verification,
-            });
+            record.review_gap = None;
+            record.completion = Some(completion);
             Ok(())
         })
     }
 
+    /// Keeps the goal working on the gap the completion review found.
     ///
     /// # Errors
     ///
-    /// Returns an error for unavailable state, a stale revision, or a goal that is not checking.
-    pub fn retry(&self, expected_revision: u64, reason: String) -> Result<GoalRecord, String> {
+    /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
+    pub fn request_more_work(
+        &self,
+        expected_revision: u64,
+        gap: String,
+    ) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
-            if record.phase != GoalPhase::Checking {
-                return Err("Only a checking goal can return to work".to_string());
+            if record.phase != GoalPhase::Active {
+                return Err("Only an active goal can be sent back to work".to_string());
             }
-            record.phase = GoalPhase::Active;
-            record.cause = GoalCause::CheckRejected;
-            record.check_feedback = Some(reason.clone());
-            record.reason = Some(reason);
-            record.proposal = None;
+            record.cause = GoalCause::ReviewGap;
+            record.review_gap = Some(gap);
             Ok(())
         })
     }
@@ -402,10 +360,8 @@ impl GoalController {
             }
             record.phase = GoalPhase::Cleared;
             record.cause = GoalCause::Cleared;
-            record.check_feedback = None;
+            record.review_gap = None;
             record.reason = None;
-            record.proposal = None;
-
             record.completion = None;
             Ok(())
         })
@@ -422,60 +378,6 @@ impl GoalController {
             .expect("goal controller mutex poisoned")
             .pending
             .clone()
-    }
-
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for unavailable state, an unrelated stale revision, or a
-    /// rollback with a different goal identity or non-earlier revision. A clear
-    /// following an unpersisted acceptance is preserved while acceptance is removed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the goal controller mutex is poisoned.
-    pub fn rollback_unpersisted(
-        &self,
-        expected_revision: u64,
-        restored: GoalRecord,
-    ) -> Result<GoalRecord, String> {
-        let mut state = self.0.lock().expect("goal controller mutex poisoned");
-        let current = state
-            .record
-            .as_ref()
-            .ok_or_else(|| "goal state is unavailable".to_string())?;
-        if current.id != restored.id || restored.revision >= expected_revision {
-            return Err("Goal rollback does not match the unpersisted transition".to_string());
-        }
-
-        // Clear is the only lifecycle successor to acceptance. A failed write
-        // must discard that acceptance without undoing the independent clear.
-        if current.revision > expected_revision
-            && current.phase == GoalPhase::Cleared
-            && restored.phase == GoalPhase::Checking
-            && state.pending.iter().any(|change| {
-                change.goal.revision == expected_revision
-                    && change.goal.phase == GoalPhase::Complete
-            })
-        {
-            let cleared = current.clone();
-            state
-                .pending
-                .retain(|change| change.goal.revision != expected_revision);
-            return Ok(cleared);
-        }
-
-        if current.revision != expected_revision {
-            return Err(format!(
-                "stale goal revision {expected_revision}; current revision is {}",
-                current.revision
-            ));
-        }
-        state
-            .pending
-            .retain(|change| change.goal.revision <= restored.revision);
-        state.record = Some(restored.clone());
-        Ok(restored)
     }
 
     ///
@@ -544,57 +446,61 @@ mod tests {
             phase: GoalPhase::Active,
             cause: GoalCause::Started,
             reason: None,
-            check_feedback: None,
+            review_gap: None,
             work_rounds_started: 1,
-            proposal: None,
             completion: None,
             requested_duration: None,
+            started_at: "2026-09-28T10:00:00Z".to_string(),
+        }
+    }
+
+    fn completion() -> GoalCompletion {
+        GoalCompletion {
+            checklist: vec![GoalRequirement {
+                requirement: "deliver".into(),
+                evidence: "cargo test passed".into(),
+            }],
+            limitations: None,
+            completed_at: "2026-09-28T10:30:00Z".into(),
         }
     }
 
     #[test]
-    fn proposal_requires_independent_acceptance() {
+    fn review_gaps_keep_working_until_a_reviewed_completion() {
         let controller = GoalController::new(record());
-        let checking = controller
-            .propose(
-                1,
-                GoalCompletionProposal {
-                    outcome: "done".to_string(),
-                    verification: "tests passed".to_string(),
-                    deliverable: Some(GoalDeliverable::FinalAnswer {
-                        text: "done".into(),
-                    }),
-                },
-            )
+        let gap = controller
+            .request_more_work(1, "Verify the real entry point".into())
             .unwrap();
-        assert_eq!(checking.phase, GoalPhase::Checking);
-        assert!(checking.completion.is_none());
-
-        let complete = controller.accept(checking.revision).unwrap();
+        assert_eq!(gap.phase, GoalPhase::Active);
+        assert_eq!(gap.cause, GoalCause::ReviewGap);
+        let round = controller.start_round(gap.revision).unwrap();
+        assert_eq!(
+            round.review_gap.as_deref(),
+            Some("Verify the real entry point")
+        );
+        let encoded = serde_json::to_value(&round).unwrap();
+        assert_eq!(encoded["reviewGap"], "Verify the real entry point");
+        let restored = GoalController::restored(serde_json::from_value(encoded).unwrap());
+        let complete = restored.complete(round.revision, completion()).unwrap();
         assert_eq!(complete.phase, GoalPhase::Complete);
-        assert_eq!(complete.completion.unwrap().outcome, "done");
+        assert!(complete.review_gap.is_none());
+        assert_eq!(complete.completion, Some(completion()));
     }
 
     #[test]
-    fn stale_verdict_cannot_override_an_edit() {
+    fn stale_verdicts_cannot_override_an_edit_or_a_stopped_goal() {
         let controller = GoalController::new(record());
-        let checking = controller
-            .propose(
-                1,
-                GoalCompletionProposal {
-                    outcome: "done".to_string(),
-                    verification: "tests passed".to_string(),
-                    deliverable: Some(GoalDeliverable::FinalAnswer {
-                        text: "done".into(),
-                    }),
-                },
-            )
+        let edited = controller.edit(1, "deliver safely".to_string()).unwrap();
+        assert!(controller.complete(1, completion()).is_err());
+        let paused = controller
+            .pause(edited.revision, GoalCause::UserPaused, None)
             .unwrap();
-        controller
-            .edit(checking.revision, "deliver safely".to_string())
-            .unwrap();
-        assert!(controller.accept(checking.revision).is_err());
-        assert_eq!(controller.snapshot().unwrap().phase, GoalPhase::Active);
+        assert!(controller.complete(paused.revision, completion()).is_err());
+        assert!(
+            controller
+                .request_more_work(paused.revision, "gap".into())
+                .is_err()
+        );
     }
 
     #[test]
@@ -612,120 +518,22 @@ mod tests {
             assert!(controller.resume(edited.revision, None).is_ok());
         }
     }
-    #[test]
-    fn unpersisted_terminal_transition_rolls_back_to_the_durable_record() {
-        let controller = GoalController::new(record());
-        let checking = controller
-            .propose(
-                1,
-                GoalCompletionProposal {
-                    outcome: "done".to_string(),
-                    verification: "tests passed".to_string(),
-                    deliverable: Some(GoalDeliverable::FinalAnswer {
-                        text: "done".into(),
-                    }),
-                },
-            )
-            .unwrap();
-        controller.acknowledge_through(checking.revision);
-        let complete = controller.accept(checking.revision).unwrap();
-
-        let restored = controller
-            .rollback_unpersisted(complete.revision, checking.clone())
-            .unwrap();
-
-        assert_eq!(restored, checking);
-        assert_eq!(controller.snapshot().unwrap().phase, GoalPhase::Checking);
-        assert!(controller.pending_changes().is_empty());
-    }
-    #[test]
-    fn failed_acceptance_preserves_a_concurrent_clear_without_pending_completion() {
-        let controller = GoalController::new(record());
-        let checking = controller
-            .propose(
-                1,
-                GoalCompletionProposal {
-                    outcome: "done".into(),
-                    verification: "checked".into(),
-                    deliverable: Some(GoalDeliverable::FinalAnswer { text: "ABC".into() }),
-                },
-            )
-            .unwrap();
-        controller.acknowledge_through(checking.revision);
-        let complete = controller.accept(checking.revision).unwrap();
-        let cleared = controller.clear(complete.revision).unwrap();
-        assert_eq!(
-            controller
-                .rollback_unpersisted(complete.revision, checking)
-                .unwrap(),
-            cleared
-        );
-        assert_eq!(controller.snapshot().unwrap(), cleared);
-        assert_eq!(
-            controller.pending_changes(),
-            vec![GoalChange { goal: cleared }]
-        );
-    }
 
     #[test]
-    fn check_feedback_survives_rounds_and_restoration_until_completion() {
-        let controller = GoalController::new(record());
-        let proposal = GoalCompletionProposal {
-            outcome: "implemented".into(),
-            verification: "tested".into(),
-            deliverable: Some(GoalDeliverable::FinalAnswer {
-                text: "done".into(),
-            }),
-        };
-        let checking = controller.propose(1, proposal.clone()).unwrap();
-        let retry = controller
-            .retry(checking.revision, "Verify the real entry point".into())
-            .unwrap();
-        let round = controller.start_round(retry.revision).unwrap();
-        assert!(round.reason.is_none());
-        assert_eq!(
-            round.check_feedback.as_deref(),
-            Some("Verify the real entry point")
-        );
-        let encoded = serde_json::to_value(&round).unwrap();
-        assert_eq!(encoded["checkFeedback"], "Verify the real entry point");
-        let restored = GoalController::restored(serde_json::from_value(encoded).unwrap());
-        let paused = restored
-            .pause(round.revision, GoalCause::Restart, None)
-            .unwrap();
-        let resumed = restored.resume(paused.revision, None).unwrap();
-        let checking = restored.propose(resumed.revision, proposal).unwrap();
-        assert_eq!(checking.check_feedback, round.check_feedback);
-        assert!(
-            restored
-                .accept(checking.revision)
-                .unwrap()
-                .check_feedback
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn feedback_defaults_absent_and_is_cleared_by_objective_replacement_or_clear() {
+    fn gaps_default_absent_and_clear_with_a_new_objective_or_clear() {
         let encoded = serde_json::to_value(record()).unwrap();
-        assert!(encoded.get("checkFeedback").is_none());
-        assert!(
-            serde_json::from_value::<GoalRecord>(encoded)
-                .unwrap()
-                .check_feedback
-                .is_none()
-        );
+        assert!(encoded.get("reviewGap").is_none());
         let mut old = record();
-        old.check_feedback = Some("Old objective gap".into());
+        old.review_gap = Some("Old objective gap".into());
         let controller = GoalController::new(old.clone());
         assert!(
             controller
                 .edit(1, "New objective".into())
                 .unwrap()
-                .check_feedback
+                .review_gap
                 .is_none()
         );
         let controller = GoalController::new(old);
-        assert!(controller.clear(1).unwrap().check_feedback.is_none());
+        assert!(controller.clear(1).unwrap().review_gap.is_none());
     }
 }

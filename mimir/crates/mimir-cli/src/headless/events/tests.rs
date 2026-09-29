@@ -3,8 +3,8 @@ use std::time::Duration;
 use mimir_agent::{
     AgentOutput, SessionMode,
     events::{
-        ContextEvent, ContextSnapshot, PlanEvent, RunEvent, SessionEvent, ToolEvent,
-        ToolResultCompaction, ToolResultCompactionStage, TurnEvent, UsageEvent,
+        ContextEvent, ContextSnapshot, RunEvent, SessionEvent, ToolEvent, ToolResultCompaction,
+        ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
 };
 use mimir_memory::{JsonlSessionStore, PlanLifecycleStatus, SessionDisplayItem, SessionLeafTarget};
@@ -70,7 +70,6 @@ fn agent_output(text: &str, turns: u32, total_tokens: u64) -> AgentOutput {
         tool_calls: Vec::new(),
         execution: mimir_agent::ExecutionController::new(None)
             .finish(mimir_agent::ExecutionTerminalCause::Completed),
-
         goal_completion: None,
     }
 }
@@ -97,17 +96,13 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the regression keeps lifecycle transitions and artifact ownership assertions together"
-)]
 async fn plan_events_persist_review_pending_lifecycle() {
-    for updated in [false, true] {
+    for revised in [false, true] {
         let temp = tempfile::tempdir().expect("tempdir should be created");
-        let session_id = if updated {
-            "headless-plan-updated"
+        let session_id = if revised {
+            "headless-plan-revised"
         } else {
-            "headless-plan-submitted"
+            "headless-plan-proposed"
         };
         let session = SessionConfig::with_id(temp.path(), session_id);
         let memory = mimir_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
@@ -128,45 +123,24 @@ async fn plan_events_persist_review_pending_lifecycle() {
                 body: "Append ReviewPending".to_string(),
             }],
         };
-        let tool_id = if updated {
-            "plan-update"
-        } else {
-            "plan-submit"
-        };
-        let original = if updated {
-            let original = plan_store.save_submitted(session_id, &plan).unwrap();
+        let proposal_id = if revised { "revision" } else { "proposal" };
+        if revised {
+            let original = plan_store
+                .save_proposed(session_id, &crate::plan::tests::markdown_for(&plan))
+                .unwrap();
             memory
                 .append_entries(
                     session_id,
                     mimir_memory::SessionAppendParent::Active,
                     &[mimir_memory::SessionAppendItem::PlanLifecycle(
-                        original.lifecycle(
-                            PlanLifecycleStatus::ReviewPending,
-                            mimir_memory::PlanNoticeKind::Submitted,
-                            None,
-                        ),
+                        original.lifecycle(PlanLifecycleStatus::ReviewPending),
                     )],
                 )
                 .await
                 .unwrap();
-            Some(original)
-        } else {
-            None
-        };
-        let event = if updated {
-            SessionEvent::Plan(PlanEvent::Updated {
-                artifact_path: original.as_ref().unwrap().path.clone(),
-                id: tool_id.to_string(),
-                session_id: session_id.to_string(),
-                plan,
-            })
-        } else {
-            SessionEvent::Plan(PlanEvent::Submitted {
-                id: tool_id.to_string(),
-                session_id: session_id.to_string(),
-                plan,
-            })
-        };
+        }
+        let event =
+            SessionEvent::Plan(crate::plan::tests::proposed(proposal_id, session_id, &plan));
 
         apply_event(
             &mut state,
@@ -194,25 +168,32 @@ async fn plan_events_persist_review_pending_lifecycle() {
                 .iter()
                 .filter(|item| matches!(&item.item, SessionDisplayItem::PlanLifecycle(_)))
                 .count(),
-            1 + usize::from(updated),
+            1 + usize::from(revised),
             "each plan event should persist exactly one lifecycle"
         );
 
         assert_eq!(lifecycle.status, PlanLifecycleStatus::ReviewPending);
-
-        assert_eq!(
-            lifecycle.notice_kind,
-            if updated {
-                mimir_memory::PlanNoticeKind::Updated
-            } else {
-                mimir_memory::PlanNoticeKind::Submitted
-            }
+        let record = event_record(&event, &state);
+        assert_eq!(record["event"], "plan_proposed");
+        assert_eq!(record["plan"]["name"], "Headless lifecycle");
+        assert_eq!(record["plan"]["sections"][0]["title"], "Requirements");
+        assert_eq!(record["plan"]["stages"][0]["body"], "Append ReviewPending");
+        assert!(
+            record["plan"]["markdown"]
+                .as_str()
+                .unwrap()
+                .starts_with("# Headless lifecycle\n")
         );
-        assert_eq!(lifecycle.source_tool_id.as_deref(), Some(tool_id));
+
         let lifecycle_path = lifecycle.artifact.path_in(&session.cwd);
         assert_eq!(
+            lifecycle.fingerprint,
+            mimir_tools::file_context::sha256_hex(&std::fs::read(&lifecycle_path).unwrap()),
+            "the lifecycle records the file it wrote"
+        );
+        assert_eq!(
             Some(lifecycle_path.as_path()),
-            state.plan_path().map(std::path::PathBuf::as_path)
+            state.plan().map(|plan| plan.path.as_path())
         );
     }
 }
@@ -229,16 +210,16 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
         .expect("session should initialize");
     let plan_store = PlanStore::for_cwd(temp.path());
     let original = plan_store
-        .save_submitted(
+        .save_proposed(
             session_id,
-            &PlanProposal {
+            &crate::plan::tests::markdown_for(&PlanProposal {
                 name: "Original plan".to_string(),
                 tabs: vec![PlanTab {
                     title: "Requirements".to_string(),
                     body: "Keep the existing artifact".to_string(),
                 }],
                 delivery_steps: crate::plan::tests::proposal("Original plan").delivery_steps,
-            },
+            }),
         )
         .expect("existing plan should save");
     memory
@@ -246,28 +227,23 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
             session_id,
             mimir_memory::SessionAppendParent::Active,
             &[mimir_memory::SessionAppendItem::PlanLifecycle(
-                original.lifecycle(
-                    PlanLifecycleStatus::ReviewPending,
-                    mimir_memory::PlanNoticeKind::Submitted,
-                    Some("initial".to_string()),
-                ),
+                original.lifecycle(PlanLifecycleStatus::ReviewPending),
             )],
         )
         .await
         .expect("existing lifecycle should persist");
 
     let mut state = RunState::new();
-    for (tool_id, name) in [
-        ("plan-update-1", "First refinement"),
-        ("plan-update-2", "Second refinement"),
+    for (proposal_id, name) in [
+        ("revision-1", "First revision"),
+        ("revision-2", "Second revision"),
     ] {
         apply_event(
             &mut state,
-            &SessionEvent::Plan(PlanEvent::Updated {
-                artifact_path: original.path.clone(),
-                id: tool_id.to_string(),
-                session_id: session_id.to_string(),
-                plan: PlanProposal {
+            &SessionEvent::Plan(crate::plan::tests::proposed(
+                proposal_id.to_string(),
+                session_id.to_string(),
+                &PlanProposal {
                     name: name.to_string(),
                     tabs: vec![PlanTab {
                         title: "Requirements".to_string(),
@@ -275,7 +251,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
                     }],
                     delivery_steps: crate::plan::tests::proposal(name).delivery_steps,
                 },
-            }),
+            )),
             &session,
             &plan_store,
             &memory,
@@ -283,7 +259,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
         )
         .await;
 
-        assert_eq!(state.plan_path(), Some(&original.path));
+        assert_eq!(state.plan().map(|plan| &plan.path), Some(&original.path));
     }
 
     let restored_memory =
@@ -295,13 +271,10 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
     let lifecycle = restored
         .plan_lifecycle
         .as_ref()
-        .expect("updated plan should remain active");
+        .expect("revised plan should remain active");
 
     assert_eq!(lifecycle.artifact.slug, original.slug);
     assert_eq!(lifecycle.artifact.path_in(&session.cwd), original.path);
-    assert_eq!(lifecycle.source_tool_id.as_deref(), Some("plan-update-2"));
-
-    assert_eq!(lifecycle.notice_kind, mimir_memory::PlanNoticeKind::Updated);
     assert_eq!(
         restored
             .display_items
@@ -414,7 +387,6 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             tool_calls: Vec::new(),
             execution: mimir_agent::ExecutionController::new(None)
                 .finish(mimir_agent::ExecutionTerminalCause::Completed),
-
             goal_completion: None,
         }))),
     ];
@@ -470,15 +442,19 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
 }
 
 #[test]
-fn accepted_goal_deliverable_is_the_headless_output() {
+fn goal_closing_report_is_the_headless_output() {
     let temp = tempfile::tempdir().unwrap();
-    let session = SessionConfig::with_id(temp.path(), "goal-deliverable");
+    let session = SessionConfig::with_id(temp.path(), "goal-report");
     let answer = "The requested implementation is ready.";
     let mut state = RunState::new();
     let mut output = agent_output(answer, 1, 4);
     output.goal_completion = Some(mimir_types::GoalCompletion {
-        outcome: "shipped".to_string(),
-        verification: "tests passed".to_string(),
+        checklist: vec![mimir_types::GoalRequirement {
+            requirement: "ship".to_string(),
+            evidence: "tests passed".to_string(),
+        }],
+        limitations: None,
+        completed_at: "2026-09-28T10:05:00Z".to_string(),
     });
     state.observe_event(
         &SessionEvent::Run(RunEvent::Complete(Box::new(output))),
@@ -494,6 +470,14 @@ fn accepted_goal_deliverable_is_the_headless_output() {
     );
 
     assert_eq!(summary["output_text"], answer);
+    assert_eq!(
+        summary["goal_completion"],
+        serde_json::json!({
+            "checklist": [{"requirement": "ship", "evidence": "tests passed"}],
+            "limitations": null,
+            "completed_at": "2026-09-28T10:05:00Z",
+        })
+    );
 }
 
 #[test]

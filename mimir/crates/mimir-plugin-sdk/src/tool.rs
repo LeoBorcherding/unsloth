@@ -25,7 +25,7 @@ use crate::{
     raw::{agent_handlers, agent_types, presentation, tool_catalog},
 };
 
-pub use tool_catalog::{PermissionLevel, UseScope};
+pub use tool_catalog::PermissionLevel;
 
 pub trait Tool: serde::de::DeserializeOwned + schemars::JsonSchema + 'static {
     type Plugin: Plugin;
@@ -34,7 +34,6 @@ pub trait Tool: serde::de::DeserializeOwned + schemars::JsonSchema + 'static {
     /// What the tool does and when to use it, shown to the model.
     const DESCRIPTION: &'static str;
     const PERMISSION: PermissionLevel = PermissionLevel::ReadOnly;
-    const USE_SCOPE: UseScope = UseScope::AllModes;
 
     /// The final result. `Err` reports a failed call the model may retry.
     async fn run(
@@ -63,7 +62,6 @@ pub fn __contribution<T: Tool>() -> tool_catalog::Contribution {
             examples: Vec::new(),
             recovery: "Correct the input to match the schema and retry.".into(),
             permission_level: T::PERMISSION,
-            use_scope: T::USE_SCOPE,
             presentation: agent_types::ToolPresentation {
                 title: T::NAME.into(),
                 display_kind: presentation::ToolDisplayKind::Generic,

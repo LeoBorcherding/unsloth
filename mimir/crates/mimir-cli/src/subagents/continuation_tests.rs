@@ -126,7 +126,7 @@ async fn more_than_one_stale_batch_does_not_hide_ready_completion() {
     let (runs, mut starts) = controlled_runs_with_sink(1, move |completion| {
         sent.send(completion).unwrap();
     });
-    for _ in 0..(COMPLETION_FOLLOW_UP_MAX_ITEMS * 2 + 1) {
+    for _ in 0..=(COMPLETION_FOLLOW_UP_MAX_ITEMS * 2) {
         let id = runs.launch(launch("retrieved", true, 60)).unwrap().id;
         let (_, _, release) = next_build_start(&mut starts).await;
         release.send(()).unwrap();

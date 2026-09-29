@@ -689,6 +689,10 @@ impl TranscriptRenderCache {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "inline surface slicing and layout reuse share one cache pass"
+    )]
     fn inline_layout(
         &mut self,
         app: &App,

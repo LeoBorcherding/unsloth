@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use mimir_tools::{RetainedTerminalSnapshot, RetainedTerminalStatus};
@@ -74,32 +75,35 @@ impl App {
             return;
         }
         for terminal in active {
-            message.push_str(&format!(
+            let _ = write!(
+                message,
                 "\n\n**{} · {}**\n\n",
                 terminal.session_id,
                 terminal.status.as_str()
-            ));
+            );
             let command = crate::ui::terminal_text(&terminal.command);
             for line in command.lines().take(3) {
-                message.push_str(&format!(
-                    "    $ {}\n",
+                let _ = writeln!(
+                    message,
+                    "    $ {}",
                     line.chars().take(240).collect::<String>()
-                ));
+                );
             }
             match self.controller().retained_terminal_tail(terminal.launch_id) {
                 Ok(Some(output)) => {
                     let output = crate::ui::terminal_text(&output);
                     let lines: Vec<_> = output.lines().rev().take(8).collect();
                     for line in lines.into_iter().rev() {
-                        message.push_str(&format!(
-                            "    {}\n",
+                        let _ = writeln!(
+                            message,
+                            "    {}",
                             line.chars().take(240).collect::<String>()
-                        ));
+                        );
                     }
                 }
                 Ok(None) => message.push_str("    (terminal retired since snapshot)\n"),
                 Err(error) => {
-                    message.push_str(&format!("    (recent output unavailable: {error})\n"))
+                    let _ = writeln!(message, "    (recent output unavailable: {error})");
                 }
             }
         }

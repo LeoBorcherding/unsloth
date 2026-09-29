@@ -31,49 +31,16 @@ pub fn build_mode_contract(submode: BuildSubmode, context: BuildPromptContext) -
 
 const SUBAGENT_GUIDANCE: &str = "\nSubagents: Work directly by default; honor explicit delegation requests. Otherwise delegate only when concrete parallel progress, context compression of broad investigation, genuine specialization, or risk-justified independent review outweighs startup, context-transfer, coordination, and integration costs. Complexity or an available agent alone is not sufficient. Keep focused find/edit/test loops, sequential debugging, and tightly coupled shared-context work in the parent. Normally use no children; when justified, start with one or two within the concurrency limit. Before background launch, identify substantial non-overlapping parent work that can proceed without the result; do not launch merely to wait or invent filler. Without useful overlap, work directly unless a specific context, specialist, or review benefit justifies foreground delegation; this is not a speedup. Give each child a bounded scope, necessary context, expected result, and verification criteria. Do not duplicate queued/running ownership. Once real independent work is exhausted, wait once for required results rather than poll, sleep, or finish prematurely. The parent owns integration and verification. Reuse workers for related follow-ups: steer active workers, continue terminal workers, or replace a terminal worker for a different approach.";
 
-/// Renders build-mode guidance for one runtime-selected mode.
+/// Renders the active Build workflow: the selected mode and its workflow.
 #[must_use]
 pub fn build_selection_contract(selection: &SelectedMode, context: BuildPromptContext) -> String {
-    if selection.session_mode() != mimir_types::SessionMode::Build {
-        return String::new();
-    }
-    let mut text = selection_contract(selection);
-    let workflow = build_interaction_modes_contract(selection, context);
-    if !workflow.is_empty() {
-        text.push_str("\n\n");
-        text.push_str(&workflow);
-    }
-    text
-}
-
-/// Renders Build interaction-mode workflow details.
-#[must_use]
-pub fn build_interaction_modes_contract(
-    selection: &SelectedMode,
-    context: BuildPromptContext,
-) -> String {
-    if selection.session_mode() != mimir_types::SessionMode::Build {
-        return String::new();
-    }
     let TurnMode::Build(submode) = selection.mode() else {
         return String::new();
     };
     format!(
-        "### MODE WORKFLOW\n{}",
+        "### ACTIVE MODE\nYou are operating in [{}] mode. The selected Build workflow is advisory and applies only to the current run; it may change after the next user update. Use judgment to complete the request, and use any tools actually visible to you when they help. Tool availability is independent of this workflow.\n\n### MODE WORKFLOW\n{}",
+        selection.mode().mode_id(),
         build_mode_contract(submode, context)
-    )
-}
-
-/// Renders mode-selection guidance for Build-mode selections.
-#[must_use]
-pub fn selection_contract(selection: &SelectedMode) -> String {
-    if selection.session_mode() != mimir_types::SessionMode::Build {
-        return String::new();
-    }
-    let mode = selection.mode();
-    format!(
-        "### ACTIVE MODE\nYou are operating in [{}] mode. The selected Build workflow is advisory and applies only to the current run; it may change after the next user update. Use judgment to complete the request, and use any tools actually visible to you when they help. Tool availability is independent of this workflow.",
-        mode.mode_id()
     )
 }
 

@@ -8,10 +8,11 @@ use tokio::sync::mpsc;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Answer, CommandResult, Completion, Configuration, ConfigurationChange, ContextRevision,
-    ContextSelection, ContextSnapshot, Delivery, Event, EventDetail, Input, McpRemote, McpServer,
-    McpStdio, McpTransport, Mode, ModelChoice, Notice, PlanArtifact, PlanDecision, PlanStatus,
-    ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus,
-    SessionError, SessionInfo, SessionPage, SessionStatus, SkillDescription, Snapshot, UserRequest,
+    ContextSelection, ContextSnapshot, Delivery, Event, EventDetail, GoalCause, GoalChange,
+    GoalInfo, GoalPhase, GoalStart, Input, McpRemote, McpServer, McpStdio, McpTransport, Mode,
+    ModelChoice, Notice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question,
+    QuestionOption, ReasoningControl, RequestInfo, RequestStatus, SessionError, SessionInfo,
+    SessionPage, SessionStatus, SkillDescription, Snapshot, UserRequest,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -94,6 +95,9 @@ pub trait PluginSession: Send + Sync {
         plan_id: String,
         decision: PlanDecision,
     ) -> Result<Option<String>, SessionError>;
+    /// Change the session's goal as `/goal` does; start and resume return the
+    /// accepted request id.
+    async fn change_goal(&self, change: GoalChange) -> Result<Option<String>, SessionError>;
     /// Answer the currently pending request using its host-assigned identity.
     ///
     /// # Errors

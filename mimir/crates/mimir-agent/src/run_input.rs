@@ -303,21 +303,6 @@ impl RunInput {
             .with_plan_markdown(plan_markdown)
     }
 
-    /// Creates run input for refining the current saved plan artifact.
-    #[must_use]
-    pub fn plan_refinement_artifact(
-        visible_text: impl Into<String>,
-        current_plan_markdown: impl Into<String>,
-        artifact: PlanArtifactIdentity,
-    ) -> Self {
-        Self::new(visible_text)
-            .with_task_intent(TaskIntent::PlanRefine {
-                artifact,
-                default_new: false,
-            })
-            .with_plan_markdown(current_plan_markdown)
-    }
-
     /// Creates a realtime follow-up request from another input.
     #[must_use]
     pub fn realtime_follow_up(mut self) -> Self {
@@ -423,15 +408,43 @@ impl RunInput {
         crate::plan_guidance::render(&self.task_intent, self.plan_markdown.as_deref(), cwd)
     }
 
+    /// The accepted plan's stages as the initial task list, when this input
+    /// starts implementing one.
     #[must_use]
-    pub(crate) fn model_text(&self) -> String {
+    pub(crate) fn plan_stage_status(&self) -> Option<mimir_tools::status_update::StatusSnapshot> {
+        crate::plan_guidance::stage_status(&self.task_intent, self.plan_markdown.as_deref())
+    }
+
+    /// Whether this input runs in Plan mode when `requested_mode` is active.
+    #[must_use]
+    pub(crate) fn targets_plan(&self, requested_mode: mimir_types::SessionMode) -> bool {
+        match &self.task_intent {
+            TaskIntent::PlanDraft => true,
+            TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask | TaskIntent::Goal { .. } => {
+                false
+            }
+            TaskIntent::Mode { mode } => mode.session_mode() == mimir_types::SessionMode::Plan,
+            TaskIntent::AutoRoute => requested_mode == mimir_types::SessionMode::Plan,
+        }
+    }
+
+    /// The wrapped user turn. Messages sent in Plan mode carry `mode="plan"`,
+    /// a cheap per-turn reminder that never changes the cached prefix.
+    #[must_use]
+    pub(crate) fn model_text(&self, plan: bool) -> String {
         if self.visible_text.is_empty() && self.has_boundary_updates() {
             return String::new();
         }
+        let mode = if plan { " mode=\"plan\"" } else { "" };
+        let text = self.visible_text.trim();
         match self.prompt_intent {
-            PromptIntent::RealtimeFollowUp => realtime_follow_up_text(&self.visible_text),
-            PromptIntent::Continue => issue_update_text(&self.visible_text),
-            PromptIntent::Fresh | PromptIntent::Ask => issue_description_text(&self.visible_text),
+            PromptIntent::RealtimeFollowUp => format!(
+                "<issue_update{mode}>\n<real_time_follow_up>\n{text}\n</real_time_follow_up>\n</issue_update>"
+            ),
+            PromptIntent::Continue => format!("<issue_update{mode}>\n{text}\n</issue_update>"),
+            PromptIntent::Fresh | PromptIntent::Ask => {
+                format!("<issue_description{mode}>\n{text}\n</issue_description>")
+            }
         }
     }
 
@@ -445,8 +458,7 @@ impl RunInput {
     ) -> DelegationContextSnapshot {
         let issue_updates = authored_issue_updates(history, Some(&self.visible_text));
         let plan_artifact = match &self.task_intent {
-            TaskIntent::PlanImplement { artifact, .. }
-            | TaskIntent::PlanRefine { artifact, .. } => Some(artifact.clone()),
+            TaskIntent::PlanImplement { artifact, .. } => Some(artifact.clone()),
             _ => None,
         };
         DelegationContextSnapshot {
@@ -844,21 +856,6 @@ pub(crate) fn authored_issue_updates(
     crate::history_compression::bounded_issue_updates(authored)
 }
 
-fn issue_description_text(text: &str) -> String {
-    format!("<issue_description>\n{}\n</issue_description>", text.trim())
-}
-
-fn issue_update_text(text: &str) -> String {
-    format!("<issue_update>\n{}\n</issue_update>", text.trim())
-}
-
-pub(crate) fn realtime_follow_up_text(text: &str) -> String {
-    format!(
-        "<issue_update>\n<real_time_follow_up>\n{}\n</real_time_follow_up>\n</issue_update>",
-        text.trim()
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -887,9 +884,10 @@ mod tests {
     #[test]
     fn delegation_context_keeps_plan_identity_and_bounded_user_request_chain() {
         let identity = plan_identity();
-        let input = RunInput::plan_refinement_artifact(
+        let input = RunInput::plan_implementation_artifact(
             "review the implementation",
             "# Accepted spec\nDo the work",
+            AcceptedPlanContext::CurrentSession,
             identity.clone(),
         );
         let history = vec![
@@ -939,132 +937,56 @@ mod tests {
     }
 
     #[test]
-    fn accepted_plan_context_guidance_cases_are_distinct() {
-        struct Case {
-            name: &'static str,
-            context: AcceptedPlanContext,
-            expected_prefix: &'static str,
-            expected_plan_block: &'static str,
-        }
-
-        for case in [
-            Case {
-                name: "accepted_plan_task_renders_fresh_context_guidance",
-                context: AcceptedPlanContext::FreshSession,
-                expected_prefix: "Implement the plan in a fresh context",
-                expected_plan_block: "[FRESH_SESSION_PLAN]\nPlan body",
-            },
-            Case {
-                name: "accepted_plan_task_renders_current_session_guidance",
-                context: AcceptedPlanContext::CurrentSession,
-                expected_prefix: "The user accepted the saved plan",
-                expected_plan_block: "[CURRENT_SESSION_PLAN]\nPlan body",
-            },
-        ] {
-            let input =
-                RunInput::accepted_plan_artifact("Plan body", case.context, plan_identity());
-            let guidance = input
+    fn accepted_plan_guidance_names_the_file_and_stages_without_repeating_the_plan() {
+        let plan = "# Export\n\n## Summary\n\nShip CSV.\n\n## Delivery\n\n### 1. Writer\n\nAdd the writer.\n\n### 2. CLI flag\n\nWire --format.\n";
+        let guidance = |context| {
+            RunInput::accepted_plan_artifact(plan, context, plan_identity())
                 .plan_guidance(std::path::Path::new("/repo"))
-                .expect("accepted plan must produce guidance");
-
-            assert!(
-                guidance.contains(case.expected_prefix),
-                "case: {} missing context contract",
-                case.name
-            );
-            assert!(
-                guidance.contains(case.expected_plan_block),
-                "case: {} missing exact plan block",
-                case.name
-            );
-        }
-    }
-
-    #[test]
-    fn accepted_plan_artifact_guidance_uses_update_status_not_plan_markers() {
-        let input = RunInput::accepted_plan_artifact(
-            "Plan body",
-            AcceptedPlanContext::CurrentSession,
-            plan_identity(),
-        );
-        let guidance = input
-            .plan_guidance(std::path::Path::new("/repo"))
-            .expect("plan guidance");
-
-        assert!(guidance.contains("[ACCEPTED_PLAN_FILE]\n/repo/.mimir/plans/session-plan.md"));
-        assert!(guidance.contains("`update_status` is the live work-status surface"));
-        assert!(guidance.contains("One `in_progress` item is normal for direct work"));
-        assert!(
-            guidance.contains("Use multiple only while independent stages are actually concurrent")
-        );
-        assert!(
-            guidance.contains("Edit the accepted plan file only when the user explicitly asks")
-        );
-        assert!(!guidance.contains("Status markers are:"));
-        assert!(!guidance.contains("`[*]`"));
-    }
-
-    #[test]
-    fn plan_refinement_input_records_typed_task_intent() {
-        let artifact = plan_identity();
-        let input = RunInput::plan_refinement_artifact(
-            "tighten the tests",
-            "# Testing\nRun cargo test",
-            artifact.clone(),
-        );
-
-        assert_eq!(input.visible_text(), "tighten the tests");
-        assert_eq!(
-            input.task_intent(),
-            &TaskIntent::PlanRefine {
-                artifact,
-                default_new: false
-            }
-        );
-    }
-
-    #[test]
-    fn plan_refinement_task_renders_saved_plan_guidance() {
-        let input = RunInput::plan_refinement_artifact(
-            "tighten the tests",
-            "# Testing\nRun cargo test",
-            plan_identity(),
-        );
-        let guidance = input
-            .plan_guidance(std::path::Path::new("/repo"))
-            .expect("plan guidance");
-
-        assert!(guidance.contains("related feedback refines this artifact"));
-        assert!(guidance.contains("Current plan file: /repo/.mimir/plans/session-plan.md"));
-        assert!(guidance.contains("Current saved plan:\n# Testing\nRun cargo test"));
-        assert!(guidance.contains("source of truth"));
-        assert!(guidance.contains("include_anchors=true"));
-        assert!(guidance.contains("intermediate_answer"));
-    }
-
-    #[test]
-    fn saved_plan_default_round_trips_and_old_refinement_requests_remain_readable() {
-        let old = TaskIntent::PlanRefine {
-            artifact: plan_identity(),
-            default_new: false,
+                .expect("accepted plan must produce guidance")
         };
-        let value = serde_json::to_value(&old).unwrap();
-        assert!(value.get("default_new").is_none());
-        assert_eq!(serde_json::from_value::<TaskIntent>(value).unwrap(), old);
-        let input = RunInput::new("Plan another task").with_task_intent(TaskIntent::PlanRefine {
-            artifact: plan_identity(),
-            default_new: true,
-        });
-        let command = input.prompt_command("plan-next", PromptCommandStatus::Started);
-        let restored: SessionPromptCommand =
-            serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap();
-        assert_eq!(&restored.task_intent, input.task_intent());
-        assert!(
-            input
-                .plan_guidance(std::path::Path::new("/repo"))
-                .unwrap()
-                .contains("Default to a fresh planning task")
+        let fresh = guidance(AcceptedPlanContext::FreshSession);
+        assert!(fresh.contains("implemented in this fresh context"));
+        let in_place = guidance(AcceptedPlanContext::CurrentSession);
+        assert!(in_place.contains("The user accepted the plan you proposed"));
+        assert!(in_place.contains("read it first if the proposal is no longer visible above"));
+        for guidance in [&fresh, &in_place] {
+            assert!(
+                !guidance.contains("Ship CSV"),
+                "the plan is already in the conversation"
+            );
+            assert!(!guidance.contains("<accepted_plan>"));
+            assert!(guidance.contains("Plan file: /repo/.mimir/plans/session-plan.md"));
+            assert!(
+                guidance.ends_with("Stages:\n1. Writer\n2. CLI flag"),
+                "{guidance}"
+            );
+            assert!(!guidance.contains("[ACCEPTED"));
+        }
+        let follow_up = RunInput::new("also cover the edge case")
+            .with_task_intent(TaskIntent::PlanImplement {
+                artifact: plan_identity(),
+                context: AcceptedPlanContext::CurrentSession,
+            })
+            .plan_guidance(std::path::Path::new("/repo"))
+            .expect("implementation follow-up guidance");
+        assert!(follow_up.contains("You are implementing the accepted plan"));
+        assert!(!follow_up.contains("Stages:"));
+    }
+
+    #[test]
+    fn plan_mode_messages_carry_the_mode_marker() {
+        let plan = RunInput::new("sketch the migration");
+        assert!(plan.targets_plan(mimir_types::SessionMode::Plan));
+        assert!(!plan.targets_plan(mimir_types::SessionMode::Build));
+        assert_eq!(
+            plan.model_text(true),
+            "<issue_description mode=\"plan\">\nsketch the migration\n</issue_description>"
         );
+        assert_eq!(
+            RunInput::new("steer").realtime_follow_up().model_text(true),
+            "<issue_update mode=\"plan\">\n<real_time_follow_up>\nsteer\n</real_time_follow_up>\n</issue_update>"
+        );
+        assert!(!RunInput::code_task("x").targets_plan(mimir_types::SessionMode::Plan));
     }
 
     #[test]
@@ -1079,7 +1001,7 @@ mod tests {
         assert_eq!(input.task_intent(), &TaskIntent::AutoRoute);
 
         assert_eq!(
-            input.model_text(),
+            input.model_text(false),
             "<issue_description>\nexplain the diff\n</issue_description>"
         );
     }
@@ -1099,7 +1021,7 @@ mod tests {
         assert_eq!(input.visible_text(), "what changed?");
         assert_eq!(input.prompt_intent(), PromptIntent::Ask);
         assert_eq!(
-            input.model_text(),
+            input.model_text(false),
             "<issue_description>\nwhat changed?\n</issue_description>"
         );
     }
@@ -1110,7 +1032,7 @@ mod tests {
 
         assert_eq!(input.visible_text(), "");
         assert_eq!(input.prompt_intent(), PromptIntent::Continue);
-        assert_eq!(input.model_text(), "<issue_update>\n\n</issue_update>");
+        assert_eq!(input.model_text(false), "<issue_update>\n\n</issue_update>");
     }
 
     #[test]
@@ -1120,7 +1042,7 @@ mod tests {
         assert_eq!(input.prompt_intent(), PromptIntent::RealtimeFollowUp);
         assert_eq!(input.visible_text(), "steer this");
         assert_eq!(
-            input.model_text(),
+            input.model_text(false),
             "<issue_update>\n<real_time_follow_up>\nsteer this\n</real_time_follow_up>\n</issue_update>"
         );
     }
@@ -1208,7 +1130,7 @@ mod tests {
         .with_result_truncated(true);
         let input = RunInput::boundary_follow_up([completion.clone()], []);
 
-        assert!(input.model_text().is_empty());
+        assert!(input.model_text(false).is_empty());
         let command = input.prompt_command("prompt-1", PromptCommandStatus::Completed);
         assert!(command.text.is_empty());
         assert_eq!(command.subagent_completions.len(), 1);
@@ -1233,7 +1155,7 @@ mod tests {
         };
         let input = RunInput::boundary_follow_up([], [notice.clone()]);
 
-        assert!(input.model_text().is_empty());
+        assert!(input.model_text(false).is_empty());
         let command = input.prompt_command("prompt-1", PromptCommandStatus::Started);
         let value = serde_json::to_value(&command).unwrap();
         assert_eq!(value["pluginNotices"][0]["title"], "Task 7 review finished");

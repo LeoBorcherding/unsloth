@@ -9,6 +9,33 @@ pub(crate) struct GoalCommandResult {
     pub(super) request_id: Option<String>,
 }
 
+/// Why a goal command was refused or did not finish.
+#[derive(Debug)]
+pub(crate) enum GoalCommandError {
+    /// Another request holds the session.
+    Busy(String),
+    Closed,
+    /// The command does not apply to the current goal.
+    Invalid(&'static str),
+    Failed(String),
+}
+
+impl std::fmt::Display for GoalCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy(message) | Self::Failed(message) => formatter.write_str(message),
+            Self::Closed => formatter.write_str("session is closed"),
+            Self::Invalid(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl From<GoalCommandError> for String {
+    fn from(error: GoalCommandError) -> Self {
+        error.to_string()
+    }
+}
+
 impl SessionController {
     /// Goal controls can operate while the owned request is running. Starting or
     /// resuming a goal uses the same admission and driver as an ordinary prompt.
@@ -16,17 +43,17 @@ impl SessionController {
         self: &Arc<Self>,
         command: GoalCommand,
         input: Option<RunInput>,
-    ) -> Result<GoalCommandResult, String> {
+    ) -> Result<GoalCommandResult, GoalCommandError> {
         let lease = if matches!(
             command,
             GoalCommand::Start { .. } | GoalCommand::Resume { .. }
         ) {
-            Some(self.acquire_prompt()?)
+            Some(self.acquire_prompt().map_err(GoalCommandError::Busy)?)
         } else {
             None
         };
         let mut locked = self.host.lock().await;
-        let host = locked.as_mut().ok_or("session is closed")?;
+        let host = locked.as_mut().ok_or(GoalCommandError::Closed)?;
         let captured_cancel = if matches!(command, GoalCommand::Pause | GoalCommand::Clear)
             && host
                 .session()
@@ -49,7 +76,7 @@ impl SessionController {
         let action = host
             .session_mut()
             .lower_goal(command, input, None)
-            .map_err(str::to_string)?;
+            .map_err(GoalCommandError::Invalid)?;
         self.publish_presentation(host);
         drop(locked);
         if let Some(cancel) = captured_cancel {
@@ -77,8 +104,8 @@ impl SessionController {
                 // remain owned by this command, without detached recovery work.
                 let (persistence, settlement) =
                     tokio::join!(self.persist_goal_changes(), self.settle_goal_children());
-                settlement?;
-                persistence?;
+                settlement.map_err(GoalCommandError::Failed)?;
+                persistence.map_err(GoalCommandError::Failed)?;
                 Some(record)
             }
         };

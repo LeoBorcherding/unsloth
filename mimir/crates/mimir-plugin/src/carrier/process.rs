@@ -533,7 +533,7 @@ mod tests {
             .args([
                 "-u",
                 "-c",
-                r#"
+                r"
 import signal, subprocess, sys
 child = subprocess.Popen(['sleep', '60'], start_new_session=True)
 def cleanup(*args):
@@ -545,7 +545,7 @@ signal.signal(signal.SIGTERM, cleanup)
 print(child.pid, flush=True)
 while True:
     signal.pause()
-"#,
+",
             ])
             .stdout(Stdio::piped())
             .kill_on_drop(true);

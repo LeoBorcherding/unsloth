@@ -22,8 +22,9 @@ use crate::plan::{PlanArtifactSnapshot, PlanStore};
 use super::HistoryCheckpointNotice;
 
 mod live_output;
-mod plan_preview;
-pub use plan_preview::PlanReadyPreview;
+mod plan_card;
+pub use plan_card::PlanCard;
+pub(crate) use plan_card::split_plan_blocks;
 mod tool_input;
 
 use live_output::OutputState;
@@ -117,7 +118,7 @@ pub enum TurnPart {
     Text(TextPart),
     Thinking(ThinkingPart),
     Tool(ToolCall),
-    PlanReady(PlanReadyPreview),
+    Plan(PlanCard),
     WorkDuration(Duration),
     Shell(ShellTranscript),
     Checkpoint(HistoryCheckpointNotice),
@@ -399,6 +400,8 @@ pub struct ToolCall {
     pub output_profile: Option<ToolOutputProfile>,
     pub presentation: ToolPresentation,
     pub ask_user_response: Option<AskUserResponse>,
+    /// The goal a successful `finish_goal` completed; it renders as the goal card.
+    pub completed_goal: Option<Box<mimir_types::GoalRecord>>,
     pub model_compactions: Vec<ToolResultCompaction>,
     pub duration_ms: Option<u64>,
     pub transcript_group_id: Option<String>,
@@ -449,7 +452,6 @@ pub struct ToolInput {
     pub patch: Option<String>,
     pub patch_paths: Vec<String>,
     pub status_items: Option<Vec<StatusItem>>,
-    pub plan_name: Option<String>,
     pub subagent: Option<SubagentToolInput>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
@@ -484,6 +486,7 @@ pub(crate) struct ToolStartedUpdate {
 pub(crate) struct ToolFinishRestoration {
     output: String,
     ask_user_response: Option<AskUserResponse>,
+    completed_goal: Option<Box<mimir_types::GoalRecord>>,
     transcript_group_id: String,
     context_visibility: Option<ToolContextVisibility>,
     output_projection: ToolOutputProjection,
@@ -526,7 +529,7 @@ impl Turn {
                 TurnPart::Text(text) => content.push_str(text.content()),
                 TurnPart::Thinking(_)
                 | TurnPart::Tool(_)
-                | TurnPart::PlanReady(_)
+                | TurnPart::Plan(_)
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
                 | TurnPart::Checkpoint(_)
@@ -597,6 +600,7 @@ impl ToolCall {
             output_profile: None,
             presentation: update.presentation,
             ask_user_response: None,
+            completed_goal: None,
             model_compactions: Vec::new(),
             duration_ms: None,
             transcript_group_id: None,
@@ -682,6 +686,7 @@ impl ToolCall {
         if let Some(response) = restoration.ask_user_response {
             self.ask_user_response = Some(response);
         }
+        self.completed_goal = restoration.completed_goal;
         self.duration_ms = Some(tool.duration_ms());
         self.transcript_group_id = Some(restoration.transcript_group_id);
         self.context_visibility = restoration.context_visibility;
@@ -804,6 +809,7 @@ pub(crate) fn decode_tool_finish_restoration(
     Ok(ToolFinishRestoration {
         output: restored.text,
         ask_user_response: AskUserResponse::from_details(details),
+        completed_goal: completed_goal_from_details(tool, details),
         transcript_group_id,
         context_visibility: context_visibility_from_details(details),
         output_projection: projection,
@@ -812,6 +818,20 @@ pub(crate) fn decode_tool_finish_restoration(
         model_compactions,
         interrupted: details.get("interrupted").and_then(Value::as_bool) == Some(true),
     })
+}
+
+fn completed_goal_from_details(
+    tool: &FinishedTool,
+    details: &Value,
+) -> Option<Box<mimir_types::GoalRecord>> {
+    if tool.name != mimir_tools::tool_names::FINISH_GOAL || tool.is_error {
+        return None;
+    }
+    let goal = details.get(mimir_tools::goal::GOAL_DETAILS_KEY)?;
+    serde_json::from_value::<mimir_types::GoalRecord>(goal.clone())
+        .ok()
+        .filter(|goal| goal.phase == mimir_types::GoalPhase::Complete && goal.completion.is_some())
+        .map(Box::new)
 }
 
 #[cfg(test)]
@@ -836,12 +856,17 @@ fn turns_from_messages_with_artifact_root(
                     continue;
                 }
 
-                // A persisted tool start carries only its call; it joins the
-                // assistant turn that made it, as it did live.
-                let joins_previous = parts.iter().all(|part| matches!(part, TurnPart::Tool(_)))
-                    && turns
-                        .last()
-                        .is_some_and(|turn| turn.role == TurnRole::Assistant);
+                // A persisted tool start carries only its call, and a response
+                // after the output limit continues an open plan block; both join
+                // the assistant turn before them, as they did live.
+                let joins_previous = turns.last().is_some_and(|turn| {
+                    turn.role == TurnRole::Assistant
+                        && (parts.iter().all(|part| matches!(part, TurnPart::Tool(_)))
+                            || matches!(
+                                turn.parts.last(),
+                                Some(TurnPart::Text(text)) if plan_card::ends_inside_plan(text.content())
+                            ))
+                });
                 if !joins_previous {
                     turns.push(Turn {
                         role: TurnRole::Assistant,
@@ -865,6 +890,11 @@ fn turns_from_messages_with_artifact_root(
         }
     }
 
+    for turn in &mut turns {
+        if turn.role == TurnRole::Assistant {
+            turn.parts = split_plan_blocks(std::mem::take(&mut turn.parts));
+        }
+    }
     mark_interrupted_tools(&mut turns);
     turns
 }
@@ -974,7 +1004,6 @@ pub(crate) fn turns_from_display_items_with_artifact_root(
 enum TranscriptItem {
     Message(Message),
     SubagentCompletions(Vec<mimir_types::PromptCommandSubagentCompletion>),
-    PlanReady(PlanReadyPreview),
 
     PlanArtifactError(String),
     Checkpoint(HistoryCheckpointNotice),
@@ -992,7 +1021,7 @@ fn transcript_item_from_display_item(
             Some(TranscriptItem::SubagentCompletions(completions.clone()))
         }
         SessionDisplayItem::PlanLifecycle(lifecycle) => {
-            plan_ready_item_from_lifecycle(session_id, lifecycle, plan_root)
+            unavailable_plan_item(session_id, lifecycle, plan_root)
         }
         SessionDisplayItem::Compaction(compaction) => Some(TranscriptItem::Checkpoint(
             HistoryCheckpointNotice::from_compaction(compaction),
@@ -1004,7 +1033,9 @@ fn transcript_item_from_display_item(
     }
 }
 
-fn plan_ready_item_from_lifecycle(
+/// The plan under review renders from its answer's own block; only a missing
+/// or unreadable artifact needs a transcript notice.
+fn unavailable_plan_item(
     session_id: &str,
     lifecycle: &SessionPlanLifecycle,
     plan_root: Option<&Path>,
@@ -1020,10 +1051,7 @@ fn plan_ready_item_from_lifecycle(
     };
     let snapshot = PlanArtifactSnapshot::from_identity(session_id, plan_root, &lifecycle.artifact);
     let item = match PlanStore::load_artifact(&snapshot) {
-        Ok(Some(document)) => TranscriptItem::PlanReady(PlanReadyPreview::from_document(
-            &document,
-            lifecycle.notice_kind,
-        )),
+        Ok(Some(_)) => return None,
         Ok(None) => TranscriptItem::PlanArtifactError(format!(
             "Plan unavailable · {} · {} · file is missing",
             lifecycle.artifact.display_name,
@@ -1086,18 +1114,6 @@ fn turns_from_transcript_items(
                     }
                 }
             }
-            TranscriptItem::PlanReady(preview) => {
-                turns.extend(turns_from_messages_with_artifact_root(
-                    &messages,
-                    artifact_root,
-                ));
-                messages.clear();
-                turns.push(Turn {
-                    role: TurnRole::Assistant,
-                    parts: vec![TurnPart::PlanReady(preview.clone())],
-                });
-            }
-
             TranscriptItem::PlanArtifactError(message) => {
                 turns.extend(turns_from_messages_with_artifact_root(
                     &messages,
@@ -1194,7 +1210,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
         Some(
             TurnPart::Thinking(_)
             | TurnPart::Tool(_)
-            | TurnPart::PlanReady(_)
+            | TurnPart::Plan(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
@@ -1366,7 +1382,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         TurnPart::Tool(tool) => matches_tool(tool),
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
-        | TurnPart::PlanReady(_)
+        | TurnPart::Plan(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
@@ -1385,7 +1401,7 @@ fn find_tool_index_rev(
         TurnPart::Tool(tool) => matches_tool(tool),
         TurnPart::Text(_)
         | TurnPart::Thinking(_)
-        | TurnPart::PlanReady(_)
+        | TurnPart::Plan(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
@@ -1402,7 +1418,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
         Some(
             TurnPart::Text(_)
             | TurnPart::Thinking(_)
-            | TurnPart::PlanReady(_)
+            | TurnPart::Plan(_)
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)

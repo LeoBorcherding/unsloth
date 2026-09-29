@@ -1,7 +1,10 @@
 mod cache;
+mod card;
 mod cell;
 mod compaction;
 mod formatting;
+mod goal_card;
+mod plan_card;
 mod subagent_notice;
 mod tool;
 mod turn;

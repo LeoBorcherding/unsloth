@@ -620,6 +620,10 @@ pub fn assert_durable_session_invariants(sandbox: &ProcessSandbox) {
 /// Validate tool-call, result, and invocation identities within one session file.
 /// Forks are checked independently because their shared history intentionally
 /// repeats identities across files.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass checks every durable identity invariant together"
+)]
 pub fn assert_durable_session_file(path: &Path, durable: &str) {
     let mut tool_calls = HashMap::<String, String>::new();
     let mut results = HashMap::<String, (String, String)>::new();
@@ -758,7 +762,7 @@ pub fn canonical_session_files(sandbox: &ProcessSandbox) -> Vec<PathBuf> {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.ends_with(".trace.jsonl"))
-            && fs::read_to_string(path).ok().is_some_and(|contents| {
+            && fs::read_to_string(path).is_ok_and(|contents| {
                 contents.lines().next().is_some_and(|line| {
                     serde_json::from_str::<Value>(line)
                         .is_ok_and(|value| value["type"] == "session")

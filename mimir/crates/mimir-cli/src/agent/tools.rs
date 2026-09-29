@@ -8,11 +8,7 @@ use crate::subagents::{
     runs::SubagentRuns,
     tools as subagent_tools,
 };
-use mimir_agent::{
-    SessionMode,
-    profiles::AgentToolFilter,
-    turn_mode::{ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode},
-};
+use mimir_agent::profiles::AgentToolFilter;
 
 pub(crate) struct SessionToolCatalog {
     pub(crate) catalog: mimir_tools::ToolCatalog,
@@ -52,10 +48,6 @@ pub(crate) fn session_tool_catalog(
             move |goal_id| runs.incomplete_goal_runs(goal_id)
         },
     )));
-    add_native(std::sync::Arc::new(mimir_tools::submit::SubmitTool));
-    add_native(std::sync::Arc::new(
-        mimir_tools::intermediate_answer::IntermediateAnswerTool,
-    ));
     add_native(std::sync::Arc::new(mimir_tools::view_image::ViewImageTool));
     add_native(std::sync::Arc::new(
         mimir_tools::ask_user::AskUserQuestionTool,
@@ -93,6 +85,7 @@ pub(crate) fn session_tool_catalog(
 )]
 pub(crate) fn tool_view_for_agent(
     catalog: &mimir_tools::ToolCatalog,
+    root: bool,
     can_ask_user: bool,
     model_supports_images: bool,
     has_subagents: bool,
@@ -105,6 +98,12 @@ pub(crate) fn tool_view_for_agent(
         .filtered(mimir_tools::ToolFilter::new(move |descriptor| {
             let name = descriptor.name();
             (can_ask_user || name != mimir_tools::tool_names::ASK_USER)
+                // Goals belong to the root session; children report to their parent.
+                && (root
+                    || !matches!(
+                        name,
+                        mimir_tools::tool_names::UPDATE_GOAL | mimir_tools::tool_names::FINISH_GOAL
+                    ))
                 && (model_supports_images || name != mimir_tools::tool_names::VIEW_IMAGE)
                 && (mcp_enabled || name != crate::mcp::TOOL_NAME)
                 && (has_subagents
@@ -123,18 +122,8 @@ pub(crate) fn catalog_installed_tool_names(tools: &mimir_tools::ToolCatalogView)
     tools.snapshot().names()
 }
 
-pub(crate) fn catalog_model_visible_tool_names(
-    mode: SessionMode,
-    tools: &mimir_tools::ToolCatalogView,
-) -> Vec<String> {
-    let selection = default_selection_for_session_mode(mode)
-        .resolve(ModeSelectionOrigin::Default)
-        .expect("default mode candidates should resolve");
+pub(crate) fn catalog_available_tool_names(tools: &mimir_tools::ToolCatalogView) -> Vec<String> {
     tools
-        .snapshot_where(|tool| mimir_tool_visible(selection, tool))
+        .snapshot_where(mimir_tools::Tool::is_available)
         .names()
-}
-
-pub(crate) fn mimir_tool_visible(selection: SelectedMode, tool: &dyn mimir_tools::Tool) -> bool {
-    mimir_agent::turn_mode::tool_policy::model_visible_tool(&selection, tool, false, false)
 }

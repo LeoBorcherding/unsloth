@@ -226,7 +226,6 @@ pub(crate) struct App {
     active_agent_turn_interruption: AgentTurnInterruption,
 
     pending_turn_input_echo: Option<crate::state::TextPart>,
-    last_committed_message: Option<(String, String)>,
     applied_steering_before_receipt: std::collections::HashSet<String>,
     subagent_wait_eligible: bool,
     subagent_animation_active: bool,
@@ -481,7 +480,6 @@ impl App {
             active_agent_turn_interruption: AgentTurnInterruption::None,
 
             pending_turn_input_echo: None,
-            last_committed_message: None,
             applied_steering_before_receipt: std::collections::HashSet::new(),
             subagent_wait_eligible: false,
             subagent_animation_active: false,
@@ -845,8 +843,7 @@ impl App {
             .await
             .map_err(color_eyre::eyre::Error::msg);
         match (result, restore, shutdown) {
-            (Err(error), _, _) => Err(error),
-            (Ok(()), Err(error), _) => Err(error),
+            (Err(error), _, _) | (Ok(()), Err(error), _) => Err(error),
             (Ok(()), Ok(()), result) => result,
         }
     }
@@ -1036,7 +1033,12 @@ impl App {
                 revision,
                 result,
             } => {
-                self.handle_composer_completions_finished(request_id, &session_id, revision, result)
+                self.handle_composer_completions_finished(
+                    request_id,
+                    &session_id,
+                    revision,
+                    result,
+                );
             }
 
             AppEvent::SessionsLoaded { request_id, result } => {
@@ -1177,7 +1179,7 @@ impl App {
 
     pub(crate) fn goal_timing(&self) -> Option<crate::goal::GoalTiming> {
         let record = self.goal_record()?;
-        if !record.phase.is_running() {
+        if record.phase != mimir_types::GoalPhase::Active {
             return None;
         }
         self.session

@@ -6,10 +6,7 @@ use mimir_agent::{
         AgentProfileDescriptor, AgentProfileOwner, AgentProfileRequirements, AgentToolFilter,
         PinnedAgentProfile,
     },
-    turn_mode::{
-        BuildSubmode, ModeCandidates, ModeSelectionOrigin, TurnMode,
-        default_selection_for_session_mode,
-    },
+    turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
 use mimir_provider::registry::ProviderCredential;
 use mimir_tools::PermissionLevel;
@@ -111,17 +108,14 @@ fn configure_catalog(
     let configured_mcp_servers = mcp.configured_names().into_iter().collect::<Vec<_>>();
     let tool_view = tool_view_for_agent(
         tool_catalog,
+        false,
         interactive,
         parent_connection.model_supports_image_input(),
         true,
         None,
         true,
     );
-    let selection = default_selection_for_session_mode(mimir_agent::SessionMode::Build)
-        .resolve(ModeSelectionOrigin::Default)
-        .expect("default build mode should resolve");
-    let tool_snapshot =
-        tool_view.snapshot_where(|tool| crate::agent::tools::mimir_tool_visible(selection, tool));
+    let tool_snapshot = tool_view.snapshot_where(mimir_tools::Tool::is_available);
     let child_tools = tool_snapshot.names();
     let skills = prompt_context.skills().collect::<Vec<_>>();
     let skill_names = skills

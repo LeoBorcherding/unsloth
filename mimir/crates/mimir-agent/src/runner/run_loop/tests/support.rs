@@ -323,13 +323,6 @@ struct StaticTextProvider {
 }
 
 #[derive(Clone)]
-struct StaticToolCallProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    tool_name: Arc<str>,
-    arguments: serde_json::Value,
-}
-
-#[derive(Clone)]
 struct CatalogStreamingProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
@@ -410,16 +403,6 @@ impl StaticTextProvider {
             .lock()
             .expect("request capture mutex should not be poisoned")
             .clone()
-    }
-}
-
-impl StaticToolCallProvider {
-    fn new(tool_name: impl Into<Arc<str>>, arguments: serde_json::Value) -> Self {
-        Self {
-            requests: Arc::new(Mutex::new(Vec::new())),
-            tool_name: tool_name.into(),
-            arguments,
-        }
     }
 }
 
@@ -1110,36 +1093,6 @@ impl Provider for StaticTextProvider {
 }
 
 #[async_trait]
-impl Provider for StaticToolCallProvider {
-    fn name(&self) -> &'static str {
-        "static-tool-call"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        Ok(streaming_tool_call_response(
-            &self.tool_name,
-            self.arguments.clone(),
-        ))
-    }
-}
-
-#[async_trait]
 impl Provider for CatalogStreamingProvider {
     fn name(&self) -> &'static str {
         "catalog-streaming"
@@ -1618,39 +1571,7 @@ fn gated_streaming_tool_call_response(
     CompletionStream::new(rx)
 }
 
-fn review_ready_submit_input() -> serde_json::Value {
-    serde_json::json!({
-        "name": "formatter-plan",
-        "proposal": [
-            {
-                "name": "Requirements",
-                "content": "Add a configurable output formatter while preserving the current default behavior."
-            },
-            {
-                "name": "Technical Design",
-                "content": "Update `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path."
-            },
-            {
-                "name": "Testing",
-                "content": "Add unit coverage for option selection, formatted output, and default behavior."
-            }
-        ],
-        "delivery_plan": [
-            {
-                "name": "Option selection",
-                "description": "Introduce formatter selection and keep the current formatter as the default."
-            },
-            {
-                "name": "Formatter execution",
-                "description": "Apply the selected formatter and normalize the output."
-            },
-            {
-                "name": "Verification",
-                "description": "Run focused formatter tests and cargo check."
-            }
-        ]
-    })
-}
+const PROPOSED_PLAN_ANSWER: &str = "Grounded in the formatter module.\n<proposed_plan>\n# formatter-plan\n## Requirements\nAdd a configurable output formatter while preserving the current default behavior.\n## Technical Design\nUpdate `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path.\n## Delivery Plan\n### 1. Option selection\nIntroduce formatter selection and keep the current formatter as the default.\n### 2. Formatter execution\nApply the selected formatter and normalize the output.\n### 3. Verification\nRun focused formatter tests and cargo check.\n</proposed_plan>\n";
 
 fn expected_plan_proposal() -> PlanProposal {
     PlanProposal {
@@ -1663,10 +1584,6 @@ fn expected_plan_proposal() -> PlanProposal {
             PlanTab {
                 title: "Technical Design".to_string(),
                 body: "Update `crates/example/src/format.rs`, the FormatOptions dispatch, and the output rendering path.".to_string(),
-            },
-            PlanTab {
-                title: "Testing".to_string(),
-                body: "Add unit coverage for option selection, formatted output, and default behavior.".to_string(),
             },
         ],
         delivery_steps: vec![
