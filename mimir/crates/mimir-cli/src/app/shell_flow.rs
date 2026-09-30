@@ -1,9 +1,5 @@
 use mimir_agent::FinishedTool;
 
-use mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY;
-
-use crate::state::shell_transcript_output;
-
 use super::{App, PendingShellCommand};
 
 impl App {
@@ -64,16 +60,9 @@ impl App {
         match result {
             Ok(record) => {
                 let duration_ms = u64::try_from(record.duration.as_millis()).unwrap_or(u64::MAX);
-                let terminal_status = record
-                    .details
-                    .get(TOOL_RESULT_MODEL_GUIDANCE_KEY)
-                    .and_then(serde_json::Value::as_str)
-                    .map(ToString::to_string);
-                let transcript_output =
-                    shell_transcript_output(&record.result, terminal_status.as_deref());
                 self.state.transcript.finish_live_shell(
                     &command,
-                    transcript_output,
+                    record.result,
                     record.is_error,
                     Some(duration_ms),
                 );

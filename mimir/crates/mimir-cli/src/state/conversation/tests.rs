@@ -127,6 +127,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
         | TurnPart::PluginNotices(_)
+        | TurnPart::Keymaps
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
@@ -145,9 +146,53 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
         | TurnPart::PluginNotices(_)
+        | TurnPart::Keymaps
         | TurnPart::BranchSummary(_) => panic!("expected shell part"),
     }
 }
+#[test]
+fn direct_shell_restore_replaces_only_its_exact_public_tool_invocation() {
+    let start = |id: &str| mimir_types::ToolInvocationStart {
+        tool_call_id: "reused-call-id".into(),
+        tool_name: "shell".into(),
+        input: serde_json::json!({"command": "same command"}),
+        invocation: mimir_types::ToolInvocation {
+            id: id.into(),
+            start: ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
+        },
+    };
+    let mut details = serde_json::Value::Null;
+    DirectShellMessageDetails::new(
+        "same command",
+        false,
+        Some(42),
+        "public output",
+        Some("manual"),
+    )
+    .write_to_details(&mut details);
+    let turns = turns_from_messages(&[
+        start("manual").message(),
+        start("model").message(),
+        Message::user_with_details("canonical model context", details),
+    ]);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].parts.len(), 1);
+    assert_eq!(
+        tool_part(&turns[0].parts[0]).invocation_id.as_deref(),
+        Some("model")
+    );
+    assert_eq!(shell_part(&turns[1].parts[0]).output(), "public output");
+    assert_eq!(shell_part(&turns[1].parts[0]).duration_ms, Some(42));
+
+    // A public tool event with no completed manual context must remain visible.
+    let incomplete = turns_from_messages(&[start("manual").message()]);
+    assert_eq!(incomplete.len(), 1);
+    assert_eq!(
+        tool_part(&incomplete[0].parts[0]).invocation_id.as_deref(),
+        Some("manual")
+    );
+}
+
 #[test]
 fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
     let temp = tempfile::tempdir().unwrap();
@@ -170,21 +215,15 @@ fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
         }),
     )
     .write_to_details(&mut details);
-    DirectShellMessageDetails::new(
-        "cargo test",
-        true,
-        Some(321),
-        "bounded shell output",
-        Some("terminal metadata"),
-    )
-    .write_to_details(&mut details);
+    DirectShellMessageDetails::new("cargo test", true, Some(321), "bounded shell output", None)
+        .write_to_details(&mut details);
     let message = Message::user_with_details("canonical model shell context", details);
 
     let turns =
         turns_from_messages_with_artifact_root(std::slice::from_ref(&message), Some(temp.path()));
     let shell = shell_part(&turns[0].parts[0]);
     assert_eq!(shell.command, "cargo test");
-    assert_eq!(shell.output(), "rich shell output\n\nterminal metadata");
+    assert_eq!(shell.output(), "rich shell output");
     assert!(shell.is_error);
     assert_eq!(shell.duration_ms, Some(321));
 
@@ -193,19 +232,19 @@ fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
         turns_from_messages_with_artifact_root(std::slice::from_ref(&message), Some(temp.path()));
     assert_eq!(
         shell_part(&turns[0].parts[0]).output(),
-        "bounded shell output\n\nterminal metadata"
+        "bounded shell output"
     );
 
     std::fs::write(&full, "corrupt shell output").unwrap();
     let turns = turns_from_messages_with_artifact_root(&[message], Some(temp.path()));
     assert_eq!(
         shell_part(&turns[0].parts[0]).output(),
-        "bounded shell output\n\nterminal metadata"
+        "bounded shell output"
     );
 }
 
 #[test]
-fn direct_shell_restore_uses_canonical_text_only_after_typed_fallbacks_fail() {
+fn direct_shell_restore_shows_unavailable_after_typed_fallbacks_fail() {
     let mut details = serde_json::json!({
         ToolOutputProjection::DETAILS_KEY: { "invalid": true }
     });
@@ -214,7 +253,7 @@ fn direct_shell_restore_uses_canonical_text_only_after_typed_fallbacks_fail() {
         is_error: false,
         duration_ms: Some(42),
         bounded_output: None,
-        terminal_status: Some("must not be duplicated".to_string()),
+        invocation_id: None,
     }
     .write_to_details(&mut details);
 
@@ -223,7 +262,9 @@ fn direct_shell_restore_uses_canonical_text_only_after_typed_fallbacks_fail() {
         details,
     )]);
     let shell = shell_part(&turns[0].parts[0]);
-    assert_eq!(shell.output(), "canonical model shell context");
+    assert_eq!(shell.output(), "Shell output unavailable");
+    assert_eq!(shell.command, "cargo check");
+    assert!(!shell.is_error);
     assert_eq!(shell.duration_ms, Some(42));
 }
 

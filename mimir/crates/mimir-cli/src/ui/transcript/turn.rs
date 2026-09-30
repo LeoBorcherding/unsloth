@@ -204,6 +204,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<LinkedLine> {
             | TurnPart::PluginSnapshot(_)
             | TurnPart::PluginNotices(_)
             | TurnPart::BranchSummary(_)
+            | TurnPart::Keymaps
             | TurnPart::Checkpoint(_) => {}
         }
         if index + 1 < turn.parts.len() {
@@ -239,6 +240,7 @@ fn system_turn_segments(
             super::subagent_notice::completion_lines(&notices, width, output_mode)
         } else {
             match part {
+                TurnPart::Keymaps => super::keymaps::lines(width).into(),
                 TurnPart::Text(content) => TranscriptCell::System {
                     content: content.content(),
                 }
@@ -505,6 +507,7 @@ fn render_part_segments(
                 TurnPart::Shell(_)
                 | TurnPart::Checkpoint(_)
                 | TurnPart::BranchSummary(_)
+                | TurnPart::Keymaps
                 | TurnPart::PluginNotices(_) => Vec::new(),
             };
             if cacheable && let Some(cache) = live_cache.as_deref_mut() {

@@ -320,6 +320,7 @@ mod tests {
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
             | TurnPart::PluginNotices(_)
+            | TurnPart::Keymaps
             | TurnPart::BranchSummary(_) => {
                 panic!("expected tool part");
             }

@@ -740,12 +740,20 @@ mod tests {
             .expect("splash context");
         let mut app = app_for_cwd(temp.path());
         let mut cache = TranscriptRenderCache::default();
-        let area = Rect::new(0, 0, 100, 27);
+        // Leave room for discovered skills as well as the revised four hint rows.
+        let splash_rows =
+            splash::startup_splash_transcript_lines(app.startup_splash_info(), None, 98).len();
+        let area = Rect::new(0, 0, 100, u16::try_from(splash_rows + 8).unwrap());
         let mut buffer = Buffer::empty(area);
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
         // The fixed header occupies row zero; the splash starts in the body.
         assert!(row_text(&buffer, area, 0).contains(temp.path().to_str().unwrap()));
-        assert_eq!(row_text(&buffer, area, 1), " ".repeat(100));
+        assert_eq!(
+            row_text(&buffer, area, 1),
+            " ".repeat(100),
+            "{}",
+            buffer_text(&buffer)
+        );
 
         let banner = include_str!("../../assets/mimir-banner.txt")
             .trim_end_matches('\n')
@@ -767,7 +775,7 @@ mod tests {
         );
         let metadata = row_text(&buffer, area, 11);
         let version = format!(
-            "mimir coding agent  ●  version: v{}  ●  dir: ",
+            "mimir agent  •  version: v{}  •  dir: ",
             env!("CARGO_PKG_VERSION")
         );
         assert!(
@@ -784,6 +792,7 @@ mod tests {
             "  / available commands",
             "  @ search for a file or a folder",
             "  ! shell command",
+            "  ? keymaps",
         ]
         .iter()
         .enumerate()
@@ -806,7 +815,7 @@ mod tests {
             "first command symbol role"
         );
         assert_eq!(
-            row_text(&buffer, area, 16),
+            row_text(&buffer, area, 17),
             " ".repeat(100),
             "splash clipping boundary after commands"
         );
@@ -868,7 +877,7 @@ mod tests {
         assert!(text.contains("/ available commands"));
         assert!(text.contains("@ search for a file or a folder"));
         assert!(text.contains("! shell command"));
-        assert!(!text.contains("? show help"));
+        assert!(text.contains("? keymaps"));
     }
 
     #[tokio::test]
@@ -896,7 +905,7 @@ mod tests {
         assert!(text.contains("[Skills]"));
         assert!(text.contains("ms-rust"));
         let help_row = (0..area.height)
-            .find(|row| row_text(&buffer, area, *row).contains("! shell command"))
+            .find(|row| row_text(&buffer, area, *row).contains("? keymaps"))
             .expect("last command row");
         let context_row = (0..area.height)
             .find(|row| row_text(&buffer, area, *row).contains("[Context]"))
@@ -922,10 +931,10 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(text.contains("hello"));
-        assert!(text.contains("mimir coding agent"));
+        assert!(text.contains("mimir agent"));
         assert!(text.contains("/ available commands"));
         let commands_row = (0..area.height)
-            .find(|row| row_text(&buffer, area, *row).contains("! shell command"))
+            .find(|row| row_text(&buffer, area, *row).contains("? keymaps"))
             .expect("commands row");
         let user_row = (0..area.height)
             .find(|row| row_text(&buffer, area, *row).contains("> hello"))
@@ -988,7 +997,7 @@ mod tests {
         assert!(text.contains("1 task (0 done, 1 in progress, 0 open)"));
         assert!(text.contains("▪ #1 Map repository"));
         assert!(text.contains("Ask anything…"));
-        assert!(!text.contains("mimir coding agent"));
+        assert!(!text.contains("mimir agent"));
     }
 
     #[tokio::test]

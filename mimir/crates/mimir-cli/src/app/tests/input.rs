@@ -3,6 +3,35 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
+async fn keymaps_is_inline_help_and_keeps_composer_input_literal() {
+    for mode in [crate::state::InputMode::Chat, crate::state::InputMode::Plan] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.set_input_mode(mode);
+        let question = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE);
+        app.handle_key_events(question).await.unwrap();
+        assert!(!app.state.view.overlay.is_open());
+        assert!(app.state.input_is_empty());
+        assert_eq!(app.state.input_mode(), mode);
+        assert_eq!(app.state.transcript.turns[0].parts, [TurnPart::Keymaps]);
+        app.handle_key_events(question).await.unwrap();
+        assert_eq!(app.state.transcript.turns.len(), 1);
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        app.handle_key_events(question).await.unwrap();
+        assert_eq!(app.state.prompt.text(), "x?");
+        app.state.clear_input();
+        app.handle_paste("?").await;
+        assert_eq!(app.state.prompt.text(), "?");
+        app.state.clear_input();
+        app.state.enter_shell_mode();
+        app.handle_key_events(question).await.unwrap();
+        assert_eq!(app.state.prompt.text(), "?");
+        assert_eq!(app.state.transcript.turns.len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_first_slash_opens_the_menu_and_redraws() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();

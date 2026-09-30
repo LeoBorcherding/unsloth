@@ -676,6 +676,7 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
             "gpt-6-astra".to_string(),
             "gpt-6-luna".to_string(),
             "gpt-6-sol".to_string(),
+            "gpt-6.1-sol".to_string(),
         ]
     );
     let selectable = crate::llm::connection::selectable_model_rows(
@@ -684,8 +685,8 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
     );
     assert!(selectable.iter().any(|row| {
         row.provider_id == "chatgpt"
-            && row.model_id == "gpt-6-luna"
-            && row.model_name.as_deref() == Some("GPT-6 Luna")
+            && row.model_id == "gpt-6.1-sol"
+            && row.model_name.as_deref() == Some("GPT-6.1 Sol")
     }));
 
     app.handle_login_models_fetched(
@@ -700,7 +701,7 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
     };
     assert_eq!(login.stage, crate::state::LoginStage::ModelPicker);
     let connection = login
-        .connection_for_model("gpt-5.6-sol")
+        .connection_for_model("gpt-6.1-sol")
         .expect("a projected ChatGPT model should resolve");
     assert_eq!(
         connection.resolved().unwrap().api_format,

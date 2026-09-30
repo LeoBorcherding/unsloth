@@ -29,7 +29,7 @@ pub(crate) use conversation::ThinkingPart;
 pub(crate) use conversation::turns_from_messages;
 pub(crate) use conversation::{
     DirectShellMessageDetails, SubagentAnimationOwner, SubagentToolInput, ToolStartedUpdate,
-    shell_transcript_output, split_plan_blocks,
+    split_plan_blocks,
 };
 pub use conversation::{
     PlanCard, PluginNoticeRow, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,

@@ -96,6 +96,7 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
         .last()
         .cloned()
         .expect("shell context persisted");
+    let canonical = last.display_text();
     let Message::User(user) = last else {
         panic!("user shell context must remain a user message");
     };
@@ -110,6 +111,17 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     assert_eq!(direct_shell["command"], command);
     assert!(direct_shell["duration_ms"].as_u64().is_some());
     assert!(direct_shell["bounded_output"].as_str().is_some());
+    assert!(
+        user.details[mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY]
+            .as_str()
+            .is_some()
+    );
+    assert!(canonical.contains("<terminal_status>"));
+    let crate::state::TurnPart::Shell(shell) = &app.state.transcript.turns[0].parts[0] else {
+        panic!("cancelled shell row");
+    };
+    assert!(shell.is_error);
+    assert!(!shell.output().contains("Retained terminal status:"));
     if cfg!(unix) {
         tokio::time::sleep(Duration::from_millis(1_250)).await;
         assert!(
@@ -136,7 +148,9 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     std::fs::create_dir_all(artifact_path.parent().unwrap()).unwrap();
     std::fs::write(&artifact_path, &raw).unwrap();
 
-    let mut details = serde_json::Value::Null;
+    let mut details = serde_json::json!({
+        mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY: "MODEL ONLY DIAGNOSTICS"
+    });
     mimir_agent::ToolOutputProjection {
         display: mimir_agent::ToolDisplayProjection {
             text: raw.clone(),
@@ -166,7 +180,7 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     crate::state::DirectShellMessageDetails::new("produce output", false, Some(77), bounded, None)
         .write_to_details(&mut details);
     let canonical = format!(
-        "<user_shell_command status=\"succeeded\">\ncommand: produce output\n\n{bounded}\n</user_shell_command>"
+        "<user_shell_command status=\"succeeded\">\ncommand: produce output\n\n{bounded}\n<terminal_status>\nMODEL ONLY DIAGNOSTICS\n</terminal_status>\n</user_shell_command>"
     );
     app.memory
         .checkpoint(
@@ -202,6 +216,12 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     let shell = match &restored.state.transcript.turns[0].parts[0] {
         crate::state::TurnPart::Shell(shell) => shell,
         other => panic!("expected restored shell transcript, got {other:?}"),
+    };
+    assert_eq!(shell.output(), bounded);
+    std::fs::remove_file(&artifact_path).unwrap();
+    restored.apply_session_projection(&projection);
+    let crate::state::TurnPart::Shell(shell) = &restored.state.transcript.turns[0].parts[0] else {
+        panic!("shell without artifact");
     };
     assert_eq!(shell.output(), bounded);
 }

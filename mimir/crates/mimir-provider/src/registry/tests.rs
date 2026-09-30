@@ -46,7 +46,7 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     assert!(registry.provider("google").unwrap().models.is_empty());
     let chatgpt = registry.provider("chatgpt").unwrap();
     assert_eq!(chatgpt.default_model, "gpt-5.5");
-    assert_eq!(chatgpt.models.len(), 7);
+    assert_eq!(chatgpt.models.len(), 8);
     let astra = chatgpt
         .model("gpt-6-astra")
         .expect("GPT-6 Astra should be available offline");
@@ -64,7 +64,11 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
         Some(serde_json::json!("max"))
     );
 
-    for (id, name) in [("gpt-6-luna", "GPT-6 Luna"), ("gpt-6-sol", "GPT-6 Sol")] {
+    for (id, name) in [
+        ("gpt-6-luna", "GPT-6 Luna"),
+        ("gpt-6-sol", "GPT-6 Sol"),
+        ("gpt-6.1-sol", "GPT-6.1 Sol"),
+    ] {
         let model = chatgpt
             .model(id)
             .expect("GPT-6 model should be available offline");

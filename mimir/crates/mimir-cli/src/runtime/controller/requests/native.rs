@@ -316,7 +316,7 @@ impl super::SessionController {
             record.is_error,
             Some(duration),
             record.model_result.clone(),
-            terminal_status,
+            Some(&record.invocation_id),
         )
         .write_to_details(&mut details);
         let message = mimir_types::Message::user_with_details(context, details);

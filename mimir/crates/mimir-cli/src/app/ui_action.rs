@@ -91,6 +91,7 @@ pub(crate) enum PromptInputAction {
     Next,
     OpenCommandMenu,
     OpenLatestTranscript,
+    OpenKeymaps,
 
     PasteClipboard,
     PageDown,
@@ -395,6 +396,11 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
     let action = match (key_event.modifiers, key_event.code) {
         (_, KeyCode::Char('/')) => PromptInputAction::OpenCommandMenu,
         (_, KeyCode::Char('!')) => PromptInputAction::EnterShellMode,
+        (modifiers, KeyCode::Char('?'))
+            if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            PromptInputAction::OpenKeymaps
+        }
         (modifiers, KeyCode::Char('c' | 'C')) if modifiers.contains(KeyModifiers::CONTROL) => {
             PromptInputAction::Interrupt
         }

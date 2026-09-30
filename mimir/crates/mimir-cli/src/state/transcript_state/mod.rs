@@ -466,6 +466,15 @@ impl TranscriptState {
             vec![TurnPart::Text(TextPart::from(content.into()))],
         );
     }
+    pub(crate) fn push_keymaps(&mut self) {
+        if !self
+            .turns
+            .last()
+            .is_some_and(|turn| turn.parts == [TurnPart::Keymaps])
+        {
+            self.push_turn(TurnRole::System, vec![TurnPart::Keymaps]);
+        }
+    }
 
     pub(crate) fn push_plugin_notices(
         &mut self,
@@ -1435,6 +1444,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
         | TurnPart::PluginNotices(_)
+        | TurnPart::Keymaps
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1756,6 +1766,7 @@ impl ProgressingTranscript {
                 | TurnPart::SubagentNotice(_)
                 | TurnPart::PluginSnapshot(_)
                 | TurnPart::PluginNotices(_)
+                | TurnPart::Keymaps
                 | TurnPart::BranchSummary(_) => true,
             })
             .collect::<Vec<_>>();

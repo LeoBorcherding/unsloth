@@ -15,16 +15,16 @@ use super::{
 
 const BANNER: &str = include_str!("../../assets/mimir-banner.txt");
 const PRODUCT_NAME: &str = "mimir";
-const PRODUCT_SUFFIX: &str = " coding agent";
+const PRODUCT_SUFFIX: &str = " agent";
 const VERSION_PREFIX: &str = "version: ";
 const DIR_PREFIX: &str = "dir: ";
 const MODEL_PREFIX: &str = "model: ";
 const LEFT_INSET: &str = " ";
 const SECTION_ITEM_PREFIX: &str = "  ";
-const SEPARATOR: &str = "  ●  ";
+const SEPARATOR: &str = "  •  ";
 const LOGO_COLUMNS: usize = 21;
 const TOP_GAP_ROWS: usize = 1;
-const COMMAND_HINTS: [CommandHint; 3] = [
+const COMMAND_HINTS: [CommandHint; 4] = [
     CommandHint {
         symbol: "/",
         description: "available commands",
@@ -36,6 +36,10 @@ const COMMAND_HINTS: [CommandHint; 3] = [
     CommandHint {
         symbol: "!",
         description: "shell command",
+    },
+    CommandHint {
+        symbol: "?",
+        description: "keymaps",
     },
 ];
 const BANNER_GAP_ROWS: usize = 1;
@@ -397,7 +401,9 @@ mod tests {
 
         let lines = startup_splash_transcript_lines(&info, None, 120);
 
-        let commands_index = line_index(&lines, "! shell command");
+        let shell_index = line_index(&lines, "! shell command");
+        let commands_index = line_index(&lines, "? keymaps");
+        assert_eq!(commands_index, shell_index + 1);
         assert!(
             !lines
                 .iter()

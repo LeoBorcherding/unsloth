@@ -4,7 +4,10 @@ use serde_json::{Value, json};
 use vt100::{Color, Screen};
 
 use super::{
-    process::{CTRL_C, ENTER, ProcessSandbox, PtyProcess, assert_durable_session_invariants},
+    process::{
+        CTRL_C, ENTER, ProcessSandbox, PtyProcess, assert_durable_session_invariants,
+        canonical_session_files,
+    },
     provider::ProviderServer,
 };
 
@@ -247,6 +250,42 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
             .contains("Waiting for background terminal")
     );
     quit(tui);
+    assert_durable_session_invariants(&sandbox);
+}
+
+#[test]
+fn manual_shell_public_output_survives_session_reopen_without_model_guidance() {
+    let sandbox = ProcessSandbox::offline("http://127.0.0.1:1/v1");
+    fs::write(
+        sandbox.project().join("public.sh"),
+        "printf 'Retained terminal status: literal output\\n'\n",
+    )
+    .unwrap();
+    let mut tui = start(&sandbox);
+    tui.type_text("!sh public.sh");
+    tui.send(ENTER);
+    tui.wait_for_screen("Retained terminal status: literal output");
+    quit(tui);
+    let persisted = fs::read_to_string(&canonical_session_files(&sandbox)[0]).unwrap();
+    assert!(persisted.contains("model_guidance") && persisted.contains("<terminal_status>"));
+
+    let mut reopened = start(&sandbox);
+    reopened.type_text("/sessions");
+    reopened.send(ENTER);
+    reopened.wait_for_screen("Sessions");
+    reopened.send(ENTER);
+    reopened.wait_for_screen("Retained terminal status: literal output");
+    let frame = reopened.screen();
+    assert_eq!(
+        frame.matches("Retained terminal status:").count(),
+        1,
+        "{frame}"
+    );
+    assert!(
+        !frame.contains("- session_id:") && !frame.contains("<terminal_status>"),
+        "{frame}"
+    );
+    quit(reopened);
     assert_durable_session_invariants(&sandbox);
 }
 

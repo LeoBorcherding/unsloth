@@ -112,6 +112,12 @@ impl App {
                 self.disarm_quit();
                 self.open_command_menu();
             }
+            Effect::OpenKeymaps => {
+                self.disarm_quit();
+                self.state.transcript.push_keymaps();
+                self.state.scroll_to_bottom();
+                self.state.request_redraw();
+            }
             Effect::EnterShellMode => {
                 self.disarm_quit();
                 self.state.enter_shell_mode();
@@ -245,6 +251,10 @@ impl App {
             PromptInputAction::Back => self.state.mentions.close(),
             PromptInputAction::OpenCommandMenu => {
                 self.state.apply_prompt_edit(TextEdit::plain_char('/'));
+                self.refresh_mention_picker();
+            }
+            PromptInputAction::OpenKeymaps => {
+                self.state.apply_prompt_edit(TextEdit::plain_char('?'));
                 self.refresh_mention_picker();
             }
             PromptInputAction::EnterShellMode => {
@@ -632,6 +642,7 @@ enum Effect {
     Ignore,
     InsertNewline,
     OpenCommandMenu,
+    OpenKeymaps,
 
     PasteClipboard,
 
@@ -646,6 +657,13 @@ enum Effect {
 fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
     match action {
         PromptInputAction::OpenCommandMenu => command_menu_effect(state),
+        PromptInputAction::OpenKeymaps => {
+            if state.prompt_is_empty() && !state.is_shell_mode() {
+                Effect::OpenKeymaps
+            } else {
+                Effect::ApplyEdit(TextEdit::plain_char('?'))
+            }
+        }
         PromptInputAction::EnterShellMode => shell_mode_effect(state),
         PromptInputAction::Interrupt if state.prompt_has_text() => Effect::ClearInput,
         PromptInputAction::Back | PromptInputAction::Interrupt

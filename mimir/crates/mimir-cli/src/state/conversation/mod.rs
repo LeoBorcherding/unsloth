@@ -115,6 +115,8 @@ fn valid_selected_mention_range(content: &str, range: &Range<usize>) -> bool {
     reason = "transcript state keeps tool calls inline for straightforward mutation and matching"
 )]
 pub enum TurnPart {
+    /// Native help, display-only: never persisted or sent to the model.
+    Keymaps,
     Text(TextPart),
     Thinking(ThinkingPart),
     Tool(ToolCall),
@@ -314,8 +316,9 @@ pub(crate) struct DirectShellMessageDetails {
     duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bounded_output: Option<String>,
+    /// The public tool event represented by this manual-shell row, when retained.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    terminal_status: Option<String>,
+    invocation_id: Option<String>,
 }
 
 impl DirectShellMessageDetails {
@@ -324,14 +327,14 @@ impl DirectShellMessageDetails {
         is_error: bool,
         duration_ms: Option<u64>,
         bounded_output: impl Into<String>,
-        terminal_status: Option<&str>,
+        invocation_id: Option<&str>,
     ) -> Self {
         Self {
             command: command.into(),
             is_error,
             duration_ms,
             bounded_output: Some(bounded_output.into()),
-            terminal_status: terminal_status.map(ToString::to_string),
+            invocation_id: invocation_id.map(str::to_owned),
         }
     }
 
@@ -350,17 +353,6 @@ impl DirectShellMessageDetails {
         let persisted: Self =
             serde_json::from_value(details.get(DIRECT_SHELL_DETAILS_KEY)?.clone()).ok()?;
         (!persisted.command.trim().is_empty()).then_some(persisted)
-    }
-}
-
-pub(crate) fn shell_transcript_output(output: &str, terminal_status: Option<&str>) -> String {
-    let Some(terminal_status) = terminal_status.filter(|status| !status.trim().is_empty()) else {
-        return output.to_string();
-    };
-    if output.trim().is_empty() {
-        terminal_status.to_string()
-    } else {
-        format!("{}\n\n{}", output.trim_end(), terminal_status)
     }
 }
 
@@ -536,6 +528,7 @@ impl Turn {
                 | TurnPart::SubagentNotice(_)
                 | TurnPart::PluginSnapshot(_)
                 | TurnPart::PluginNotices(_)
+                | TurnPart::Keymaps
                 | TurnPart::BranchSummary(_) => {}
             }
         }
@@ -845,13 +838,29 @@ fn turns_from_messages_with_artifact_root(
 ) -> Vec<Turn> {
     let mut turns = Vec::new();
     let mut tool_locations = HashMap::new();
+    // A manual-shell context owns the presentation of its exact tool invocation.
+    // Keep the journal events, but don't also render their synthetic assistant call.
+    let manual_shell_invocations = messages
+        .iter()
+        .filter_map(|message| {
+            let Message::User(user) = message else {
+                return None;
+            };
+            DirectShellMessageDetails::from_details(&user.details)?.invocation_id
+        })
+        .collect::<std::collections::HashSet<_>>();
 
     for message in messages {
         match message.role() {
             Role::User => push_user_message_turn(&mut turns, message, artifact_root),
             Role::System => push_text_message_turn(&mut turns, TurnRole::System, message),
             Role::Assistant => {
-                let parts = assistant_parts_from_message(message);
+                let mut parts = assistant_parts_from_message(message);
+                parts.retain(|part| {
+                    !matches!(part,
+                    TurnPart::Tool(tool) if tool.invocation_id.as_ref()
+                        .is_some_and(|id| manual_shell_invocations.contains(id)))
+                });
                 if parts.is_empty() {
                     continue;
                 }
@@ -1217,6 +1226,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
             | TurnPart::PluginNotices(_)
+            | TurnPart::Keymaps
             | TurnPart::BranchSummary(_),
         )
         | None => {
@@ -1389,6 +1399,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
         | TurnPart::PluginNotices(_)
+        | TurnPart::Keymaps
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1408,6 +1419,7 @@ fn find_tool_index_rev(
         | TurnPart::SubagentNotice(_)
         | TurnPart::PluginSnapshot(_)
         | TurnPart::PluginNotices(_)
+        | TurnPart::Keymaps
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1425,6 +1437,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             | TurnPart::SubagentNotice(_)
             | TurnPart::PluginSnapshot(_)
             | TurnPart::PluginNotices(_)
+            | TurnPart::Keymaps
             | TurnPart::BranchSummary(_),
         )
         | None => None,
@@ -1465,27 +1478,15 @@ fn push_user_message_turn(turns: &mut Vec<Turn>, message: &Message, artifact_roo
         return;
     };
 
-    let canonical_model_text = message.display_text();
+    // The canonical user message is model context, not a public-output fallback.
     let fallback = details
         .bounded_output
         .as_deref()
-        .unwrap_or(canonical_model_text.as_str());
-    let restored = ToolOutputProjection::from_details(&user.details, fallback)
-        .map(|projection| projection.restored_display_text(artifact_root));
-    let (output, needs_terminal_status) = if let Some(restored) = restored {
-        let canonical_only = details.bounded_output.is_none()
-            && restored.source == RestoredToolDisplaySource::ModelProjection;
-        (restored.text, !canonical_only)
-    } else if let Some(bounded_output) = details.bounded_output {
-        (bounded_output, true)
-    } else {
-        (canonical_model_text, false)
-    };
-    let output = if needs_terminal_status {
-        shell_transcript_output(&output, details.terminal_status.as_deref())
-    } else {
-        output
-    };
+        .unwrap_or("Shell output unavailable");
+    let output = ToolOutputProjection::from_details(&user.details, fallback).map_or_else(
+        || fallback.to_string(),
+        |projection| projection.restored_display_text(artifact_root).text,
+    );
     turns.push(Turn {
         role: TurnRole::User,
         parts: vec![TurnPart::Shell(ShellTranscript::completed(
