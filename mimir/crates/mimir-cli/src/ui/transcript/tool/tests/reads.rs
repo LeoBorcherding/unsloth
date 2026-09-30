@@ -193,21 +193,20 @@ fn hidden_read_context_visibility_suppresses_file_view_notes() {
             .iter()
             .any(|line| line.contains("file view: 1 – 1,000 of 5,000"))
     );
-    assert!(!rendered.iter().any(|line| line.contains("anchored read")));
+    assert!(!rendered.iter().any(|line| line.contains("unanchored read")));
 }
 
 #[test]
-fn read_file_full_output_hides_headers_hashes_and_visual_anchors() {
+fn read_file_full_output_hides_headers_and_visual_anchors() {
     let output = "\
 --- /abs/src/lib.rs ---
-[File Hash: abc123]
 [Lines: 1-2 of 2]
 AnchorOne§fn main() {}
 AnchorTwo§";
     let mut tool = tool_with_input_kind(
         "read_file",
         ToolDisplayKind::FileRead,
-        json!({ "paths": ["/abs/src/lib.rs"], "include_anchors": true }),
+        json!({ "paths": ["/abs/src/lib.rs"] }),
         Some(output),
     );
     let mut entry = file_read_entry("/abs/src/lib.rs", 1, 2, 2);
@@ -217,19 +216,17 @@ AnchorTwo§";
     let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(rendered.iter().any(|line| line == "  └ fn main() {}"));
-    assert!(!rendered.iter().any(|line| line.contains("[File Hash:")));
     assert!(!rendered.iter().any(|line| line.contains("[Lines:")));
     assert!(!rendered.iter().any(|line| line.contains("AnchorOne§")));
-    assert!(rendered.iter().any(|line| line.contains("anchored read")));
+    assert!(!rendered.iter().any(|line| line.contains("unanchored read")));
 }
 
 #[test]
 fn read_file_full_output_renders_empty_files_as_empty_file() {
     let output = "\
 --- /tmp/empty.txt ---
-[File Hash: e3b0]
-[Lines: none of 0]
-";
+[Lines: 1-1 of 1]
+Think§";
     let mut tool = tool_with_input_kind(
         "read_file",
         ToolDisplayKind::FileRead,
@@ -238,12 +235,12 @@ fn read_file_full_output_renders_empty_files_as_empty_file() {
     );
     tool.output_profile = Some(multi_file_read_profile(vec![FileReadEntry {
         path: "/tmp/empty.txt".to_string(),
-        include_anchors: false,
+        include_anchors: true,
         file_hash: "file-hash".to_string(),
-        start_line: None,
-        end_line: None,
-        total_lines: 0,
-        lines_returned: 0,
+        start_line: Some(1),
+        end_line: Some(1),
+        total_lines: 1,
+        lines_returned: 1,
         requested_start_line: None,
         requested_end_line: None,
         content_fingerprint: "empty".to_string(),

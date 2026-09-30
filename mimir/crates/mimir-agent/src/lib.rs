@@ -351,6 +351,12 @@ impl ToolExecutionRuntime {
         })
     }
 
+    /// Returns this runtime's line-anchor store.
+    #[must_use]
+    pub fn line_anchors(&self) -> mimir_tools::line_anchors::LineAnchorStore {
+        self.tool_runtime.line_anchors().clone()
+    }
+
     /// The latest selected mode, including routing within an active turn.
     #[must_use]
     pub fn selected_mode(&self) -> Option<SelectedMode> {
@@ -858,6 +864,11 @@ impl Agent {
             .tools
             .tool_runtime
             .restore_workspace_runtime_state(projection.workspace_runtime_state.clone());
+        self.runtime
+            .tools
+            .tool_runtime
+            .line_anchors()
+            .restore_high_water(projection.line_anchor_high_water);
     }
 
     pub(crate) fn restore_plan_lifecycle(&self, projection: &SessionProjectionSnapshot) {

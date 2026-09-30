@@ -71,7 +71,7 @@ const TRUNCATION_MARKER: &str = "...[truncated]";
 
 pub(crate) const CHECKPOINT_ISSUE_UPDATES_KEY: &str = "checkpoint_issue_updates";
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
-const ACTIVE_CHECKPOINT_FOOTER: &str = "Unchanged anchors in retained visible tool output remain usable. Checkpoint summaries are not anchor sources; if exact anchors are no longer visible, reread the affected path/range with include_anchors=true.\n";
+const ACTIVE_CHECKPOINT_FOOTER: &str = "Unchanged anchors in retained visible tool output remain usable. Checkpoint summaries are not anchor sources; if exact anchors are no longer visible, reread the affected path/range.\n";
 const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
 /// A screenshot this many tool rounds old or newer stays verbatim; older ones
 /// fold into the checkpoint, which keeps their path for another look.
@@ -3149,7 +3149,6 @@ fn read_content(text: &str, path: &str, read_count: usize) -> String {
 
 fn sanitize_read_content(text: &str) -> String {
     text.lines()
-        .filter(|line| !line.trim_start().starts_with("[File Hash:"))
         .map(strip_anchor_tokens)
         .collect::<Vec<_>>()
         .join("\n")
@@ -3159,9 +3158,7 @@ fn sanitize_factual_text(text: &str) -> String {
     text.lines()
         .filter(|line| {
             let lower = line.to_ascii_lowercase();
-            !lower.contains("content_fingerprint")
-                && !lower.contains("content fingerprint")
-                && !lower.trim_start().starts_with("[file hash:")
+            !lower.contains("content_fingerprint") && !lower.contains("content fingerprint")
         })
         .map(strip_anchor_tokens)
         .collect::<Vec<_>>()
@@ -3683,6 +3680,7 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
+            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         };
@@ -3775,6 +3773,7 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
+            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         };
@@ -5392,7 +5391,7 @@ mod tests {
                 start_line: Some(1),
                 end_line: Some(2),
                 lines: 2,
-                content: sanitize_read_content("[File Hash: deadbeef]\nAnchor§let value = 1;"),
+                content: sanitize_read_content("12:Anchor§let value = 1;"),
             }],
             changes: vec![ChangeFact {
                 path: "src/lib.rs".to_string(),
@@ -5410,10 +5409,8 @@ mod tests {
             "fingerprint",
             "duration_ms",
             "cwd",
-            "include_anchors",
             "replacements",
-            "deadbeef",
-            "Anchor§",
+            "§",
         ] {
             assert!(!rendered.contains(forbidden), "rendered {forbidden}");
         }
@@ -5566,6 +5563,7 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
+            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         })
@@ -6173,6 +6171,7 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
+            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         });
@@ -6388,7 +6387,7 @@ mod tests {
         assert!(rendered.contains("20"));
         assert!(!rendered.contains("Cedar§"));
         assert!(!rendered.contains("Beacon§"));
-        assert!(rendered.contains("include_anchors=true"));
+        assert!(rendered.contains("reread the affected path/range"));
     }
 
     #[test]

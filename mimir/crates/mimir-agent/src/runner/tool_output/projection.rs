@@ -535,10 +535,10 @@ fn generic_excerpt(content: &str, target: usize) -> String {
     if target == 0 {
         return String::new();
     }
-    if content.lines().any(|line| {
-        line.split_once('§')
-            .is_some_and(|(word, _)| mimir_tools::line_anchors::is_anchor_word(word))
-    }) {
+    if content
+        .lines()
+        .any(|line| mimir_tools::line_anchors::parse_raw_anchor(line).is_some())
+    {
         return anchored_excerpt(content, target);
     }
 
@@ -565,7 +565,7 @@ fn generic_excerpt(content: &str, target: usize) -> String {
 }
 
 fn anchored_excerpt(content: &str, target: usize) -> String {
-    const NOTICE: &str = "[Remaining output rows omitted. Read the needed source range with include_anchors=true for more anchors; an output artifact is not a fresh source read.]";
+    const NOTICE: &str = "[Remaining output rows omitted. Read the needed source range for more anchors; an output artifact is not a fresh source read.]";
     if target <= NOTICE.len() {
         return NOTICE.chars().take(target).collect();
     }
@@ -580,8 +580,8 @@ fn anchored_excerpt(content: &str, target: usize) -> String {
         output.push('\n');
         remaining -= cost;
     }
-    // A prefix retains each row's file header. A detached tail could falsely
-    // associate another file's anchors with the last header in the head.
+    // A prefix keeps every row under its own file header; a detached tail
+    // would show rows under the last header of the head instead.
     output.push_str(NOTICE);
     output
 }

@@ -30,6 +30,10 @@ impl Tool for WriteFileTool {
         PermissionLevel::Write
     }
 
+    fn issues_line_anchors(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -61,6 +65,9 @@ impl Tool for WriteFileTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
+        // Written after earlier calls of the batch finish, and never between
+        // another tool's read and its rows.
+        let access = line_anchors::write_files(ctx).await;
         let path = pfs::resolve_path(&input.path, &ctx.working_dir);
         let before = match tokio::fs::metadata(&path).await {
             Ok(metadata) if !metadata.is_file() => {
@@ -82,7 +89,10 @@ impl Tool for WriteFileTool {
                 return ToolResult::error(format!("Failed to inspect {}: {error}", path.display()));
             }
         };
-        let content = input.content;
+        let content = match &before {
+            Some(before) => keep_file_conventions(before, input.content),
+            None => input.content,
+        };
         let status = if before.is_some() {
             FileChangeStatus::Updated
         } else {
@@ -93,8 +103,11 @@ impl Tool for WriteFileTool {
         } else {
             "Created"
         };
-        let _mimir_write = ctx.tool_runtime.begin_mimir_file_write(&path);
-        match pfs::write_file(&path, &content).await {
+        let mimir_write = ctx.tool_runtime.begin_mimir_file_write(&path);
+        match access
+            .write(path.clone(), content.clone(), mimir_write)
+            .await
+        {
             Ok(()) => {
                 ctx.tool_runtime.record_file_context(
                     &path,
@@ -102,32 +115,7 @@ impl Tool for WriteFileTool {
                     FileContextSource::MimirEdited,
                 );
                 let display_path = path.display().to_string();
-                let split = line_anchors::split_file_text(&content);
-                let preview = anchored_document::reconcile(ctx, &path, &split.lines)
-                    .ok()
-                    .map(|anchors| {
-                        anchored_document::bounded_source_preview(
-                            &split.lines,
-                            Some(anchors.as_ref()),
-                            0,
-                            split.lines.len(),
-                            anchored_document::MAX_PREVIEW_LINES,
-                            anchored_document::MAX_PREVIEW_CHARS
-                                .saturating_sub(anchored_document::PREVIEW_METADATA_RESERVE),
-                            false,
-                        )
-                    });
-                let auto_read = match preview {
-                    Some(preview) if preview.lines_returned > 0 => {
-                        let mut text = format!("\n\n{}\n[Lines: 1-{} of {}]\n```text\n{}\n```", input.path, preview.end_index, split.lines.len(), preview.text);
-                        preview.append_continuation(&mut text, &input.path, split.lines.len(), true);
-                        text
-                    }
-                    Some(_) => "\n\nNo source rows fit the preview; read a bounded range with include_anchors=true if needed."
-                        .to_string(),
-                    None => "\n\nAnchored preview is unavailable for this file; use read_file for inspection."
-                        .to_string(),
-                };
+                let auto_read = anchored_preview(ctx, &path, &input.path, &content);
                 ToolResult::success(format!("{action} file: {display_path}{auto_read}"))
                     .with_output_profile(ToolOutputProfile::FileChange(FileChangeProfile::single(
                         FileChangeFile::from_text_diff(
@@ -140,16 +128,68 @@ impl Tool for WriteFileTool {
                         ),
                     )))
             }
-            Err(e) => ToolResult::error(crate::path_guidance::path_io_error(
-                "Failed to write file",
-                &e,
-                "path",
-                &input.path,
-                &path,
-                &ctx.working_dir,
-            )),
+            Err(e) => ToolResult::error(
+                crate::path_guidance::path_io_error(
+                    "Failed to write file",
+                    &e,
+                    "path",
+                    &input.path,
+                    &path,
+                    ctx,
+                )
+                .await,
+            ),
         }
     }
+}
+
+/// An overwrite keeps the file's BOM and CRLF line endings, as `edit_file`
+/// does: rows never show them, so content written from rows carries neither.
+fn keep_file_conventions(before: &str, mut content: String) -> String {
+    let file = line_anchors::split_file_text(before);
+    if file.newline == line_anchors::LineEnding::Crlf && !content.contains('\r') {
+        content = content.replace('\n', "\r\n");
+    }
+    if file.bom && !content.starts_with('\u{feff}') {
+        content.insert(0, '\u{feff}');
+    }
+    content
+}
+
+/// Anchored rows of the written file, so a follow-up edit needs no read.
+fn anchored_preview(
+    ctx: &ToolContext,
+    path: &std::path::Path,
+    requested: &str,
+    content: &str,
+) -> String {
+    let split = line_anchors::split_file_text(content);
+    let Ok(anchors) = ctx
+        .tool_runtime
+        .line_anchors()
+        .reconcile(path, &split.lines)
+    else {
+        return format!(
+            "\n\nNo anchored preview: the file is above the {} line limit for edit_file.",
+            line_anchors::MAX_TRACKED_LINES
+        );
+    };
+    let preview = anchored_document::bounded_source_preview(
+        &split.lines,
+        Some(&anchors),
+        0,
+        split.lines.len(),
+        anchored_document::MAX_PREVIEW_LINES,
+        anchored_document::MAX_PREVIEW_CHARS - anchored_document::PREVIEW_METADATA_RESERVE,
+    );
+    let mut text = format!(
+        "\n\n{requested}\n[Lines: 1-{} of {}]\n```text\n{}\n```",
+        preview.end_index,
+        split.lines.len(),
+        preview.text
+    );
+    preview.append_continuation(&mut text, requested, split.lines.len());
+    text
 }
 
 #[cfg(test)]
@@ -241,13 +281,38 @@ mod tests {
         }
         assert!(
             ctx.tool_runtime
-                .has_line_anchor_state(&temp.path().join("sample.txt"))
+                .line_anchors()
+                .has_document(&temp.path().join("sample.txt"))
         );
         let result = WriteFileTool
             .execute(serde_json::json!({"path":"empty.txt", "content":""}), &ctx)
             .await;
         assert!(!result.is_error);
         assert_eq!(std::fs::read(temp.path().join("empty.txt")).unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn an_overwrite_keeps_the_files_bom_and_crlf_endings() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let path = temp.path().join("sample.txt");
+        // Observed: a model rewrote a CRLF file from its rows, which show
+        // neither the line endings nor a BOM.
+        for (before, content, after) in [
+            ("\u{feff}a\r\nb\r\n", "a\nc\n", "\u{feff}a\r\nc\r\n"),
+            ("a\nb\n", "a\nc\n", "a\nc\n"),
+            ("a\r\nb\r\n", "a\r\nc\n", "a\r\nc\n"),
+        ] {
+            std::fs::write(&path, before).unwrap();
+            let result = WriteFileTool
+                .execute(
+                    serde_json::json!({"path":"sample.txt", "content":content}),
+                    &ctx,
+                )
+                .await;
+            assert!(!result.is_error, "{}", result.content);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+        }
     }
 
     #[tokio::test]

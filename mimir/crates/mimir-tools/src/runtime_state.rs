@@ -95,6 +95,22 @@ impl ToolRuntimeState {
         Self::default()
     }
 
+    /// Creates empty tool runtime state that shares another runtime's line
+    /// anchors, so tokens stay unique and valid across a parent and its children.
+    #[must_use]
+    pub fn with_line_anchors(line_anchors: line_anchors::LineAnchorStore) -> Self {
+        Self {
+            line_anchor_state: line_anchors,
+            ..Self::default()
+        }
+    }
+
+    /// Returns the shared line-anchor store.
+    #[must_use]
+    pub fn line_anchors(&self) -> &line_anchors::LineAnchorStore {
+        &self.line_anchor_state
+    }
+
     /// Returns the current monotonic workspace revision.
     #[must_use]
     pub fn workspace_revision(&self) -> u64 {
@@ -296,32 +312,6 @@ impl ToolRuntimeState {
     /// Clears the status snapshot.
     pub fn clear_status_update(&self) {
         *self.status_update.lock() = None;
-    }
-
-    /// Reconciles model-visible line anchors for a file in this session.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file is too large for anchored tracking.
-    pub fn reconcile_line_anchors(
-        &self,
-        path: &std::path::Path,
-        lines: &[String],
-    ) -> Result<Arc<[String]>, line_anchors::AnchorStateError> {
-        self.line_anchor_state.reconcile(path, lines)
-    }
-
-    /// Returns tracked paths other than `except` whose live anchors contain
-    /// `word`; used to diagnose edits that supply another file's anchor.
-    #[must_use]
-    pub fn line_anchor_owners(&self, word: &str, except: &std::path::Path) -> Vec<String> {
-        self.line_anchor_state.owners_of_word(word, except)
-    }
-
-    /// Returns true when line anchors exist for the file.
-    #[must_use]
-    pub fn has_line_anchor_state(&self, path: &std::path::Path) -> bool {
-        self.line_anchor_state.has_document(path)
     }
 
     /// Records the latest file content that was visible to or written by tools.

@@ -131,6 +131,11 @@ pub(super) async fn finalize_tool_output(
         .collect();
     let mut details = result.details();
     projection.write_to_details(&mut details);
+    runtime
+        .tool_runtime
+        .line_anchors()
+        .high_water()
+        .write_to_details(&mut details);
     if let Some(workspace_state) = record_runtime_observation_with(
         &runtime.tool_runtime,
         &execution.tool_name,

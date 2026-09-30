@@ -108,7 +108,7 @@ impl RequestGuidance {
 
 fn file_context_changed_guidance(paths: &[String]) -> String {
     let mut text = String::from(
-        "[FILE_STATE_ALERT]\nCached file context changed outside Mimir or became unreadable. Refresh the affected source range with read_file with include_anchors=true, or use fresh anchored grep/edit-error context. Do not repeat an edit against changed content.",
+        "[FILE_STATE_ALERT]\nCached file context changed outside Mimir or became unreadable. Refresh the affected source range with read_file, or use fresh anchored grep/edit-error context. Do not repeat an edit against changed content.",
     );
     for path in paths {
         let _ = write!(text, "\n- {path}");
@@ -369,8 +369,8 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
     }
     if has_read && has_edit {
         text.push_str(
-            "\n- Use current anchor tokens from read, grep, write/edit previews, or fresh error context. Read the affected range with include_anchors=true only when usable anchors are missing.\n\
-             - Copy only the bare token before § from the intended row. Never invent tokens or pair them with another line's text. Later reads and compression do not themselves change anchor identity; refresh source context when the relevant rows are no longer visible.",
+            "\n- Use current anchor tokens from read, grep, write/edit previews, or fresh error context. Each token names one line of one file for the whole session.\n\
+             - Copy the whole intended row as the anchor, so its text is checked; a bare token is not checked. Never invent tokens. Rereads, edits of other lines, and compression keep a line's token; reread only when the relevant rows are no longer visible.",
         );
     }
     if tools
@@ -706,7 +706,7 @@ mod tests {
         assert!(
             contract
                 .combined_instructions()
-                .contains("include_anchors=true")
+                .contains("Each token names one line")
         );
         assert!(
             contract
@@ -716,7 +716,7 @@ mod tests {
         assert!(
             contract
                 .combined_instructions()
-                .contains("Copy only the bare token before §")
+                .contains("Copy the whole intended row as the anchor")
         );
         assert!(
             contract

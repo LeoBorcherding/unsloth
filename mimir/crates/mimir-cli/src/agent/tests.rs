@@ -631,6 +631,49 @@ fn assert_main_request(provider: &SummaryCaptureProvider, model: &str, max_token
     );
 }
 
+#[test]
+fn child_agents_allocate_in_the_trees_subagent_lane() {
+    let (temp, session, parent_connection, child_connection, builder, _) =
+        summary_integration_fixture(None);
+    let runtime =
+        mimir_agent::ToolExecutionRuntime::new(session.cwd.clone(), &session.id, None, None)
+            .expect("tool runtime should build");
+    let builder = builder
+        .with_tool_runtime(Arc::new(runtime))
+        .with_test_provider(
+            "parent-provider",
+            "parent-model",
+            None,
+            Arc::new(SummaryCaptureProvider::default()),
+        )
+        .with_test_provider(
+            "child-provider",
+            "child-model",
+            None,
+            Arc::new(SummaryCaptureProvider::default()),
+        );
+    let (parent, child) =
+        build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
+    let path = temp.path().join("shared.rs");
+    let token = child
+        .user_request_state()
+        .line_anchors()
+        .reconcile(&path, &["fn shared() {}".to_string()])
+        .expect("child anchors should reconcile")
+        .show(0);
+    assert!(token.starts_with(mimir_tools::line_anchors::SUBAGENT_PREFIX));
+    let parent_anchors = parent.user_request_state().line_anchors().clone();
+    assert_eq!(
+        parent_anchors.lookup(&token),
+        mimir_tools::line_anchors::AnchorLookup::OtherAgent
+    );
+    assert!(matches!(
+        parent_anchors.for_subagents().lookup(&token),
+        mimir_tools::line_anchors::AnchorLookup::Live { .. }
+    ));
+    assert_eq!(parent_anchors.high_water().subagent, 1);
+}
+
 #[tokio::test]
 async fn absent_summary_model_uses_each_built_agents_active_connection() {
     let (_temp, session, parent_connection, child_connection, builder, warning) =

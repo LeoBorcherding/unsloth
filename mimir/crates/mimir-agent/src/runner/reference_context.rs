@@ -157,11 +157,22 @@ pub(super) fn user_message_with_model_context(
                 .collect(),
         );
     }
-    let details = if details.is_empty() {
+    let mut details = if details.is_empty() {
         serde_json::Value::Null
     } else {
         serde_json::Value::Object(details)
     };
+    // Subagent reports can quote anchored rows the child issued; a resumed
+    // session must not issue those ids again.
+    if !input.subagent_completions().is_empty() {
+        agent
+            .runtime
+            .tools
+            .tool_runtime
+            .line_anchors()
+            .high_water()
+            .write_to_details(&mut details);
+    }
     Ok(Message::User(UserMessage {
         content: MessageContent::Blocks(blocks),
         details,
@@ -988,6 +999,53 @@ mod tests {
         assert!(message.model_text().contains("operation=continue"));
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
     }
+
+    #[tokio::test]
+    async fn subagent_completions_record_line_anchor_high_water() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let high_water = mimir_types::LineAnchorHighWater {
+            primary: 7,
+            subagent: 42,
+        };
+        agent
+            .runtime
+            .tools
+            .tool_runtime
+            .line_anchors()
+            .restore_high_water(high_water);
+        let completion = PromptCommandSubagentCompletion::new(
+            "agent-42",
+            "explore",
+            "Trace callers",
+            crate::SubagentRunStatus::Completed,
+            "Found callers",
+        );
+
+        let report =
+            user_message_for_input(&agent, &RunInput::boundary_follow_up([completion], []))
+                .await
+                .expect("message");
+        let plain = user_message_for_input(&agent, &RunInput::new("next"))
+            .await
+            .expect("message");
+
+        let Message::User(report) = report else {
+            panic!("expected user message");
+        };
+        let Message::User(plain) = plain else {
+            panic!("expected user message");
+        };
+        assert_eq!(
+            mimir_types::LineAnchorHighWater::from_details(&report.details),
+            Some(high_water)
+        );
+        assert_eq!(
+            mimir_types::LineAnchorHighWater::from_details(&plain.details),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn plain_results_keep_attribution_and_add_synthesis_guidance() {
         let temp = tempdir().expect("temp dir");

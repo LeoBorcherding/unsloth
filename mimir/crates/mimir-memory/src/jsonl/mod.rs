@@ -13,10 +13,10 @@ use crate::session_tree::{
     CanonicalEntryValidator, ProjectedMessage, PromptCommandStatus, SessionBranchSummary,
     SessionEntry, SessionEntryPayload, SessionFileContextRecord, SessionForkOrigin, SessionHeader,
     SessionLeafTarget, SessionMoveOutcome, SessionPathEntry, SessionPathIndex,
-    SessionProjectionSnapshot, SessionRevision, SessionSelection, SessionTranscript,
+    SessionProjectionSnapshot, SessionRevision, SessionSelection, SessionTotals, SessionTranscript,
     SessionTreeSnapshot, TREE_SESSION_VERSION, branch_messages_after_common_ancestor,
     latest_descendant, parse_entry_line as parse_session_entry_line, parse_tree, resolved_entry_id,
-    session_usage, summary::parse_header_line as parse_session_header_line,
+    summary::parse_header_line as parse_session_header_line,
 };
 use crate::{
     SessionAppendItem, SessionAppendOutcome, SessionAppendParent, SessionAppendResult,
@@ -25,7 +25,7 @@ use crate::{
     contained_fs::ContainedDir,
     is_valid_session_id,
 };
-use mimir_types::{ContentBlock, Message, MimirError, Result, Role, SessionInfo, Usage, metrics};
+use mimir_types::{ContentBlock, Message, MimirError, Result, Role, SessionInfo, metrics};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -705,7 +705,7 @@ impl JsonlSessionStore {
                 0,
                 SessionLeafTarget::Root,
                 &[],
-                Usage::default(),
+                SessionTotals::default(),
             )));
         }
         let summary = self.read_session_summary(session_id).await?;
@@ -1135,7 +1135,7 @@ impl CachedSession {
             self.generation,
             active_leaf,
             &active_path,
-            session_usage(&self.entries),
+            SessionTotals::from_entries(&self.entries),
         )))
     }
 
@@ -1382,7 +1382,7 @@ struct SessionSummary {
     entries: Vec<SessionSummaryEntry>,
     active_leaf: Option<SessionSummaryActiveLeaf>,
     generation: u64,
-    usage: Usage,
+    totals: SessionTotals,
 }
 
 async fn session_info_from_jsonl_file(
@@ -1423,13 +1423,13 @@ async fn read_session_summary_file(
             parser.push_line(line_number, &line)?;
             line.clear();
         }
-        let (header, entries, active_leaf, generation, usage) = parser.finish()?;
+        let (header, entries, active_leaf, generation, totals) = parser.finish()?;
         Ok(SessionSummary {
             header,
             entries,
             active_leaf,
             generation,
-            usage,
+            totals,
         })
     })
     .await
@@ -1571,14 +1571,12 @@ async fn project_session_from_summary_file(
     let needed_ids = projection_hydration_ids(&active_path);
     let hydrated_entries = hydrate_summary_entries(file, &needed_ids).await?;
     let hydrated_path = hydrated_entries.iter().collect::<Vec<_>>();
-    let generation = summary.generation;
-    let usage = summary.usage;
     Ok(Arc::new(SessionProjectionSnapshot::from_active_path(
         session_id.to_string(),
-        generation,
+        summary.generation,
         active_leaf,
         &hydrated_path,
-        usage,
+        summary.totals,
     )))
 }
 
@@ -1590,7 +1588,7 @@ struct SessionSummaryParser {
     validator: CanonicalEntryValidator,
     non_empty_line_count: usize,
     generation: u64,
-    usage: Usage,
+    totals: SessionTotals,
 }
 
 type SessionSummaryParts = (
@@ -1598,7 +1596,7 @@ type SessionSummaryParts = (
     Vec<SessionSummaryEntry>,
     Option<SessionSummaryActiveLeaf>,
     u64,
-    Usage,
+    SessionTotals,
 );
 
 impl SessionSummaryParser {
@@ -1620,8 +1618,7 @@ impl SessionSummaryParser {
     }
 
     fn push_entry(&mut self, entry: SessionEntry) {
-        self.usage
-            .merge(&session_usage(std::slice::from_ref(&entry)));
+        self.totals.push(&entry);
         let (id, parent_id, timestamp, payload) = entry.into_parts();
         match payload {
             SessionEntryPayload::ActiveLeaf(target_leaf_id) => {
@@ -1776,7 +1773,7 @@ impl SessionSummaryParser {
             self.entries,
             self.active_leaf,
             self.generation,
-            self.usage,
+            self.totals,
         ))
     }
 }

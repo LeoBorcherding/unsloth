@@ -1,20 +1,26 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-// Recovery inspects one local directory, never a recursive workspace scan.
+use crate::ToolContext;
+
+// Local recovery inspects one directory.
 const MAX_LOCAL_ENTRIES: usize = 64;
+// Same-name recovery examines a bounded number of workspace files.
+const MAX_NAME_SEARCH_FILES: usize = 20_000;
+const MAX_NAME_SUGGESTIONS: usize = 5;
 
 pub(crate) const FILE_PATH_DESCRIPTION: &str = "Workspace-relative file path preferred, for example crates/foo/src/lib.rs. Absolute paths are also accepted. If search_paths_by_glob or search_contents_by_grep returned the target, copy that exact path.";
 pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "Literal workspace-relative file or directory path preferred; use glob for wildcard filters. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
 pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str = "Literal workspace-relative directory path preferred; files are invalid and wildcard filters belong in pattern. Absolute paths are also accepted. If another tool returned the directory, copy that exact path.";
 
-pub(crate) fn missing_path_error(
+pub(crate) async fn missing_path_error(
     label: &str,
     field_name: &str,
     requested: &str,
     resolved: &Path,
-    working_dir: &Path,
+    ctx: &ToolContext,
 ) -> String {
+    let working_dir = ctx.working_dir.as_path();
     let mut message = format!(
         "{label} not found: {}\nRequested {field_name}: {requested}\nResolved path: {}\nWorking directory: {}\nHint: If a search returned the target, copy the exact returned path. Suggestions below are advisory; no alternate path was read. If this is a generated artifact, verify its producer has created it before retrying.",
         resolved.display(),
@@ -28,27 +34,62 @@ pub(crate) fn missing_path_error(
         );
     }
     append_local_recovery(&mut message, resolved, working_dir);
+    append_same_name_files(&mut message, resolved, ctx).await;
     message
 }
 
-pub(crate) fn path_io_error(
+/// Lists workspace files with the requested file name; models often guess the
+/// directory of a file whose name they know.
+async fn append_same_name_files(message: &mut String, resolved: &Path, ctx: &ToolContext) {
+    let Some(name) = resolved.file_name().filter(|name| {
+        Path::new(name).extension().is_some() && !name.to_string_lossy().contains(['*', '?', '['])
+    }) else {
+        return;
+    };
+    let working_dir = ctx.working_dir.as_path();
+    let found = crate::tool_primitives::search::find_by_name(
+        working_dir,
+        name.to_owned(),
+        MAX_NAME_SEARCH_FILES,
+        &ctx.cancel_token,
+    )
+    .await;
+    if found.is_empty() {
+        return;
+    }
+    let mut listed = found
+        .iter()
+        .take(MAX_NAME_SUGGESTIONS)
+        .map(|path| workspace_display(path, working_dir))
+        .collect::<Vec<_>>();
+    if found.len() > MAX_NAME_SUGGESTIONS {
+        listed.push(format!("{} more", found.len() - MAX_NAME_SUGGESTIONS));
+    }
+    let _ = write!(
+        message,
+        "\nWorkspace files with this name: {}",
+        listed.join(", ")
+    );
+}
+
+pub(crate) async fn path_io_error(
     action: &str,
     error: &std::io::Error,
     field_name: &str,
     requested: &str,
     resolved: &Path,
-    working_dir: &Path,
+    ctx: &ToolContext,
 ) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
         return format!(
             "{action}: {error}\n{}",
-            missing_path_error("Path", field_name, requested, resolved, working_dir)
+            missing_path_error("Path", field_name, requested, resolved, ctx).await
         );
     }
     format!(
         "{action}: {error}\nRequested {field_name}: {requested}\nResolved path: {}\nWorking directory: {}",
         resolved.display(),
-        working_dir.display()
+        ctx.working_dir.display()
     )
 }
 
@@ -179,8 +220,8 @@ fn levenshtein(left: &str, right: &str) -> usize {
 mod tests {
     use super::*;
 
-    #[test]
-    fn path_regression_local_recovery_and_module_layout() {
+    #[tokio::test]
+    async fn path_regression_local_recovery_and_module_layout() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp.path().join("src/foo")).unwrap();
         std::fs::write(temp.path().join("src/foo/mod.rs"), "").unwrap();
@@ -195,8 +236,9 @@ mod tests {
                 "paths",
                 requested,
                 &temp.path().join(requested),
-                temp.path(),
-            );
+                &crate::test_support::tool_context(temp.path().to_path_buf()),
+            )
+            .await;
             assert!(
                 message.contains(&format!("Did you mean: {suggestion}")),
                 "{message}"
@@ -205,8 +247,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn recovery_does_not_recurse_for_distant_matches() {
+    #[tokio::test]
+    async fn distant_files_with_the_same_name_are_listed_separately() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp.path().join("nested/src")).unwrap();
         std::fs::write(temp.path().join("nested/src/lib.rs"), "").unwrap();
@@ -215,15 +257,20 @@ mod tests {
             "paths",
             "src/lib.rs",
             &temp.path().join("src/lib.rs"),
-            temp.path(),
-        );
+            &crate::test_support::tool_context(temp.path().to_path_buf()),
+        )
+        .await;
         assert!(!message.contains("Did you mean:"), "{message}");
         assert!(message.contains("Nearest existing directory: ."));
         assert!(message.contains("Nearby entries (not replacements): nested"));
+        assert!(
+            message.contains("Workspace files with this name: nested/src/lib.rs"),
+            "{message}"
+        );
     }
 
-    #[test]
-    fn missing_path_error_suggests_workspace_near_miss() {
+    #[tokio::test]
+    async fn missing_path_error_suggests_workspace_near_miss() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let workspace = temp.path().join("mimir");
         let file = workspace
@@ -247,19 +294,27 @@ mod tests {
             "file_path",
             &requested.to_string_lossy(),
             &requested,
-            &workspace,
-        );
+            &crate::test_support::tool_context(workspace.clone()),
+        )
+        .await;
 
         assert!(message.contains("Did you mean: crates/mimir-agent/src/summary_runtime.rs"));
     }
 
-    #[test]
-    fn missing_path_error_omits_suggestion_without_near_miss() {
+    #[tokio::test]
+    async fn missing_path_error_omits_suggestion_without_near_miss() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let workspace = temp.path();
         let requested = workspace.join("missing.rs");
 
-        let message = missing_path_error("File", "file_path", "missing.rs", &requested, workspace);
+        let message = missing_path_error(
+            "File",
+            "file_path",
+            "missing.rs",
+            &requested,
+            &crate::test_support::tool_context(workspace.to_path_buf()),
+        )
+        .await;
 
         assert!(!message.contains("Did you mean:"));
     }

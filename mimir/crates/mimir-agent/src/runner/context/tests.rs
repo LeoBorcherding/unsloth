@@ -80,9 +80,10 @@ fn generic_results_persist_hidden_context_visibility() {
 #[test]
 fn file_change_results_persist_visible_anchor_spans() {
     let mut details = file_change_details();
+    let token = mimir_tools::line_anchors::anchor_words()[0];
     let content =
-        "Applied 1/1 edit(s) successfully (+1, -1 lines).\n\nsrc/lib.rs\n```text\nAnchor§new\n```";
-    write_context_visibility_for_result(&mut details, content);
+        format!("Applied 1/1 edit(s) (+1, -1 lines).\n\nsrc/lib.rs\n```text\n{token}§new\n```");
+    write_context_visibility_for_result(&mut details, &content);
     let visibility = context_visibility_from_details(&details).unwrap();
     assert_eq!(visibility.state, ContextVisibilityState::Full);
     assert!(visibility.anchors_available);

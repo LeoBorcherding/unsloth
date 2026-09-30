@@ -190,7 +190,7 @@ pub(in crate::runner) fn visible_anchor_words_for_file_change(
         let Some(path) = current_path.as_ref() else {
             continue;
         };
-        let Ok(parsed) = mimir_tools::line_anchors::parse_raw_anchor(line) else {
+        let Some(parsed) = mimir_tools::line_anchors::parse_raw_anchor(line) else {
             continue;
         };
         anchors.entry(path.clone()).or_default().insert(parsed.word);

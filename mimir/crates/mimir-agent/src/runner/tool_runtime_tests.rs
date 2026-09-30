@@ -1492,68 +1492,108 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn later_range_read_does_not_invalidate_a_still_current_anchor() {
+    async fn parallel_anchored_calls_allocate_in_call_order() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
-        let src = temp.path().join("src");
-        std::fs::create_dir(&src).expect("src dir should be created");
-        let file = src.join("lib.rs");
-        std::fs::write(&file, "fn first() {}\nfn second() {}\n")
-            .expect("fixture should be written");
-
+        // A search slow enough to finish after the read that follows it.
+        for index in 0..400 {
+            std::fs::write(
+                temp.path().join(format!("filler-{index:03}.txt")),
+                "x\n".repeat(200),
+            )
+            .expect("filler should be written");
+        }
+        std::fs::write(temp.path().join("zz-needle.txt"), "needle\n").expect("needle file");
+        std::fs::write(temp.path().join("small.txt"), "small\n").expect("small file");
         let agent = Agent::builder()
             .provider(mimir_test_support::NoopProvider::new())
-            .tool(mimir_tools::anchor_edit::EditFileTool)
+            .tool(mimir_tools::grep_tool::GrepTool)
+            .tool(mimir_tools::file_read::ReadFileTool)
             .working_dir(temp.path())
-            .session_id("range-reread")
+            .session_id("allocation-order")
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
-        let split = mimir_tools::line_anchors::split_file_text("fn first() {}\nfn second() {}\n");
-        let anchors = state
-            .tool_ctx
-            .tool_runtime
-            .reconcile_line_anchors(&file, &split.lines)
-            .expect("anchors should reconcile");
-        let first_anchor = mimir_tools::line_anchors::format_line(&anchors[0], "fn first() {}");
-        for line in [1, 2] {
-            let read = mimir_tools::file_read::ReadFileTool.execute(
-                json!({"paths":["src/lib.rs"], "start_line":line, "end_line":line, "include_anchors":true}),
-                &state.tool_ctx,
-            ).await;
-            assert!(!read.is_error, "{}", read.content);
-        }
 
-        let mut results = run_tools_parallel(
+        let results = run_tools_parallel(
             &agent,
             &state.tool_ctx,
-            &[(
-                "edit-1".to_string(),
-                mimir_tools::tool_names::EDIT_FILE.to_string(),
-                json!({
-                    "files": [{
-                        "path": "src/lib.rs",
-                        "edits": [{
-                            "edit_type": "replace",
-                            "anchor": first_anchor,
-                            "end_anchor": first_anchor,
-                            "text": "fn changed() {}"
-                        }]
-                    }]
-                }),
-            )],
+            &[
+                (
+                    "grep-1".to_string(),
+                    mimir_tools::tool_names::GREP.to_string(),
+                    json!({"pattern": "needle"}),
+                ),
+                (
+                    "read-1".to_string(),
+                    mimir_tools::tool_names::READ_FILE.to_string(),
+                    json!({"paths": ["small.txt"]}),
+                ),
+            ],
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
-        let result = results.pop().expect("edit result").result;
 
+        let words = mimir_tools::line_anchors::anchor_words();
+        let grep = &results[0].result.content;
+        let read = &results[1].result.content;
         assert!(
-            !result.is_error,
-            "the reconciled file state should validate the anchor"
+            grep.contains(&format!("1:{}§needle", words[0])),
+            "the earlier call allocates first: {grep}"
         );
-        assert_eq!(
-            std::fs::read_to_string(&file).expect("file should be readable"),
-            "fn changed() {}\nfn second() {}\n"
-        );
+        assert!(read.contains(&format!("{}§small", words[1])), "{read}");
+    }
+
+    #[tokio::test]
+    async fn a_read_batched_after_an_edit_of_its_file_sees_the_edit() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let file = temp.path().join("lib.rs");
+        std::fs::write(&file, "fn a() {}\nfn b() {}\n").expect("fixture should be written");
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(mimir_tools::anchor_edit::EditFileTool)
+            .tool(mimir_tools::file_read::ReadFileTool)
+            .working_dir(temp.path())
+            .session_id("edit-then-read")
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let token = state
+            .tool_ctx
+            .tool_runtime
+            .line_anchors()
+            .reconcile(&file, &["fn a() {}".to_string(), "fn b() {}".to_string()])
+            .expect("anchors should reconcile")
+            .show(0);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[
+                (
+                    "edit-1".to_string(),
+                    mimir_tools::tool_names::EDIT_FILE.to_string(),
+                    json!({"path": "lib.rs", "edits": [{"anchor": format!("{token}§fn a() {{}}"), "text": "fn changed() {}"}]}),
+                ),
+                (
+                    "read-1".to_string(),
+                    mimir_tools::tool_names::READ_FILE.to_string(),
+                    json!({"paths": ["lib.rs"]}),
+                ),
+            ],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        let edit = &results[0].result.content;
+        let read = &results[1].result.content;
+        assert!(!results[0].result.is_error, "{edit}");
+        let changed_row = edit
+            .lines()
+            .find(|line| line.ends_with("§fn changed() {}"))
+            .expect("the edit shows its new row");
+        // The read ran after the edit, so it shows the new line under the
+        // token the edit issued instead of retiring it.
+        assert!(read.lines().any(|line| line == changed_row), "{read}");
     }
 
     #[tokio::test]

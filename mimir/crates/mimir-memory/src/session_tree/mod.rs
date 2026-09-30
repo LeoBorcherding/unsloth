@@ -34,7 +34,7 @@ pub use schema::{
     SessionFileContextSource, SessionForkOrigin, SessionHeader, SessionPlanLifecycle,
     SessionPromptCommand, SessionRunLifecycle,
 };
-pub(crate) use snapshot::session_usage;
+pub(crate) use snapshot::SessionTotals;
 pub use snapshot::{
     SessionCompactionDisplay, SessionDisplayEntry, SessionDisplayItem, SessionMoveOutcome,
     SessionProjectionSnapshot, SessionSelection, SessionTranscriptCounts, SessionTreeSnapshot,

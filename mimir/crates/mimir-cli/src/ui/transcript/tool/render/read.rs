@@ -138,7 +138,7 @@ fn read_section_body(lines: &[&str], include_anchors: bool) -> Vec<String> {
 }
 
 fn is_read_metadata_line(line: &str) -> bool {
-    line.starts_with("[File Hash:") || line.starts_with("[Lines:")
+    line.starts_with("[Unanchored:") || line.starts_with("[Lines:")
 }
 
 fn read_body_line(line: &str, include_anchors: bool) -> String {
@@ -154,8 +154,7 @@ fn read_file_output_lines(
     multi_file: bool,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let empty_file = rendered_file.lines.is_empty()
-        && (rendered_file.file.total_lines == 0 || rendered_file.file.lines_returned > 0);
+    let empty_file = rendered_file.lines.is_empty() && rendered_file.file.lines_returned > 0;
     let mut rendered = Vec::new();
     if multi_file {
         rendered.extend(styled_body_lines(

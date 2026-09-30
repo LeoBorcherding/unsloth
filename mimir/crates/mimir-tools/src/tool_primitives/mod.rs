@@ -6,14 +6,15 @@
 //! ```rust,ignore
 //! use mimir_tools::tool_primitives::{fs, diff, http, search, git};
 //!
-//! // Read a file with line numbers
-//! let content = fs::read_file(path, 0, 100).await?;
+//! // Resolve a tool path against the working directory
+//! let path = fs::resolve_path(requested, &working_dir);
 //!
 //! // Produce line diff hunks with surrounding context
 //! let hunks = diff::hunked_line_diff(&old_text, &new_text, 3);
 //!
 //! // Search files
-//! let matches = search::grep("TODO", path, Default::default()).await?;
+//! let request = search::GrepRequest { pattern: "TODO".into(), case_sensitive: None, glob: None, keep: 100 };
+//! let found = search::grep(request, path, workspace, &cancel).await?;
 //!
 //! // Fetch a URL
 //! let response = http::request(reqwest::Method::GET, "https://example.com",

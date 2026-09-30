@@ -22,7 +22,6 @@ pub struct RetainedShellFacts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetainedSourceRead {
     pub path: String,
-    pub include_anchors: bool,
     pub start_line: Option<u64>,
     pub end_line: Option<u64>,
     pub total_lines: u64,
@@ -113,7 +112,6 @@ fn retained_profile_facts(
 fn retained_source_read(file: &mimir_tools::FileReadEntry) -> RetainedSourceRead {
     RetainedSourceRead {
         path: file.path.clone(),
-        include_anchors: file.include_anchors,
         start_line: file.start_line,
         end_line: file.end_line,
         total_lines: file.total_lines,

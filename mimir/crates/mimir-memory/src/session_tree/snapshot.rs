@@ -53,6 +53,8 @@ pub struct SessionProjectionSnapshot {
     pub run_lifecycle: Option<SessionRunLifecycle>,
     pub file_context_records: Vec<SessionFileContextRecord>,
     pub workspace_runtime_state: WorkspaceRuntimeState,
+    /// Next line-anchor ids recorded anywhere in the transcript.
+    pub line_anchor_high_water: mimir_types::LineAnchorHighWater,
     pub transcript_counts: SessionTranscriptCounts,
     pub usage: Usage,
 }
@@ -189,7 +191,7 @@ impl SessionProjectionSnapshot {
             generation,
             active_leaf,
             &active_path,
-            session_usage(&transcript.entries),
+            SessionTotals::from_entries(&transcript.entries),
         ))
     }
 
@@ -200,8 +202,12 @@ impl SessionProjectionSnapshot {
         generation: u64,
         active_leaf: SessionLeafTarget,
         active_path: &[&SessionEntry],
-        usage: Usage,
+        totals: SessionTotals,
     ) -> Self {
+        let SessionTotals {
+            usage,
+            line_anchor_high_water,
+        } = totals;
         let projected_entries = project_entries(active_path);
         let model_messages = projected_entries
             .iter()
@@ -251,6 +257,7 @@ impl SessionProjectionSnapshot {
             run_lifecycle,
             file_context_records,
             workspace_runtime_state,
+            line_anchor_high_water,
             transcript_counts,
             usage,
         }
@@ -414,25 +421,55 @@ impl SessionProjectionSnapshot {
     }
 }
 
-pub(crate) fn session_usage(entries: &[SessionEntry]) -> Usage {
-    let mut usage = Usage::default();
-    for entry in entries {
+/// Transcript-wide aggregates that do not depend on the selected branch.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionTotals {
+    pub(crate) usage: Usage,
+    /// Line-anchor ids issued on any branch stay reserved, so returning to a
+    /// branch never finds its tokens naming other lines.
+    pub(crate) line_anchor_high_water: mimir_types::LineAnchorHighWater,
+}
+
+impl SessionTotals {
+    pub(crate) fn from_entries(entries: &[SessionEntry]) -> Self {
+        let mut totals = Self::default();
+        for entry in entries {
+            totals.push(entry);
+        }
+        totals
+    }
+
+    pub(crate) fn push(&mut self, entry: &SessionEntry) {
         if let Some(Message::Assistant(assistant)) = entry.message()
             && let Some(message_usage) = &assistant.usage
         {
-            usage.merge(message_usage);
+            self.usage.merge(message_usage);
         }
         if let Some(lifecycle) = entry.run_lifecycle() {
-            usage.merge(&lifecycle.auxiliary_usage);
+            self.usage.merge(&lifecycle.auxiliary_usage);
         }
         if let Some(summary) = entry.branch_summary() {
-            usage.merge(summary.usage);
+            self.usage.merge(summary.usage);
         }
         if let Some(compaction) = entry.compaction() {
-            usage.merge(compaction.usage);
+            self.usage.merge(compaction.usage);
+        }
+        if let Some(high_water) = line_anchor_high_water(entry) {
+            self.line_anchor_high_water = self.line_anchor_high_water.max(high_water);
         }
     }
-    usage
+}
+
+/// Tool results, nested plugin tool calls, and user boundaries carrying
+/// subagent reports can all show anchored rows.
+fn line_anchor_high_water(entry: &SessionEntry) -> Option<mimir_types::LineAnchorHighWater> {
+    let details = match entry.message() {
+        Some(Message::ToolResult(result)) => &result.details,
+        Some(Message::User(user)) => &user.details,
+        Some(Message::Assistant(_) | Message::System(_)) => return None,
+        None => &entry.tool_finished()?.details,
+    };
+    mimir_types::LineAnchorHighWater::from_details(details)
 }
 
 impl SessionTranscriptCounts {

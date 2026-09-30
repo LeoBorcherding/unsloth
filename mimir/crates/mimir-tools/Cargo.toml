@@ -22,8 +22,8 @@ dashmap = { workspace = true }
 parking_lot = { workspace = true }
 rand = "0.9"
 regex = { workspace = true }
-glob = { workspace = true }
-walkdir = { workspace = true }
+ignore = { workspace = true }
+globset = { workspace = true }
 which = { workspace = true }
 nix = { workspace = true }
 similar = { workspace = true }

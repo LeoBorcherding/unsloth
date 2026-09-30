@@ -451,7 +451,7 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
     let projection = project_tool_output(
         &agent,
         mimir_tools::tool_names::READ_FILE,
-        &serde_json::json!({"paths": ["src/lib.rs"], "include_anchors": true}),
+        &serde_json::json!({"paths": ["src/lib.rs"]}),
         &result,
         Duration::ZERO,
     )
@@ -461,7 +461,7 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
     assert_eq!(projection.model_text, raw);
     assert!(projection.reductions.is_empty());
     assert!(projection.raw_artifact.is_some());
-    assert!(projection.retention.source_reads[0].include_anchors);
+    assert_eq!(projection.retention.source_reads.len(), 1);
 
     let mut details = result.details();
     projection.write_to_details(&mut details);
@@ -589,8 +589,15 @@ async fn retrieval_web_and_unknown_outputs_use_typed_lossy_provenance() {
 
 #[tokio::test]
 async fn oversized_excerpt_preserves_complete_anchor_rows() {
+    let token = mimir_tools::line_anchors::anchor_words()[0];
     let rows = (0..900)
-        .map(|index| format!("Beacon§line {index}: {}", "界 detail ".repeat(12)))
+        .map(|index| {
+            format!(
+                "{}:{token}§line {index}: {}",
+                index + 1,
+                "界 detail ".repeat(12)
+            )
+        })
         .collect::<Vec<_>>();
     let raw = format!("--- src/sample.rs ---\n{}", rows.join("\n"));
     let projection = project_tool_output(
@@ -606,7 +613,7 @@ async fn oversized_excerpt_preserves_complete_anchor_rows() {
     let visible = projection
         .model_text
         .lines()
-        .filter(|line| mimir_tools::line_anchors::parse_raw_anchor(line).is_ok())
+        .filter(|line| mimir_tools::line_anchors::parse_raw_anchor(line).is_some())
         .collect::<Vec<_>>();
     assert!(!visible.is_empty());
     assert!(

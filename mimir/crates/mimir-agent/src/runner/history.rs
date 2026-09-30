@@ -279,6 +279,12 @@ pub(crate) async fn restore_session_projection(
         .runtime
         .tools
         .tool_runtime
+        .line_anchors()
+        .restore_high_water(projection.line_anchor_high_water);
+    agent
+        .runtime
+        .tools
+        .tool_runtime
         .restore_file_contexts(records);
     for path in agent
         .runtime
@@ -646,6 +652,60 @@ mod tests {
         agent.restore_session_projection(&projection);
         assert_eq!(
             agent.runtime.tools.tool_runtime.workspace_runtime_state(),
+            expected
+        );
+    }
+
+    #[test]
+    fn projection_restores_line_anchor_allocation_across_compaction() {
+        let entry = |id: &str, parent: Option<&str>, high_water: Option<(u64, u64)>| {
+            let mut details = serde_json::Value::Null;
+            if let Some((primary, subagent)) = high_water {
+                mimir_types::LineAnchorHighWater { primary, subagent }
+                    .write_to_details(&mut details);
+            }
+            SessionEntry::new_message(
+                id.to_string(),
+                parent.map(ToString::to_string),
+                "2026-06-24T12:00:00.000Z".to_string(),
+                Message::tool_result_with_details(
+                    id,
+                    "read_file",
+                    mimir_types::ToolResultContent::Text("rows".to_string()),
+                    false,
+                    details,
+                ),
+            )
+        };
+        let transcript = SessionTranscript {
+            header: None,
+            entries: vec![
+                entry("first", None, Some((40, 3))),
+                entry("second", Some("first"), Some((12, 9))),
+                entry("third", Some("second"), None),
+            ],
+            path: None,
+        };
+        let projection = SessionProjectionSnapshot::from_transcript(
+            "session-a",
+            0,
+            &transcript,
+            &SessionLeafTarget::Entry("third".to_string()),
+        )
+        .expect("projection should build");
+        let expected = mimir_types::LineAnchorHighWater {
+            primary: 40,
+            subagent: 9,
+        };
+        assert_eq!(projection.line_anchor_high_water, expected);
+
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .build()
+            .expect("agent should build");
+        agent.restore_session_projection(&projection);
+        assert_eq!(
+            agent.runtime.tools.tool_runtime.line_anchors().high_water(),
             expected
         );
     }

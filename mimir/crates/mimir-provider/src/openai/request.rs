@@ -479,7 +479,7 @@ mod tests {
             true,
             serde_json::json!({
                 mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
-                    "Call read_file on `src/lib.rs` with include_anchors=true to get current full-line anchors.",
+                    "Call read_file on `src/lib.rs` to get current anchors.",
             }),
         ));
 
@@ -487,7 +487,7 @@ mod tests {
 
         assert_eq!(
             body["messages"][0]["content"],
-            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` with include_anchors=true to get current full-line anchors."
+            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` to get current anchors."
         );
         assert_eq!(
             request.messages[0].display_text(),
@@ -495,7 +495,7 @@ mod tests {
         );
         assert_eq!(
             request.messages[0].model_text(),
-            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` with include_anchors=true to get current full-line anchors."
+            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` to get current anchors."
         );
     }
 

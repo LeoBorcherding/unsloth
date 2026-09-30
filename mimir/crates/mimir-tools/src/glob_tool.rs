@@ -4,11 +4,14 @@ use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext, ToolDisplayKind,
     ToolOutputProfile, ToolPresentation, ToolPresentationOverride, ToolResult, ToolResultState,
+    path_guidance::workspace_display,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 pub struct GlobTool;
 
@@ -41,11 +44,11 @@ impl Tool for GlobTool {
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": {
-                "pattern": { "type": "string", "description": "Glob pattern for paths or file names, for example **/*.rs, src/**/Test*, or *.md." },
+                "pattern": { "type": "string", "description": "Glob matched against file paths relative to path or the workspace, or file names, for example **/*.rs, src/**/Test*, **/{README,AGENTS}.md, or *.md." },
                 "path": { "type": "string", "description": crate::path_guidance::DIRECTORY_PATH_DESCRIPTION },
-                "limit": { "type": "integer", "description": "Max results to return after skip (default 200)." },
-                "skip": { "type": "integer", "description": "Number of sorted matches to skip for pagination (default 0)." },
+                "limit": { "type": "integer", "minimum": 1, "description": "Max paths to show (default 200)." },
                 "case_sensitive": { "type": "boolean", "description": "Whether glob matching is case-sensitive (default false).", "default": false }
             },
             "required": ["pattern"]
@@ -55,17 +58,17 @@ impl Tool for GlobTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Find sorted file paths by glob pattern. Scope large searches and paginate broad result sets.",
+            "Find sorted file paths by glob. Respects .gitignore, includes hidden files, and skips .git.",
         )
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Input {
             pattern: String,
             path: Option<String>,
             limit: Option<usize>,
-            skip: Option<usize>,
             case_sensitive: Option<bool>,
         }
 
@@ -74,15 +77,10 @@ impl Tool for GlobTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {e}")),
         };
 
-        let limit = input.limit.unwrap_or(200);
-        let skip = input.skip.unwrap_or_default();
+        let limit = input.limit.unwrap_or(200).max(1);
         let case_sensitive = input.case_sensitive.unwrap_or(false);
-
         let requested_path = input.path.as_deref().unwrap_or(".");
-        let base_dir = input.path.as_ref().map_or_else(
-            || ctx.working_dir.clone(),
-            |path| crate::tool_primitives::fs::resolve_path(path, &ctx.working_dir),
-        );
+        let base_dir = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
         match tokio::fs::metadata(&base_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {
@@ -92,133 +90,145 @@ impl Tool for GlobTool {
                 ));
             }
             Err(error) => {
-                return ToolResult::error(crate::path_guidance::path_io_error(
-                    "Failed to inspect search directory",
-                    &error,
-                    "path",
-                    requested_path,
-                    &base_dir,
-                    &ctx.working_dir,
-                ));
+                return ToolResult::error(
+                    crate::path_guidance::path_io_error(
+                        "Failed to inspect search directory",
+                        &error,
+                        "path",
+                        requested_path,
+                        &base_dir,
+                        ctx,
+                    )
+                    .await,
+                );
             }
         }
 
-        let opts = psearch::GlobOptions { case_sensitive };
-        match psearch::glob_with_options(&input.pattern, &base_dir, opts).await {
-            Ok(paths) => {
-                if paths.is_empty() {
-                    ToolResult::success("No files matched.")
-                    .with_model_guidance(format!(
-                        "Matched files for pattern `{}` in `{}`. Adjust the glob, case_sensitive, or search from the workspace root, then copy any returned path exactly.",
-                        input.pattern,
-                        base_dir.display()
-                    ))
-                    .with_presentation(
-                        ToolPresentationOverride {
-                            result_state: Some(ToolResultState::NoMatches),
-                            summary: Some(input.pattern),
-                            ..ToolPresentationOverride::default()
-                        },
-                    )
-                } else {
-                    let total = paths.len();
-                    let shown_paths = paths
-                        .iter()
-                        .skip(skip)
-                        .take(limit)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let output = glob_output(
-                        &input.pattern,
-                        requested_path,
-                        case_sensitive,
-                        skip,
-                        total,
-                        &shown_paths,
-                        &ctx.working_dir,
-                    );
-                    ToolResult::success(output)
-                        .with_output_profile(glob_output_profile(
-                            &input.pattern,
-                            &base_dir,
-                            &ctx.working_dir,
-                            total,
-                            &shown_paths,
-                        ))
-                        .with_presentation(
-                            ToolPresentationOverride::default().with_summary(input.pattern),
-                        )
-                }
+        let found = match psearch::glob(
+            &input.pattern,
+            case_sensitive,
+            &base_dir,
+            &ctx.working_dir,
+            &ctx.cancel_token,
+        )
+        .await
+        {
+            Ok(found) => found,
+            Err(error) => {
+                return ToolResult::error(format!(
+                    "search_paths_by_glob failed: {error}\nPattern: {}\nSearch directory: {requested_path}\nHint: Check the glob syntax; wildcards belong in pattern and path must be a directory.",
+                    input.pattern
+                ));
             }
-            Err(e) => ToolResult::error(format!(
-                "search_paths_by_glob failed: {e}\nPattern: {}\nSearch directory: {}\nHint: Check glob syntax, case_sensitive, and use a workspace-relative search path when possible.",
+        };
+        if found.paths.is_empty() {
+            let mut output = format!(
+                "No files matched `{}` in {requested_path}. The pattern is matched against file paths relative to path or the workspace, and against file names.{}",
                 input.pattern,
-                base_dir.display()
-            )),
+                no_match_hint(&input.pattern, requested_path)
+            );
+            if found.unreadable > 0 {
+                let _ = write!(output, " {} paths could not be read.", found.unreadable);
+            }
+            return ToolResult::success(output).with_presentation(ToolPresentationOverride {
+                result_state: Some(ToolResultState::NoMatches),
+                summary: Some(input.pattern),
+                ..ToolPresentationOverride::default()
+            });
         }
+        let total = found.paths.len();
+        let shown = &found.paths[..total.min(limit)];
+        let mut output = format!(
+            "Search Results\nPattern: {}\nPath: {requested_path}\nCase-sensitive: {case_sensitive}\nResults {}/{}{total}\n\n",
+            input.pattern,
+            shown.len(),
+            if found.capped { "at least " } else { "" },
+        );
+        for path in shown {
+            let _ = writeln!(output, "{}", workspace_display(path, &ctx.working_dir));
+        }
+        if let Some(hidden) = hidden_summary(&found.paths[shown.len()..], &ctx.working_dir) {
+            let _ = write!(output, "\n{hidden}");
+        }
+        ToolResult::success(output.trim_end().to_string())
+            .with_output_profile(glob_output_profile(
+                &input.pattern,
+                &base_dir,
+                &ctx.working_dir,
+                total,
+                shown,
+            ))
+            .with_presentation(ToolPresentationOverride::default().with_summary(input.pattern))
     }
 }
 
-fn glob_output(
-    pattern: &str,
-    requested_path: &str,
-    case_sensitive: bool,
-    skip: usize,
-    total: usize,
-    shown_paths: &[std::path::PathBuf],
-    working_dir: &std::path::Path,
-) -> String {
-    let shown = shown_paths.len();
-    let remaining = total.saturating_sub(skip.saturating_add(shown));
-    let mut output = String::new();
-    writeln!(output, "Search Results").expect("writing to String should not fail");
-    writeln!(output, "Pattern: {pattern}").expect("writing to String should not fail");
-    writeln!(output, "Path: {requested_path}").expect("writing to String should not fail");
-    writeln!(output, "Case-sensitive: {case_sensitive}")
-        .expect("writing to String should not fail");
-    if skip > 0 {
-        writeln!(output, "Results {shown}/{total} (skipped: {skip})")
-            .expect("writing to String should not fail");
+/// Suggests the next pattern for a search that matched nothing.
+fn no_match_hint(pattern: &str, requested_path: &str) -> String {
+    let pattern = pattern.trim_end_matches('/');
+    let last = pattern.rsplit('/').next().unwrap_or(pattern);
+    let mut hints = Vec::new();
+    if !last.contains(['*', '?', '[', '{', '.']) {
+        hints.push(format!(
+            "Patterns match files, not directories; `{pattern}/**` lists the files under a directory."
+        ));
+    }
+    if !pattern.starts_with("**/") && !pattern.starts_with('/') {
+        hints.push(format!("`**/{pattern}` matches at any depth."));
+    }
+    if requested_path != "." {
+        hints.push("Searching from the workspace root may find it.".to_string());
+    }
+    if hints.is_empty() {
+        String::new()
     } else {
-        writeln!(output, "Results {shown}/{total}").expect("writing to String should not fail");
+        format!(" {}", hints.join(" "))
     }
-    output.push('\n');
+}
 
-    if shown_paths.is_empty() {
-        writeln!(
-            output,
-            "No files shown. Reduce skip or increase limit to view matches."
-        )
-        .expect("writing to String should not fail");
-    } else {
-        for path in shown_paths {
-            writeln!(output, "{}", display_path_hint(path, working_dir))
-                .expect("writing to String should not fail");
-        }
+/// Summarizes paths past the limit by directory so the next pattern can narrow.
+fn hidden_summary(hidden: &[PathBuf], working_dir: &Path) -> Option<String> {
+    const MAX_DIRECTORIES: usize = 8;
+    if hidden.is_empty() {
+        return None;
     }
-
-    if remaining > 0 {
-        writeln!(
-            output,
-            "\nHidden by limit: {remaining}. Use a narrower pattern or increase skip."
-        )
-        .expect("writing to String should not fail");
+    let mut per_directory = BTreeMap::<String, usize>::new();
+    for path in hidden {
+        let directory = path
+            .parent()
+            .map_or_else(String::new, |parent| workspace_display(parent, working_dir));
+        *per_directory.entry(directory).or_default() += 1;
     }
-
-    output.trim_end().to_string()
+    let mut directories = per_directory.into_iter().collect::<Vec<_>>();
+    directories.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let listed = directories
+        .iter()
+        .take(MAX_DIRECTORIES)
+        .map(|(directory, count)| {
+            format!(
+                "{} ({count})",
+                if directory.is_empty() { "." } else { directory }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Hidden: {} more paths in {}. Narrow pattern or path, or raise limit.",
+        hidden.len(),
+        listed
+    ))
 }
 
 fn glob_output_profile(
     pattern: &str,
-    base_dir: &std::path::Path,
-    working_dir: &std::path::Path,
+    base_dir: &Path,
+    working_dir: &Path,
     total: usize,
-    shown_paths: &[std::path::PathBuf],
+    shown_paths: &[PathBuf],
 ) -> ToolOutputProfile {
     let anchors = shown_paths
         .iter()
         .map(|path| {
-            let path = display_path_hint(path, working_dir);
+            let path = workspace_display(path, working_dir);
             RetrievalAnchor {
                 label: Some(path.clone()),
                 read_path: Some(path),
@@ -231,19 +241,12 @@ fn glob_output_profile(
     ToolOutputProfile::Retrieval(RetrievalProfile {
         subject: format!(
             "pattern=\"{pattern}\"; path=\"{}\"",
-            display_path_hint(base_dir, working_dir)
+            workspace_display(base_dir, working_dir)
         ),
         total: Some(total as u64),
         shown: Some(shown_paths.len() as u64),
         anchors,
     })
-}
-
-fn display_path_hint(path: &std::path::Path, working_dir: &std::path::Path) -> String {
-    path.strip_prefix(working_dir)
-        .unwrap_or(path)
-        .display()
-        .to_string()
 }
 
 #[cfg(test)]
@@ -304,7 +307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_matches_sets_presentation_state() {
+    async fn no_matches_sets_presentation_state_and_suggests_widening() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let input = serde_json::json!({ "pattern": "*.rs", "path": "." });
         let start = GlobTool.presentation(&input);
@@ -316,85 +319,84 @@ mod tests {
             .await;
 
         assert!(!result.is_error);
-        assert_eq!(result.content, "No files matched.");
-        assert!(
-            result.details()["model_guidance"]
-                .as_str()
-                .is_some_and(|guidance| guidance.contains("*.rs"))
-        );
-        assert_eq!(
-            result
-                .presentation
-                .as_ref()
-                .and_then(|presentation| presentation.result_state),
-            Some(ToolResultState::NoMatches)
-        );
+        assert!(result.content.starts_with("No files matched `*.rs` in ."));
         let resolved = result.presentation.as_ref().unwrap().resolve(start.clone());
         assert_eq!(resolved.result_state, ToolResultState::NoMatches);
         assert_eq!(resolved.display_kind, ToolDisplayKind::FilePathSearch);
-        assert_eq!(resolved.title, start.title);
         assert_eq!(resolved.summary.as_deref(), Some("*.rs"));
         assert_eq!(resolved.locations, start.locations);
-        assert_eq!(resolved.locations.len(), 1);
-        assert_eq!(resolved.locations[0].path, ".");
-        assert_eq!(resolved.locations[0].line, None);
-        assert!(
-            result.details()["model_guidance"]
-                .as_str()
-                .unwrap()
-                .contains(&temp.path().display().to_string())
-        );
-        assert!(result.details().get("presentation").is_none());
+        assert!(result.content.contains("`**/*.rs` matches at any depth"));
     }
 
     #[tokio::test]
-    async fn matches_emit_retrieval_profile() {
+    async fn a_directory_pattern_is_answered_with_a_file_pattern() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::create_dir(temp.path().join("docs")).expect("docs dir should be created");
-        std::fs::write(temp.path().join("docs/a.md"), "# A\n").expect("fixture should be written");
-        std::fs::write(temp.path().join("docs/b.md"), "# B\n").expect("fixture should be written");
+        std::fs::create_dir_all(temp.path().join("src/view")).unwrap();
+        std::fs::write(temp.path().join("src/view/mod.rs"), "").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = GlobTool
+            .execute(serde_json::json!({ "pattern": "**/view" }), &ctx)
+            .await;
+        assert!(
+            result.content.contains("`**/view/**` lists the files"),
+            "{}",
+            result.content
+        );
+        assert!(!result.content.contains("`**/**/view`"));
+        let result = GlobTool
+            .execute(serde_json::json!({ "pattern": "**/view/**" }), &ctx)
+            .await;
+        assert!(
+            result.content.contains("src/view/mod.rs"),
+            "{}",
+            result.content
+        );
+    }
+
+    #[tokio::test]
+    async fn braces_and_limits_shape_results() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        for name in [
+            "AGENTS.md",
+            "GUIDES.md",
+            "docs/a.md",
+            "docs/b.md",
+            "docs/c.md",
+        ] {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = GlobTool
             .execute(
-                serde_json::json!({ "pattern": "**/*.md" }),
-                &crate::test_support::tool_context(temp.path().to_path_buf()),
+                serde_json::json!({ "pattern": "**/{AGENTS,GUIDES}.md" }),
+                &ctx,
             )
             .await;
+        assert!(result.content.contains("Results 2/2"), "{}", result.content);
 
-        assert!(!result.is_error);
-        assert_eq!(result.details()["output_profile"]["total"], 2);
+        let result = GlobTool
+            .execute(
+                serde_json::json!({ "pattern": "**/*.md", "limit": 2 }),
+                &ctx,
+            )
+            .await;
+        assert!(result.content.contains("Results 2/5"), "{}", result.content);
+        assert!(
+            result.content.contains("Hidden: 3 more paths in docs (3)."),
+            "{}",
+            result.content
+        );
+        assert_eq!(result.details()["output_profile"]["total"], 5);
         assert_eq!(result.details()["output_profile"]["shown"], 2);
-        assert!(
-            result.details()["output_profile"]["anchors"]
-                .as_array()
-                .is_some_and(|anchors| anchors.len() == 2)
-        );
-    }
 
-    #[tokio::test]
-    async fn limit_skip_and_case_sensitivity_shape_results() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("Alpha.RS"), "").expect("fixture should be written");
-        std::fs::write(temp.path().join("beta.rs"), "").expect("fixture should be written");
-        std::fs::write(temp.path().join("gamma.rs"), "").expect("fixture should be written");
-
+        // Observed: an absolute pattern, as models copy paths from results.
+        let pattern = format!("{}/docs/*.md", temp.path().display());
         let result = GlobTool
-            .execute(
-                serde_json::json!({
-                    "pattern": "*.rs",
-                    "limit": 1,
-                    "skip": 1
-                }),
-                &crate::test_support::tool_context(temp.path().to_path_buf()),
-            )
+            .execute(serde_json::json!({ "pattern": pattern }), &ctx)
             .await;
-
-        assert!(!result.is_error);
-        assert!(result.content.contains("Results 1/3 (skipped: 1)"));
-        assert!(result.content.contains("beta.rs"));
-        assert!(!result.content.contains("Alpha.RS\n"));
-        assert!(result.content.contains("Hidden by limit: 1"));
-        assert_eq!(result.details()["output_profile"]["total"], 3);
-        assert_eq!(result.details()["output_profile"]["shown"], 1);
+        assert!(result.content.contains("Results 3/3"), "{}", result.content);
     }
 }

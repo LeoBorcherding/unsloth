@@ -2980,7 +2980,7 @@ async fn ctrl_t_transcript_expands_full_shell_command() {
 async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
-    let output = "--- /abs/src/lib.rs ---\n[File Hash: abc123]\n[Lines: 10-12 of 30]\nfn main() {}";
+    let output = "--- /abs/src/lib.rs ---\n[Lines: 10-12 of 30]\nfn main() {}";
     let presentation = ToolPresentation::new(ToolDisplayKind::FileRead, "Read file");
     let profile = ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
@@ -3036,7 +3036,6 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
             .any(|line| line.contains("Transcript for the latest response"))
     );
     assert!(expanded.iter().any(|line| line.contains("fn main() {}")));
-    assert!(!expanded.iter().any(|line| line.contains("[File Hash:")));
     assert!(
         expanded
             .iter()

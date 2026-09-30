@@ -374,6 +374,7 @@ fn rename_edit_path(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec
 /// The same file shape is used directly at the root or inside a batch.
 fn repair_file_shape(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
     rename_edit_path(file, repairs);
+    hoist_edit_path(file, repairs);
     if !file.contains_key("edits") && file.contains_key("anchor") {
         let edit = ["anchor", "end_anchor", "edit_type", "text"]
             .into_iter()
@@ -408,6 +409,32 @@ fn repair_file_shape(file: &mut serde_json::Map<String, Value>, repairs: &mut Ve
             repairs.push(format!("{key} appended to edits"));
         }
     }
+}
+
+/// Moves a `path` that every edit repeats, in place of the file's own, to the
+/// file. Edits naming different paths stay rejected.
+fn hoist_edit_path(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
+    if file.contains_key("path") {
+        return;
+    }
+    let Some(Value::Array(edits)) = file.get_mut("edits") else {
+        return;
+    };
+    let mut paths = edits
+        .iter()
+        .map(|edit| edit.get("path").filter(|path| path.is_string()));
+    let Some(Some(path)) = paths.next() else {
+        return;
+    };
+    let path = path.clone();
+    if !paths.all(|other| other == Some(&path)) {
+        return;
+    }
+    for edit in edits.iter_mut().filter_map(Value::as_object_mut) {
+        edit.remove("path");
+    }
+    file.insert("path".into(), path);
+    repairs.push("path repeated in every edit moved to its file".into());
 }
 
 fn move_property(candidate: &mut Value, from: &str, to: &str, key: &str) -> bool {

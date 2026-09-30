@@ -50,9 +50,9 @@ async fn exercise(
         .role_prompt("Carry out the user's small filesystem task exactly. Use only the necessary tools and give the requested short answer.")
         .build()?;
     let prompt = if recover {
-        "Read missing.txt using read_file first, with include_anchors false. If the file is missing, recover by reading release.txt using read_file with include_anchors false. Do not retry missing.txt or use other tools. Then reply with only the exact text from the existing file, without formatting."
+        "Read missing.txt using read_file first. If the file is missing, recover by reading release.txt using read_file. Do not retry missing.txt or use other tools. Then reply with only the exact text from the existing file, without formatting."
     } else {
-        "Find the single notes/*.txt file with search_paths_by_glob (path '.', pattern 'notes/*.txt'). Then read that discovered file using read_file with include_anchors false. Use each tool exactly once, in that order. Reply with only the file's exact text, without formatting."
+        "Find the single notes/*.txt file with search_paths_by_glob (path '.', pattern 'notes/*.txt'). Then read that discovered file using read_file. Use each tool exactly once, in that order. Reply with only the file's exact text, without formatting."
     };
     let output = agent.run(RunInput::code_task(prompt)).await?;
     // Reopen the store from disk rather than trusting the agent's in-memory history.
@@ -104,13 +104,6 @@ fn verify(output: &AgentOutput, stored: &[Message], project: &Path, recover: boo
     assert_eq!(second.name, "read_file");
     assert!(!second.is_error);
     assert!(second.result.contains(CONTENT));
-    // Omitting include_anchors reads without anchors, as asked.
-    assert!(
-        second
-            .input
-            .get("include_anchors")
-            .is_none_or(|anchors| anchors == false)
-    );
     let expected = project.join(if recover {
         "release.txt"
     } else {

@@ -146,7 +146,6 @@ async fn large_anchored_read_jsonl_persists_one_canonical_copy_without_artifact(
                 "shell": null,
                 "source_reads": [{
                     "path": "src/lib.rs",
-                    "include_anchors": true,
                     "start_line": 1,
                     "end_line": 3_000,
                     "total_lines": 3_000,
@@ -171,7 +170,7 @@ async fn large_anchored_read_jsonl_persists_one_canonical_copy_without_artifact(
                     invocation: None,
                     id: "read-1".to_string(),
                     name: "read_file".to_string(),
-                    arguments: json!({ "paths": ["src/lib.rs"], "include_anchors": true }),
+                    arguments: json!({ "paths": ["src/lib.rs"] }),
                     provider_data: serde_json::Value::Null,
                     provider_metadata: mimir_types::ProviderMetadata::default(),
                 }]),

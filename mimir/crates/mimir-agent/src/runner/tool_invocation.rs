@@ -176,14 +176,27 @@ pub(super) async fn run_tools_parallel_pinned(
     let finish_goal_index = tool_use_blocks
         .iter()
         .position(|(_, name, _)| name == mimir_tools::tool_names::FINISH_GOAL);
+    let allocation_turns = mimir_tools::line_anchors::AllocationTurns::new(tool_use_blocks.len());
     let mut pending = tool_use_blocks
         .iter()
         .enumerate()
         .map(|(index, block)| {
             let (request, nested_artifacts) =
                 batch_request(agent, tool_ctx, snapshot, &broker, block, &metadata);
+            // Anchored calls allocate in call order and hold their turn until
+            // they finish; other calls release theirs at once.
+            let allocation_turn = allocation_turns.turn(index);
+            let allocation_turn = request
+                .tool
+                .as_ref()
+                .is_some_and(|tool| tool.tool().issues_line_anchors())
+                .then(|| {
+                    request.tool_ctx.extensions.insert(allocation_turn.waiter());
+                    allocation_turn
+                });
             let tool_input = &block.2;
             async move {
+                let _allocation_turn = allocation_turn;
                 let _call = match agent.runtime.tools.try_call_guard() {
                     Ok(call) => call,
                     Err(error) => {

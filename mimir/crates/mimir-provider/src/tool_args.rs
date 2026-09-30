@@ -1,11 +1,14 @@
 //! Lossless tool-call argument conversion shared by provider adapters.
 
-/// Preserve valid JSON values and exact malformed argument text separately.
+/// Preserve a valid JSON object and any other argument text, exactly, separately.
 pub(crate) fn parse_tool_arguments(json: &str) -> (serde_json::Value, Option<String>) {
-    match serde_json::from_str(json) {
-        Ok(value) if json_property_count(json) == value_property_count(&value) => (value, None),
-        Ok(_) => (serde_json::Value::Null, Some(json.to_owned())),
-        Err(_) => (serde_json::Value::Null, Some(json.to_owned())),
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(value)
+            if value.is_object() && json_property_count(json) == value_property_count(&value) =>
+        {
+            (value, None)
+        }
+        _ => (serde_json::Value::Null, Some(json.to_owned())),
     }
 }
 
@@ -42,20 +45,34 @@ fn value_property_count(value: &serde_json::Value) -> usize {
     }
 }
 
-/// Replay the original provider argument representation, never execution repairs.
+/// Replay the original provider argument text, never execution repairs, while
+/// it is one JSON object. Providers reject history whose call arguments are
+/// anything else, so other malformed text replays as `{}`; the call's error
+/// result already tells the model what it sent.
 pub(crate) fn tool_arguments_json(arguments: &serde_json::Value, raw: Option<&str>) -> String {
-    raw.map_or_else(|| arguments.to_string(), str::to_owned)
+    match raw {
+        Some(text) if replayable_object(text).is_some() => text.to_owned(),
+        Some(_) => "{}".to_owned(),
+        None => arguments.to_string(),
+    }
 }
 
-/// JSON-only history transports represent malformed input as a string value.
+/// JSON-only history transports replay the same object, or `{}`.
 pub(crate) fn tool_arguments_value(
     arguments: &serde_json::Value,
     raw: Option<&str>,
 ) -> serde_json::Value {
-    raw.map_or_else(
-        || arguments.clone(),
-        |text| serde_json::Value::String(text.to_owned()),
-    )
+    match raw {
+        Some(text) => replayable_object(text)
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new())),
+        None => arguments.clone(),
+    }
+}
+
+fn replayable_object(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(text)
+        .ok()
+        .filter(serde_json::Value::is_object)
 }
 
 #[cfg(test)]
@@ -63,15 +80,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arguments_survive_persistence_and_both_replay_shapes() {
-        for text in [
-            "{\"path\":\"a\",\"path\":\"b\"}",
-            "{\"files\":[",
-            "[1,2]",
-            "\"source\"",
-            "null",
-            r#"{"z":1,"a":{"right":2,"left":3}}"#,
-            "{\"text\":\"λ } ,]\\n\"}",
+    fn arguments_survive_persistence_and_replay_as_one_object() {
+        for (text, replayed) in [
+            (
+                "{\"path\":\"a\",\"path\":\"b\"}",
+                "{\"path\":\"a\",\"path\":\"b\"}",
+            ),
+            ("{\"files\":[", "{}"),
+            ("{\"paths\":[\"a\"]}{\"paths\":[\"b\"]}", "{}"),
+            ("[1,2]", "{}"),
+            ("\"source\"", "{}"),
+            ("null", "{}"),
+            (
+                r#"{"z":1,"a":{"right":2,"left":3}}"#,
+                r#"{"z":1,"a":{"right":2,"left":3}}"#,
+            ),
+            ("{\"text\":\"λ } ,]\\n\"}", "{\"text\":\"λ } ,]\\n\"}"),
         ] {
             let (arguments, raw_arguments) = parse_tool_arguments(text);
             let call = mimir_types::ContentBlock::ToolCall {
@@ -94,17 +118,19 @@ mod tests {
             else {
                 unreachable!()
             };
+            if raw_arguments.is_some() {
+                assert!(arguments.is_null());
+            }
             assert_eq!(
                 tool_arguments_json(&arguments, raw_arguments.as_deref()),
-                text
+                replayed,
+                "{text}"
             );
-            if let Some(raw) = raw_arguments {
-                assert!(arguments.is_null());
-                assert_eq!(
-                    tool_arguments_value(&arguments, Some(&raw)),
-                    serde_json::Value::String(text.into())
-                );
-            }
+            assert_eq!(
+                tool_arguments_value(&arguments, raw_arguments.as_deref()),
+                serde_json::from_str::<serde_json::Value>(replayed).unwrap(),
+                "{text}"
+            );
         }
     }
 }

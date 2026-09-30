@@ -2375,7 +2375,7 @@ mod tests {
 
         assert!(system.contains("[FILE_STATE_ALERT]"));
         assert!(system.contains("sample.txt"));
-        assert!(system.contains("read_file with include_anchors=true"));
+        assert!(system.contains("Refresh the affected source range with read_file"));
         assert!(system.contains("Cached file context"));
     }
 

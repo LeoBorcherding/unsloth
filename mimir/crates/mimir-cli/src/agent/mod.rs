@@ -454,10 +454,14 @@ impl MimirAgentBuilder {
             }));
         }
 
-        if session_id == self.session.id
-            && let Some(runtime) = &self.tool_runtime
-        {
-            builder = builder.tool_runtime(runtime.clone());
+        if let Some(runtime) = &self.tool_runtime {
+            builder = if root {
+                builder.tool_runtime(runtime.clone())
+            } else {
+                // Subagents allocate apart from the root agent, so neither's
+                // tokens depend on how their tool calls interleave.
+                builder.line_anchors(runtime.line_anchors().for_subagents())
+            };
         }
         let tool_extensions = self.agent_tool_extensions();
         if !root {

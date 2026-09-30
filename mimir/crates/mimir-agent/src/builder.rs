@@ -39,6 +39,7 @@ pub struct AgentBuilder {
 
 struct BuilderRuntimeSettings {
     tools: Option<Arc<crate::ToolExecutionRuntime>>,
+    line_anchors: Option<mimir_tools::line_anchors::LineAnchorStore>,
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
@@ -88,6 +89,7 @@ impl Default for AgentBuilder {
             prompts: PromptSettings::default(),
             runtime: BuilderRuntimeSettings {
                 tools: None,
+                line_anchors: None,
                 working_dir: None,
                 tool_output_artifact_dir: None,
                 cancel_token: None,
@@ -431,6 +433,18 @@ impl AgentBuilder {
         self
     }
 
+    /// Gives the new tool runtime this anchor store, such as a subagent view
+    /// of the parent's, so every agent of a tree draws from one set of lanes.
+    /// A runtime shared through [`Self::tool_runtime`] keeps its own store.
+    #[must_use]
+    pub fn line_anchors(
+        mut self,
+        line_anchors: mimir_tools::line_anchors::LineAnchorStore,
+    ) -> Self {
+        self.runtime.line_anchors = Some(line_anchors);
+        self
+    }
+
     /// Shares the owning session's tool state with this agent.
     #[must_use]
     pub fn tool_runtime(mut self, runtime: Arc<crate::ToolExecutionRuntime>) -> Self {
@@ -550,12 +564,17 @@ impl AgentBuilder {
         let tools = if let Some(tools) = self.runtime.tools {
             tools
         } else {
-            Arc::new(crate::ToolExecutionRuntime::new(
+            let mut runtime = crate::ToolExecutionRuntime::new(
                 working_dir,
                 &session_id,
                 self.runtime.tool_output_artifact_dir,
                 self.integrations.memory.clone(),
-            )?)
+            )?;
+            if let Some(line_anchors) = self.runtime.line_anchors {
+                runtime.tool_runtime =
+                    mimir_tools::ToolRuntimeState::with_line_anchors(line_anchors);
+            }
+            Arc::new(runtime)
         };
 
         let observation_agent_id = self

@@ -18,11 +18,20 @@ pub(crate) fn describe(error: &ValidationError<'_>, contract: &ToolContract) -> 
         } else if text.trim_start().starts_with(['{', '['])
             && let Err(parse) = serde_json::from_str::<Value>(text)
         {
-            message.push_str(&format!(
-                " Container text cannot be decoded at line {}, column {}.",
-                parse.line(),
-                parse.column()
-            ));
+            match serde_json::Deserializer::from_str(text)
+                .into_iter::<Value>()
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(values) if values.len() > 1 => message.push_str(&format!(
+                    " The input holds {} JSON values back to back, but a call takes exactly one object; make a separate call for each.",
+                    values.len()
+                )),
+                _ => message.push_str(&format!(
+                    " Container text cannot be decoded at line {}, column {}.",
+                    parse.line(),
+                    parse.column()
+                )),
+            }
         }
     }
     let example = if let Some(action) = error.instance().get("action") {
@@ -36,8 +45,63 @@ pub(crate) fn describe(error: &ValidationError<'_>, contract: &ToolContract) -> 
     if let Some(example) = example {
         message.push_str(" Canonical example: ");
         message.push_str(&mimir_types::text::take_chars(example, 500));
+    } else if let Some(example) = minimal_example(&contract.schema) {
+        message.push_str(" Minimal input shape: ");
+        message.push_str(&mimir_types::text::take_chars(&example, 500));
     }
     message
+}
+
+/// Builds an input from a schema's required properties, with named placeholders,
+/// for tools whose contract carries no example.
+fn minimal_example(schema: &Value) -> Option<String> {
+    let example = example_value("input", schema, schema, 0);
+    example
+        .as_object()
+        .is_some_and(|object| !object.is_empty())
+        .then(|| example.to_string())
+}
+
+/// An example of `schema`: required object properties and one array item,
+/// down to a bounded depth, with the first allowed value of an enum.
+fn example_value(name: &str, schema: &Value, root: &Value, depth: usize) -> Value {
+    let schema = resolve(schema, root);
+    if let Some(first) = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .and_then(|values| values.first())
+    {
+        return first.clone();
+    }
+    match schema.get("type").and_then(Value::as_str) {
+        Some("object") if depth < 4 => {
+            let properties = schema.get("properties");
+            let required = schema.get("required").and_then(Value::as_array);
+            let example = required
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|field| {
+                    let property = properties?.get(field)?;
+                    Some((
+                        field.to_string(),
+                        example_value(field, property, root, depth + 1),
+                    ))
+                })
+                .collect();
+            Value::Object(example)
+        }
+        Some("object") => Value::Object(serde_json::Map::new()),
+        Some("array") => Value::Array(
+            schema
+                .get("items")
+                .map(|items| vec![example_value(name, items, root, depth + 1)])
+                .unwrap_or_default(),
+        ),
+        Some("integer" | "number") => Value::from(1),
+        Some("boolean") => Value::Bool(false),
+        _ => Value::String(format!("<{name}>")),
+    }
 }
 
 // Follow only local references, with a bound for recursive schemas. Diagnostics
@@ -283,6 +347,49 @@ mod tests {
                 recovery: String::new(),
             },
         )
+    }
+
+    #[test]
+    fn contracts_without_examples_show_a_minimal_input_shape() {
+        let contract = crate::Tool::contract(&crate::file_read::ReadFileTool);
+        let validator = jsonschema::validator_for(&contract.schema).unwrap();
+        let input = json!({});
+        let error = validator.validate(&input).unwrap_err();
+        let message = describe(&error, &contract);
+        assert!(
+            message.contains(r#"Minimal input shape: {"paths":["<paths>"]}"#),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_minimal_shape_shows_the_fields_of_array_items() {
+        // Observed: status items sent without their required fields.
+        let contract = crate::Tool::contract(&crate::status_update::StatusUpdateTool);
+        let validator = jsonschema::validator_for(&contract.schema).unwrap();
+        let input = json!({"items": [{"id": "fix", "title": "Fix it", "status": "completed"}]});
+        let error = validator.validate(&input).unwrap_err();
+        let message = describe(&error, &contract);
+        assert!(
+            message.contains(
+                r#"Minimal input shape: {"items":[{"step":"<step>","active_form":"<active_form>","status":"pending"}]}"#
+            ),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn calls_run_together_in_one_input_are_named() {
+        let contract = crate::Tool::contract(&crate::file_read::ReadFileTool);
+        let validator = jsonschema::validator_for(&contract.schema).unwrap();
+        let input = json!(r#"{"paths":["a.rs"]}{"paths":["b.rs"],"start_line":3}"#);
+        let error = validator.validate(&input).unwrap_err();
+        let message = describe(&error, &contract);
+        assert!(
+            message.contains("holds 2 JSON values back to back"),
+            "{message}"
+        );
+        assert!(!message.contains("cannot be decoded"), "{message}");
     }
 
     #[test]

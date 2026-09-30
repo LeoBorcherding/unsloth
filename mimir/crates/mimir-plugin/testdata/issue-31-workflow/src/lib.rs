@@ -134,16 +134,11 @@ fn read_input(path: &str) -> JsonValue {
                     key: "end_line".into(),
                     value: 4,
                 },
-                JsonField {
-                    key: "include_anchors".into(),
-                    value: 5,
-                },
             ]),
             JsonNode::Array(vec![2]),
             JsonNode::StringValue(path.into()),
             JsonNode::Unsigned(1),
             JsonNode::Unsigned(80),
-            JsonNode::Boolean(false),
         ],
     }
 }
@@ -170,30 +165,20 @@ fn search_input(query: &str) -> JsonValue {
                     value: 4,
                 },
                 JsonField {
-                    key: "skip".into(),
+                    key: "case_sensitive".into(),
                     value: 5,
                 },
                 JsonField {
-                    key: "case_sensitive".into(),
-                    value: 6,
-                },
-                JsonField {
                     key: "context_lines".into(),
-                    value: 7,
-                },
-                JsonField {
-                    key: "include_anchors".into(),
-                    value: 8,
+                    value: 6,
                 },
             ]),
             JsonNode::StringValue(query.into()),
             JsonNode::StringValue(".".into()),
             JsonNode::StringValue("**/*".into()),
             JsonNode::Unsigned(20),
-            JsonNode::Unsigned(0),
             JsonNode::Boolean(false),
             JsonNode::Unsigned(1),
-            JsonNode::Boolean(false),
         ],
     }
 }

@@ -190,6 +190,13 @@ pub trait Tool: Send + Sync + std::any::Any {
         None
     }
 
+    /// Whether results of this tool issue line-anchor tokens. Such calls in a
+    /// parallel batch allocate in call order (see
+    /// [`AllocationTurns`](crate::line_anchors::AllocationTurns)).
+    fn issues_line_anchors(&self) -> bool {
+        false
+    }
+
     /// Execute the tool with the given JSON input.
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult;
 
@@ -234,7 +241,7 @@ mod tests {
     #[test]
     fn compact_and_detailed_contracts_render_distinctly() {
         let compact = ReadFileTool.contract().to_definition().description;
-        assert!(compact.starts_with("Read regular text files;"));
+        assert!(compact.starts_with("Read regular text files as Anchor§line rows"));
         for label in ["Description:", "Usage:", "Examples:", "Recovery:"] {
             assert!(!compact.contains(label));
         }

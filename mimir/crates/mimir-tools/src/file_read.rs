@@ -29,6 +29,10 @@ impl Tool for ReadFileTool {
         PermissionLevel::ReadOnly
     }
 
+    fn issues_line_anchors(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -49,11 +53,6 @@ impl Tool for ReadFileTool {
                     "type": "integer",
                     "description": "Optional 1-based final line to read, inclusive. Defaults to the end of each file.",
                     "minimum": 1
-                },
-                "include_anchors": {
-                    "type": "boolean",
-                    "description": "When true, return model-visible Anchor§line output for edit_file.",
-                    "default": false
                 }
             },
             "required": ["paths"]
@@ -63,7 +62,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files; directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page. Use include_anchors=true to obtain exact edit_file anchors.",
+            "Read regular text files as Anchor§line rows: the line's text follows §, and the token before it is not file content but a handle edit_file accepts. Directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
         )
     }
 
@@ -92,6 +91,9 @@ impl Tool for ReadFileTool {
             ));
         }
 
+        // Files are read after earlier calls of the batch finish, and no write
+        // lands between a read and its rows.
+        let _files = line_anchors::read_files(ctx).await;
         let mut sections = Vec::with_capacity(input.paths.len());
         let mut remaining_chars = anchored_document::MAX_PREVIEW_CHARS;
         let mut entries = Vec::with_capacity(input.paths.len());
@@ -144,8 +146,6 @@ struct ReadFileInput {
     paths: Vec<String>,
     start_line: Option<usize>,
     end_line: Option<usize>,
-    #[serde(default)]
-    include_anchors: bool,
 }
 
 struct ReadFileOutput {
@@ -162,42 +162,42 @@ async fn read_one_file(
     let path = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
     validate_regular_file(requested_path, &path, ctx).await?;
 
-    let raw = tokio::fs::read_to_string(&path).await.map_err(|error| {
-        crate::path_guidance::path_io_error(
-            "Failed to read file",
-            &error,
-            "paths",
-            requested_path,
-            &path,
-            &ctx.working_dir,
-        )
-    })?;
+    let raw = match tokio::fs::read_to_string(&path).await {
+        Ok(raw) => raw,
+        Err(error) => {
+            return Err(crate::path_guidance::path_io_error(
+                "Failed to read file",
+                &error,
+                "paths",
+                requested_path,
+                &path,
+                ctx,
+            )
+            .await);
+        }
+    };
     let file_hash = line_anchors::content_hash_hex(&raw);
     let split = line_anchors::split_file_text(&raw);
-    let total_lines = if raw.is_empty() && !input.include_anchors {
-        0
-    } else {
-        split.lines.len()
-    };
+    let total_lines = split.lines.len();
     let (start_index, requested_end_index) =
         selected_bounds(total_lines, input.start_line, input.end_line);
-    let anchors = if input.include_anchors {
-        Some(reconcile_read_anchors(ctx, &path, &split.lines)?)
-    } else {
-        None
-    };
+    // Files above the tracking limit stay readable, but without anchors.
+    let anchors = ctx
+        .tool_runtime
+        .line_anchors()
+        .reconcile(&path, &split.lines)
+        .ok();
 
     let body_budget = (*remaining_chars)
         .saturating_sub(anchored_document::PREVIEW_METADATA_RESERVE)
         .min(anchored_document::MAX_PREVIEW_CHARS);
     let preview = anchored_document::bounded_source_preview(
         &split.lines,
-        anchors.as_deref(),
+        anchors.as_ref(),
         start_index,
         requested_end_index,
         anchored_document::MAX_PREVIEW_LINES,
         body_budget,
-        false,
     );
     let lines_returned = preview.lines_returned;
     let actual_start_line =
@@ -209,22 +209,17 @@ async fn read_one_file(
         actual_start_line,
         actual_end_line,
         total_lines,
-        &file_hash,
+        anchors.is_some(),
         &preview.text,
     );
-    preview.append_continuation(
-        &mut section,
-        requested_path,
-        requested_end_index,
-        input.include_anchors,
-    );
+    preview.append_continuation(&mut section, requested_path, requested_end_index);
     *remaining_chars = remaining_chars.saturating_sub(section.len().saturating_add(2));
 
     ctx.tool_runtime
         .record_file_context(&path, &raw, FileContextSource::ReadTool);
     let entry = FileReadEntry {
         path: display_path,
-        include_anchors: input.include_anchors,
+        include_anchors: anchors.is_some(),
         file_hash,
         start_line: actual_start_line,
         end_line: actual_end_line,
@@ -243,16 +238,20 @@ async fn validate_regular_file(
     path: &Path,
     ctx: &ToolContext,
 ) -> Result<(), String> {
-    let metadata = tokio::fs::metadata(path).await.map_err(|error| {
-        crate::path_guidance::path_io_error(
-            "Failed to inspect file",
-            &error,
-            "paths",
-            requested_path,
-            path,
-            &ctx.working_dir,
-        )
-    })?;
+    let metadata = match tokio::fs::metadata(path).await {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            return Err(crate::path_guidance::path_io_error(
+                "Failed to inspect file",
+                &error,
+                "paths",
+                requested_path,
+                path,
+                ctx,
+            )
+            .await);
+        }
+    };
     if !metadata.is_file() {
         return Err(format!(
             "read_file reads regular text files only; directory paths are not valid.\nRequested path: {requested_path}\nResolved path: {}\nWorking directory: {}",
@@ -277,38 +276,23 @@ fn selected_bounds(
     }
 }
 
-fn reconcile_read_anchors(
-    ctx: &ToolContext,
-    path: &Path,
-    lines: &[String],
-) -> Result<std::sync::Arc<[String]>, String> {
-    anchored_document::reconcile(ctx, path, lines)
-        .map_err(|error| anchor_unavailable_message(path, error))
-}
-
-fn anchor_unavailable_message(path: &Path, error: line_anchors::AnchorStateError) -> String {
-    match error {
-        line_anchors::AnchorStateError::MassiveFile { line_count } => {
-            format!(
-                "Anchored mode is unavailable for {}: file has {line_count} lines, above the {} line limit.\nRecovery: use unanchored read_file with a narrower start_line/end_line range for inspection; edit_file anchored editing is unavailable for this file.",
-                path.display(),
-                line_anchors::MAX_TRACKED_LINES
-            )
-        }
-    }
-}
-
 fn render_file_section(
     path: &str,
     start_line: Option<u64>,
     end_line: Option<u64>,
     total_lines: usize,
-    file_hash: &str,
+    anchored: bool,
     content: &str,
 ) -> String {
     let mut section = String::new();
     let _ = writeln!(section, "--- {path} ---");
-    let _ = writeln!(section, "[File Hash: {file_hash}]");
+    if !anchored {
+        let _ = writeln!(
+            section,
+            "[Unanchored: the file is above the {} line limit for edit_file; use shell tools to change it]",
+            line_anchors::MAX_TRACKED_LINES
+        );
+    }
     match (start_line, end_line) {
         (Some(start), Some(end)) => {
             let _ = writeln!(section, "[Lines: {start}-{end} of {total_lines}]");
@@ -360,7 +344,7 @@ mod tests {
         let result = ReadFileTool
             .execute(
                 serde_json::json!({
-                    "paths": ["first.txt", "missing.txt", "last.txt"], "include_anchors": true
+                    "paths": ["first.txt", "missing.txt", "last.txt"]
                 }),
                 &ctx,
             )
@@ -386,7 +370,8 @@ mod tests {
         for name in ["first.txt", "last.txt"] {
             assert!(
                 ctx.tool_runtime
-                    .has_line_anchor_state(&temp.path().join(name))
+                    .line_anchors()
+                    .has_document(&temp.path().join(name))
             );
             assert!(
                 records
@@ -396,7 +381,8 @@ mod tests {
         }
         assert!(
             !ctx.tool_runtime
-                .has_line_anchor_state(&temp.path().join("missing.txt"))
+                .line_anchors()
+                .has_document(&temp.path().join("missing.txt"))
         );
     }
 
@@ -426,10 +412,7 @@ mod tests {
         let mut paths = vec!["missing.txt"; 200];
         paths.push("last.txt");
         let result = ReadFileTool
-            .execute(
-                serde_json::json!({"paths":paths, "include_anchors":true}),
-                &ctx,
-            )
+            .execute(serde_json::json!({"paths":paths}), &ctx)
             .await;
         assert!(result.is_error);
         assert!(
@@ -442,7 +425,8 @@ mod tests {
         assert!(ctx.tool_runtime.drain_file_context_records().is_empty());
         assert!(
             !ctx.tool_runtime
-                .has_line_anchor_state(&temp.path().join("last.txt"))
+                .line_anchors()
+                .has_document(&temp.path().join("last.txt"))
         );
     }
 
@@ -458,7 +442,7 @@ mod tests {
         let result = ReadFileTool
             .execute(
                 serde_json::json!({
-                    "paths":["large.txt", "last.txt"], "include_anchors":true
+                    "paths":["large.txt", "last.txt"]
                 }),
                 &ctx,
             )
@@ -478,7 +462,8 @@ mod tests {
         assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
         assert!(
             !ctx.tool_runtime
-                .has_line_anchor_state(&temp.path().join("last.txt"))
+                .line_anchors()
+                .has_document(&temp.path().join("last.txt"))
         );
     }
 
@@ -511,29 +496,49 @@ mod tests {
         assert_eq!(schema["properties"]["end_line"]["minimum"], 1);
     }
 
+    /// Row contents without their anchor tokens.
+    fn body(content: &str) -> String {
+        content
+            .lines()
+            .filter_map(line_anchors::parse_raw_anchor)
+            .map(|row| row.content)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn numbered_file(dir: &Path, name: &str, lines: usize) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            (1..=lines)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        path
+    }
+
     #[tokio::test]
-    async fn single_file_full_read_works() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\n")
-            .expect("fixture file should be written");
+    async fn reads_return_anchored_rows_and_record_context() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sample.txt");
+        std::fs::write(&path, "alpha\nbeta\n").unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
             .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
             .await;
 
-        assert!(!result.is_error);
-        assert!(result.content.contains("--- "));
-        assert!(result.content.contains("[File Hash:"));
-        assert!(result.content.contains("alpha\nbeta\n"));
-        assert!(!result.content.contains("1  alpha"));
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("[Lines: 1-2 of 2]"));
+        assert_eq!(body(&result.content), "alpha\nbeta");
         let ToolOutputProfile::FileRead(profile) = result.output_profile else {
             panic!("read_file should produce a file-read profile");
         };
-        assert_eq!(profile.files.len(), 1);
+        assert!(profile.files[0].include_anchors);
         assert_eq!(profile.files[0].start_line, Some(1));
-        assert_eq!(profile.files[0].end_line, Some(3));
-        assert_eq!(profile.files[0].lines_returned, 3);
+        assert_eq!(profile.files[0].end_line, Some(2));
         assert_eq!(
             profile.content_fingerprint,
             sha256_hex(result.content.as_bytes())
@@ -541,26 +546,25 @@ mod tests {
         let records = ctx.tool_runtime.drain_file_context_records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, FileContextSource::ReadTool);
-        assert!(!records[0].requires_reread);
-        assert_eq!(records[0].path, temp.path().join("sample.txt"));
-        assert!(
-            !ctx.tool_runtime
-                .has_line_anchor_state(&temp.path().join("sample.txt"))
-        );
+        assert!(ctx.tool_runtime.line_anchors().has_document(&path));
+    }
+
+    #[tokio::test]
+    async fn an_empty_file_has_one_anchored_row() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("empty.txt"), "").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = ReadFileTool
+            .execute(serde_json::json!({ "paths": ["empty.txt"] }), &ctx)
+            .await;
+        assert!(result.content.contains("[Lines: 1-1 of 1]"));
+        assert!(line_anchors::parse_raw_anchor(result.content.lines().last().unwrap()).is_some());
     }
 
     #[tokio::test]
     async fn explicit_ranges_are_capped_and_paginated() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("range.txt");
-        std::fs::write(
-            &path,
-            (1..=500)
-                .map(|i| format!("line {i}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .unwrap();
+        numbered_file(temp.path(), "range.txt", 500);
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
@@ -573,22 +577,14 @@ mod tests {
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.contains("[Lines: 10-249 of 500]"));
         assert!(result.content.contains(
-            r#"Next read: read_file({"paths":["range.txt"],"start_line":250,"end_line":400,"include_anchors":false})"#
+            r#"Next read: read_file({"paths":["range.txt"],"start_line":250,"end_line":400})"#
         ));
     }
 
     #[tokio::test]
     async fn large_full_reads_paginate_with_exact_continuation() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("large.txt");
-        std::fs::write(
-            &path,
-            (1..=500)
-                .map(|i| format!("line {i}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .unwrap();
+        numbered_file(temp.path(), "large.txt", 500);
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
@@ -598,292 +594,38 @@ mod tests {
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.contains("[Lines: 1-240 of 500]"));
         assert!(result.content.contains(
-            r#"Next read: read_file({"paths":["large.txt"],"start_line":241,"end_line":480,"include_anchors":false})"#
+            r#"Next read: read_file({"paths":["large.txt"],"start_line":241,"end_line":480})"#
         ));
-        assert!(!result.content.contains("line 241"));
+        assert!(!result.content.contains("§line 241"));
     }
 
     #[tokio::test]
-    async fn repeated_full_reads_return_current_content() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\n")
-            .expect("fixture file should be written");
+    async fn line_ranges_select_the_requested_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        numbered_file(temp.path(), "long.txt", 10);
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let first = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-        let repeated = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-
-        assert!(!first.is_error);
-        assert!(!repeated.is_error);
-        assert!(repeated.content.contains("alpha\nbeta\n"));
-        assert!(matches!(
-            repeated.output_profile,
-            ToolOutputProfile::FileRead(_)
-        ));
-    }
-
-    #[tokio::test]
-    async fn changed_full_read_returns_content_after_prior_hash() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\n").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let first = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-        assert!(!first.is_error);
-        std::fs::write(&path, "alpha\nbeta\n").expect("fixture file should be updated");
-
-        let changed = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-
-        assert!(!changed.is_error);
-        assert!(changed.content.contains("alpha\nbeta\n"));
-        assert!(!changed.content.contains("Unchanged"));
-        assert!(matches!(
-            changed.output_profile,
-            ToolOutputProfile::FileRead(_)
-        ));
-    }
-
-    #[tokio::test]
-    async fn ranged_reads_are_not_suppressed() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\nbeta\n").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let first = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-        assert!(!first.is_error);
-
-        let ranged = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["sample.txt"], "start_line": 1, "end_line": 1 }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!ranged.is_error);
-        assert!(ranged.content.contains("alpha"));
-        assert!(!ranged.content.contains("Unchanged"));
-        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
-    }
-
-    #[tokio::test]
-    async fn full_read_after_ranged_read_is_not_suppressed() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\n")
-            .expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let ranged = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["sample.txt"], "start_line": 1, "end_line": 1 }),
-                &ctx,
-            )
-            .await;
-        assert!(!ranged.is_error);
-
-        let full = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-
-        assert!(!full.is_error);
-        assert!(full.content.contains("alpha\nbeta\n"));
-        assert!(!full.content.contains("Unchanged"));
-    }
-
-    #[tokio::test]
-    async fn anchored_and_plain_full_read_hashes_are_separate() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("sample.txt"), "alpha\n")
-            .expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let plain = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-        assert!(!plain.is_error);
-
-        let anchored_reread = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["sample.txt"], "include_anchors": true }),
-                &ctx,
-            )
-            .await;
-        let plain_reread = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-
-        assert!(
-            !anchored_reread
-                .content
-                .contains("Unchanged")
-        );
-        assert!(plain_reread.content.contains("alpha\n"));
-    }
-
-    #[tokio::test]
-    async fn anchored_full_reread_after_anchor_eviction_returns_current_anchors() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\n").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let first = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["sample.txt"], "include_anchors": true }),
-                &ctx,
-            )
-            .await;
-        assert!(!first.is_error, "{}", first.content);
-        assert!(first.content.contains("§alpha"));
-
-        let lines = vec!["filler".to_string()];
-        for index in 0..=line_anchors::MAX_TRACKED_FILES {
-            let filler = temp.path().join(format!("filler-{index}.txt"));
-            ctx.tool_runtime
-                .reconcile_line_anchors(&filler, &lines)
-                .expect("filler anchors should reconcile");
+        for (input, expected) in [
+            (
+                serde_json::json!({"paths": ["long.txt"], "start_line": 3, "end_line": 5}),
+                "line 3\nline 4\nline 5",
+            ),
+            (
+                serde_json::json!({"paths": ["long.txt"], "start_line": 8}),
+                "line 8\nline 9\nline 10",
+            ),
+            (
+                serde_json::json!({"paths": ["long.txt"], "end_line": 2}),
+                "line 1\nline 2",
+            ),
+        ] {
+            let result = ReadFileTool.execute(input, &ctx).await;
+            assert_eq!(body(&result.content), expected);
         }
-        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
-
-        let reread = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["sample.txt"], "include_anchors": true }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!reread.is_error, "{}", reread.content);
-        assert!(!reread.content.contains("Unchanged"));
-        assert!(reread.content.contains("§alpha"));
-        assert!(ctx.tool_runtime.has_line_anchor_state(&path));
-    }
-
-    #[tokio::test]
-    async fn mixed_multi_file_read_returns_all_files() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let a = temp.path().join("a.txt");
-        let b = temp.path().join("b.txt");
-        std::fs::write(&a, "alpha").expect("fixture file should be written");
-        std::fs::write(&b, "beta").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let first = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["a.txt", "b.txt"] }), &ctx)
-            .await;
-        assert!(!first.is_error);
-        std::fs::write(&b, "beta changed").expect("fixture file should be updated");
-
-        let mixed = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["a.txt", "b.txt"] }), &ctx)
-            .await;
-
-        assert!(!mixed.is_error);
-        assert!(mixed.content.contains("alpha"));
-        assert!(mixed.content.contains("beta changed"));
-        let ToolOutputProfile::FileRead(profile) = mixed.output_profile else {
-            panic!("mixed read should keep a file-read profile for shown content");
-        };
-        assert_eq!(profile.files.len(), 2);
-        assert_eq!(profile.files[0].path, canonical_display_path(&a));
-        assert_eq!(profile.files[1].path, canonical_display_path(&b));
-    }
-
-    #[tokio::test]
-    async fn multi_file_read_works_with_per_file_headers() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("a.txt"), "alpha").expect("fixture file should be written");
-        std::fs::write(temp.path().join("b.txt"), "beta").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["a.txt", "b.txt"] }), &ctx)
-            .await;
-
-        assert!(!result.is_error);
-        assert_eq!(result.content.matches("--- ").count(), 2);
-        assert!(result.content.contains("a.txt"));
-        assert!(result.content.contains("b.txt"));
-        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
-            panic!("read_file should produce a file-read profile");
-        };
-        assert_eq!(profile.files.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn plain_empty_file_read_reports_zero_lines() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("empty.txt"), "").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["empty.txt"] }), &ctx)
-            .await;
-
-        assert!(!result.is_error);
-        assert!(result.content.contains("[Lines: none of 0]"));
-        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
-            panic!("read_file should produce a file-read profile");
-        };
-        assert_eq!(profile.files[0].start_line, None);
-        assert_eq!(profile.files[0].end_line, None);
-        assert_eq!(profile.files[0].total_lines, 0);
-        assert_eq!(profile.files[0].lines_returned, 0);
-    }
-
-    #[tokio::test]
-    async fn line_ranges_work() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(
-            temp.path().join("long.txt"),
-            (1..=10)
-                .map(|index| format!("line {index}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let bounded = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["long.txt"], "start_line": 3, "end_line": 5 }),
-                &ctx,
-            )
-            .await;
-        let from_start = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["long.txt"], "start_line": 8 }),
-                &ctx,
-            )
-            .await;
-        let through_end = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["long.txt"], "end_line": 2 }),
-                &ctx,
-            )
-            .await;
-
-        assert!(bounded.content.contains("line 3\nline 4\nline 5"));
-        assert!(!bounded.content.contains("line 2"));
-        assert!(!bounded.content.contains("line 6"));
-        assert!(from_start.content.contains("line 8\nline 9\nline 10"));
-        assert!(through_end.content.contains("line 1\nline 2"));
-        assert!(!through_end.content.contains("line 3"));
     }
 
     #[tokio::test]
     async fn invalid_range_fails() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let temp = tempfile::tempdir().unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
@@ -899,66 +641,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn large_full_file_is_bounded_instead_of_rejected() {
+    async fn multi_file_reads_have_per_file_sections() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("large.txt");
-        std::fs::write(
-            &path,
-            (1..=500)
-                .map(|i| format!("line {i}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .unwrap();
+        let a = temp.path().join("a.txt");
+        let b = temp.path().join("b.txt");
+        std::fs::write(&a, "alpha").unwrap();
+        std::fs::write(&b, "beta").unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["large.txt"] }), &ctx)
+            .execute(serde_json::json!({ "paths": ["a.txt", "b.txt"] }), &ctx)
             .await;
 
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("[Lines: 1-240 of 500]"));
-        assert!(result.content.contains("Next read:"));
+        assert!(!result.is_error);
+        assert_eq!(result.content.matches("--- ").count(), 2);
+        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
+            panic!("read_file should produce a file-read profile");
+        };
+        assert_eq!(profile.files[0].path, canonical_display_path(&a));
+        assert_eq!(profile.files[1].path, canonical_display_path(&b));
     }
 
     #[tokio::test]
-    async fn open_ended_ranges_are_paginated_without_rejection() {
+    async fn open_ended_ranges_near_the_end_succeed() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("large.txt");
-        std::fs::write(
-            &path,
-            (1..=500)
-                .map(|i| format!("line {i}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .unwrap();
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({"paths":["large.txt"],"start_line":1}),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("[Lines: 1-240 of 500]"));
-        assert!(result.content.contains("Next read:"));
-        assert!(!ctx.tool_runtime.drain_file_context_records().is_empty());
-    }
-
-    #[tokio::test]
-    async fn small_open_ended_range_succeeds() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(
-            temp.path().join("large.txt"),
-            (1..=8_000)
-                .map(|index| format!("line {index} {}", "x".repeat(20)))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .expect("fixture file should be written");
+        numbered_file(temp.path(), "large.txt", 8_000);
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
@@ -969,179 +676,34 @@ mod tests {
             .await;
 
         assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("line 7999"));
-        assert!(result.content.contains("line 8000"));
-        assert!(!result.content.contains("line 7998"));
+        assert_eq!(body(&result.content), "line 7999\nline 8000");
     }
 
     #[tokio::test]
-    async fn ranged_read_over_limit_succeeds() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(
-            temp.path().join("large.txt"),
-            (1..=8_000)
-                .map(|index| format!("line {index} {}", "x".repeat(20)))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .expect("fixture file should be written");
+    async fn massive_files_stay_readable_without_anchors() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = numbered_file(
+            temp.path(),
+            "massive.txt",
+            line_anchors::MAX_TRACKED_LINES + 1,
+        );
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
         let result = ReadFileTool
             .execute(
-                serde_json::json!({ "paths": ["large.txt"], "start_line": 1, "end_line": 3 }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error);
-        assert!(result.content.contains("line 1"));
-        assert!(result.content.contains("line 3"));
-    }
-
-    #[tokio::test]
-    async fn plain_ranged_read_does_not_seed_hidden_anchor_state() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\nbeta\ngamma\n").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({ "paths": ["sample.txt"], "start_line": 2, "end_line": 3 }),
+                serde_json::json!({"paths": ["massive.txt"], "start_line": 1, "end_line": 2}),
                 &ctx,
             )
             .await;
 
         assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("beta\ngamma"));
-        assert!(!result.content.contains("alpha\nbeta"));
-        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
-    }
-
-    #[tokio::test]
-    async fn plain_ranged_read_of_massive_file_succeeds_without_anchor_state() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("massive.txt");
-        std::fs::write(
-            &path,
-            (0..=line_anchors::MAX_TRACKED_LINES)
-                .map(|index| format!("line {index}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({
-                    "paths": ["massive.txt"],
-                    "start_line": 1,
-                    "end_line": 2
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("line 0\nline 1"));
-        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
-    }
-
-    #[tokio::test]
-    async fn anchored_reads_produce_anchor_prefixed_lines() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(temp.path().join("sample.txt"), "alpha\nbeta\ngamma")
-            .expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({
-                    "paths": ["sample.txt"],
-                    "start_line": 2,
-                    "include_anchors": true
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error);
-        assert!(!result.content.contains("2  beta"));
-        assert!(result.content.contains("§beta"));
-        assert!(result.content.contains("§gamma"));
+        assert!(result.content.contains("[Unanchored:"));
+        assert!(result.content.ends_with("line 1\nline 2"));
+        assert!(!ctx.tool_runtime.line_anchors().has_document(&path));
         let ToolOutputProfile::FileRead(profile) = result.output_profile else {
             panic!("read_file should produce a file-read profile");
         };
-        assert!(profile.files[0].include_anchors);
-        assert_eq!(profile.files[0].start_line, Some(2));
-        assert_eq!(profile.files[0].end_line, Some(3));
-    }
-
-    #[tokio::test]
-    async fn anchored_read_after_plain_read_creates_anchor_state() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let path = temp.path().join("sample.txt");
-        std::fs::write(&path, "alpha\nbeta\n").expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let plain = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["sample.txt"] }), &ctx)
-            .await;
-        assert!(!plain.is_error);
-        assert!(!ctx.tool_runtime.has_line_anchor_state(&path));
-
-        let anchored = ReadFileTool
-            .execute(
-                serde_json::json!({
-                    "paths": ["sample.txt"],
-                    "include_anchors": true
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(!anchored.is_error, "{}", anchored.content);
-        assert!(anchored.content.contains("§alpha"));
-        assert!(ctx.tool_runtime.has_line_anchor_state(&path));
-    }
-
-    #[tokio::test]
-    async fn anchored_read_of_massive_file_explains_edit_unavailable() {
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        std::fs::write(
-            temp.path().join("massive.txt"),
-            (0..=line_anchors::MAX_TRACKED_LINES)
-                .map(|index| format!("line {index}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .expect("fixture file should be written");
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({
-                    "paths": ["massive.txt"],
-                    "start_line": 1,
-                    "end_line": 2,
-                    "include_anchors": true
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(result.is_error);
-        assert!(result.content.contains("Anchored mode is unavailable"));
-        assert!(
-            result
-                .content
-                .contains("edit_file anchored editing is unavailable")
-        );
-        assert!(!result.content.contains(
-            "smaller start_line/end_line range and include_anchors=true before edit_file"
-        ));
+        assert!(!profile.files[0].include_anchors);
     }
 
     #[test]

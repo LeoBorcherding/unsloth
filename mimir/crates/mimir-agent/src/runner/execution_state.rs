@@ -207,10 +207,9 @@ pub(super) fn observation_from_tool_result(
                 .iter()
                 .map(|file| file.lines_returned)
                 .sum::<u64>();
-            let anchored = profile.includes_anchors();
             (
                 RuntimeObservationKind::FileRead,
-                format!("read {file_count} file(s), {lines} line(s) returned, anchors={anchored}"),
+                format!("read {file_count} file(s), {lines} line(s) returned"),
                 profile.files.iter().map(|file| file.path.clone()).collect(),
             )
         }

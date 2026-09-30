@@ -54,6 +54,10 @@ impl RuntimeHost {
                 .map_err(ConfigurationError::from)?;
             let id = host.config().id.clone();
             let initialized = if let Some(projection) = &projection {
+                // Plugin commands share this runtime even without a connected agent.
+                host.tool_runtime
+                    .line_anchors()
+                    .restore_high_water(projection.line_anchor_high_water);
                 if let Some(agent) = host.session().agent() {
                     agent.restore_session_projection(projection);
                 }
