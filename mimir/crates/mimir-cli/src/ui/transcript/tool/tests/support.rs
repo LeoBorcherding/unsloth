@@ -187,7 +187,6 @@ pub(super) fn file_read_entry(
     FileReadEntry {
         path: path.to_string(),
         include_anchors: false,
-        file_hash: "file-hash".to_string(),
         start_line: Some(start_line),
         end_line: Some(end_line),
         total_lines,

@@ -106,12 +106,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@6.0.0",
+        "mimir:sessions/session-control@7.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@5.0.0",
+        interface: "mimir:observations/session-observation@6.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -126,7 +126,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@4.0.0",
+        "mimir:tools/tool-invocation@5.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
@@ -516,7 +516,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@6.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@7.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -616,7 +616,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@6.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@7.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -655,7 +655,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@4.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@5.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();

@@ -61,8 +61,6 @@ interface session-observation {
     }
     record file-read-entry {
         path: string,
-        include-anchors: bool,
-        file-hash: string,
         start-line: option<u64>,
         end-line: option<u64>,
         total-lines: u64,

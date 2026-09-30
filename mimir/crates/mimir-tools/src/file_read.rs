@@ -176,7 +176,6 @@ async fn read_one_file(
             .await);
         }
     };
-    let file_hash = line_anchors::content_hash_hex(&raw);
     let split = line_anchors::split_file_text(&raw);
     let total_lines = split.lines.len();
     let (start_index, requested_end_index) =
@@ -220,7 +219,6 @@ async fn read_one_file(
     let entry = FileReadEntry {
         path: display_path,
         include_anchors: anchors.is_some(),
-        file_hash,
         start_line: actual_start_line,
         end_line: actual_end_line,
         total_lines: usize_to_u64(total_lines),

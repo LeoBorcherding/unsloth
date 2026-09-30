@@ -659,8 +659,6 @@ pub(super) fn guest_tool_output_profile(
                     .iter()
                     .map(|file| guest::FileReadEntry {
                         path: file.path.clone(),
-                        include_anchors: file.include_anchors,
-                        file_hash: file.file_hash.clone(),
                         start_line: file.start_line,
                         end_line: file.end_line,
                         total_lines: file.total_lines,

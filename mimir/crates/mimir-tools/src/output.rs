@@ -340,7 +340,6 @@ pub struct FileReadProfile {
 pub struct FileReadEntry {
     pub path: String,
     pub include_anchors: bool,
-    pub file_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_line: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

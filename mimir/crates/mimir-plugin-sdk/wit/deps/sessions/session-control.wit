@@ -5,7 +5,7 @@
 interface session-control {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
     use mimir:agent/agent-types@4.0.0.{message};
-    use mimir:observations/session-observation@5.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
+    use mimir:observations/session-observation@6.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
     use mimir:input/types@1.0.0.{input, delivery};
     use mimir:commands/human-commands@3.0.0.{descriptor};
 

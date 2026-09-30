@@ -435,7 +435,6 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
         files: vec![FileReadEntry {
             path: "src/lib.rs".to_string(),
             include_anchors: true,
-            file_hash: "hash".to_string(),
             start_line: Some(1),
             end_line: Some(3_000),
             total_lines: 3_000,

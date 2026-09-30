@@ -792,7 +792,6 @@ mod tests {
             files: vec![mimir_tools::FileReadEntry {
                 path: "src/main.rs".to_string(),
                 include_anchors: false,
-                file_hash: "file-hash".to_string(),
                 start_line: Some(1),
                 end_line: Some(2),
                 total_lines: 10,

@@ -236,7 +236,6 @@ Think§";
     tool.output_profile = Some(multi_file_read_profile(vec![FileReadEntry {
         path: "/tmp/empty.txt".to_string(),
         include_anchors: true,
-        file_hash: "file-hash".to_string(),
         start_line: Some(1),
         end_line: Some(1),
         total_lines: 1,
