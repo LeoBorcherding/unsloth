@@ -2580,7 +2580,7 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 
 [[package]]
 name = "mimir-agent"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-cli"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "arboard",
  "async-trait",
@@ -2673,7 +2673,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-hooks"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "async-trait",
  "mimir-types",
@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-memory"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-plugin"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "async-trait",
  "base64",
@@ -2756,7 +2756,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-provider"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "async-trait",
  "base64",
@@ -2777,7 +2777,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-runtime"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "async-trait",
  "futures",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-test-support"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "async-trait",
  "base64",
@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-tools"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "async-trait",
  "base64",
@@ -2853,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-types"
-version = "0.2.44"
+version = "0.2.45"
 dependencies = [
  "anyhow",
  "chrono",
