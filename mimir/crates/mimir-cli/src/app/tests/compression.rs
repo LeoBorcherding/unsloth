@@ -58,6 +58,9 @@ async fn manual_compression_runs_immediately_while_idle() {
     assert!(app.state.stats.context_usage.used_prompt_tokens > 0);
 
     assert!(app.pending_compression.is_none());
+    // Nothing runs after compression, so the composer shows no work.
+    assert!(!app.controller().is_busy());
+    assert!(!app.state.view.is_streaming);
     assert!(app.state.transcript.turns.iter().any(|turn| matches!(
         turn.parts.as_slice(),
         [TurnPart::Checkpoint(notice)]
@@ -132,12 +135,14 @@ async fn stale_manual_compression_completion_preserves_pending_request() {
         started_at: Instant::now(),
     });
 
+    app.state.view.begin_stream();
     app.handle_compression_finished(
         "41",
         &session_id,
         Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert!(app.pending_compression.is_some());
+    assert!(app.state.view.is_streaming);
 
     app.handle_compression_finished(
         "42",
@@ -145,6 +150,32 @@ async fn stale_manual_compression_completion_preserves_pending_request() {
         Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert!(app.pending_compression.is_none());
+}
+
+#[tokio::test]
+async fn a_cancelled_compression_clears_the_working_indicator_when_it_ends() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let session_id = app.session.config.id.clone();
+    app.pending_compression = Some(PendingCompression {
+        completion: app.controller().observe_request_completion("42"),
+        session_id: session_id.clone(),
+        cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
+    });
+    // A state update while the session was busy compressing.
+    app.state.view.begin_stream();
+    app.cancel_pending_compression();
+
+    app.handle_compression_finished("42", &session_id, Err("cancelled".into()));
+
+    assert!(!app.state.view.is_streaming);
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .all(|turn| !turn.text_content().contains("Error compressing context"))
+    );
 }
 
 #[tokio::test]

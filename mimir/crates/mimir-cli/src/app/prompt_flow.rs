@@ -245,15 +245,24 @@ impl App {
         session_id: &str,
         result: Result<mimir_agent::HistoryCompressionOutcome, String>,
     ) {
-        if !matches!(
+        let settles_pending = matches!(
             self.pending_compression.as_ref(),
             Some(pending)
                 if pending.completion.id() == request_id && pending.session_id == session_id
-        ) {
+        );
+        if settles_pending {
+            self.pending_compression = None;
+        }
+        if session_id != self.session.config.id {
             return;
         }
-        self.pending_compression = None;
-        if session_id != self.session.config.id {
+        // State updates while the session was busy compressing marked it as
+        // streaming. Compression, cancelled or not, ends with this update
+        // instead of a finished run, so nothing else clears the indicator.
+        if self.pending_compression.is_none() && !self.controller().is_busy() {
+            self.state.view.finish_stream();
+        }
+        if !settles_pending {
             return;
         }
         match result {
