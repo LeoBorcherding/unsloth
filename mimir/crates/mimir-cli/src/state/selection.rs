@@ -471,6 +471,10 @@ impl TextSelection {
         self.anchor.is_some()
     }
 
+    pub(crate) fn is_screen_selection_in(&self, area: Rect) -> bool {
+        matches!(self.anchor, Some(SelectionAnchor::Screen(point)) if area.contains(point.into()))
+    }
+
     pub(crate) fn selected_text(&self) -> Option<String> {
         let snapshot = self.snapshot.as_ref()?;
         match (self.anchor?, self.focus?) {
