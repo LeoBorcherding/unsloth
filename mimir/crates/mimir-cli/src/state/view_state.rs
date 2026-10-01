@@ -56,6 +56,8 @@ pub struct ViewState {
     pub should_quit: bool,
     pub dirty: bool,
     pub messages_area: Option<Rect>,
+    /// Selectable composer text, excluding the normal editor's frame and gutter.
+    pub(crate) input_area: Option<Rect>,
     pub(crate) root_area: Option<Rect>,
     /// The footer's clickable warnings notice, when drawn.
     pub(crate) warnings_notice_area: Option<Rect>,
@@ -83,6 +85,7 @@ impl Default for ViewState {
             should_quit: false,
             dirty: true,
             messages_area: None,
+            input_area: None,
             root_area: None,
             warnings_notice_area: None,
             links: Vec::new(),
