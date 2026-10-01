@@ -325,17 +325,12 @@ fn outcome_line(tool: &ToolCall, title: &str, width: u16) -> Option<LinkedLine> 
         .or(tool.duration_ms)
     {
         spans.push(Span::styled(
-            format!(" • {}", duration_text(ms)),
+            format!(
+                " • {}",
+                crate::duration::format_tool_duration(Duration::from_millis(ms))
+            ),
             theme::muted_style(),
         ));
     }
     Some(LinkedLine::from(Line::from(spans)).truncate(usize::from(width)))
-}
-
-fn duration_text(ms: u64) -> String {
-    match ms {
-        0..1_000 => format!("{ms}ms"),
-        1_000..60_000 => format!("{:.1}s", Duration::from_millis(ms).as_secs_f64()),
-        _ => crate::ui::status_band::format_duration(Duration::from_millis(ms)),
-    }
 }

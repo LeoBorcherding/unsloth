@@ -163,7 +163,12 @@ pub(super) fn exception(tool: &ToolCall) -> Option<String> {
     if shell.timed_out {
         return Some(shell.requested_timeout_seconds.map_or_else(
             || "Timed out".to_string(),
-            |seconds| format!("Timed out ({seconds}s)"),
+            |seconds| {
+                format!(
+                    "Timed out ({})",
+                    crate::duration::format_duration(std::time::Duration::from_secs(seconds))
+                )
+            },
         ));
     }
     match shell.status {

@@ -653,8 +653,15 @@ impl Tool for GetSubagentResultTool {
             Ok(None) => match self.runs.snapshot(&agent_id) {
                 Some(snapshot) => {
                     let timing = snapshot.remaining.map_or_else(
-                        || format!("{}s elapsed", snapshot.elapsed.as_secs()),
-                        |remaining| format!("{}s remaining", remaining.as_secs()),
+                        || {
+                            format!(
+                                "{} elapsed",
+                                crate::duration::format_duration(snapshot.elapsed)
+                            )
+                        },
+                        |remaining| {
+                            format!("{} remaining", crate::duration::format_duration(remaining))
+                        },
                     );
                     ToolResult::success(format!(
                         "Subagent {} is {}: {} ({timing}, phase {}, {} tool uses).",

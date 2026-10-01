@@ -8,6 +8,7 @@ mod agent;
 mod app;
 mod commands;
 mod config;
+mod duration;
 mod events;
 mod extensions;
 mod file_reference;

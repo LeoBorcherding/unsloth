@@ -394,10 +394,12 @@ pub(crate) fn time_progress_label(run: &SubagentRunPresentation) -> String {
 
 fn remaining_label(run: &SubagentRunPresentation) -> String {
     if let Some(remaining_ms) = run.remaining_ms {
-        let remaining = duration(std::time::Duration::from_millis(remaining_ms));
+        let remaining =
+            crate::duration::format_live_duration(std::time::Duration::from_millis(remaining_ms));
         format!("{remaining} left")
     } else {
-        let elapsed = duration(std::time::Duration::from_millis(run.elapsed_ms));
+        let elapsed =
+            crate::duration::format_live_duration(std::time::Duration::from_millis(run.elapsed_ms));
         format!("{elapsed} elapsed")
     }
 }
@@ -474,15 +476,6 @@ fn compact_decimal(value: u64, unit: u64, suffix: &str) -> String {
         tenths / 10,
         tenths_digit = tenths % 10
     )
-}
-
-fn duration(value: std::time::Duration) -> String {
-    let seconds = value.as_secs();
-    if seconds >= 60 {
-        format!("{}m{:02}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{:.1}s", value.as_secs_f64())
-    }
 }
 
 #[cfg(test)]
@@ -739,7 +732,7 @@ mod tests {
                 120,
                 vec![
                     "● Agents",
-                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k token (ctx 8% · ⇊2)",
+                    "└─ ⠋ Find auth files · 15m 00s left · 5 tools · 12.4k token (ctx 8% · ⇊2)",
                 ],
             ),
             (
@@ -747,7 +740,7 @@ mod tests {
                 80,
                 vec![
                     "● Agents",
-                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k · ctx 8%",
+                    "└─ ⠋ Find auth files · 15m 00s left · 5 tools · 12.4k · ctx 8%",
                 ],
             ),
         ];
@@ -957,9 +950,9 @@ mod tests {
         let rows = rendered_rows(&app, 54, 3);
         assert_eq!(rows.len(), 3);
         assert!(!rows[1].contains("implement"));
-        assert!(rows[1].contains("15m00s"));
+        assert!(rows[1].contains("15m 00s"));
         assert!(rows[1].contains("91.0k"));
-        assert!(!rows[1].contains("2m17s"));
+        assert!(!rows[1].contains("2m 17s"));
         assert!(!rows[1].contains("must not displace"));
         assert!(rows[2].trim().is_empty());
         assert!(

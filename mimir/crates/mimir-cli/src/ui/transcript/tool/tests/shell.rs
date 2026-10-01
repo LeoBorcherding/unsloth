@@ -764,14 +764,14 @@ fn finished_rows_keep_their_title_and_report_the_outcome_below() {
     shell.wait_outcome = Some(mimir_tools::ShellWaitOutcome::ProcessExited);
     let rendered = rendered_rows(&tool, 100, ToolOutputMode::Preview);
     assert_eq!(rendered[0], "◆︎ Ran rg TODO");
-    assert_eq!(rendered.last().unwrap(), "    Timed out (600s)");
+    assert_eq!(rendered.last().unwrap(), "    Timed out (10m 00s)");
     let lines = tool_lines(&tool, 100, ToolOutputMode::Preview).lines;
     assert_eq!(lines[0].spans[0].style.fg, theme::error_style().fg);
     assert_eq!(
         rendered_rows(&tool, 100, ToolOutputMode::Full)
             .last()
             .unwrap(),
-        "    ✗ Timed out (600s) • 10m 00s"
+        "    ✗ Timed out (10m 00s) • 10m 00s"
     );
 
     tool.status = ToolStatus::Error;

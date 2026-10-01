@@ -79,7 +79,7 @@ fn summary(goal: &GoalRecord, completed_at: &str) -> String {
     crate::goal::elapsed_seconds(&goal.started_at, completed_at).map_or(turns.clone(), |seconds| {
         format!(
             "{} · {turns}",
-            crate::goal::compact_duration(std::time::Duration::from_secs(seconds))
+            crate::duration::format_duration(std::time::Duration::from_secs(seconds))
         )
     })
 }
@@ -129,7 +129,11 @@ mod tests {
         );
         assert!(rows.iter().all(|row| row.starts_with(RAIL)));
         assert!(rows[1].contains("Goal complete  Add CSV export"));
-        assert!(rows[1].trim_end().ends_with("12m · 3 turns"), "{}", rows[1]);
+        assert!(
+            rows[1].trim_end().ends_with("12m 30s · 3 turns"),
+            "{}",
+            rows[1]
+        );
         let body = rows.join("\n");
         assert!(body.contains("✓ mimir export writes CSV"), "{body}");
         assert!(body.contains("    cargo run -- export --format csv wrote out.csv"));
