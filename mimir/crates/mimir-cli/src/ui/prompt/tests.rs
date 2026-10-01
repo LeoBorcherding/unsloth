@@ -184,6 +184,7 @@ async fn prompt_styles_selected_skill_mentions_only() {
         .expect("skill token should be active");
     app.state.prompt.insert_skill_mention(
         &token,
+        "deploy",
         &SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),

@@ -97,6 +97,13 @@ struct NamedMatch<T> {
     by_name: bool,
 }
 
+/// Catalogue-derived presentation kept beside, never substituted for, a selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SkillMatch {
+    skill: SkillMeta,
+    label: String,
+}
+
 /// With an empty query or a directory listing, the `All` mode shows at most
 /// this many skills and subagents each after the files.
 const BROWSE_NAMED_LIMIT: usize = 3;
@@ -121,7 +128,7 @@ pub(crate) struct FileReferenceSnapshot {
 pub(crate) struct MentionPicker {
     active_token: Option<ReferenceToken>,
     snapshot: FileReferenceSnapshot,
-    skill_matches: Vec<NamedMatch<SkillMeta>>,
+    skill_matches: Vec<NamedMatch<SkillMatch>>,
     subagent_matches: Vec<NamedMatch<SubagentMention>>,
     completion_matches: Vec<mimir_plugin::CompletionCandidate>,
     mode: MentionSearchMode,
@@ -531,12 +538,20 @@ fn mention_rank(
     )
 }
 
-fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<NamedMatch<SkillMeta>> {
+fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<NamedMatch<SkillMatch>> {
+    let labels = crate::skills::display::labels(skills.iter().map(|skill| skill.name.as_str()));
+    let candidates = skills
+        .into_iter()
+        .map(|skill| SkillMatch {
+            label: labels[&skill.name].name.clone(),
+            skill,
+        })
+        .collect();
     filtered_named_matches(
-        skills,
+        candidates,
         query,
-        |skill| &skill.name,
-        |skill| &skill.description,
+        |candidate| &candidate.skill.name,
+        |candidate| &candidate.skill.description,
     )
 }
 
@@ -613,13 +628,12 @@ fn filtered_named_matches<T>(
     named
 }
 
-fn skill_mention_match(skill: SkillMeta) -> MentionMatch {
-    let display_name = skill.name.clone();
+fn skill_mention_match(candidate: SkillMatch) -> MentionMatch {
     MentionMatch {
-        display_name,
-        description: Some(skill.description.clone()),
+        display_name: candidate.label,
+        description: Some(candidate.skill.description.clone()),
         kind: MentionKind::Skill,
-        selection: MentionSelection::Skill(skill),
+        selection: MentionSelection::Skill(candidate.skill),
     }
 }
 

@@ -33,6 +33,77 @@ fn manager() -> ExtensionsOverlay {
 }
 
 #[test]
+fn plugin_skill_rows_show_local_names_sources_and_full_identity_in_details() {
+    let mut manager = ExtensionsOverlay::loading();
+    manager.tab = ExtensionTab::Skills;
+    manager.loaded(ExtensionInventory {
+        entries: vec![ExtensionEntry {
+            id: "skill:plugin:org.example.research:review".into(),
+            tab: ExtensionTab::Skills,
+            scope: ExtensionScope::Global,
+            name: "org.example.research:review".into(),
+            description: "Inspect changes".into(),
+            status: "available".into(),
+            details: vec![ExtensionDetail::Field(
+                "Source",
+                "plugin org.example.research".into(),
+            )],
+            target: ExtensionTarget::Skill {
+                name: "org.example.research:review".into(),
+                path: None,
+            },
+            enabled: true,
+            editable: false,
+        }],
+    });
+    for (width, height) in [(60, 22), (100, 32)] {
+        let (_, lines) = rendered(&manager, width, height);
+        let (_, row) = row_with(&lines, "review");
+        assert!(row.contains("[research]"), "{row}");
+        assert!(!row.contains("org.example"), "{row}");
+        assert!(row.contains("available"), "{row}");
+    }
+    manager.page = ExtensionPage::Details;
+    let (_, lines) = rendered(&manager, 100, 32);
+    let text = lines.join("\n");
+    assert!(text.contains("org.example.research:review"), "{text}");
+    assert_eq!(
+        manager.selected_entry().unwrap().name,
+        "org.example.research:review"
+    );
+}
+
+#[test]
+fn plugin_titles_that_match_skill_ids_are_not_relabeled() {
+    let canonical = "org.example.research:review";
+    let mut manager = ExtensionsOverlay::loading();
+    manager.loaded(ExtensionInventory {
+        entries: vec![
+            plugin(canonical, "Plugin title", "installed", Vec::new()),
+            ExtensionEntry {
+                id: format!("skill:plugin:{canonical}"),
+                tab: ExtensionTab::Skills,
+                scope: ExtensionScope::Global,
+                name: canonical.into(),
+                description: "Skill".into(),
+                status: "available".into(),
+                details: Vec::new(),
+                target: ExtensionTarget::Skill {
+                    name: canonical.into(),
+                    path: None,
+                },
+                enabled: true,
+                editable: false,
+            },
+        ],
+    });
+    let (_, lines) = rendered(&manager, 100, 32);
+    let (_, row) = row_with(&lines, "Plugin title");
+    assert!(row.contains(canonical), "{row}");
+    assert!(!row.contains("[research]"), "{row}");
+}
+
+#[test]
 fn extensions_render_centered_tabs_and_right_aligned_statuses() {
     let area = Rect::new(0, 0, 120, 40);
     let mut buffer = Buffer::empty(area);

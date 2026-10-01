@@ -18,6 +18,73 @@ fn skill(name: &str, description: &str) -> SkillMeta {
 }
 
 #[test]
+fn plugin_skill_rows_shorten_names_without_changing_selection() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_catalog(
+        ReferenceToken::new(0, 7, "review".into()),
+        vec![skill("org.example.research:review", "Inspect changes")],
+        Vec::new(),
+    );
+    let row = picker.selected_mention().unwrap();
+    assert_eq!(row.display_name, "review");
+    let MentionSelection::Skill(selected) = row.selection else {
+        panic!("expected skill selection");
+    };
+    assert_eq!(selected.name, "org.example.research:review");
+}
+
+#[test]
+fn plugin_skill_name_collisions_keep_distinct_display_and_canonical_targets() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_catalog(
+        ReferenceToken::new(0, 7, "review".into()),
+        vec![
+            skill("review", "Native"),
+            skill("org.example.alpha:review", "Alpha"),
+            skill("net.example.beta:review", "Beta"),
+        ],
+        Vec::new(),
+    );
+    let rows = picker.mention_rows();
+    let mut names = rows
+        .iter()
+        .map(|row| row.display_name.as_str())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["alpha:review", "beta:review", "review"]);
+    let mut targets = rows
+        .into_iter()
+        .map(|row| match row.selection {
+            MentionSelection::Skill(selected) => selected.name,
+            _ => panic!("expected skill selection"),
+        })
+        .collect::<Vec<_>>();
+    targets.sort_unstable();
+    assert_eq!(
+        targets,
+        [
+            "net.example.beta:review",
+            "org.example.alpha:review",
+            "review"
+        ]
+    );
+}
+
+#[test]
+fn plugin_skill_qualified_search_keeps_collision_labels_stable() {
+    let mut picker = MentionPicker::default();
+    picker.open_or_update_with_catalog(
+        ReferenceToken::new(0, 30, "org.example.research:review".into()),
+        vec![
+            skill("review", "Native"),
+            skill("org.example.research:review", "Plugin"),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(row_names(&picker), ["research:review"]);
+}
+
+#[test]
 fn picker_ignores_stale_snapshots() {
     let mut picker = MentionPicker::default();
     picker.open_or_update(ReferenceToken::new(0, 5, "src".to_string()));

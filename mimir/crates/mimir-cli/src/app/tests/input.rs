@@ -189,6 +189,7 @@ async fn selected_mentions_stay_closed_during_cursor_navigation() {
         .expect("first skill token should be active");
     app.state.prompt.insert_skill_mention(
         &first_token,
+        "code-review",
         &mimir_tools::skills::SkillMeta {
             name: "code-review".to_string(),
             description: "Review code".to_string(),
@@ -205,6 +206,7 @@ async fn selected_mentions_stay_closed_during_cursor_navigation() {
         .expect("second skill token should be active");
     app.state.prompt.insert_skill_mention(
         &second_token,
+        "playwright-cli",
         &mimir_tools::skills::SkillMeta {
             name: "playwright-cli".to_string(),
             description: "Automate browsers".to_string(),
@@ -948,6 +950,7 @@ async fn argument_commands_preserve_selected_mentions() {
         .expect("skill token");
     init.state.prompt.insert_skill_mention(
         &token,
+        "deploy",
         &mimir_tools::skills::SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),
@@ -987,6 +990,7 @@ async fn argument_commands_preserve_selected_mentions() {
         .expect("skill token");
     goal.state.prompt.insert_skill_mention(
         &token,
+        "deploy",
         &mimir_tools::skills::SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),

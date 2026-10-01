@@ -214,7 +214,13 @@ fn supplemental_splash_lines(info: &StartupSplashInfo, width: u16) -> Vec<Line<'
     }
     if !info.skill_names().is_empty() {
         lines.push(section_line("[Skills]"));
-        lines.extend(item_lines(&info.skill_names().join(", "), width));
+        let labels = crate::skills::display::labels(info.skill_names().iter().map(String::as_str));
+        let names = info
+            .skill_names()
+            .iter()
+            .map(|name| labels[name].name.as_str())
+            .collect::<Vec<_>>();
+        lines.extend(item_lines(&names.join(", "), width));
     }
     if (!info.context_labels().is_empty() || !info.skill_names().is_empty())
         && !info.mcp_server_names().is_empty()
@@ -417,6 +423,25 @@ mod tests {
         assert_eq!(agents_index, context_index + 1);
         assert_eq!(skills_index, agents_index + 2);
         assert_eq!(skill_names_index, skills_index + 1);
+    }
+
+    #[test]
+    fn startup_splash_plugin_skills_use_the_same_collision_labels() {
+        let info = splash_info(Vec::new(), vec!["org.example.research:review", "deploy"]);
+        let text = startup_splash_transcript_lines(&info, None, 100)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("review, deploy"), "{text}");
+        assert!(!text.contains("org.example"), "{text}");
+        let info = splash_info(Vec::new(), vec!["review", "org.example.research:review"]);
+        let text = startup_splash_transcript_lines(&info, None, 100)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("review, research:review"), "{text}");
     }
 
     #[test]

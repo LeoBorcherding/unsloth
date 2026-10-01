@@ -6,7 +6,10 @@ use ratatui::{
     widgets::{Clear, Paragraph, Widget},
 };
 
-use crate::file_reference::{MentionKind, MentionMatch, MentionPicker, MentionSearchMode};
+use crate::file_reference::{
+    MentionKind, MentionMatch, MentionPicker, MentionSearchMode, MentionSelection,
+};
+use crate::ui::text::width::truncate_to_width_with_ellipsis;
 
 use super::{
     layout::pad_to_width,
@@ -175,10 +178,26 @@ fn mention_line(
 
     let primary_style = Style::default().fg(text_color());
     let detail_style = Style::default().fg(subtle_color());
-    let tag =
-        (mode != MentionSearchMode::Filesystem).then_some(mention_kind_label(mention_match.kind));
-    let tag_width = tag.map_or(0usize, |tag| usize::from(tag.cell_width()));
-    let tag_gap_width = tag.map_or(0usize, |_| usize::from(MENTION_TAG_GAP.cell_width()));
+    let tag = (mode != MentionSearchMode::Filesystem).then(|| {
+        let kind = mention_kind_label(mention_match.kind);
+        if let MentionSelection::Skill(skill) = &mention_match.selection
+            && let Some(source) = crate::skills::display::source_label(&skill.name)
+        {
+            let source_width =
+                usize::from(row_width).saturating_sub(usize::from(kind.cell_width()) + 10);
+            let source = truncate_to_width_with_ellipsis(source, source_width);
+            if !source.is_empty() {
+                return format!("{source} · {kind}");
+            }
+        }
+        kind.to_owned()
+    });
+    let tag_width = tag
+        .as_ref()
+        .map_or(0usize, |tag| usize::from(tag.cell_width()));
+    let tag_gap_width = tag
+        .as_ref()
+        .map_or(0usize, |_| usize::from(MENTION_TAG_GAP.cell_width()));
     let content_width = usize::from(row_width).saturating_sub(tag_width + tag_gap_width);
     let description = if mode == MentionSearchMode::Filesystem {
         None
@@ -227,6 +246,11 @@ fn push_mention_content_spans(
     primary_style: Style,
     detail_style: Style,
 ) -> usize {
+    let display_width = usize::from(display.cell_width());
+    if display_width <= max_width && max_width - display_width <= 3 {
+        spans.push(Span::styled(display.to_owned(), primary_style));
+        return display_width;
+    }
     let mut full_text = display.to_string();
     if let Some(description) = description {
         full_text.push_str(description);
@@ -458,6 +482,34 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn plugin_skill_source_badge_is_muted_and_fits_narrow_rows() {
+        let mut picker = MentionPicker::default();
+        picker.open_or_update_with_catalog(
+            crate::state::ReferenceToken::new(0, 7, "review".into()),
+            vec![SkillMeta {
+                name: "org.example.research:review".into(),
+                description: "Inspect changes".into(),
+                path: None,
+                bundled: false,
+            }],
+            Vec::new(),
+        );
+        let row = picker.selected_mention().unwrap();
+        for width in [24, 48] {
+            let line = mention_line(&row, false, width, MentionSearchMode::Skills);
+            let text = line.to_string();
+            assert!(text.contains("review"), "{text}");
+            assert!(text.contains("research"), "{text}");
+            assert!(text.ends_with("Skill"), "{text}");
+            assert!(!text.contains("org.example"), "{text}");
+            assert!(text.cell_width() <= width + 2, "{text}");
+            assert!(line.spans.iter().any(|span| {
+                span.content.contains("research") && span.style.fg == Some(subtle_color())
+            }));
+        }
+    }
 
     #[test]
     fn picker_rows_reserve_footer_when_space_allows() {

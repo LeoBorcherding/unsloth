@@ -598,10 +598,11 @@ impl PromptComposer {
     pub fn insert_skill_mention(
         &mut self,
         token: &ReferenceToken,
+        display_name: &str,
         skill: &mimir_tools::skills::SkillMeta,
     ) {
         self.leave_history_browse();
-        let visible_text = format!("@{}", skill.name);
+        let visible_text = format!("@{display_name}");
         let (replacement, following_inline_space_len) =
             self.mention_replacement(token, &visible_text);
         let mention_range = token.start..token.start + visible_text.len();

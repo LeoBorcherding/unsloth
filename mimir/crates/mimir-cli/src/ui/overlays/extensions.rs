@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use super::shell::{
     DIALOG_SELECTION_SYMBOL, justify_between, key_hints, render_modal_frame,
     render_selectable_list, selectable_row_width,
 };
+use crate::skills::display::{self, SkillLabel};
 use crate::ui::{
     layout::centered_rect,
     path::format_path,
@@ -227,10 +230,11 @@ fn render_list(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
         .iter()
         .position(|entry| Some(&entry.id) == manager.selected.as_ref());
     let row_width = selectable_row_width(area.width, DIALOG_SELECTION_SYMBOL);
+    let labels = skill_labels(manager);
     render_selectable_list(
         entries
             .iter()
-            .map(|entry| entry_line(entry, row_width))
+            .map(|entry| entry_line(entry, labels.get(&entry.id), row_width))
             .collect(),
         selected,
         DIALOG_SELECTION_SYMBOL,
@@ -242,17 +246,48 @@ fn render_list(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
     );
 }
 
-/// Name, a dim description, and the status badge at the right edge.
-fn entry_line(entry: &ExtensionEntry, row_width: u16) -> Line<'static> {
-    entry_line_with(entry, &one_line(&entry.description), row_width)
+fn skill_labels(manager: &ExtensionsOverlay) -> HashMap<String, SkillLabel> {
+    let skills = manager
+        .inventory
+        .iter()
+        .flat_map(|inventory| &inventory.entries)
+        .filter_map(|entry| match &entry.target {
+            crate::extensions::ExtensionTarget::Skill { name, .. } => {
+                Some((&entry.id, name.as_str()))
+            }
+            _ => None,
+        });
+    let labels = display::labels(skills.clone().map(|(_, name)| name));
+    skills
+        .map(|(id, name)| (id.clone(), labels[name].clone()))
+        .collect()
 }
 
-fn entry_line_with(entry: &ExtensionEntry, description: &str, row_width: u16) -> Line<'static> {
+/// Name, a dim description, and the status badge at the right edge.
+fn entry_line(entry: &ExtensionEntry, label: Option<&SkillLabel>, row_width: u16) -> Line<'static> {
+    entry_line_with(entry, label, &one_line(&entry.description), row_width)
+}
+
+fn entry_line_with(
+    entry: &ExtensionEntry,
+    label: Option<&SkillLabel>,
+    description: &str,
+    row_width: u16,
+) -> Line<'static> {
     let (badge, badge_color) = status_badge(entry);
     let width = usize::from(row_width);
     let left_width = width.saturating_sub(usize::from(badge.cell_width()) + 2);
-    let name = truncate_to_width_with_ellipsis(&one_line(&entry.name), left_width);
-    let mut used = usize::from(name.cell_width());
+    let source = label
+        .and_then(|label| label.source.as_deref())
+        .map_or_else(String::new, |source| {
+            truncate_to_width_with_ellipsis(&format!("  [{source}]"), left_width / 3)
+        });
+    let name_width = left_width.saturating_sub(usize::from(source.cell_width()));
+    let name = truncate_to_width_with_ellipsis(
+        &one_line(label.map_or(&entry.name, |label| &label.name)),
+        name_width,
+    );
+    let mut used = usize::from(name.cell_width()) + usize::from(source.cell_width());
     let description = if description.is_empty() || used + 5 > left_width {
         String::new()
     } else {
@@ -269,6 +304,7 @@ fn entry_line_with(entry: &ExtensionEntry, description: &str, row_width: u16) ->
     );
     Line::from(vec![
         Span::styled(name, Style::default().fg(theme::text_color())),
+        Span::styled(source, Style::default().fg(theme::subtle_color())),
         Span::styled(description, Style::default().fg(theme::subtle_color())),
         Span::styled(right, Style::default().fg(badge_color)),
     ])
@@ -299,16 +335,21 @@ fn render_details(manager: &ExtensionsOverlay, area: Rect, buf: &mut Buffer) {
     let Some(entry) = manager.selected_entry() else {
         return;
     };
-    Paragraph::new(detail_lines(entry, area.width))
+    let labels = skill_labels(manager);
+    Paragraph::new(detail_lines(entry, labels.get(&entry.id), area.width))
         .scroll((manager.scroll, 0))
         .render(area, buf);
 }
 
 /// Heading, description, a dim label column with values, then issues in the
 /// error colour.
-fn detail_lines(entry: &ExtensionEntry, width: u16) -> Vec<Line<'static>> {
-    let mut heading = entry_line_with(entry, "", width);
-    heading.spans[1].style = heading.spans[1].style.add_modifier(Modifier::BOLD);
+fn detail_lines(
+    entry: &ExtensionEntry,
+    label: Option<&SkillLabel>,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let mut heading = entry_line_with(entry, label, "", width);
+    heading.spans[0].style = heading.spans[0].style.add_modifier(Modifier::BOLD);
     let mut lines = vec![heading];
     let wrap = |line: Line<'static>, indent: usize| {
         adaptive_wrap_line(
@@ -337,6 +378,15 @@ fn detail_lines(entry: &ExtensionEntry, width: u16) -> Vec<Line<'static>> {
     };
     let scope = ExtensionDetail::Field("Scope", scope);
     let details = std::iter::once(&scope).chain(&entry.details);
+    let identity = match &entry.target {
+        crate::extensions::ExtensionTarget::Skill { name, .. }
+            if display::plugin_skill_parts(name).is_some() =>
+        {
+            Some(ExtensionDetail::Field("Id", name.clone()))
+        }
+        _ => None,
+    };
+    let details = details.chain(identity.iter());
     let label_width = details
         .clone()
         .filter_map(|detail| match detail {

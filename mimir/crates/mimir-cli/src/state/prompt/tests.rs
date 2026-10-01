@@ -607,6 +607,34 @@ fn raw_reference_text_does_not_submit_metadata() {
 }
 
 #[test]
+fn plugin_skill_display_labels_submit_canonical_metadata() {
+    for display_name in ["review", "research:review"] {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("use @rev");
+        let token = prompt.active_reference_token().unwrap();
+        prompt.insert_skill_mention(
+            &token,
+            display_name,
+            &SkillMeta {
+                name: "org.example.research:review".into(),
+                description: "Inspect changes".into(),
+                path: None,
+                bundled: false,
+            },
+        );
+        assert_eq!(prompt.text(), format!("use @{display_name} "));
+        let input = prompt.submit().unwrap().into_agent_input();
+        assert_eq!(input.visible_text(), format!("use @{display_name}"));
+        assert_eq!(input.skills()[0].name(), "org.example.research:review");
+        assert_eq!(input.skills()[0].visible_text(), format!("@{display_name}"));
+        assert_eq!(
+            input.skills()[0].text_range().cloned(),
+            Some(4..4 + display_name.len() + 1)
+        );
+    }
+}
+
+#[test]
 fn selected_skill_submits_typed_metadata() {
     let mut prompt = PromptComposer::new();
     prompt.insert_str("use @dep");
@@ -615,6 +643,7 @@ fn selected_skill_submits_typed_metadata() {
         .expect("mention token should be active");
     prompt.insert_skill_mention(
         &token,
+        "deploy",
         &SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),
@@ -707,6 +736,7 @@ fn selected_skill_range_accounts_for_large_paste_expansion_before_duplicate() {
         .expect("second mention token should be active");
     prompt.insert_skill_mention(
         &token,
+        "deploy",
         &SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),
@@ -788,6 +818,7 @@ fn selected_skill_reuses_following_space() {
         .expect("mention token should be active");
     prompt.insert_skill_mention(
         &token,
+        "deploy",
         &SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),
@@ -828,6 +859,7 @@ fn editing_selected_skill_drops_metadata() {
         .expect("mention token should be active");
     prompt.insert_skill_mention(
         &token,
+        "deploy",
         &SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),
@@ -854,6 +886,7 @@ fn selected_skill_survives_text_inserted_before_it() {
         .expect("mention token should be active");
     prompt.insert_skill_mention(
         &token,
+        "deploy",
         &SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),
@@ -1155,6 +1188,7 @@ fn draft_edit_outside_structured_content_preserves_all_metadata() {
     let token = prompt.active_reference_token().expect("skill token");
     prompt.insert_skill_mention(
         &token,
+        "deploy",
         &SkillMeta {
             name: "deploy".to_string(),
             description: "Deploy application".to_string(),

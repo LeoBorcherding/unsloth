@@ -327,7 +327,9 @@ impl App {
         };
         match selected.selection {
             MentionSelection::Skill(skill) => {
-                self.state.prompt.insert_skill_mention(&token, &skill);
+                self.state
+                    .prompt
+                    .insert_skill_mention(&token, &selected.display_name, &skill);
                 self.state.mentions.close();
             }
             MentionSelection::Subagent(subagent) => {

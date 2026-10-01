@@ -1,3 +1,4 @@
+pub(crate) mod display;
 pub(crate) mod file;
 
 use std::{
