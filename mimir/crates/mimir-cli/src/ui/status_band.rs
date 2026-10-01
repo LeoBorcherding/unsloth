@@ -234,7 +234,7 @@ fn task_spans(
     if include_metrics && let Some(metrics) = active {
         let quiet = shell_output_style().bg(app_bg());
         spans.push(Span::styled(
-            format!(" ({} · ", format_duration(metrics.elapsed)),
+            format!(" ({} · ", crate::duration::format_duration(metrics.elapsed)),
             quiet,
         ));
         spans.push(Span::styled("↑", quiet));
@@ -277,21 +277,6 @@ fn spinner_color(elapsed: Duration) -> ratatui::style::Color {
     } else {
         subtle_color()
     }
-}
-
-pub(crate) fn format_duration(duration: Duration) -> String {
-    let total_seconds = duration.as_secs();
-    let seconds = total_seconds % 60;
-    let total_minutes = total_seconds / 60;
-    if total_minutes == 0 {
-        return format!("{seconds}s");
-    }
-    let minutes = total_minutes % 60;
-    let hours = total_minutes / 60;
-    if hours == 0 {
-        return format!("{minutes}m {seconds:02}s");
-    }
-    format!("{hours}h {minutes:02}m {seconds:02}s")
 }
 
 fn truncate_line(line: Line<'static>, width: usize) -> Line<'static> {
@@ -717,22 +702,6 @@ mod tests {
             rendered_rows(&state, None, 80, 2)[1],
             "▪ #1 Starting stable step"
         );
-    }
-
-    #[test]
-    fn duration_format_boundary_matrix() {
-        let cases = [
-            ("seconds", Duration::from_secs(8), "8s"),
-            ("minutes and seconds", Duration::from_secs(169), "2m 49s"),
-            (
-                "hours with padded remainder",
-                Duration::from_secs(7_384),
-                "2h 03m 04s",
-            ),
-        ];
-        for (case, duration, expected) in cases {
-            assert_eq!(format_duration(duration), expected, "{case}");
-        }
     }
 
     #[test]

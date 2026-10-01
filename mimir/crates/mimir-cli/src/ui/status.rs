@@ -154,7 +154,6 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
         .compression_elapsed()
         .or_else(|| app.state.stream_elapsed())
         .unwrap_or_default();
-    let seconds = elapsed.as_secs_f64();
     let message = if app.is_compressing_context() {
         "Compressing… · send disabled".to_string()
     } else if let Some(checkpoint) = app.state.checkpoint.active() {
@@ -165,14 +164,14 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
             mimir_agent::HistoryCheckpointPhase::Applied
             | mimir_agent::HistoryCheckpointPhase::Skipped
             | mimir_agent::HistoryCheckpointPhase::Failed => {
-                format!("Working {seconds:.1}s")
+                format!("Working {}", crate::duration::format_live_duration(elapsed))
             }
         }
     } else if let Some(retry) = &app.state.view.model_retry {
         let remaining = retry.remaining_delay(std::time::Instant::now());
         format!(
-            "Retrying model request in {:.1}s ({}/{})",
-            remaining.as_secs_f64(),
+            "Retrying model request in {} ({}/{})",
+            crate::duration::format_live_duration(remaining),
             retry.attempt,
             retry.max_attempts
         )
@@ -186,7 +185,7 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
     } else {
         // Name a wait the transcript does not show, such as a quiet tool or background poll.
         let label = super::transcript::hidden_running_title(app).unwrap_or("Working");
-        format!("{label} {seconds:.1}s")
+        format!("{label} {}", crate::duration::format_live_duration(elapsed))
     };
 
     let mut spans = snake_spans(elapsed);
@@ -678,6 +677,8 @@ mod tests {
 
         let mut app = App::new();
         app.state.begin_stream();
+        app.state.view.stream_started_at =
+            std::time::Instant::now().checked_sub(Duration::from_secs(400));
         let working = |app: &App| Line::from(lifecycle_spans(app)).to_string();
         let quiet = ToolPresentation::new(ToolDisplayKind::Generic, "Wait for updates")
             .with_running_title("Waiting for updates")
@@ -689,7 +690,7 @@ mod tests {
             quiet,
         ));
         assert!(
-            working(&app).contains("Waiting for updates "),
+            working(&app).contains("Waiting for updates 6m "),
             "{}",
             working(&app)
         );
@@ -702,7 +703,7 @@ mod tests {
             mimir_tools::shell::ShellTool.presentation(&poll),
         ));
         assert!(
-            working(&app).contains("Waiting for background terminal "),
+            working(&app).contains("Waiting for background terminal 6m "),
             "{}",
             working(&app)
         );
@@ -714,7 +715,29 @@ mod tests {
             &run,
             mimir_tools::shell::ShellTool.presentation(&run),
         ));
-        assert!(working(&app).contains("Working "), "{}", working(&app));
+        assert!(working(&app).contains("Working 6m "), "{}", working(&app));
+    }
+
+    #[tokio::test]
+    async fn working_timer_promotes_long_durations_in_composer_status() {
+        let mut app = App::new();
+        app.state.begin_stream();
+        for (seconds, expected) in [
+            (400, "Working 6m"),
+            (90_061, "Working 1d"),
+            (694_861, "Working 1w"),
+        ] {
+            app.state.view.stream_started_at =
+                std::time::Instant::now().checked_sub(Duration::from_secs(seconds));
+            for width in [40, 100] {
+                let area = Rect::new(0, 0, width, 1);
+                let mut buffer = Buffer::empty(area);
+                render_composer_status(&app, area, &mut buffer);
+                let row = row_text(&buffer, area);
+                assert!(row.contains(expected), "width {width}: {row:?}");
+                assert!(row.chars().take(8).any(|symbol| symbol == '■'), "{row:?}");
+            }
+        }
     }
 
     #[tokio::test]

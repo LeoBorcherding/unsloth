@@ -510,7 +510,7 @@ mod tests {
 
         let text = buffer_text(&buffer);
         assert!(text.contains("implement"));
-        assert!(text.contains("15m00s left"));
+        assert!(text.contains("15m 00s left"));
         assert!(text.contains("General-purpose  Refactor auth module"));
         assert!(!text.contains("general-purpose  Refactor auth module"));
         assert!(text.contains("Explorer  Inspect custom flow"));

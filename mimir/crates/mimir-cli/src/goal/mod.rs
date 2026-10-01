@@ -106,7 +106,7 @@ pub(crate) fn timing_label(duration: Option<mimir_types::GoalDuration>) -> Strin
         |duration| {
             format!(
                 "Bounded · requested {}",
-                compact_duration(duration.as_duration())
+                crate::duration::format_duration(duration.as_duration())
             )
         },
     )
@@ -134,10 +134,13 @@ pub(crate) fn timing_status_label(
 ) -> String {
     match timing {
         Some(GoalTiming::Remaining(remaining)) => {
-            format!("{} remaining", compact_duration(remaining))
+            format!("{} remaining", crate::duration::format_duration(remaining))
         }
         Some(GoalTiming::Elapsed(elapsed)) => {
-            format!("{} elapsed · unbounded", compact_duration(elapsed))
+            format!(
+                "{} elapsed · unbounded",
+                crate::duration::format_duration(elapsed)
+            )
         }
         None => timing_label(duration),
     }
@@ -171,20 +174,13 @@ pub(crate) fn band(record: &mimir_types::GoalRecord, timing: Option<GoalTiming>)
             GoalTiming::Remaining(duration) => (duration, "left"),
             GoalTiming::Elapsed(duration) => (duration, "elapsed"),
         };
-        let _ = write!(prefix, " · {} {suffix}", compact_duration(duration));
+        let _ = write!(
+            prefix,
+            " · {} {suffix}",
+            crate::duration::format_duration(duration)
+        );
     }
     format!("{prefix} · {slug}")
-}
-
-pub(crate) fn compact_duration(duration: std::time::Duration) -> String {
-    let seconds = duration.as_secs();
-    if seconds >= 3_600 {
-        format!("{}h{:02}m", seconds / 3_600, seconds % 3_600 / 60)
-    } else if seconds >= 60 {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{seconds}s")
-    }
 }
 
 #[cfg(test)]
@@ -213,7 +209,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Goal · Working · 1m left · Recover oversized context requests without…"
+            "Goal · Working · 1m 30s left · Recover oversized context requests without…"
         );
         assert!(!text.contains("revision"));
         assert!(!text.contains("round"));
@@ -241,7 +237,7 @@ mod tests {
         assert!(text.contains("Cause: Time limit reached"));
         assert!(text.contains("Reason: Configured time limit elapsed"));
         assert!(text.contains("Work turns: 3"));
-        assert!(text.contains("Timing: Bounded · requested 30m"));
+        assert!(text.contains("Timing: Bounded · requested 30m 00s"));
         assert!(!text.to_ascii_lowercase().contains("revision"));
         assert!(!text.to_ascii_lowercase().contains("round"));
     }

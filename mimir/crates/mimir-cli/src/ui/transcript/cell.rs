@@ -372,7 +372,12 @@ fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<Linke
     ];
     if let Some(duration_ms) = transcript.duration_ms {
         header.push(Span::styled(
-            format!(" · {duration_ms}ms"),
+            format!(
+                " · {}",
+                crate::duration::format_tool_duration(std::time::Duration::from_millis(
+                    duration_ms
+                ))
+            ),
             theme::muted_style(),
         ));
     }
@@ -411,9 +416,7 @@ fn thinking_lines(
         ThinkingState::Complete => Line::from(Span::styled(
             format!(
                 "∴︎ Thought for {}",
-                crate::ui::status_band::format_duration(std::time::Duration::from_secs(
-                    elapsed_secs
-                ))
+                crate::duration::format_duration(std::time::Duration::from_secs(elapsed_secs))
             ),
             theme::thinking_label_style(),
         )),
@@ -463,7 +466,7 @@ fn streaming_thinking_header(elapsed_secs: u64, animation_tick: u64) -> Line<'st
     spans.push(Span::styled(
         format!(
             " ({})",
-            crate::ui::status_band::format_duration(std::time::Duration::from_secs(elapsed_secs))
+            crate::duration::format_duration(std::time::Duration::from_secs(elapsed_secs))
         ),
         theme::thinking_label_style(),
     ));

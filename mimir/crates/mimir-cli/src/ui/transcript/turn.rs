@@ -591,7 +591,7 @@ fn fold_thought(segments: &mut [RenderedSegment], folded_ms: &mut Option<u64>, w
     };
     let label = format!(
         "∴︎ {}",
-        crate::ui::status_band::format_duration(Duration::from_secs(duration_ms / 1_000))
+        crate::duration::format_duration(Duration::from_secs(duration_ms / 1_000))
     );
     let mut lines = segment.lines.to_vec();
     let first = &mut lines[0];
@@ -964,7 +964,10 @@ fn work_duration_lines(duration: Duration, width: u16) -> Vec<Line<'static>> {
         ))];
     }
 
-    let label = format!(" Worked for {} ", format_work_duration(duration));
+    let label = format!(
+        " Worked for {} ",
+        crate::duration::format_duration(duration)
+    );
     let prefix_width = prefix.chars().count();
     let available = width.saturating_sub(prefix_width);
     let mut spans = vec![Span::styled(prefix, theme::block_border_style())];
@@ -983,21 +986,6 @@ fn work_duration_lines(duration: Duration, width: u16) -> Vec<Line<'static>> {
     }
 
     vec![Line::from(spans)]
-}
-
-fn format_work_duration(duration: Duration) -> String {
-    let total_seconds = duration.as_secs().max(1);
-    let seconds = total_seconds % 60;
-    let total_minutes = total_seconds / 60;
-    if total_minutes == 0 {
-        return format!("{seconds}s");
-    }
-    let minutes = total_minutes % 60;
-    let hours = total_minutes / 60;
-    if hours == 0 {
-        return format!("{minutes}m {seconds:02}s");
-    }
-    format!("{hours}h {minutes:02}m {seconds:02}s")
 }
 
 fn take_chars(text: &str, width: usize) -> String {

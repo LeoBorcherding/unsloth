@@ -229,7 +229,7 @@ mod tests {
         .collect::<Vec<_>>()
         .join("\n");
 
-        assert!(rendered.contains("Timing: 1m remaining"));
+        assert!(rendered.contains("Timing: 1m 30s remaining"));
     }
 
     #[test]
