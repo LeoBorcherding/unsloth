@@ -331,6 +331,11 @@ impl App {
     ) -> bool {
         let point = SelectionPoint::new(mouse_event.column, mouse_event.row);
         let overlay_is_open = self.state.view.overlay.is_open();
+        let selecting_prompt = self
+            .state
+            .view
+            .input_area
+            .is_some_and(|area| self.state.view.text_selection.is_screen_selection_in(area));
         match mouse_event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if overlay_is_open {
@@ -354,11 +359,10 @@ impl App {
                 {
                     return false;
                 }
-                if self
-                    .state
-                    .view
-                    .messages_area
-                    .is_some_and(|area| area.contains(point.into()))
+                if [self.state.view.messages_area, self.state.view.input_area]
+                    .into_iter()
+                    .flatten()
+                    .any(|area| area.contains(point.into()))
                 {
                     if let Some(transcript_point) = self.transcript_point_for_selection(point) {
                         self.state
@@ -376,7 +380,7 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left)
                 if self.state.view.text_selection.is_active() =>
             {
-                if overlay_is_open {
+                if overlay_is_open || selecting_prompt {
                     self.state.view.text_selection.drag_to(point);
                 } else if let Some(transcript_point) = self.transcript_point_for_selection(point) {
                     self.state
@@ -386,14 +390,14 @@ impl App {
                 } else {
                     self.state.view.text_selection.drag_to(point);
                 }
-                if !overlay_is_open {
+                if !overlay_is_open && !selecting_prompt {
                     self.update_selection_autoscroll(point);
                 }
                 self.state.request_redraw();
                 true
             }
             MouseEventKind::Up(MouseButton::Left) if self.state.view.text_selection.is_active() => {
-                let text = if overlay_is_open {
+                let text = if overlay_is_open || selecting_prompt {
                     self.state.view.text_selection.finish_at(point)
                 } else if let Some(transcript_point) = self.transcript_point_for_selection(point) {
                     self.state

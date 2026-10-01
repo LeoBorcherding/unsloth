@@ -145,6 +145,11 @@ pub(crate) fn prepare_app_view(
         }
     }
     app.state.view.messages_area = Some(areas.messages);
+    app.state.view.input_area = Some(prompt::prompt_selection_area(
+        app,
+        areas.input,
+        prompt_cache,
+    ));
     app.state.view.root_area = Some(areas.root);
     app.state.view.warnings_notice_area = areas
         .composer_help
@@ -238,6 +243,10 @@ pub(crate) fn update_selection_snapshot(
         || prepared.scene.selected_view == Some(mimir_plugin::ViewExtent::Terminal)
     {
         SelectionSnapshot::from_buffer(buffer, prepared.areas.root)
+    } else if let Some(area) = app.state.view.input_area
+        && app.state.view.text_selection.is_screen_selection_in(area)
+    {
+        SelectionSnapshot::from_buffer(buffer, area)
     } else {
         match &prepared.content {
             PreparedContent::Plugin | PreparedContent::Goal(_) | PreparedContent::Plan(_) => {

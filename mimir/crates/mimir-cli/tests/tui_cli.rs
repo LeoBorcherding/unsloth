@@ -108,6 +108,58 @@ fn keymaps_card_is_compact_inline_help_in_the_real_tui() {
     assert!(!output.contains("cleanup timed out"));
 }
 
+#[test]
+fn composer_selection_copies_draft_in_the_real_tui() {
+    use base64::Engine as _;
+
+    let draft = "copy this draft";
+    let encoded = base64::engine::general_purpose::STANDARD.encode(draft);
+    for copy_on_release in [true, false] {
+        let sandbox = ProcessSandbox::offline("http://127.0.0.1:1/v1");
+        let mut tui = PtyProcess::spawn(&sandbox, &[], 30, 100);
+        tui.wait_for_screen("? keymaps");
+        tui.type_text(draft);
+        tui.wait_for_screen(draft);
+        let screen = tui.screen_snapshot();
+        let (rows, cols) = screen.size();
+        let (column, row) = (0..rows)
+            .find_map(|row| {
+                let text = (0..cols)
+                    .map(|col| screen.cell(row, col).unwrap().contents())
+                    .collect::<String>();
+                text.find(draft).map(|byte| {
+                    let column = ratatui::text::Span::raw(&text[..byte]).width();
+                    (u16::try_from(column).unwrap(), row)
+                })
+            })
+            .expect("draft should be visible");
+        let end = column + u16::try_from(draft.len()).unwrap() - 1;
+        // SGR mouse coordinates are one-based; 0 presses, 32 drags, m releases.
+        tui.send(format!("\x1b[<0;{};{}M", column + 1, row + 1).as_bytes());
+        tui.send(format!("\x1b[<32;{};{}M", end + 1, row + 1).as_bytes());
+        if copy_on_release {
+            tui.send(format!("\x1b[<0;{};{}m", end + 1, row + 1).as_bytes());
+        } else {
+            tui.send(CTRL_C);
+        }
+        // This frame is also a barrier for the preceding copy event, and proves
+        // that selection/Copy didn't delete or submit the draft.
+        tui.type_text("!");
+        tui.wait_for_screen("copy this draft!");
+        let raw = tui.raw_output();
+        assert!(
+            raw.contains(&format!("\x1b]52;c;{encoded}\x07")),
+            "copy_on_release={copy_on_release}: no matching clipboard payload; screen:\n{}",
+            tui.screen()
+        );
+        tui.send(b"\x15");
+        tui.send(CTRL_C);
+        tui.send(CTRL_C);
+        let output = tui.finish();
+        assert!(!output.contains("cleanup timed out"));
+    }
+}
+
 fn keymap_cell<'a>(screen: &'a vt100::Screen, token: &str) -> &'a vt100::Cell {
     let (rows, cols) = screen.size();
     for row in 0..rows {

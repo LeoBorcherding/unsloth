@@ -53,12 +53,34 @@ struct PreparedPromptInput {
     projection: Option<PromptProjection>,
 }
 
+impl PreparedPromptInput {
+    fn layout(&self, area: Rect, frame: PromptFrame) -> (u16, Rect) {
+        let (marker_y, mut editor_area) =
+            prompt_layout_with_gutter(area, self.line_count, self.gutter_width);
+        editor_area.width = editor_area.width.saturating_sub(frame.right_border_width());
+        (marker_y, editor_area)
+    }
+}
+
 pub(super) fn prompt_input_line_count_cached(
     app: &App,
     prompt_width: u16,
     cache: &mut PromptRenderCache,
 ) -> usize {
     prepare_prompt_input(app, prompt_width, true, PromptFrame::FullBorder, cache).line_count
+}
+
+pub(in crate::ui) fn prompt_selection_area(
+    app: &App,
+    area: Rect,
+    cache: &mut PromptRenderCache,
+) -> Rect {
+    if super::prompt_area_uses_full_width(app) {
+        return area;
+    }
+    prepare_prompt_input(app, area.width, true, PromptFrame::FullBorder, cache)
+        .layout(area, PromptFrame::FullBorder)
+        .1
 }
 
 pub(crate) fn prompt_navigation_width(app: &App, prompt_width: u16) -> u16 {
@@ -137,9 +159,7 @@ fn render_prompt_input(
     }
     let marker = prompt_marker(input_mode);
     let prepared = prepare_prompt_input(app, area.width, cursor_enabled, frame, cache);
-    let (marker_y, mut editor_area) =
-        prompt_layout_with_gutter(area, prepared.line_count, prepared.gutter_width);
-    editor_area.width = editor_area.width.saturating_sub(frame.right_border_width());
+    let (marker_y, editor_area) = prepared.layout(area, frame);
     render_prompt_marker(
         area,
         marker_y,
