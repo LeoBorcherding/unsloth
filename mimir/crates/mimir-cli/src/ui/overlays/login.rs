@@ -1,622 +1,345 @@
+//! Provider setup rendered inside the model dialog body. The stages and their input remain
+//! owned by `LoginOverlay`; this module only lays them out within the space the dialog gives.
+
 use ratatui::{
     buffer::Buffer,
-    layout::{Alignment, Rect},
+    layout::Rect,
     style::Style,
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
+    widgets::{Paragraph, Widget, Wrap},
 };
 
-use crate::{
-    llm::connection::ConnectionDraft,
-    state::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod},
-};
+use crate::state::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod};
 
-use super::super::{
-    layout::{centered_rect, pad_to_width},
-    theme::{error_color, modal_bg, subtle_color, text_color},
-};
-use super::shell::{
-    dialog_content_row as content_row, dialog_footer_row as footer_row, empty_list_line,
-    justify_between, key_hints, render_dialog_header, render_editor, render_field_label,
-    render_inline_editor, render_modal_frame, render_selectable_list,
-};
+use super::super::theme::{error_color, modal_bg, subtle_color, text_color};
+use super::shell::{RowFocus, render_editor, render_field_label, render_rows, row_line};
 
-const LOGIN_DIALOG_WIDTH: u16 = 64;
-const LOGIN_CREDENTIALS_HEIGHT: u16 = 15;
-const LOGIN_API_KEY_HEIGHT: u16 = 9;
-const LOGIN_VALIDATING_HEIGHT: u16 = 9;
-
-const LOGIN_OAUTH_HEIGHT: u16 = 12;
-const PROVIDER_PICKER_HEIGHT: u16 = 18;
-const MODEL_PICKER_HEIGHT: u16 = 15;
-const LOGIN_HEADER_LABEL: &str = "Connect provider";
-const CUSTOM_HEADER_LABEL: &str = "Custom provider";
-const MODEL_HEADER_LABEL: &str = "Select model";
-const CONTENT_INSET_X: u16 = 2;
-const PROVIDER_FILTER_ROW: u16 = 2;
-const PROVIDER_LIST_ROW: u16 = 4;
-const PROVIDER_VISIBLE_ROWS: u16 = 9;
-const NAME_LABEL_ROW: u16 = 2;
-const NAME_EDITOR_ROW: u16 = 3;
-const BASE_URL_LABEL_ROW: u16 = 5;
-const BASE_URL_EDITOR_ROW: u16 = 6;
-const API_KEY_LABEL_ROW: u16 = 8;
-const API_KEY_EDITOR_ROW: u16 = 9;
-const ERROR_ROW: u16 = 11;
-const VALIDATING_ROW: u16 = 3;
-const MODEL_FILTER_ROW: u16 = 2;
-const MODEL_LIST_ROW: u16 = 4;
-const MODEL_VISIBLE_ROWS: u16 = 7;
 const OPENAI_CHAT_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
-pub(super) fn render_login_overlay(
-    login: &LoginOverlay,
-    area: Rect,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
+pub(super) fn setup_hints(login: &LoginOverlay) -> Vec<(&'static str, &'static str)> {
     match login.stage {
-        LoginStage::ProviderList => {
-            render_provider_picker(login, area, cursor_visible, buf);
-        }
-        LoginStage::ProviderApiKey => render_provider_api_key(login, area, cursor_visible, buf),
+        LoginStage::ProviderApiKey => vec![("↵", "save key"), ("Esc", "back")],
         LoginStage::CustomCredentials => {
-            render_custom_credentials(login, area, cursor_visible, buf);
+            let submit = if login.editing.is_some() {
+                "save"
+            } else {
+                "validate"
+            };
+            vec![("Tab", "next field"), ("↵", submit), ("Esc", "back")]
         }
-        LoginStage::Validating => render_login_validating(login, area, buf),
-
-        LoginStage::OAuthMethod => render_oauth_method_picker(login, area, buf),
-        LoginStage::OAuthBrowserCode => render_oauth_browser_code(login, area, cursor_visible, buf),
-
-        LoginStage::OAuthDeviceCode => render_oauth_device_code(login, area, buf),
-        LoginStage::ModelPicker => render_model_picker(login, area, cursor_visible, buf),
+        LoginStage::OAuthMethod => vec![("↑↓", "choose"), ("↵", "start"), ("Esc", "back")],
+        LoginStage::OAuthBrowserCode => vec![("↵", "exchange"), ("Esc", "methods")],
+        LoginStage::OAuthDeviceCode => vec![("Esc", "methods")],
+        LoginStage::Validating => vec![("Esc", "back")],
     }
 }
 
-fn render_provider_picker(
+pub(super) fn render_setup(
     login: &LoginOverlay,
     area: Rect,
     cursor_visible: bool,
     buf: &mut Buffer,
 ) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        PROVIDER_PICKER_HEIGHT,
-        LOGIN_HEADER_LABEL,
-        buf,
-    );
-    render_inline_editor(
-        &login.provider_filter,
-        content_row(inner, PROVIDER_FILTER_ROW),
-        cursor_visible,
-        buf,
-    );
-    let provider_area = Rect::new(
-        inner.x + CONTENT_INSET_X,
-        inner.y + PROVIDER_LIST_ROW,
-        inner.width.saturating_sub(CONTENT_INSET_X * 2),
-        PROVIDER_VISIBLE_ROWS,
-    );
-
-    render_selectable_list(
-        provider_lines(login, provider_area.width),
-        (login.provider_choice_count() > 0).then_some(login.selected_provider),
-        "",
-        provider_area,
-        Style::default().fg(text_color()).bg(modal_bg()),
-        buf,
-    );
-    render_error(
-        login,
-        inner,
-        PROVIDER_LIST_ROW + PROVIDER_VISIBLE_ROWS + 1,
-        buf,
-    );
-    render_footer(&provider_footer(login), inner, buf);
-}
-
-fn render_provider_api_key(
-    login: &LoginOverlay,
-    area: Rect,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        LOGIN_API_KEY_HEIGHT,
-        LOGIN_HEADER_LABEL,
-        buf,
-    );
-    let provider_name = login
-        .selected_provider_entry()
-        .map_or("Provider", |entry| entry.name.as_str());
-    Paragraph::new(Span::styled(
-        format!("{provider_name} API Key"),
-        Style::default().fg(text_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 2), buf);
-    render_editor(
-        &login.api_key,
-        content_row(inner, 3),
-        true,
-        cursor_visible,
-        None,
-        buf,
-    );
-    render_error(login, inner, 5, buf);
-    render_footer("enter save · esc providers", inner, buf);
-}
-
-fn render_custom_credentials(
-    login: &LoginOverlay,
-    area: Rect,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        LOGIN_CREDENTIALS_HEIGHT,
-        CUSTOM_HEADER_LABEL,
-        buf,
-    );
-
-    render_field_label(
-        "Name",
-        login.active_field == LoginField::Name,
-        content_row(inner, NAME_LABEL_ROW),
-        buf,
-    );
-    render_editor(
-        &login.name,
-        content_row(inner, NAME_EDITOR_ROW),
-        login.active_field == LoginField::Name,
-        cursor_visible,
-        Some("provider name"),
-        buf,
-    );
-
-    render_field_label(
-        "Base URL",
-        login.active_field == LoginField::BaseUrl,
-        content_row(inner, BASE_URL_LABEL_ROW),
-        buf,
-    );
-    render_editor(
-        &login.base_url,
-        content_row(inner, BASE_URL_EDITOR_ROW),
-        login.active_field == LoginField::BaseUrl,
-        cursor_visible,
-        Some(OPENAI_CHAT_DEFAULT_BASE_URL),
-        buf,
-    );
-
-    render_field_label(
-        "API Key",
-        login.active_field == LoginField::ApiKey,
-        content_row(inner, API_KEY_LABEL_ROW),
-        buf,
-    );
-    render_editor(
-        &login.api_key,
-        content_row(inner, API_KEY_EDITOR_ROW),
-        login.active_field == LoginField::ApiKey,
-        cursor_visible,
-        Some("optional"),
-        buf,
-    );
-
-    render_error(login, inner, ERROR_ROW, buf);
-    render_footer("tab next field · enter save · esc back", inner, buf);
-}
-
-fn render_login_validating(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        LOGIN_VALIDATING_HEIGHT,
-        LOGIN_HEADER_LABEL,
-        buf,
-    );
-    Paragraph::new(Span::styled(
-        format!("Fetching models from {}...", validating_label(login)),
-        Style::default().fg(text_color()).bg(modal_bg()),
-    ))
-    .alignment(Alignment::Center)
-    .render(content_row(inner, VALIDATING_ROW), buf);
-}
-
-fn render_oauth_method_picker(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        LOGIN_VALIDATING_HEIGHT,
-        LOGIN_HEADER_LABEL,
-        buf,
-    );
-    Paragraph::new(Span::styled(
-        "Choose ChatGPT login method",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 2), buf);
-    let lines = [OAuthLoginMethod::BrowserCode, OAuthLoginMethod::DeviceCode]
-        .into_iter()
-        .map(|method| {
-            let marker = if method == login.oauth_method {
-                ">"
-            } else {
-                " "
-            };
-            Line::from(Span::styled(
-                format!("{marker} {}", method.label()),
-                Style::default().fg(text_color()).bg(modal_bg()),
-            ))
-        })
-        .collect::<Vec<_>>();
-    Paragraph::new(lines).render(
-        Rect::new(
-            inner.x + CONTENT_INSET_X,
-            inner.y + 4,
-            inner.width.saturating_sub(CONTENT_INSET_X * 2),
-            2,
+    if area.is_empty() {
+        return;
+    }
+    match login.stage {
+        LoginStage::ProviderApiKey => render_api_key(login, area, cursor_visible, buf),
+        LoginStage::CustomCredentials => render_custom(login, area, cursor_visible, buf),
+        LoginStage::Validating => render_text(
+            vec![text(format!(
+                "Fetching models from {}...",
+                validating_label(login)
+            ))],
+            area,
+            buf,
         ),
-        buf,
-    );
-    render_error(login, inner, 7, buf);
-    render_footer("↑/↓ choose · enter start · esc providers", inner, buf);
+        LoginStage::OAuthMethod => render_oauth_method(login, area, buf),
+        LoginStage::OAuthBrowserCode => render_browser_code(login, area, cursor_visible, buf),
+        LoginStage::OAuthDeviceCode => render_device_code(login, area, buf),
+    }
+    render_error(login, area, buf);
 }
 
-fn render_oauth_browser_code(
-    login: &LoginOverlay,
-    area: Rect,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        LOGIN_CREDENTIALS_HEIGHT,
-        LOGIN_HEADER_LABEL,
-        buf,
+fn render_api_key(login: &LoginOverlay, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
+    let rows = Rows::new(area, 0);
+    if let Some(row) = rows.at(0) {
+        Paragraph::new(text(format!("{} API key", login.provider_name()))).render(row, buf);
+    }
+    if let Some(row) = rows.full_width(1) {
+        render_editor(&login.api_key, row, true, cursor_visible, None, buf);
+    }
+    if let Some(row) = rows.at(3) {
+        Paragraph::new(subtle(
+            "Saved to your global auth.json before model discovery.".to_string(),
+        ))
+        .render(row, buf);
+    }
+}
+
+/// The three fields scroll so the focused one stays visible on short terminals.
+fn render_custom(login: &LoginOverlay, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
+    let fields = [
+        ("Name", LoginField::Name, &login.name, Some("provider name")),
+        (
+            "Base URL",
+            LoginField::BaseUrl,
+            &login.base_url,
+            Some(OPENAI_CHAT_DEFAULT_BASE_URL),
+        ),
+        (
+            "API Key",
+            LoginField::ApiKey,
+            &login.api_key,
+            Some(if login.editing.is_some() {
+                "unchanged"
+            } else {
+                "optional"
+            }),
+        ),
+    ];
+    let active = fields
+        .iter()
+        .position(|(_, field, _, _)| *field == login.active_field)
+        .unwrap_or(0);
+    let active_bottom = u16::try_from(active * 3 + 2).unwrap_or(u16::MAX);
+    let offset = active_bottom.saturating_sub(area.height.saturating_sub(1));
+    let rows = Rows::new(area, offset);
+    for (index, (label, field, editor, placeholder)) in fields.into_iter().enumerate() {
+        let top = u16::try_from(index * 3).unwrap_or(u16::MAX);
+        let focused = field == login.active_field;
+        if let Some(row) = rows.at(top) {
+            render_field_label(label, focused, row, buf);
+        }
+        if let Some(row) = rows.full_width(top + 1) {
+            render_editor(editor, row, focused, cursor_visible, placeholder, buf);
+        }
+    }
+}
+
+fn render_oauth_method(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
+    let rows = Rows::new(area, 0);
+    if let Some(row) = rows.at(0) {
+        Paragraph::new(subtle("Choose a ChatGPT login method".to_string())).render(row, buf);
+    }
+    let methods = [OAuthLoginMethod::BrowserCode, OAuthLoginMethod::DeviceCode];
+    let selected = methods
+        .iter()
+        .position(|method| *method == login.oauth_method);
+    let list = Rect::new(
+        area.x,
+        area.y.saturating_add(2),
+        area.width,
+        area.height.saturating_sub(2).min(2),
     );
-    Paragraph::new(Span::styled(
-        "A browser window should open. If not, use this URL:",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 2), buf);
+    let lines = methods
+        .iter()
+        .map(|method| {
+            row_line(
+                vec![Span::styled(
+                    method.label().to_string(),
+                    Style::default().fg(text_color()).bg(modal_bg()),
+                )],
+                Vec::new(),
+                list.width.saturating_sub(2),
+            )
+        })
+        .collect();
+    render_rows(lines, selected, 0, RowFocus::Focused, list, buf);
+}
+
+fn render_browser_code(login: &LoginOverlay, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
     let url = login
         .oauth_authorization_url
         .as_deref()
         .unwrap_or("Starting browser login...");
-    Paragraph::new(Span::styled(
-        url,
-        Style::default().fg(text_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 3), buf);
-    Paragraph::new(Span::styled(
-        "Paste callback URL or code:",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 6), buf);
+    let instructions = vec![
+        subtle("A browser window should open. If not, use this URL:".to_string()),
+        text(url.to_string()),
+        Line::default(),
+        subtle("Paste the callback URL or code:".to_string()),
+    ];
+    let editor_row = area.height.saturating_sub(2).max(1);
+    Paragraph::new(instructions)
+        .wrap(Wrap { trim: false })
+        .render(Rect::new(area.x, area.y, area.width, editor_row), buf);
     render_editor(
         &login.api_key,
-        content_row(inner, 7),
+        Rect::new(
+            area.x.saturating_sub(1),
+            area.y + editor_row,
+            area.width.saturating_add(2),
+            1,
+        ),
         true,
         cursor_visible,
         Some("callback URL or code"),
         buf,
     );
-    render_error(login, inner, 10, buf);
-    render_footer("enter exchange · esc methods", inner, buf);
 }
 
-fn render_oauth_device_code(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
-    let inner = render_modal_shell(
-        area,
-        LOGIN_DIALOG_WIDTH,
-        LOGIN_OAUTH_HEIGHT,
-        LOGIN_HEADER_LABEL,
-        buf,
-    );
+fn render_device_code(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
     let (url, code) = login
         .oauth_device_code
         .as_ref()
         .map_or(("Requesting login code...", ""), |info| {
             (info.verification_uri.as_str(), info.user_code.as_str())
         });
-    Paragraph::new(Span::styled(
-        "Open this URL in your browser:",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 2), buf);
-    Paragraph::new(Span::styled(
-        url,
-        Style::default().fg(text_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 3), buf);
-    Paragraph::new(Span::styled(
-        "Enter this code:",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .render(content_row(inner, 5), buf);
-    Paragraph::new(Span::styled(
-        code,
-        Style::default().fg(text_color()).bg(modal_bg()),
-    ))
-    .alignment(Alignment::Center)
-    .render(content_row(inner, 6), buf);
-    Paragraph::new(Span::styled(
-        "Waiting for ChatGPT approval...",
-        Style::default().fg(subtle_color()).bg(modal_bg()),
-    ))
-    .alignment(Alignment::Center)
-    .render(content_row(inner, 8), buf);
-    render_footer("esc providers", inner, buf);
-}
-
-fn render_model_picker(login: &LoginOverlay, area: Rect, cursor_visible: bool, buf: &mut Buffer) {
-    let inner = render_modal_shell(
+    render_text(
+        vec![
+            subtle("Open this URL in your browser:".to_string()),
+            text(url.to_string()),
+            subtle("Enter this code:".to_string()),
+            text(code.to_string()),
+            Line::default(),
+            subtle("Waiting for ChatGPT approval...".to_string()),
+        ],
         area,
-        LOGIN_DIALOG_WIDTH,
-        MODEL_PICKER_HEIGHT,
-        MODEL_HEADER_LABEL,
         buf,
     );
-
-    render_inline_editor(
-        &login.model_filter,
-        content_row(inner, MODEL_FILTER_ROW),
-        cursor_visible,
-        buf,
-    );
-
-    let model_area = Rect::new(
-        inner.x + CONTENT_INSET_X,
-        inner.y + MODEL_LIST_ROW,
-        inner.width.saturating_sub(CONTENT_INSET_X * 2),
-        MODEL_VISIBLE_ROWS,
-    );
-    let filtered_models = login.filtered_models();
-    render_selectable_list(
-        model_lines(login, &filtered_models, model_area.width),
-        selected_model_index(filtered_models.len(), login.selected_model),
-        "",
-        model_area,
-        Style::default().fg(text_color()).bg(modal_bg()),
-        buf,
-    );
-
-    render_footer("↑/↓ choose · enter connect · esc back", inner, buf);
 }
 
-fn render_modal_shell(
-    area: Rect,
-    width: u16,
-    height: u16,
-    label: &'static str,
-    buf: &mut Buffer,
-) -> Rect {
-    let modal = centered_rect(area, width, height);
-    let inner = render_modal_frame(modal, buf);
-    render_dialog_header(label, content_row(inner, 0), buf);
-    inner
+fn render_text(lines: Vec<Line<'static>>, area: Rect, buf: &mut Buffer) {
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .render(area, buf);
 }
 
-fn render_footer(text: &str, inner: Rect, buf: &mut Buffer) {
-    Paragraph::new(key_hints(text, Style::default().bg(modal_bg()))).render(footer_row(inner), buf);
-}
-
-fn render_error(login: &LoginOverlay, inner: Rect, row: u16, buf: &mut Buffer) {
-    if let Some(error) = &login.error {
-        Paragraph::new(Span::styled(
-            error.clone(),
-            Style::default().fg(error_color()).bg(modal_bg()),
-        ))
-        .render(content_row(inner, row), buf);
-    }
-}
-
-fn provider_lines(login: &LoginOverlay, row_width: u16) -> Vec<Line<'static>> {
-    let mut lines = login
-        .filtered_providers()
-        .into_iter()
-        .map(|entry| {
-            let row = justify_between(
-                entry.name.as_str(),
-                login.provider_status_label(entry),
-                row_width,
-            );
-            Line::from(Span::styled(
-                row,
-                Style::default().fg(text_color()).bg(modal_bg()),
-            ))
-        })
-        .collect::<Vec<_>>();
-    if login.custom_provider_is_visible() {
-        lines.push(Line::from(Span::styled(
-            pad_to_width("+ Custom provider".to_string(), row_width),
-            Style::default().fg(text_color()).bg(modal_bg()),
-        )));
-    }
-
-    if lines.is_empty() {
-        lines.push(empty_list_line("No providers found", row_width));
-    }
-    lines
-}
-
-fn provider_footer(login: &LoginOverlay) -> String {
-    let total = login.provider_choice_count();
-    let selected = if total == 0 {
-        0
-    } else {
-        login.selected_provider.saturating_add(1)
+fn render_error(login: &LoginOverlay, area: Rect, buf: &mut Buffer) {
+    let Some(error) = &login.error else {
+        return;
     };
-    format!("↑/↓ choose · enter select · esc back · {selected}/{total}")
-}
-
-fn model_lines(login: &LoginOverlay, models: &[&str], row_width: u16) -> Vec<Line<'static>> {
-    if models.is_empty() {
-        return vec![empty_list_line("No models found", row_width)];
-    }
-
-    models
-        .iter()
-        .map(|model| {
-            Line::from(Span::styled(
-                pad_to_width(login.model_display(model), row_width),
-                Style::default().fg(text_color()).bg(modal_bg()),
-            ))
-        })
-        .collect()
+    let row = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
+    Paragraph::new(Span::styled(
+        error.clone(),
+        Style::default().fg(error_color()).bg(modal_bg()),
+    ))
+    .render(row, buf);
 }
 
 fn validating_label(login: &LoginOverlay) -> String {
-    login
-        .pending_connection
-        .as_ref()
-        .map_or_else(|| "provider".to_string(), ConnectionDraft::status_label)
+    login.pending_connection().map_or_else(
+        || login.provider_name(),
+        crate::llm::connection::ConnectionDraft::status_label,
+    )
 }
 
-const fn selected_model_index(model_count: usize, selected: usize) -> Option<usize> {
-    if model_count == 0 {
-        None
-    } else {
-        Some(selected)
+fn text(content: String) -> Line<'static> {
+    Line::from(Span::styled(
+        content,
+        Style::default().fg(text_color()).bg(modal_bg()),
+    ))
+}
+
+fn subtle(content: String) -> Line<'static> {
+    Line::from(Span::styled(
+        content,
+        Style::default().fg(subtle_color()).bg(modal_bg()),
+    ))
+}
+
+/// Content rows of a scrolled setup body; rows outside the body are skipped. The last row is
+/// reserved for errors.
+struct Rows {
+    area: Rect,
+    offset: u16,
+}
+
+impl Rows {
+    const fn new(area: Rect, offset: u16) -> Self {
+        Self { area, offset }
+    }
+
+    fn at(&self, row: u16) -> Option<Rect> {
+        let row = row.checked_sub(self.offset)?;
+        (row < self.area.height.saturating_sub(1))
+            .then(|| Rect::new(self.area.x, self.area.y + row, self.area.width, 1))
+    }
+
+    /// Editors draw their own prompt one cell into the dialog padding.
+    fn full_width(&self, row: u16) -> Option<Rect> {
+        self.at(row).map(|area| {
+            Rect::new(
+                area.x.saturating_sub(1),
+                area.y,
+                area.width.saturating_add(2),
+                1,
+            )
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{buffer::Buffer, layout::Rect};
-    use std::collections::HashMap;
-
     use mimir_provider::registry::ProviderRegistry;
+    use ratatui::{buffer::Buffer, layout::Rect};
 
-    use super::super::shell::test_support::{buffer_row, buffer_text};
+    use super::super::shell::test_support::buffer_text;
     use super::*;
 
     #[test]
-    fn provider_rows_render_configuration_statuses_and_count() {
-        let registry = ProviderRegistry::builtin();
-        let providers = ["openrouter", "ollama"]
-            .into_iter()
-            .map(|id| {
-                registry
-                    .provider(id)
-                    .expect("test provider should exist")
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        let mut login =
-            LoginOverlay::with_provider_credentials_and_providers(1, HashMap::new(), providers);
-        login.remember_provider_api_key("openrouter".to_string(), "key".to_string());
-        login.open_provider_list();
-        login.selected_provider = login
-            .providers()
-            .iter()
-            .position(|entry| entry.id == "openrouter")
-            .unwrap();
-        let area = Rect::new(0, 0, 90, 24);
-        let mut buffer = Buffer::empty(area);
-
-        render_provider_picker(&login, area, true, &mut buffer);
-
-        let text = buffer_text(&buffer);
-        assert!(text.contains("OpenRouter"));
-        assert!(text.contains("configured"));
-        assert!(text.contains("Ollama"));
-        assert!(
-            text.contains("checking") || text.contains("reachable") || text.contains("unreachable")
-        );
-        assert!(text.contains('/'));
-    }
-
-    #[test]
-    fn custom_credentials_render_visible_optional_api_key() {
-        let mut login = LoginOverlay::new(1);
-        login.open_custom_connection();
+    fn custom_setup_renders_visible_optional_key_and_placeholder_base_url() {
+        let mut login = LoginOverlay::custom();
         login.name.insert_str("Local");
         login.api_key.insert_str("sk-visible-test");
         login.active_field = LoginField::ApiKey;
-        let area = Rect::new(0, 0, 90, 24);
-        let mut buffer = Buffer::empty(area);
+        let area = Rect::new(1, 0, 60, 10);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 62, 10));
 
-        render_custom_credentials(&login, area, true, &mut buffer);
-
-        let text = buffer_text(&buffer);
-        assert!(text.contains(CUSTOM_HEADER_LABEL));
-        assert!(text.contains('╱'));
-        assert!(text.contains("Name"));
-        assert!(text.contains("Base URL"));
-        assert!(text.contains("API Key"));
-        assert!(text.contains("sk-visible-test"));
-    }
-
-    #[test]
-    fn custom_base_url_is_placeholder_only() {
-        let mut login = LoginOverlay::new(1);
-        login.open_custom_connection();
-        let area = Rect::new(0, 0, 90, 24);
-        let mut buffer = Buffer::empty(area);
-
-        render_custom_credentials(&login, area, true, &mut buffer);
+        render_setup(&login, area, true, &mut buffer);
 
         let text = buffer_text(&buffer);
-        assert!(login.base_url.is_empty());
-        assert!(text.contains("Name"));
-        assert!(text.contains(OPENAI_CHAT_DEFAULT_BASE_URL));
-    }
-
-    #[test]
-    fn login_modal_row_geometry_style_matrix() {
-        let login = LoginOverlay::new(1);
-        let area = Rect::new(0, 0, 90, 24);
-        let mut buffer = Buffer::empty(area);
-        render_provider_picker(&login, area, true, &mut buffer);
-        let modal = centered_rect(area, LOGIN_DIALOG_WIDTH, PROVIDER_PICKER_HEIGHT);
-        for (case, row, expected_label) in [
-            ("modal border excludes header", modal.y, false),
-            ("header is inside modal", modal.y + 1, true),
+        for expected in [
+            "Name",
+            "Base URL",
+            OPENAI_CHAT_DEFAULT_BASE_URL,
+            "API Key",
+            "sk-visible-test",
         ] {
-            let text = buffer_row(&buffer, area, row);
-            assert_eq!(text.contains(LOGIN_HEADER_LABEL), expected_label, "{case}");
+            assert!(text.contains(expected), "{expected}: {text}");
         }
-
-        let rows = model_lines(&login, &["a"], 12);
-        assert_eq!(rows.len(), 1, "single model row");
-        assert_eq!(rows[0].width(), 12, "selectable row fills available width");
-        assert_eq!(
-            rows[0].spans[0].style.bg,
-            Some(modal_bg()),
-            "selectable row modal background"
-        );
     }
 
     #[test]
-    fn model_picker_uses_diagonal_header_and_openrouter_display() {
-        let mut login = LoginOverlay::new(1);
-        let provider = login
-            .providers()
-            .iter()
-            .find(|entry| entry.id == "openrouter")
-            .expect("openrouter provider should exist")
-            .clone();
-        let mut auth = mimir_provider::registry::AuthStore::no_credentials();
-        auth.insert_provider_key("openrouter", "key");
-        login.begin_validating(2, ConnectionDraft::new(provider, auth));
-        login.show_models(vec!["anthropic/claude-sonnet-4.5".to_string()]);
-        let area = Rect::new(0, 0, 90, 24);
-        let mut buffer = Buffer::empty(area);
+    fn short_custom_setup_scrolls_the_focused_field_into_view() {
+        let mut login = LoginOverlay::custom();
+        login.api_key.insert_str("sk-short");
+        login.active_field = LoginField::ApiKey;
+        let area = Rect::new(1, 0, 40, 4);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 42, 4));
 
-        render_model_picker(&login, area, true, &mut buffer);
+        render_setup(&login, area, true, &mut buffer);
 
         let text = buffer_text(&buffer);
-        assert!(text.contains(MODEL_HEADER_LABEL));
-        assert!(text.contains('╱'));
-        assert!(text.contains("openrouter/anthropic/claude-sonnet-4.5"));
-        assert!(!text.contains("Select Model"));
+        assert!(text.contains("API Key"), "{text}");
+        assert!(text.contains("sk-short"), "{text}");
+        assert!(!text.contains("Name"), "{text}");
+    }
+
+    #[test]
+    fn device_code_setup_shows_url_and_code() {
+        let provider = ProviderRegistry::builtin()
+            .provider("chatgpt")
+            .expect("chatgpt provider")
+            .clone();
+        let mut login = LoginOverlay::for_provider(provider);
+        login.begin_oauth_device_login(1);
+        login.show_oauth_device_code(
+            1,
+            crate::oauth::chatgpt::DeviceCodeInfo {
+                user_code: "ABCD-EFGH".to_string(),
+                verification_uri: "https://chatgpt.com/activate".to_string(),
+                interval: std::time::Duration::from_secs(1),
+                expires_in: std::time::Duration::from_mins(10),
+            },
+        );
+        let area = Rect::new(1, 0, 50, 8);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 52, 8));
+
+        render_setup(&login, area, true, &mut buffer);
+
+        let text = buffer_text(&buffer);
+        assert!(text.contains("https://chatgpt.com/activate"));
+        assert!(text.contains("ABCD-EFGH"));
     }
 }

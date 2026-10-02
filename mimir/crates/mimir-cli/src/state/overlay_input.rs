@@ -2,8 +2,8 @@ use crate::commands::{AcceptedCommand, CommandPalette};
 use crate::session::SessionListItem;
 use crate::state::overlay::TreeOverlayActionChoice;
 use crate::state::{
-    AgentsAction, AgentsOverlay, LoginOverlay, LoginStage, ModelChoice, ModelOverlay,
-    ModelOverlayAction, ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay,
+    AgentsAction, AgentsOverlay, LoginOverlay, LoginStage, ModelChoice, ModelFocus, ModelOverlay,
+    ModelPhase, OAuthLoginMethod, Overlay, ProviderKey, ProviderStatus, SessionsOverlay,
     SettingsChange, SettingsOverlay, StatsOverlay, TextEdit, TextEditKey, TextEditModifiers,
     TreeMode, TreeNavigationSelection, TreeOverlay,
 };
@@ -32,12 +32,10 @@ pub(crate) enum OverlayEffect {
     Extensions(crate::state::overlay::ExtensionAction),
     Back,
 
-    OpenModel,
     RefreshProviderModels,
-    OpenProviderConnector,
-
-    ConnectModelChoice(ModelChoice),
+    SelectModel(ModelChoice),
     ToggleModelVisibility(ModelChoice),
+    ReloadSessions,
 
     ContinueInlineCommand {
         text: String,
@@ -70,12 +68,11 @@ pub(crate) enum OverlayEffect {
         verifier: String,
         expected_state: Option<String>,
     },
-    SubmitLogin,
+    SubmitSetup,
 
     CancelChatGptOAuth,
 
     BeginChatGptDeviceOAuth,
-    ConnectModel(String),
     ResumeSession(SessionListItem),
 }
 
@@ -93,15 +90,32 @@ fn caret_edit(action: OverlayInputAction) -> Option<TextEdit> {
 }
 
 impl Overlay {
-    pub(crate) fn handle_input(&mut self, action: OverlayInputAction) -> OverlayEffect {
+    /// `page_rows` is the visible height of the open dialog's list, which sizes paging and decides
+    /// where the retained scroll position moves.
+    pub(crate) fn handle_input(
+        &mut self,
+        action: OverlayInputAction,
+        page_rows: usize,
+    ) -> OverlayEffect {
         match self {
             Self::None => OverlayEffect::None,
             Self::CommandMenu(commands) => handle_command_menu_key(commands, action),
-            Self::Commands(commands) => handle_command_key(commands, action),
-            Self::Login(login) => handle_login_key(login, action),
-            Self::Model(model) => handle_model_key(model, action),
+            Self::Commands(commands) => {
+                let effect = handle_command_key(commands, action, page_rows);
+                commands.reveal(page_rows);
+                effect
+            }
+            Self::Model(model) => {
+                let effect = handle_model_key(model, action, page_rows);
+                model.reveal(page_rows);
+                effect
+            }
             Self::Settings(settings) => handle_settings_key(settings, action),
-            Self::Sessions(sessions) => handle_sessions_key(sessions, action),
+            Self::Sessions(sessions) => {
+                let effect = handle_sessions_key(sessions, action, page_rows);
+                sessions.reveal(page_rows);
+                effect
+            }
 
             Self::Stats(stats) => handle_stats_key(stats, action),
             Self::Extensions(extensions) => extensions.handle_input(action),
@@ -173,7 +187,11 @@ fn handle_stats_key(stats: &mut StatsOverlay, action: OverlayInputAction) -> Ove
     }
 }
 
-fn handle_command_key(commands: &mut CommandPalette, action: OverlayInputAction) -> OverlayEffect {
+fn handle_command_key(
+    commands: &mut CommandPalette,
+    action: OverlayInputAction,
+    page_rows: usize,
+) -> OverlayEffect {
     match action {
         OverlayInputAction::Back => OverlayEffect::Close,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
@@ -186,12 +204,30 @@ fn handle_command_key(commands: &mut CommandPalette, action: OverlayInputAction)
         }
         OverlayInputAction::Activate => prompt_effect_from_filter(commands)
             .unwrap_or_else(|| dispatch_selected_command(commands)),
+        OverlayInputAction::PageUp => {
+            commands.move_selection(-page(page_rows));
+            OverlayEffect::None
+        }
+        OverlayInputAction::PageDown => {
+            commands.move_selection(page(page_rows));
+            OverlayEffect::None
+        }
+        OverlayInputAction::EditText(edit) if edit.ctrl_character() == Some('l') => {
+            commands.filter.clear();
+            commands.clamp_selection();
+            OverlayEffect::None
+        }
         OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
             OverlayEffect::None
         }
-        _ => OverlayEffect::None,
+        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
+            if let Some(edit) = caret_edit(action) {
+                commands.filter.apply_edit(edit);
+            }
+            OverlayEffect::None
+        }
     }
 }
 
@@ -514,50 +550,163 @@ fn settings_effect(settings: &SettingsOverlay, change: Option<SettingsChange>) -
     }
 }
 
-fn handle_model_key(model: &mut ModelOverlay, action: OverlayInputAction) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back if model.mode == ModelOverlayMode::Manage => {
-            model.show_selector();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Back => OverlayEffect::Back,
-        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
-            model.select_previous();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Next | OverlayInputAction::Tab => {
-            model.select_next();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Activate => match model.selected_action() {
-            ModelOverlayAction::ConnectProvider => OverlayEffect::OpenProviderConnector,
-            ModelOverlayAction::SelectModel(choice) => OverlayEffect::ConnectModelChoice(choice),
-            ModelOverlayAction::RefreshProviderModels => OverlayEffect::RefreshProviderModels,
-            ModelOverlayAction::ManageModels => {
-                model.show_manage();
-                OverlayEffect::None
+/// Rows moved by `PageUp` and `PageDown`: one visible page of the list.
+fn page(page_rows: usize) -> isize {
+    isize::try_from(page_rows.max(1)).unwrap_or(isize::MAX)
+}
+
+fn handle_model_key(
+    model: &mut ModelOverlay,
+    action: OverlayInputAction,
+    page_rows: usize,
+) -> OverlayEffect {
+    if let ModelPhase::Setup(login) = &mut model.phase {
+        return match handle_setup_key(login, action) {
+            SetupInput::Stay(effect) => effect,
+            SetupInput::Leave(effect) => {
+                model.leave_setup();
+                effect
             }
-            ModelOverlayAction::ToggleModel(choice) => OverlayEffect::ToggleModelVisibility(choice),
-            ModelOverlayAction::None => OverlayEffect::None,
-        },
-        OverlayInputAction::EditText(edit) => {
-            model.apply_filter_edit(edit);
+        };
+    }
+    if matches!(model.phase, ModelPhase::Pending { .. }) {
+        return if action == OverlayInputAction::Back {
+            OverlayEffect::Back
+        } else {
+            OverlayEffect::None
+        };
+    }
+    if let Some(scroll) = model.details {
+        model.details = details_scroll(scroll, action, page_rows);
+        return OverlayEffect::None;
+    }
+    match action {
+        OverlayInputAction::Back => OverlayEffect::Back,
+        OverlayInputAction::Previous => {
+            model.move_selection(-1);
+            OverlayEffect::None
+        }
+        OverlayInputAction::Next => {
+            model.move_selection(1);
+            OverlayEffect::None
+        }
+        OverlayInputAction::PageUp => {
+            model.move_selection(-page(page_rows));
+            OverlayEffect::None
+        }
+        OverlayInputAction::PageDown => {
+            model.move_selection(page(page_rows));
+            OverlayEffect::None
+        }
+        OverlayInputAction::Tab | OverlayInputAction::BackTab => {
+            model.toggle_focus();
             OverlayEffect::None
         }
         OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
             if let Some(edit) = caret_edit(action) {
-                model.apply_filter_edit(edit);
+                model.apply_query_edit(edit);
             }
             OverlayEffect::None
         }
-        OverlayInputAction::PageDown | OverlayInputAction::PageUp => OverlayEffect::None,
+        OverlayInputAction::Activate => activate_model(model),
+        OverlayInputAction::EditText(edit) => handle_model_text(model, edit),
+    }
+}
+
+/// Printable text always edits the query; only Ctrl and function-key chords act.
+fn handle_model_text(model: &mut ModelOverlay, edit: TextEdit) -> OverlayEffect {
+    match (edit.ctrl_character(), edit.function_key()) {
+        (Some('l'), _) => model.clear_query(),
+        (Some('t'), _) => {
+            if model.focus != ModelFocus::Models {
+                model.info("Ctrl+T changes visibility in the Models list. Tab moves there.");
+                return OverlayEffect::None;
+            }
+            return model
+                .selected_model()
+                .map_or(OverlayEffect::None, OverlayEffect::ToggleModelVisibility);
+        }
+        (_, Some(3)) => {
+            if model.selected_row().is_some() {
+                model.details = Some(0);
+            }
+        }
+        (_, Some(4)) => model.toggle_show_hidden(),
+        (_, Some(5)) => return OverlayEffect::RefreshProviderModels,
+        (_, Some(6)) if model.reconfiguration().is_some() => {
+            if model.focus == ModelFocus::Providers {
+                model.begin_reconfiguration();
+            } else {
+                model.info("F6 changes provider setup in the Providers list. Tab moves there.");
+            }
+        }
+        (_, Some(_)) => {}
+        _ => model.apply_query_edit(edit),
+    }
+    OverlayEffect::None
+}
+
+fn activate_model(model: &mut ModelOverlay) -> OverlayEffect {
+    if model.focus == ModelFocus::Models {
+        let Some(choice) = model.selected_model() else {
+            return OverlayEffect::None;
+        };
+        if model.is_hidden(&choice) {
+            model.info("Hidden model. Ctrl+T to unhide");
+            return OverlayEffect::None;
+        }
+        return OverlayEffect::SelectModel(choice);
+    }
+    let Some(row) = model.selected_row() else {
+        return OverlayEffect::None;
+    };
+    let (key, status, has_models, reason) = (
+        row.key.clone(),
+        row.status,
+        !row.models.is_empty(),
+        row.empty_reason(),
+    );
+    match key {
+        ProviderKey::Custom => {
+            let login = model.custom_setup();
+            model.begin_setup(login);
+        }
+        ProviderKey::Provider(_) if status == Some(ProviderStatus::Unconfigured) => {
+            if let Some(spec) = model
+                .selected_provider_entry()
+                .and_then(|entry| entry.spec.clone())
+            {
+                model.begin_setup(LoginOverlay::for_provider(spec));
+            }
+        }
+        _ if has_models => model.focus = ModelFocus::Models,
+        _ => model.info(reason),
+    }
+    OverlayEffect::None
+}
+
+/// Scrolls an open details view; `None` closes it.
+fn details_scroll(scroll: u16, action: OverlayInputAction, page_rows: usize) -> Option<u16> {
+    let page = u16::try_from(page_rows.max(1)).unwrap_or(u16::MAX);
+    match action {
+        OverlayInputAction::Back => None,
+        OverlayInputAction::Previous => Some(scroll.saturating_sub(1)),
+        OverlayInputAction::Next => Some(scroll.saturating_add(1)),
+        OverlayInputAction::PageUp => Some(scroll.saturating_sub(page)),
+        OverlayInputAction::PageDown => Some(scroll.saturating_add(page)),
+        _ => Some(scroll),
     }
 }
 
 fn handle_sessions_key(
     sessions: &mut SessionsOverlay,
     action: OverlayInputAction,
+    page_rows: usize,
 ) -> OverlayEffect {
+    if let Some(scroll) = sessions.details {
+        sessions.details = details_scroll(scroll, action, page_rows);
+        return OverlayEffect::None;
+    }
     match action {
         OverlayInputAction::Back => OverlayEffect::Back,
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
@@ -568,95 +717,89 @@ fn handle_sessions_key(
             sessions.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => sessions
-            .selected_session()
-            .map_or(OverlayEffect::None, OverlayEffect::ResumeSession),
-        OverlayInputAction::EditText(edit) => {
-            sessions.filter.apply_edit(edit);
-            sessions.clamp_selection();
+        OverlayInputAction::PageUp => {
+            sessions.move_selection(-page(page_rows));
             OverlayEffect::None
         }
+        OverlayInputAction::PageDown => {
+            sessions.move_selection(page(page_rows));
+            OverlayEffect::None
+        }
+        OverlayInputAction::Activate => match sessions.selected_session() {
+            Some(session) if sessions.is_current(&session) => {
+                sessions.notice = Some("This session is already open".to_string());
+                OverlayEffect::None
+            }
+            Some(session) => OverlayEffect::ResumeSession(session),
+            None => OverlayEffect::None,
+        },
+        OverlayInputAction::EditText(edit) => match (edit.ctrl_character(), edit.function_key()) {
+            (Some('l'), _) => {
+                sessions.filter.clear();
+                sessions.clamp_selection();
+                OverlayEffect::None
+            }
+            (_, Some(3)) => {
+                if sessions.selected_session().is_some() {
+                    sessions.details = Some(0);
+                }
+                OverlayEffect::None
+            }
+            (_, Some(5)) => OverlayEffect::ReloadSessions,
+            (_, Some(_)) => OverlayEffect::None,
+            _ => {
+                sessions.filter.apply_edit(edit);
+                sessions.clamp_selection();
+                OverlayEffect::None
+            }
+        },
         OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
             if let Some(edit) = caret_edit(action) {
                 sessions.filter.apply_edit(edit);
             }
             OverlayEffect::None
         }
-        _ => OverlayEffect::None,
     }
 }
 
-fn handle_login_key(login: &mut LoginOverlay, action: OverlayInputAction) -> OverlayEffect {
-    match login.stage {
-        LoginStage::ProviderList => handle_login_provider_list(login, action),
+/// Setup input either stays in its stage or leaves setup for model browsing.
+enum SetupInput {
+    Stay(OverlayEffect),
+    Leave(OverlayEffect),
+}
 
+fn handle_setup_key(login: &mut LoginOverlay, action: OverlayInputAction) -> SetupInput {
+    match login.stage {
         LoginStage::OAuthMethod => handle_login_oauth_method(login, action),
-        LoginStage::OAuthBrowserCode => handle_login_oauth_browser_code(login, action),
+        LoginStage::OAuthBrowserCode => {
+            SetupInput::Stay(handle_login_oauth_browser_code(login, action))
+        }
+        LoginStage::OAuthDeviceCode => {
+            if action == OverlayInputAction::Back {
+                login.open_oauth_method_picker();
+                SetupInput::Stay(OverlayEffect::CancelChatGptOAuth)
+            } else {
+                SetupInput::Stay(OverlayEffect::None)
+            }
+        }
         LoginStage::ProviderApiKey => handle_login_api_key(login, action),
         LoginStage::CustomCredentials => handle_login_custom_credentials(login, action),
-        LoginStage::Validating | LoginStage::OAuthDeviceCode => handle_login_validating(action),
-        LoginStage::ModelPicker => handle_login_model_picker(login, action),
-    }
-}
-
-fn handle_login_provider_list(
-    login: &mut LoginOverlay,
-    action: OverlayInputAction,
-) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => OverlayEffect::OpenModel,
-        OverlayInputAction::Previous | OverlayInputAction::BackTab => {
-            login.select_previous_provider();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Next | OverlayInputAction::Tab => {
-            login.select_next_provider();
-            OverlayEffect::None
-        }
-        OverlayInputAction::EditText(edit) => {
-            login.provider_filter.apply_edit(edit);
-            login.clamp_provider_selection();
-            OverlayEffect::None
-        }
-
-        OverlayInputAction::Activate => {
-            if login.selected_provider_is_custom() {
+        LoginStage::Validating => match action {
+            // A custom draft returns to its form; a native key is already saved, so browse.
+            OverlayInputAction::Back if login.is_custom() => {
                 login.open_custom_connection();
-                OverlayEffect::None
-            } else if let Some(entry) = login.selected_provider_entry() {
-                if entry.requires_auth() && !login.provider_configured(entry) {
-                    if LoginOverlay::provider_uses_chatgpt_oauth(entry) {
-                        login.open_oauth_method_picker();
-                        OverlayEffect::None
-                    } else {
-                        login.open_provider_api_key();
-                        OverlayEffect::None
-                    }
-                } else {
-                    OverlayEffect::SubmitLogin
-                }
-            } else {
-                OverlayEffect::None
+                login.pending_connection = None;
+                SetupInput::Stay(OverlayEffect::None)
             }
-        }
-        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
-            if let Some(edit) = caret_edit(action) {
-                login.provider_filter.apply_edit(edit);
-            }
-            OverlayEffect::None
-        }
-        _ => OverlayEffect::None,
+            OverlayInputAction::Back => SetupInput::Leave(OverlayEffect::None),
+            _ => SetupInput::Stay(OverlayEffect::None),
+        },
     }
 }
-fn handle_login_oauth_method(
-    login: &mut LoginOverlay,
-    action: OverlayInputAction,
-) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => {
-            login.open_provider_list();
-            OverlayEffect::None
-        }
+
+fn handle_login_oauth_method(login: &mut LoginOverlay, action: OverlayInputAction) -> SetupInput {
+    let effect = match action {
+        OverlayInputAction::Back => return SetupInput::Leave(OverlayEffect::None),
         OverlayInputAction::Previous | OverlayInputAction::BackTab => {
             login.select_previous_oauth_method();
             OverlayEffect::None
@@ -670,7 +813,8 @@ fn handle_login_oauth_method(
             OAuthLoginMethod::BrowserCode => OverlayEffect::StartChatGptBrowserOAuth,
         },
         _ => OverlayEffect::None,
-    }
+    };
+    SetupInput::Stay(effect)
 }
 
 fn handle_login_oauth_browser_code(
@@ -717,13 +861,10 @@ fn handle_login_oauth_browser_code(
     }
 }
 
-fn handle_login_api_key(login: &mut LoginOverlay, action: OverlayInputAction) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => {
-            login.open_provider_list();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Activate => OverlayEffect::SubmitLogin,
+fn handle_login_api_key(login: &mut LoginOverlay, action: OverlayInputAction) -> SetupInput {
+    let effect = match action {
+        OverlayInputAction::Back => return SetupInput::Leave(OverlayEffect::None),
+        OverlayInputAction::Activate => OverlayEffect::SubmitSetup,
         OverlayInputAction::EditText(edit) => {
             login.api_key.apply_edit(edit);
             OverlayEffect::None
@@ -735,23 +876,21 @@ fn handle_login_api_key(login: &mut LoginOverlay, action: OverlayInputAction) ->
             OverlayEffect::None
         }
         _ => OverlayEffect::None,
-    }
+    };
+    SetupInput::Stay(effect)
 }
 
 fn handle_login_custom_credentials(
     login: &mut LoginOverlay,
     action: OverlayInputAction,
-) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => {
-            login.open_provider_list();
-            OverlayEffect::None
-        }
+) -> SetupInput {
+    let effect = match action {
+        OverlayInputAction::Back => return SetupInput::Leave(OverlayEffect::None),
         OverlayInputAction::Next | OverlayInputAction::BackTab | OverlayInputAction::Tab => {
             login.next_field();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => OverlayEffect::SubmitLogin,
+        OverlayInputAction::Activate => OverlayEffect::SubmitSetup,
         OverlayInputAction::EditText(edit) => {
             login.active_editor_mut().apply_edit(edit);
             OverlayEffect::None
@@ -763,49 +902,8 @@ fn handle_login_custom_credentials(
             OverlayEffect::None
         }
         _ => OverlayEffect::None,
-    }
-}
-
-const fn handle_login_validating(action: OverlayInputAction) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => OverlayEffect::Close,
-        _ => OverlayEffect::None,
-    }
-}
-
-fn handle_login_model_picker(
-    login: &mut LoginOverlay,
-    action: OverlayInputAction,
-) -> OverlayEffect {
-    match action {
-        OverlayInputAction::Back => {
-            login.return_from_model_picker();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Previous => {
-            login.select_previous_model();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Next | OverlayInputAction::Tab => {
-            login.select_next_model();
-            OverlayEffect::None
-        }
-        OverlayInputAction::Activate => login
-            .selected_model()
-            .map_or(OverlayEffect::None, OverlayEffect::ConnectModel),
-        OverlayInputAction::EditText(edit) => {
-            login.model_filter.apply_edit(edit);
-            login.clamp_model_selection();
-            OverlayEffect::None
-        }
-        OverlayInputAction::MoveLeft | OverlayInputAction::MoveRight => {
-            if let Some(edit) = caret_edit(action) {
-                login.model_filter.apply_edit(edit);
-            }
-            OverlayEffect::None
-        }
-        _ => OverlayEffect::None,
-    }
+    };
+    SetupInput::Stay(effect)
 }
 #[cfg(test)]
 mod tests {
@@ -815,6 +913,8 @@ mod tests {
     use super::*;
 
     use crate::commands::{CommandOutcome, SessionCommand, TuiCommand, test_command_snapshot};
+
+    const TEST_PAGE_ROWS: usize = 8;
 
     fn inline_commands() -> CommandPalette {
         CommandPalette::inline(test_command_snapshot())
@@ -857,154 +957,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn custom_credentials_horizontal_keys_move_the_active_field_caret() {
-        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
-        if let Overlay::Login(login) = &mut overlay {
-            login.open_custom_connection();
-        }
-        for character in "ollama".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
-        }
-
-        let effect_left = overlay.handle_input(OverlayInputAction::MoveLeft);
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-        overlay.handle_input(OverlayInputAction::MoveRight);
-
-        assert_eq!(effect_left, OverlayEffect::None);
-        let Overlay::Login(login) = overlay else {
-            panic!("expected login overlay");
-        };
-        assert_eq!(login.name.text(), "ollama");
-        assert_eq!(login.name.cursor_byte_offset(), Some("ollam".len()));
-        assert_eq!(login.active_field, crate::state::LoginField::Name);
-    }
-
-    #[test]
-    fn provider_api_key_horizontal_keys_move_the_caret() {
-        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
-        if let Overlay::Login(login) = &mut overlay {
-            login.open_provider_api_key();
-        }
-        for character in "sk-123".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
-        }
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-
-        let Overlay::Login(login) = overlay else {
-            panic!("expected login overlay");
-        };
-        assert_eq!(login.api_key.cursor_byte_offset(), Some("sk-12".len()));
-    }
-
-    #[test]
-    fn oauth_browser_code_horizontal_keys_move_the_caret() {
-        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
-        if let Overlay::Login(login) = &mut overlay {
-            login.stage = LoginStage::OAuthBrowserCode;
-        }
-        for character in "callback".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
-        }
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-        overlay.handle_input(OverlayInputAction::MoveRight);
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-
-        let Overlay::Login(login) = overlay else {
-            panic!("expected login overlay");
-        };
-        assert_eq!(login.api_key.cursor_byte_offset(), Some("callbac".len()));
-    }
-
-    #[test]
-    fn provider_list_horizontal_keys_move_the_filter_caret() {
-        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
-        for character in "open".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
-        }
-        let selected_before = {
-            let Overlay::Login(login) = &overlay else {
-                panic!("expected login overlay");
-            };
-            login.selected_provider
-        };
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-
-        let Overlay::Login(login) = overlay else {
-            panic!("expected login overlay");
-        };
-        assert_eq!(login.provider_filter.text(), "open");
-        assert_eq!(
-            login.provider_filter.cursor_byte_offset(),
-            Some("ope".len())
-        );
-        assert_eq!(login.selected_provider, selected_before);
-    }
-
-    #[test]
-    fn model_picker_horizontal_keys_move_the_filter_caret() {
-        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
-        if let Overlay::Login(login) = &mut overlay {
-            login.show_models(vec!["model-a".to_string(), "model-b".to_string()]);
-        }
-        for character in "model".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
-        }
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-
-        let Overlay::Login(login) = overlay else {
-            panic!("expected login overlay");
-        };
-        assert_eq!(login.model_filter.cursor_byte_offset(), Some("mode".len()));
-        assert_eq!(login.selected_model, 0);
-    }
-
-    #[test]
-    fn model_overlay_horizontal_keys_move_the_filter_caret() {
-        let choice = ModelChoice::new(
-            "provider-a".to_string(),
-            "Provider A".to_string(),
-            "model-a".to_string(),
-        );
-        let mut overlay = Overlay::Model(Box::new(ModelOverlay::new(
-            vec![choice],
-            std::collections::HashMap::new(),
-            None,
-            None,
-        )));
-        for character in "model".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
-        }
-        let selected_before = {
-            let Overlay::Model(model) = &overlay else {
-                panic!("expected model overlay");
-            };
-            model.selected
-        };
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-        overlay.handle_input(OverlayInputAction::MoveLeft);
-        overlay.handle_input(OverlayInputAction::MoveRight);
-
-        let Overlay::Model(model) = overlay else {
-            panic!("expected model overlay");
-        };
-        assert_eq!(model.filter.text(), "model");
-        assert_eq!(model.filter.cursor_byte_offset(), Some("mode".len()));
-        assert_eq!(model.selected, selected_before);
-    }
-
     fn single_entry_transcript() -> SessionTranscript {
         SessionTranscript {
             header: None,
@@ -1026,6 +978,7 @@ mod tests {
             path: None,
             cwd: None,
             created_at: now,
+            last_request_tokens: None,
             updated_at: now,
             title: "First".to_string(),
             message_count: 1,
@@ -1033,11 +986,12 @@ mod tests {
         };
         let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay::new(vec![session])));
         for character in "first".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
+            overlay.handle_input(
+                OverlayInputAction::EditText(TextEdit::plain_char(character)),
+                TEST_PAGE_ROWS,
+            );
         }
-        overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveLeft, TEST_PAGE_ROWS);
 
         let Overlay::Sessions(sessions) = overlay else {
             panic!("expected sessions overlay");
@@ -1053,13 +1007,17 @@ mod tests {
             &transcript,
             &SessionLeafTarget::Entry("entry".to_string()),
         )));
-        overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char('/')));
+        overlay.handle_input(
+            OverlayInputAction::EditText(TextEdit::plain_char('/')),
+            TEST_PAGE_ROWS,
+        );
         for character in "root".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
+            overlay.handle_input(
+                OverlayInputAction::EditText(TextEdit::plain_char(character)),
+                TEST_PAGE_ROWS,
+            );
         }
-        overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveLeft, TEST_PAGE_ROWS);
 
         let Overlay::Tree(tree) = overlay else {
             panic!("expected tree overlay");
@@ -1082,11 +1040,12 @@ mod tests {
             tree.begin_custom_summary();
         }
         for character in "summary".chars() {
-            overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                character,
-            )));
+            overlay.handle_input(
+                OverlayInputAction::EditText(TextEdit::plain_char(character)),
+                TEST_PAGE_ROWS,
+            );
         }
-        overlay.handle_input(OverlayInputAction::MoveLeft);
+        overlay.handle_input(OverlayInputAction::MoveLeft, TEST_PAGE_ROWS);
 
         let Overlay::Tree(tree) = overlay else {
             panic!("expected tree overlay");
@@ -1099,26 +1058,13 @@ mod tests {
     }
 
     #[test]
-    fn provider_picker_routes_text_to_filter() {
-        let mut overlay = Overlay::Login(Box::new(LoginOverlay::new(1)));
-
-        let effect = overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char('z')));
-
-        assert_eq!(effect, OverlayEffect::None);
-        let Overlay::Login(login) = overlay else {
-            panic!("expected login overlay");
-        };
-        assert_eq!(login.provider_filter.text(), "z");
-    }
-
-    #[test]
     fn command_menu_tab_completes_and_down_moves_selection() {
         let mut commands = inline_commands();
         commands.filter.insert_str("mo");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
         assert_eq!(
-            overlay.handle_input(OverlayInputAction::Tab),
+            overlay.handle_input(OverlayInputAction::Tab, TEST_PAGE_ROWS),
             OverlayEffect::ContinueInlineCommand {
                 text: "/model ".to_string(),
                 cursor: "/model ".len(),
@@ -1129,7 +1075,7 @@ mod tests {
         commands.filter.insert_str("model ");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
         assert_eq!(
-            overlay.handle_input(OverlayInputAction::Tab),
+            overlay.handle_input(OverlayInputAction::Tab, TEST_PAGE_ROWS),
             OverlayEffect::None
         );
         let Overlay::CommandMenu(commands) = &overlay else {
@@ -1139,7 +1085,7 @@ mod tests {
 
         let mut overlay = Overlay::CommandMenu(Box::new(inline_commands()));
         assert_eq!(
-            overlay.handle_input(OverlayInputAction::Next),
+            overlay.handle_input(OverlayInputAction::Next, TEST_PAGE_ROWS),
             OverlayEffect::None
         );
         let Overlay::CommandMenu(commands) = &overlay else {
@@ -1159,9 +1105,10 @@ mod tests {
             commands.filter.insert_str(prefix);
             let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
-            let effect = overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
-                final_character,
-            )));
+            let effect = overlay.handle_input(
+                OverlayInputAction::EditText(TextEdit::plain_char(final_character)),
+                TEST_PAGE_ROWS,
+            );
 
             assert_eq!(
                 effect,
@@ -1179,7 +1126,9 @@ mod tests {
         commands.filter.insert_str("compress preserve tool outputs");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
-        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
+        let outcome =
+            execute_command(overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS))
+                .await;
 
         assert_eq!(
             outcome,
@@ -1193,7 +1142,9 @@ mod tests {
         commands.filter.insert_str("effort high");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
-        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
+        let outcome =
+            execute_command(overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS))
+                .await;
 
         assert_eq!(
             outcome,
@@ -1209,7 +1160,7 @@ mod tests {
         commands.filter.insert_str("extensions plugins");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
         assert_eq!(
-            execute_command(overlay.handle_input(OverlayInputAction::Activate))
+            execute_command(overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS))
                 .await
                 .unwrap_err(),
             "Usage: /extensions (this command takes no arguments)"
@@ -1220,7 +1171,9 @@ mod tests {
     async fn command_palette_dispatches_selected_command_as_effect() {
         let mut overlay = Overlay::Commands(Box::new(dialog_commands()));
 
-        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
+        let outcome =
+            execute_command(overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS))
+                .await;
 
         assert_eq!(outcome, Ok(CommandOutcome::Native(TuiCommand::Model)));
     }
@@ -1231,7 +1184,9 @@ mod tests {
         commands.filter.insert_str("compress");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
-        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
+        let outcome =
+            execute_command(overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS))
+                .await;
 
         assert_eq!(
             outcome,
@@ -1247,7 +1202,9 @@ mod tests {
         commands.filter.insert_str("extensions");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
-        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
+        let outcome =
+            execute_command(overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS))
+                .await;
 
         assert_eq!(outcome, Ok(CommandOutcome::Native(TuiCommand::Extensions)));
     }
@@ -1258,7 +1215,9 @@ mod tests {
         commands.filter.insert_str("quit");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
-        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
+        let outcome =
+            execute_command(overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS))
+                .await;
 
         assert_eq!(outcome, Ok(CommandOutcome::Native(TuiCommand::Quit)));
     }
@@ -1272,11 +1231,11 @@ mod tests {
         )));
 
         assert_eq!(
-            overlay.handle_input(OverlayInputAction::MoveRight),
+            overlay.handle_input(OverlayInputAction::MoveRight, TEST_PAGE_ROWS),
             OverlayEffect::SetWebSearchProvider(WebSearchProvider::Exa)
         );
         assert_eq!(
-            overlay.handle_input(OverlayInputAction::MoveLeft),
+            overlay.handle_input(OverlayInputAction::MoveLeft, TEST_PAGE_ROWS),
             OverlayEffect::SetWebSearchProvider(WebSearchProvider::Parallel)
         );
     }
@@ -1289,6 +1248,7 @@ mod tests {
             path: None,
             cwd: None,
             created_at: now,
+            last_request_tokens: None,
             updated_at: now,
             title: "First".to_string(),
             message_count: 1,
@@ -1296,7 +1256,7 @@ mod tests {
         };
         let mut overlay = Overlay::Sessions(Box::new(SessionsOverlay::new(vec![session.clone()])));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let effect = overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS);
 
         assert_eq!(effect, OverlayEffect::ResumeSession(session));
     }
@@ -1318,7 +1278,7 @@ mod tests {
             &SessionLeafTarget::Entry("entry".to_string()),
         )));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let effect = overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS);
 
         assert_eq!(effect, OverlayEffect::None);
         let Overlay::Tree(tree) = overlay else {
@@ -1329,5 +1289,476 @@ mod tests {
             tree.selected_row().map(|row| row.entry_id.as_str()),
             Some("entry")
         );
+    }
+
+    fn model_overlay() -> ModelOverlay {
+        let choice = |model: &str| {
+            ModelChoice::with_name(
+                "openrouter".to_string(),
+                "OpenRouter".to_string(),
+                model.to_string(),
+                None,
+            )
+        };
+        let provider = |id: &str, status| crate::state::ProviderEntry {
+            id: id.to_string(),
+            name: id.to_string(),
+            status,
+            eligible: true,
+            spec: mimir_provider::registry::ProviderRegistry::builtin()
+                .provider(id)
+                .cloned(),
+        };
+        ModelOverlay::new(
+            crate::state::ModelInventory {
+                providers: vec![
+                    provider("openrouter", ProviderStatus::Configured),
+                    provider("anthropic", ProviderStatus::Unconfigured),
+                ],
+                models: vec![choice("model a"), choice("model b")],
+                ..Default::default()
+            },
+            1,
+        )
+    }
+
+    fn type_text(overlay: &mut Overlay, text: &str) {
+        for character in text.chars() {
+            overlay.handle_input(
+                OverlayInputAction::EditText(TextEdit::plain_char(character)),
+                TEST_PAGE_ROWS,
+            );
+        }
+    }
+
+    #[test]
+    fn model_browse_text_only_searches_and_chords_act() {
+        let mut overlay = Overlay::Model(Box::new(model_overlay()));
+        type_text(&mut overlay, "model b ");
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.query.text(), "model b ");
+        assert_eq!(
+            model.selected_model().map(|choice| choice.model),
+            Some("model b".to_string())
+        );
+
+        assert_eq!(
+            overlay.handle_input(
+                OverlayInputAction::EditText(TextEdit::ctrl_char('t')),
+                TEST_PAGE_ROWS
+            ),
+            OverlayEffect::ToggleModelVisibility(ModelChoice::with_name(
+                "openrouter".to_string(),
+                "OpenRouter".to_string(),
+                "model b".to_string(),
+                None,
+            ))
+        );
+        overlay.handle_input(
+            OverlayInputAction::EditText(TextEdit::ctrl_char('u')),
+            TEST_PAGE_ROWS,
+        );
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.query.text(), "model b", "Ctrl+U undoes the last edit");
+
+        overlay.handle_input(
+            OverlayInputAction::EditText(TextEdit::ctrl_char('l')),
+            TEST_PAGE_ROWS,
+        );
+        overlay.handle_input(OverlayInputAction::MoveLeft, TEST_PAGE_ROWS);
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.query.text(), "");
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS),
+            OverlayEffect::SelectModel(ModelChoice::with_name(
+                "openrouter".to_string(),
+                "OpenRouter".to_string(),
+                "model b".to_string(),
+                None,
+            ))
+        );
+    }
+
+    #[test]
+    fn provider_setup_back_returns_to_browsing_with_the_query() {
+        let mut overlay = Overlay::Model(Box::new(model_overlay()));
+        type_text(&mut overlay, "anth");
+        overlay.handle_input(OverlayInputAction::Tab, TEST_PAGE_ROWS);
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS),
+            OverlayEffect::None
+        );
+        {
+            let Overlay::Model(model) = &overlay else {
+                panic!("expected model overlay");
+            };
+            let ModelPhase::Setup(login) = &model.phase else {
+                panic!("Enter on an unconfigured provider starts setup");
+            };
+            assert_eq!(login.stage, LoginStage::ProviderApiKey);
+        }
+        type_text(&mut overlay, "sk-12");
+        overlay.handle_input(OverlayInputAction::MoveLeft, TEST_PAGE_ROWS);
+        {
+            let Overlay::Model(model) = &overlay else {
+                panic!("expected model overlay");
+            };
+            let ModelPhase::Setup(login) = &model.phase else {
+                panic!("typing stays in setup");
+            };
+            assert_eq!(login.api_key.text(), "sk-12");
+            assert_eq!(login.api_key.cursor_byte_offset(), Some("sk-1".len()));
+            assert_eq!(model.query.text(), "anth");
+        }
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS),
+            OverlayEffect::SubmitSetup
+        );
+        overlay.handle_input(OverlayInputAction::Back, TEST_PAGE_ROWS);
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        assert!(matches!(model.phase, ModelPhase::Browse));
+        assert_eq!(model.query.text(), "anth");
+    }
+
+    #[test]
+    fn custom_setup_fields_keep_caret_editing() {
+        let mut model = model_overlay();
+        model.begin_setup(LoginOverlay::custom());
+        let mut overlay = Overlay::Model(Box::new(model));
+        type_text(&mut overlay, "ollama");
+        overlay.handle_input(OverlayInputAction::MoveLeft, TEST_PAGE_ROWS);
+        overlay.handle_input(OverlayInputAction::Tab, TEST_PAGE_ROWS);
+        assert!(overlay.insert_paste_text("http://localhost:11434"));
+
+        let Overlay::Model(model) = overlay else {
+            panic!("expected model overlay");
+        };
+        let ModelPhase::Setup(login) = &model.phase else {
+            panic!("expected custom setup");
+        };
+        assert_eq!(login.name.text(), "ollama");
+        assert_eq!(login.name.cursor_byte_offset(), Some("ollam".len()));
+        assert_eq!(login.base_url.text(), "http://localhost:11434");
+    }
+
+    #[test]
+    fn hidden_model_enter_explains_instead_of_selecting() {
+        let mut model = model_overlay();
+        model.replace_hidden_models(
+            std::collections::HashMap::from([(
+                "openrouter".to_string(),
+                vec!["model a".to_string()],
+            )]),
+            false,
+        );
+        model.toggle_show_hidden();
+        model.move_selection(-1);
+        assert_eq!(model.selected_model().unwrap().model, "model a");
+        let mut overlay = Overlay::Model(Box::new(model));
+
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS),
+            OverlayEffect::None
+        );
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(
+            model.notice,
+            Some(crate::state::ModelNotice::Info(
+                "Hidden model. Ctrl+T to unhide".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn current_session_enter_reports_instead_of_resuming() {
+        let now = chrono::Utc::now();
+        let session = SessionListItem {
+            id: "open".to_string(),
+            path: None,
+            cwd: None,
+            created_at: now,
+            last_request_tokens: None,
+            updated_at: now,
+            title: "Open".to_string(),
+            message_count: 1,
+            model: None,
+        };
+        let mut sessions = SessionsOverlay::loading(1, "open");
+        sessions.finish_loading(1, vec![session]);
+        let mut overlay = Overlay::Sessions(Box::new(sessions));
+
+        assert_eq!(
+            overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS),
+            OverlayEffect::None
+        );
+        assert_eq!(
+            overlay.handle_input(
+                OverlayInputAction::EditText(TextEdit::new(
+                    TextEditKey::F(5),
+                    TextEditModifiers::new(false, false, false),
+                )),
+                TEST_PAGE_ROWS
+            ),
+            OverlayEffect::ReloadSessions
+        );
+        let Overlay::Sessions(sessions) = overlay else {
+            panic!("expected sessions overlay");
+        };
+        assert_eq!(
+            sessions.notice.as_deref(),
+            Some("This session is already open")
+        );
+    }
+
+    fn f_key(number: u8) -> OverlayInputAction {
+        OverlayInputAction::EditText(TextEdit::new(
+            TextEditKey::F(number),
+            TextEditModifiers::new(false, false, false),
+        ))
+    }
+
+    fn numbered_sessions(count: usize) -> SessionsOverlay {
+        let now = chrono::Utc::now();
+        let mut sessions = SessionsOverlay::loading(1, "open");
+        sessions.finish_loading(
+            1,
+            (0..count)
+                .map(|index| SessionListItem {
+                    id: format!("session-{index:02}"),
+                    path: None,
+                    cwd: None,
+                    created_at: now,
+                    last_request_tokens: None,
+                    updated_at: now,
+                    title: format!("Task {index:02}"),
+                    message_count: 1,
+                    model: None,
+                })
+                .collect(),
+        );
+        sessions
+    }
+
+    fn two_long_providers() -> ModelOverlay {
+        let provider = |id: &str| crate::state::ProviderEntry {
+            id: id.to_string(),
+            name: id.to_string(),
+            status: ProviderStatus::Configured,
+            eligible: true,
+            spec: None,
+        };
+        let models = ["alpha", "beta"]
+            .into_iter()
+            .flat_map(|id| {
+                (0..20).map(move |index| {
+                    ModelChoice::with_name(
+                        id.to_string(),
+                        id.to_string(),
+                        format!("m{index:02}"),
+                        None,
+                    )
+                })
+            })
+            .collect();
+        ModelOverlay::new(
+            crate::state::ModelInventory {
+                providers: vec![provider("alpha"), provider("beta")],
+                models,
+                ..Default::default()
+            },
+            1,
+        )
+    }
+
+    fn model_window(overlay: &Overlay, page: usize) -> (usize, String) {
+        let Overlay::Model(model) = overlay else {
+            panic!("expected model overlay");
+        };
+        let row = model.selected_row().expect("a previewed provider");
+        let index = model
+            .selected_model_index(&row)
+            .expect("a highlighted model");
+        (
+            model.model_start(&row, index, page),
+            row.models[index].model.clone(),
+        )
+    }
+
+    #[test]
+    fn paging_moves_by_the_visible_rows_of_each_dialog() {
+        let mut sessions = Overlay::Sessions(Box::new(numbered_sessions(30)));
+        sessions.handle_input(OverlayInputAction::PageDown, 4);
+        sessions.handle_input(OverlayInputAction::PageDown, 7);
+        sessions.handle_input(OverlayInputAction::PageUp, 3);
+        let Overlay::Sessions(sessions) = &sessions else {
+            panic!("expected sessions overlay");
+        };
+        assert_eq!(sessions.selected, 8);
+        assert_eq!(sessions.list_start(3), 6);
+
+        let mut commands = Overlay::Commands(Box::new(dialog_commands()));
+        commands.handle_input(OverlayInputAction::PageDown, 3);
+        commands.handle_input(OverlayInputAction::PageDown, 6);
+        let Overlay::Commands(commands) = &commands else {
+            panic!("expected commands overlay");
+        };
+        assert!(commands.filtered_commands().len() > 9);
+        assert_eq!(commands.selected, 9);
+
+        let mut models = Overlay::Model(Box::new(two_long_providers()));
+        models.handle_input(OverlayInputAction::PageDown, 4);
+        assert_eq!(model_window(&models, 4), (1, "m04".to_string()));
+        models.handle_input(OverlayInputAction::PageUp, 2);
+        assert_eq!(model_window(&models, 2), (1, "m02".to_string()));
+    }
+
+    #[test]
+    fn details_scroll_by_the_visible_body_rows() {
+        let mut sessions = Overlay::Sessions(Box::new(numbered_sessions(3)));
+        sessions.handle_input(f_key(3), 6);
+        sessions.handle_input(OverlayInputAction::PageDown, 6);
+        sessions.handle_input(OverlayInputAction::PageDown, 5);
+        sessions.handle_input(OverlayInputAction::PageUp, 2);
+        let Overlay::Sessions(sessions) = &sessions else {
+            panic!("expected sessions overlay");
+        };
+        assert_eq!(sessions.details, Some(9));
+    }
+
+    #[test]
+    fn each_provider_keeps_its_own_model_scroll_and_highlight() {
+        let mut overlay = Overlay::Model(Box::new(two_long_providers()));
+        overlay.handle_input(OverlayInputAction::PageDown, 5);
+        overlay.handle_input(OverlayInputAction::PageDown, 5);
+        assert_eq!(model_window(&overlay, 5), (6, "m10".to_string()));
+
+        overlay.handle_input(OverlayInputAction::Tab, 5);
+        overlay.handle_input(OverlayInputAction::Next, 5);
+        overlay.handle_input(OverlayInputAction::Tab, 5);
+        overlay.handle_input(OverlayInputAction::PageDown, 5);
+        assert_eq!(model_window(&overlay, 5), (1, "m05".to_string()));
+
+        overlay.handle_input(OverlayInputAction::Tab, 5);
+        overlay.handle_input(OverlayInputAction::Previous, 5);
+        assert_eq!(model_window(&overlay, 5), (6, "m10".to_string()));
+
+        overlay.handle_input(OverlayInputAction::Next, 5);
+        assert_eq!(model_window(&overlay, 5), (1, "m05".to_string()));
+        assert_eq!(
+            model_window(&overlay, 3),
+            (3, "m05".to_string()),
+            "a shorter window moves the top only as far as the highlight needs"
+        );
+    }
+
+    #[test]
+    fn a_resize_keeps_the_highlight_visible_without_recentering() {
+        let mut overlay = Overlay::Model(Box::new(two_long_providers()));
+        overlay.handle_input(OverlayInputAction::PageDown, 5);
+        overlay.handle_input(OverlayInputAction::PageDown, 5);
+        overlay.handle_input(OverlayInputAction::Previous, 5);
+        assert_eq!(model_window(&overlay, 5), (6, "m09".to_string()));
+        assert_eq!(model_window(&overlay, 12), (6, "m09".to_string()));
+    }
+
+    #[test]
+    fn a_search_that_hides_the_remembered_provider_acts_on_the_provider_it_shows() {
+        let mut overlay = Overlay::Model(Box::new(model_overlay()));
+        overlay.handle_input(OverlayInputAction::Tab, TEST_PAGE_ROWS);
+        type_text(&mut overlay, "anthropic");
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(
+            model.selected_row().map(|row| row.key),
+            Some(ProviderKey::Provider("anthropic".to_string()))
+        );
+
+        overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS);
+
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        let ModelPhase::Setup(login) = &model.phase else {
+            panic!("expected setup, got {:?}", model.phase);
+        };
+        assert_eq!(
+            login.provider.as_ref().map(|spec| spec.id.as_str()),
+            Some("anthropic")
+        );
+    }
+
+    #[test]
+    fn a_search_that_hides_the_staged_provider_selects_the_native_model_as_native() {
+        let mut model = model_overlay();
+        let mut login = LoginOverlay::custom();
+        login.models = vec!["staged-only".to_string()];
+        model.stage_custom(login);
+        assert!(model.staged_is_selected());
+        let mut overlay = Overlay::Model(Box::new(model));
+
+        type_text(&mut overlay, "model b");
+        let effect = overlay.handle_input(OverlayInputAction::Activate, TEST_PAGE_ROWS);
+
+        let Overlay::Model(model) = &overlay else {
+            panic!("expected model overlay");
+        };
+        assert!(!model.staged_is_selected());
+        assert_eq!(
+            effect,
+            OverlayEffect::SelectModel(ModelChoice::with_name(
+                "openrouter".to_string(),
+                "OpenRouter".to_string(),
+                "model b".to_string(),
+                None,
+            ))
+        );
+    }
+
+    #[test]
+    fn paste_is_ignored_while_details_hide_the_query() {
+        let mut models = Overlay::Model(Box::new(model_overlay()));
+        type_text(&mut models, "model");
+        models.handle_input(f_key(3), TEST_PAGE_ROWS);
+        assert!(!models.insert_paste_text(" b"));
+        let Overlay::Model(model) = &models else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.query.text(), "model");
+        assert_eq!(model.details, Some(0));
+
+        models.handle_input(OverlayInputAction::Back, TEST_PAGE_ROWS);
+        assert!(models.insert_paste_text(" b"));
+        let Overlay::Model(model) = &models else {
+            panic!("expected model overlay");
+        };
+        assert_eq!(model.query.text(), "model b");
+
+        let mut sessions = Overlay::Sessions(Box::new(numbered_sessions(3)));
+        sessions.handle_input(OverlayInputAction::Next, TEST_PAGE_ROWS);
+        sessions.handle_input(f_key(3), TEST_PAGE_ROWS);
+        assert!(!sessions.insert_paste_text("Task 02"));
+        let Overlay::Sessions(open) = &sessions else {
+            panic!("expected sessions overlay");
+        };
+        assert_eq!(open.filter.text(), "");
+        assert_eq!(open.selected, 1);
+
+        sessions.handle_input(OverlayInputAction::Back, TEST_PAGE_ROWS);
+        assert!(sessions.insert_paste_text("Task 02"));
+        let Overlay::Sessions(open) = &sessions else {
+            panic!("expected sessions overlay");
+        };
+        assert_eq!(open.filter.text(), "Task 02");
     }
 }

@@ -267,6 +267,7 @@ pub(crate) struct App {
     pending_tree_fork: Option<PendingTreeFork>,
 
     catalog_refresh: Option<CatalogRefreshTask>,
+    model_work: model_flow::ModelWork,
 }
 
 impl std::fmt::Debug for App {
@@ -506,6 +507,7 @@ impl App {
             pending_chatgpt_oauth: None,
             pending_tree_fork: None,
             catalog_refresh: None,
+            model_work: model_flow::ModelWork::default(),
         };
         app.sync_tui_composer();
         for warning in warnings {
@@ -833,6 +835,7 @@ impl App {
             task.cancellation.cancel();
             let _ = task.handle.await;
         }
+        self.model_work.drain().await;
         self.drain_stats_tasks().await;
         self.drain_sessions_tasks().await;
         self.drain_extension_tasks().await;
@@ -1071,6 +1074,13 @@ impl App {
             AppEvent::LoginModelsFetched { request_id, result } => {
                 self.handle_login_models_fetched(request_id, result);
             }
+            AppEvent::ProviderRefreshPlanned {
+                request_id,
+                forced,
+                drafts,
+            } => {
+                self.handle_provider_refresh_planned(request_id, forced, drafts);
+            }
             AppEvent::ProviderModelsRefreshed {
                 request_id,
                 results,
@@ -1082,10 +1092,11 @@ impl App {
                 self.handle_models_dev_catalog_refreshed(result);
             }
             AppEvent::ProviderReachabilityResolved {
-                provider_id,
+                generation,
+                provider,
                 reachable,
             } => {
-                self.handle_provider_reachability_resolved(&provider_id, reachable);
+                self.handle_provider_reachability_resolved(generation, &provider, reachable);
             }
             AppEvent::TreeSnapshotLoaded {
                 request_id,
@@ -1219,6 +1230,9 @@ impl App {
         }
         if !matches!(self.state.view.overlay, Overlay::Sessions(_)) {
             self.cancel_sessions();
+        }
+        if !matches!(self.state.view.overlay, Overlay::Model(_)) {
+            self.model_work.close_dialog();
         }
     }
 

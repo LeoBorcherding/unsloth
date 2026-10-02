@@ -1064,6 +1064,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         path: Some(tempdir.path().join("broken-session.jsonl")),
         cwd: Some(PathBuf::from("/workspace/app")),
         created_at: chrono::Utc::now(),
+        last_request_tokens: None,
         updated_at: chrono::Utc::now(),
         title: "Missing".to_string(),
         message_count: 0,

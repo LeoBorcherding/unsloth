@@ -9,6 +9,7 @@ pub(crate) use hyperlink::{LinkArea, link_at};
 mod layout;
 mod markdown;
 mod overlays;
+pub(crate) use overlays::{dialog_page_rows, dialog_too_small, model_details_available};
 mod path;
 mod plan_view;
 pub(crate) use plan_view::PlanViewBody;
@@ -656,7 +657,12 @@ mod tests {
     #[tokio::test]
     async fn overlay_selection_snapshot_includes_login_device_code_text() {
         let mut app = App::new();
-        let mut login = crate::state::LoginOverlay::new(1);
+        let mut login = crate::state::LoginOverlay::for_provider(
+            mimir_provider::registry::ProviderRegistry::builtin()
+                .provider("chatgpt")
+                .expect("chatgpt provider")
+                .clone(),
+        );
         login.begin_oauth_device_login(1);
         login.show_oauth_device_code(
             1,
@@ -667,7 +673,9 @@ mod tests {
                 expires_in: std::time::Duration::from_mins(10),
             },
         );
-        app.state.view.overlay = crate::state::Overlay::Login(Box::new(login));
+        let mut model = crate::state::ModelOverlay::new(crate::state::ModelInventory::default(), 1);
+        model.begin_setup(login);
+        app.state.view.overlay = crate::state::Overlay::Model(Box::new(model));
 
         let mut transcript_cache = TranscriptRenderCache::default();
         let mut prompt_cache = PromptRenderCache::default();

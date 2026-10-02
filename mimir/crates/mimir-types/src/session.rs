@@ -18,6 +18,10 @@ pub struct SessionInfo {
     pub title: String,
     pub message_count: usize,
     pub model: Option<String>,
+    /// Provider-confirmed input tokens at the last recorded request on the active branch.
+    /// This is a historical measurement, not current context occupancy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_request_tokens: Option<u64>,
 }
 
 /// Persisted provider/model/reasoning selection for one session branch.

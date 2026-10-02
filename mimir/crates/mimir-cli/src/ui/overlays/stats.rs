@@ -16,7 +16,7 @@ use super::super::{
     text::{cache_hit_percent, width::truncate_to_width_with_ellipsis},
     theme::{accent_color, modal_bg, muted_color, subtle_color, text_color},
 };
-use super::shell::{key_hints, render_dialog_header, render_modal_frame};
+use super::shell::{key_hints, render_dialog_header, render_divider, render_modal_frame};
 
 fn cache_hit_label(cache: mimir_memory::CacheTotals) -> String {
     if cache.requests == 0 {
@@ -124,11 +124,7 @@ pub(super) fn render(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
     Paragraph::new(navigation_line(stats, navigation.width))
         .style(Style::default().bg(modal_bg()))
         .render(navigation, buf);
-    Paragraph::new(Span::styled(
-        "─".repeat(usize::from(divider.width)),
-        Style::default().fg(muted_color()).bg(modal_bg()),
-    ))
-    .render(divider, buf);
+    render_divider(divider, buf);
 
     if let Some(error) = &stats.error {
         Paragraph::new(Line::from(vec![

@@ -7,6 +7,8 @@ mod sessions;
 
 mod settings;
 mod shell;
+pub(crate) use model::model_details_available;
+pub(crate) use shell::dialog_too_small;
 pub(super) use shell::{key_hints, render_modal_frame, selected_line};
 mod stats;
 mod tree;
@@ -62,7 +64,6 @@ pub(super) fn render_dialog(
         Overlay::Commands(commands) => {
             commands::render_command_palette(commands, area, cursor_visible, buf);
         }
-        Overlay::Login(login) => login::render_login_overlay(login, area, cursor_visible, buf),
         Overlay::Model(model) => model::render_model_overlay(model, area, cursor_visible, buf),
         Overlay::Settings(settings) => settings::render_settings_overlay(settings, area, buf),
         Overlay::Sessions(sessions) => {
@@ -76,6 +77,16 @@ pub(super) fn render_dialog(
         Overlay::Agents(agent_overlay) => {
             agents::render(agent_overlay, area, cursor_visible, buf);
         }
+    }
+}
+
+/// Visible list rows of the open dialog, from the geometry its renderer draws. Other overlays have none.
+pub(crate) fn dialog_page_rows(overlay: &Overlay, area: Rect) -> usize {
+    match overlay {
+        Overlay::Commands(commands) => commands::page_rows(commands, area),
+        Overlay::Model(model) => model::page_rows(model, area),
+        Overlay::Sessions(sessions) => sessions::page_rows(sessions, area),
+        _ => 0,
     }
 }
 

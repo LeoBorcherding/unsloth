@@ -152,6 +152,9 @@ pub(crate) struct SessionHost {
 
     interactive: bool,
     pub(crate) connected_provider: Option<Connection>,
+    /// Stored credential the live agent generation was built under, so request-only
+    /// configuration can tell when a saved key or login has since been replaced.
+    connected_credential: Option<ProviderCredential>,
     pub(crate) trace_recorder: Option<AgentTraceRecorder>,
     pub(crate) memory: Arc<mimir_memory::JsonlSessionStore>,
     pub(crate) session: MimirSession,
@@ -949,6 +952,9 @@ impl SessionHost {
                 frontend: request.frontend,
 
                 interactive: request.interactive,
+                connected_credential: connection
+                    .as_ref()
+                    .and_then(|connection| credentials.get(connection.provider_id()).cloned()),
                 connected_provider: connection,
 
                 model_provider_registrations,
@@ -1093,6 +1099,7 @@ impl SessionHost {
             plan_store,
             session_config,
             connected_provider: None,
+            connected_credential: None,
 
             model_provider_registrations: Vec::new(),
             trace_recorder: None,

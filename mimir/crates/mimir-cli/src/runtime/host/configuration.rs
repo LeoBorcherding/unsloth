@@ -9,6 +9,7 @@ impl SessionHost {
     /// Applies request-only settings while preserving the connected agent generation.
     pub(crate) async fn update_request_configuration(
         &mut self,
+        runtime: &RuntimeHost,
         effective: &EffectiveConfig,
         settings: &crate::session::SessionConfig,
         persist: bool,
@@ -24,6 +25,12 @@ impl SessionHost {
         if comparable != self.session_config
             || effective.provider.as_deref() != Some(connection.provider_id())
             || effective.model.as_deref() != Some(connection.model())
+            || runtime
+                .config_store()
+                .load_auth()
+                .0
+                .get(connection.provider_id())
+                != self.connected_credential.as_ref()
         {
             return Ok(false);
         }
@@ -154,6 +161,7 @@ impl SessionHost {
 
         self.model_provider_registrations = next_model_provider_registrations;
         self.mode = effective.mode;
+        self.connected_credential = credentials.get(connection.provider_id()).cloned();
         self.connected_provider = Some(connection);
         self.session.attach_agent(Arc::new(agent));
         self.session.set_mode(effective.mode);

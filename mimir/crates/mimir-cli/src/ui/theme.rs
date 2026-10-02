@@ -225,7 +225,7 @@ pub(super) fn input_border_style() -> Style {
 }
 
 pub(super) fn modal_border_style() -> Style {
-    style(styles::UNFOCUSED_BORDER).bg(modal_bg())
+    Style::default().fg(subtle_color()).bg(modal_bg())
 }
 
 pub(super) fn dialog_title_style() -> Style {

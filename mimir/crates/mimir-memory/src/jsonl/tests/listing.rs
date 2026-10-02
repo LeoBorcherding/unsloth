@@ -50,6 +50,38 @@ async fn loads_sessions_from_runtime_metadata() {
 }
 
 #[tokio::test]
+async fn listing_context_uses_the_last_confirmed_request_on_the_active_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let anchored = |tokens| {
+        let mut message = Message::assistant("answer");
+        let Message::Assistant(assistant) = &mut message else {
+            unreachable!()
+        };
+        assistant.request_token_anchor = Some(Box::new(mimir_types::RequestTokenAnchor {
+            provider_id: Some("test".into()),
+            model_id: Some("test-model".into()),
+            local_accounting: None,
+            confirmed_prompt_tokens: tokens,
+            local_prompt_tokens: 0,
+            local_messages_tokens: 0,
+        }));
+        message
+    };
+    std::fs::write(temp.path().join("session-a.jsonl"), jsonl_lines([
+        json!({"type":"session", "version":TREE_SESSION_VERSION, "id":"session-a", "timestamp":"2026-06-08T10:00:00Z", "cwd":"/workspace/app"}),
+        json!({"type":"message", "id":"root", "parentId":null, "timestamp":"2026-06-08T10:00:01Z", "payload":Message::user("Context details")}),
+        json!({"type":"message", "id":"selected", "parentId":"root", "timestamp":"2026-06-08T10:00:02Z", "payload":anchored(42_000)}),
+        json!({"type":"message", "id":"no-usage", "parentId":"selected", "timestamp":"2026-06-08T10:00:03Z", "payload":Message::assistant("No usage reported")}),
+        json!({"type":"active_leaf", "id":"active", "parentId":null, "timestamp":"2026-06-08T10:00:04Z", "payload":"no-usage"}),
+        json!({"type":"message", "id":"other", "parentId":"root", "timestamp":"2026-06-08T10:00:05Z", "payload":anchored(99_000)}),
+    ])).unwrap();
+    let store = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let listing = store.sessions(CancellationToken::new()).await.unwrap();
+    let value = serde_json::to_value(&listing.sessions[0]).unwrap();
+    assert_eq!(value["last_request_tokens"], json!(42_000));
+}
+
+#[tokio::test]
 async fn hides_creation_only_sessions_without_hiding_rewound_conversations() {
     let temp = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");

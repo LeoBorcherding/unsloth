@@ -89,6 +89,14 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<crate::llm::connection::FetchedModels, String>,
     },
+    ProviderRefreshPlanned {
+        request_id: u64,
+        forced: bool,
+        drafts: Vec<(
+            mimir_provider::registry::ProviderSpec,
+            crate::llm::connection::ConnectionDraft,
+        )>,
+    },
     ProviderModelsRefreshed {
         request_id: u64,
         results: Vec<(
@@ -110,7 +118,8 @@ pub enum AppEvent {
         result: Result<ProviderCredential, String>,
     },
     ProviderReachabilityResolved {
-        provider_id: String,
+        generation: u64,
+        provider: Box<mimir_provider::registry::ProviderSpec>,
         reachable: bool,
     },
     TreeSnapshotLoaded {

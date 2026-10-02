@@ -5,7 +5,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{
         Block, BorderType, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph,
-        StatefulWidget, Widget,
+        StatefulWidget, Widget, Wrap,
     },
 };
 
@@ -13,6 +13,7 @@ use crate::state::TextEditor;
 
 use super::super::{
     layout::{centered_rect, pad_to_width},
+    text::width::truncate_to_width_with_ellipsis,
     theme::{
         self, accent_color, app_bg, cursor_style, modal_bg, muted_color, subtle_color, text_color,
     },
@@ -86,28 +87,6 @@ pub(super) fn render_field_label(label: &'static str, active: bool, area: Rect, 
         Style::default().fg(muted_color()).bg(modal_bg())
     };
     Paragraph::new(Span::styled(label, style)).render(area, buf);
-}
-
-pub(super) fn render_inline_editor(
-    editor: &TextEditor,
-    area: Rect,
-    cursor_visible: bool,
-    buf: &mut Buffer,
-) {
-    let mut spans = vec![
-        Span::styled("> ", Style::default().fg(accent_color()).bg(modal_bg())),
-        Span::styled(
-            editor.text(),
-            Style::default().fg(text_color()).bg(modal_bg()),
-        ),
-    ];
-    if cursor_visible {
-        spans.push(Span::styled(" ", cursor_style()));
-    }
-
-    Paragraph::new(Line::from(spans))
-        .style(Style::default().bg(modal_bg()))
-        .render(area, buf);
 }
 
 pub(super) fn render_editor(
@@ -237,15 +216,6 @@ pub(super) fn justify_between(left: &str, right: &str, row_width: u16) -> String
     format!("{left}{}{right}", " ".repeat(gap))
 }
 
-pub(super) fn dialog_content_row(inner: Rect, row: u16) -> Rect {
-    Rect::new(
-        inner.x.saturating_add(2),
-        inner.y.saturating_add(row),
-        inner.width.saturating_sub(4),
-        1,
-    )
-}
-
 /// `Tab tabs · / search`: each hint's key in the accent colour, its label and
 /// the separators dim; an item without a label is dim throughout.
 pub(in crate::ui) fn key_hints(text: &str, base: Style) -> Line<'static> {
@@ -265,15 +235,6 @@ pub(in crate::ui) fn key_hints(text: &str, base: Style) -> Line<'static> {
         }
     }
     Line::from(spans)
-}
-
-pub(super) fn dialog_footer_row(inner: Rect) -> Rect {
-    Rect::new(
-        inner.x.saturating_add(2),
-        inner.bottom().saturating_sub(1),
-        inner.width.saturating_sub(4),
-        1,
-    )
 }
 
 pub(super) fn selectable_row_width(row_width: u16, highlight_symbol: &str) -> u16 {
@@ -318,9 +279,322 @@ fn render_empty_editor(
     }
 }
 
+/// Smallest terminal in which Commands, Sessions and Models can render their meaning.
+const MIN_DIALOG_WIDTH: u16 = 32;
+const MIN_DIALOG_HEIGHT: u16 = 9;
+const HINT_GAP: &str = "   ";
+
+pub(crate) const fn dialog_too_small(area: Rect) -> bool {
+    area.width < MIN_DIALOG_WIDTH || area.height < MIN_DIALOG_HEIGHT
+}
+
+/// The frame shared by Commands, Sessions and Models: a title row, a search strip, a flexible
+/// body, a detail band and a contextual footer, separated by thin dividers when space allows.
+pub(super) struct FamilyFrame {
+    pub title: String,
+    pub badge: String,
+    pub width: u16,
+    pub body_rows: u16,
+    pub band_rows: u16,
+    pub hints: Vec<(&'static str, &'static str)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FamilyLayout {
+    pub modal: Rect,
+    /// The full inner width; the search editor draws its own prompt inset.
+    pub search: Rect,
+    pub body: Rect,
+    pub band: Rect,
+    pub footer: Rect,
+    /// Rows of the dividers below the search strip and above the band, when space allows them.
+    pub dividers: Option<(u16, u16)>,
+}
+
+/// Derives every rectangle of the frame from the terminal alone, so input paging and rendering
+/// share one geometry. `None` when the terminal is too small to render the dialog's meaning.
+pub(super) fn family_layout(frame: &FamilyFrame, area: Rect) -> Option<FamilyLayout> {
+    if dialog_too_small(area) {
+        return None;
+    }
+    let margin_x = if area.width > 60 { 4 } else { 0 };
+    let width = frame
+        .width
+        .min(area.width.saturating_sub(margin_x))
+        .max(MIN_DIALOG_WIDTH);
+    let content_width = width.saturating_sub(4);
+    let footer_rows = u16::try_from(hint_lines(&frame.hints, content_width, 2).len()).unwrap_or(2);
+    let available = area
+        .height
+        .saturating_sub(if area.height > 16 { 2 } else { 0 });
+    let mut band_rows = frame.band_rows;
+    // Border, title, search and three dividers.
+    let divided_chrome = 7 + band_rows + footer_rows;
+    let dividers = available.saturating_sub(divided_chrome) >= 3;
+    let chrome = if dividers {
+        divided_chrome
+    } else {
+        4 + band_rows + footer_rows
+    };
+    if available.saturating_sub(chrome) < 3 {
+        band_rows = band_rows.min(1);
+    }
+    let chrome = chrome - (frame.band_rows - band_rows);
+    let height = (chrome + frame.body_rows.max(3)).min(available);
+    let modal = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let inner = modal_block().inner(modal);
+    let padded = |y: u16, rows: u16| Rect::new(inner.x + 1, y, inner.width.saturating_sub(2), rows);
+    let search_y = inner.y + if dividers { 2 } else { 1 };
+    let body_y = search_y + if dividers { 2 } else { 1 };
+    let footer = padded(inner.bottom().saturating_sub(footer_rows), footer_rows);
+    let band = padded(footer.y.saturating_sub(band_rows), band_rows);
+    let band_divider = band.y.saturating_sub(1);
+    let body_bottom = if dividers { band_divider } else { band.y };
+    Some(FamilyLayout {
+        modal,
+        search: Rect::new(inner.x, search_y, inner.width, 1),
+        body: padded(body_y, body_bottom.saturating_sub(body_y)),
+        band,
+        footer,
+        dividers: dividers.then_some((search_y + 1, band_divider)),
+    })
+}
+
+/// Renders the shared frame sized from the terminal, or the too-small notice.
+pub(super) fn render_family_frame(
+    frame: &FamilyFrame,
+    area: Rect,
+    buf: &mut Buffer,
+) -> Option<FamilyLayout> {
+    let Some(layout) = family_layout(frame, area) else {
+        render_too_small(area, buf);
+        return None;
+    };
+    let inner = render_modal_frame(layout.modal, buf);
+    let title = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1);
+    if let Some((below_search, above_band)) = layout.dividers {
+        for y in [inner.y + 1, below_search, above_band] {
+            render_divider(Rect::new(inner.x, y, inner.width, 1), buf);
+            buf[(layout.modal.x, y)].set_symbol("├");
+            buf[(layout.modal.right() - 1, y)].set_symbol("┤");
+        }
+    }
+    render_title(&frame.title, &frame.badge, title, buf);
+    Paragraph::new(hint_lines(&frame.hints, layout.footer.width, 2)).render(layout.footer, buf);
+    Some(layout)
+}
+
+fn render_too_small(area: Rect, buf: &mut Buffer) {
+    let inner = render_modal_frame(area, buf);
+    Paragraph::new("Terminal too small. Resize or Esc.")
+        .style(Style::default().fg(text_color()).bg(modal_bg()))
+        .wrap(Wrap { trim: true })
+        .render(inner, buf);
+}
+
+pub(super) fn render_divider(area: Rect, buf: &mut Buffer) {
+    Paragraph::new("─".repeat(usize::from(area.width)))
+        .style(theme::modal_border_style())
+        .render(area, buf);
+}
+
+fn render_title(title: &str, badge: &str, area: Rect, buf: &mut Buffer) {
+    let line = row_line(
+        vec![Span::styled(
+            title.to_string(),
+            theme::dialog_title_style().bg(modal_bg()),
+        )],
+        vec![Span::styled(
+            badge.to_string(),
+            Style::default().fg(subtle_color()).bg(modal_bg()),
+        )],
+        area.width,
+    );
+    Paragraph::new(line).render(area, buf);
+}
+
+/// Packs whole hints into at most `max_rows` lines. Hints that do not fit are dropped, never
+/// cropped, so earlier hints should matter more. The last hint (Escape) always stays.
+pub(super) fn hint_lines(
+    hints: &[(&str, &str)],
+    width: u16,
+    max_rows: usize,
+) -> Vec<Line<'static>> {
+    let width = usize::from(width);
+    let gap = HINT_GAP.len();
+    let item_width = |(key, label): &(&str, &str)| {
+        usize::from(key.cell_width()) + 1 + usize::from(label.cell_width())
+    };
+    let line_width = |line: &[&(&str, &str)]| {
+        line.iter().map(|hint| item_width(hint)).sum::<usize>() + gap * line.len().saturating_sub(1)
+    };
+    let Some((last, rest)) = hints.split_last() else {
+        return Vec::new();
+    };
+    let mut lines: Vec<Vec<&(&str, &str)>> = Vec::new();
+    for hint in rest {
+        let fits_last = lines
+            .last()
+            .is_some_and(|line| line_width(line) + gap + item_width(hint) <= width);
+        if fits_last {
+            lines.last_mut().expect("checked above").push(hint);
+        } else if lines.len() < max_rows && item_width(hint) <= width {
+            lines.push(vec![hint]);
+        }
+    }
+    let fits = |line: &[&(&str, &str)]| line_width(line) + gap + item_width(last) <= width;
+    let rows = lines.len();
+    match lines.last_mut() {
+        Some(line) if fits(line) => line.push(last),
+        _ if rows < max_rows => lines.push(vec![last]),
+        Some(line) => {
+            while !line.is_empty() && !fits(line) {
+                line.pop();
+            }
+            line.push(last);
+        }
+        None => {}
+    }
+    let base = Style::default().bg(modal_bg());
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut spans = Vec::new();
+            for (index, (key, label)) in line.into_iter().enumerate() {
+                if index > 0 {
+                    spans.push(Span::styled(HINT_GAP, base));
+                }
+                spans.push(Span::styled((*key).to_string(), base.fg(accent_color())));
+                spans.push(Span::styled(format!(" {label}"), base.fg(subtle_color())));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// A row with left content and a right-aligned badge. The badge keeps its space; left text is
+/// truncated with an ellipsis instead.
+pub(super) fn row_line(
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: u16,
+) -> Line<'static> {
+    let width = usize::from(width);
+    let right_width: usize = right
+        .iter()
+        .map(|span| usize::from(span.content.cell_width()))
+        .sum();
+    let right_width = if right_width + 1 > width {
+        0
+    } else {
+        right_width
+    };
+    let budget = width.saturating_sub(if right_width == 0 { 0 } else { right_width + 1 });
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for span in left {
+        let span_width = usize::from(span.content.cell_width());
+        if used + span_width <= budget {
+            used += span_width;
+            spans.push(span);
+        } else {
+            let text = truncate_to_width_with_ellipsis(&span.content, budget - used);
+            used += usize::from(text.as_str().cell_width());
+            spans.push(Span::styled(text, span.style));
+            break;
+        }
+    }
+    let gap = width.saturating_sub(used + right_width);
+    spans.push(Span::styled(
+        " ".repeat(gap),
+        Style::default().bg(modal_bg()),
+    ));
+    if right_width > 0 {
+        spans.extend(right);
+    }
+    Line::from(spans)
+}
+
+/// How a list shows its highlighted row: focused rows take the accent fill, while an unfocused
+/// list keeps a quieter marker so its selection stays visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowFocus {
+    Focused,
+    Marked,
+}
+
+/// Renders the rows from `start` that fit inside `area`; the caller keeps the highlighted row in
+/// that window. Lines should be two cells narrower than `area` to leave room for the marker.
+pub(super) fn render_rows(
+    lines: Vec<Line<'static>>,
+    selected: Option<usize>,
+    start: usize,
+    focus: RowFocus,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    if area.is_empty() {
+        return;
+    }
+    buf.set_style(area, Style::default().fg(text_color()).bg(modal_bg()));
+    for (row, (index, line)) in lines
+        .into_iter()
+        .enumerate()
+        .skip(start)
+        .take(usize::from(area.height))
+        .enumerate()
+    {
+        let highlighted = Some(index) == selected;
+        let (marker, line) = match (highlighted, focus) {
+            (true, RowFocus::Focused) => (DIALOG_SELECTION_SYMBOL, selected_line(line)),
+            (true, RowFocus::Marked) => ("› ", line),
+            (false, _) => ("  ", line),
+        };
+        let marker_style = if highlighted && focus == RowFocus::Focused {
+            selection_fill()
+        } else {
+            Style::default().fg(accent_color()).bg(modal_bg())
+        };
+        let mut spans = vec![Span::styled(marker, marker_style)];
+        spans.extend(line.spans);
+        let row_area = Rect::new(
+            area.x,
+            area.y + u16::try_from(row).unwrap_or(0),
+            area.width,
+            1,
+        );
+        let mut line = Line::from(spans);
+        if highlighted && focus == RowFocus::Focused {
+            line.style = selection_fill();
+        }
+        Paragraph::new(line).render(row_area, buf);
+    }
+}
+
+/// A subdued one-line message for loading, empty and failure states.
+pub(super) fn render_message(
+    message: &str,
+    color: ratatui::style::Color,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    Paragraph::new(message.to_string())
+        .style(Style::default().fg(color).bg(modal_bg()))
+        .wrap(Wrap { trim: true })
+        .render(area, buf);
+}
+
 #[cfg(test)]
 pub(in crate::ui::overlays) mod test_support {
-    use ratatui::{buffer::Buffer, layout::Rect};
+    use ratatui::{
+        buffer::{Buffer, CellWidth},
+        layout::Rect,
+    };
 
     pub(in crate::ui::overlays) fn buffer_text(buffer: &Buffer) -> String {
         buffer
@@ -331,11 +605,14 @@ pub(in crate::ui::overlays) mod test_support {
     }
 
     pub(in crate::ui::overlays) fn buffer_row(buffer: &Buffer, area: Rect, y: u16) -> String {
-        let row_start = usize::from(y.saturating_sub(area.y)) * usize::from(area.width);
-        buffer.content[row_start..row_start + usize::from(area.width)]
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>()
+        let mut row = String::new();
+        let mut x = area.left();
+        while x < area.right() {
+            let symbol = buffer[(x, y)].symbol();
+            row.push_str(symbol);
+            x = x.saturating_add(symbol.cell_width().max(1));
+        }
+        row
     }
 }
 
@@ -344,6 +621,19 @@ mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
 
     use super::*;
+
+    #[test]
+    fn modal_border_and_dividers_use_the_dim_chrome_color() {
+        let area = Rect::new(0, 0, 48, 16);
+        let mut buffer = Buffer::empty(area);
+        let inner = render_modal_frame(area, &mut buffer);
+        render_divider(Rect::new(inner.x, inner.y + 1, inner.width, 1), &mut buffer);
+        for cell in &buffer.content {
+            if matches!(cell.symbol(), "╭" | "╮" | "╰" | "╯" | "─" | "│") {
+                assert_eq!(cell.fg, subtle_color(), "bright chrome {:?}", cell.symbol());
+            }
+        }
+    }
 
     #[test]
     fn modal_frame_resets_every_cell_before_painting() {

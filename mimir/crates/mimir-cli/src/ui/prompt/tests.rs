@@ -377,7 +377,7 @@ fn active_goal_overrides_only_the_chat_badge() {
         (InputMode::Shell, " Shell "),
     ] {
         let mut buffer = Buffer::empty(area);
-        super::editor::render_full_prompt_border(area, mode, true, &mut buffer);
+        super::editor::render_full_prompt_border(area, mode, true, false, &mut buffer);
         let bottom = row_text(&buffer, area, area.bottom() - 1);
         assert!(bottom.ends_with(&format!("{label}╯")), "{bottom:?}");
     }

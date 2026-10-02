@@ -601,8 +601,9 @@ async fn closing_sessions_cancels_but_shutdown_still_awaits_the_owned_query() {
         ),
     );
     app.pending_sessions_request = Some(id);
-    app.state.view.overlay =
-        Overlay::Sessions(Box::new(crate::state::SessionsOverlay::loading(id)));
+    app.state.view.overlay = Overlay::Sessions(Box::new(crate::state::SessionsOverlay::loading(
+        id, "current",
+    )));
     app.close_overlay();
     assert!(cancellation.is_cancelled());
     assert!(app.pending_sessions_request.is_none());
@@ -684,4 +685,84 @@ async fn leaving_sessions_by_palette_back_or_global_shortcut_cancels_its_query()
         app.drain_sessions_tasks().await;
         assert!(app.sessions_tasks.is_empty());
     }
+}
+
+#[tokio::test]
+async fn sessions_enter_explains_the_open_session_and_pending_transitions() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = SessionConfig::with_id(temp.path(), "open-session");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    let item = |id: &str| {
+        let now = chrono::Utc::now();
+        crate::session::SessionListItem {
+            id: id.to_string(),
+            path: None,
+            cwd: None,
+            created_at: now,
+            last_request_tokens: None,
+            updated_at: now,
+            title: id.to_string(),
+            message_count: 1,
+            model: None,
+        }
+    };
+    let notice = |app: &App| {
+        let Overlay::Sessions(sessions) = &app.state.view.overlay else {
+            panic!("sessions stay open");
+        };
+        sessions.notice.clone()
+    };
+    let mut sessions =
+        crate::state::SessionsOverlay::new(vec![item("open-session"), item("other")]);
+    sessions.current_session_id = "open-session".to_string();
+    app.state.view.overlay = Overlay::Sessions(Box::new(sessions));
+
+    app.resume_session(item("open-session"));
+    assert_eq!(
+        notice(&app).as_deref(),
+        Some("This session is already open")
+    );
+
+    let (finish, wait) = tokio::sync::oneshot::channel::<()>();
+    app.start_transition(async move {
+        let _ = wait.await;
+        Err("held".to_string())
+    });
+    app.resume_session(item("other"));
+    assert_eq!(
+        notice(&app).as_deref(),
+        Some("Another session or model change is still loading.")
+    );
+    assert_eq!(app.session.config.id, "open-session");
+    finish.send(()).unwrap();
+    finish_loading(&mut app).await;
+}
+
+#[tokio::test]
+async fn sessions_reload_replaces_the_owned_query_and_keeps_the_search() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = SessionConfig::with_id(temp.path(), "reload-owner");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    app.open_sessions();
+    let first = app.pending_sessions_request.unwrap();
+    let first_cancellation = app.sessions_tasks[&first].0.clone();
+    if let Overlay::Sessions(sessions) = &mut app.state.view.overlay {
+        sessions.filter.insert_str("fix");
+    }
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Function(5), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    let second = app.pending_sessions_request.unwrap();
+    assert_ne!(first, second);
+    assert!(first_cancellation.is_cancelled());
+    let Overlay::Sessions(sessions) = &app.state.view.overlay else {
+        panic!("sessions stay open");
+    };
+    assert_eq!(sessions.request_id, Some(second));
+    assert!(sessions.loading);
+    assert_eq!(sessions.filter.text(), "fix");
+    app.drain_sessions_tasks().await;
+    assert!(app.sessions_tasks.is_empty());
 }

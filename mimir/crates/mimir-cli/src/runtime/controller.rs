@@ -689,7 +689,12 @@ impl SessionController {
             .ok_or_else(|| ConfigurationError::InvalidState("session is closed".into()))?;
         let updated = !rebuild
             && host
-                .update_request_configuration(&selected.effective(), &selected.settings, persist)
+                .update_request_configuration(
+                    &self.runtime,
+                    &selected.effective(),
+                    &selected.settings,
+                    persist,
+                )
                 .await?;
         let warnings = if updated {
             Vec::new()

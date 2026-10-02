@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::shell::{
-    DIALOG_SELECTION_SYMBOL, justify_between, key_hints, render_modal_frame,
+    DIALOG_SELECTION_SYMBOL, justify_between, key_hints, render_divider, render_modal_frame,
     render_selectable_list, selectable_row_width,
 };
 use crate::skills::display::{self, SkillLabel};
@@ -54,9 +54,7 @@ pub(super) fn render(
     .areas(inner);
     render_tabs(manager, tabs, buf);
     for line in [divider, separator] {
-        Paragraph::new("─".repeat(usize::from(line.width)))
-            .style(Style::default().fg(theme::muted_color()))
-            .render(line, buf);
+        render_divider(line, buf);
     }
     let scope = format!("{} ▾ [s]", manager.scope.label());
     let scope_width = scope.cell_width().min(search.width / 2);

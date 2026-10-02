@@ -1,10 +1,17 @@
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 
 use futures::StreamExt;
-use mimir_provider::registry::{AuthStore, ProviderCredential};
+use std::collections::HashMap;
 
-use crate::llm::connection::{self, Connection};
-use crate::state::{LoginOverlay, ModelChoice, ModelOverlay, Overlay};
+use mimir_provider::registry::{
+    AuthRequirement, AuthStore, ProviderCredential, ProviderRegistry, ProviderSpec,
+};
+
+use crate::llm::connection::{self, ConnectionDraft};
+use crate::state::{
+    LoginOverlay, LoginStage, ModelChoice, ModelInventory, ModelOverlay, Overlay, ProviderEntry,
+    ProviderStatus,
+};
 
 use crate::oauth::chatgpt::DeviceCodeInfo;
 
@@ -15,6 +22,108 @@ use super::{App, CatalogRefreshTask, ChatGptOAuthRequest};
 const CHATGPT_PROVIDER_ID: &str = "chatgpt";
 // Refresh before expiry so a provider is not built with a token that expires mid-request.
 const OAUTH_REFRESH_SKEW_MILLIS: u64 = 5 * 60 * 1000;
+
+/// Background work started by the model dialog. Dialog-scoped work stops when the dialog closes;
+/// provider refreshes outlive it so endpoint-validated discovery can still reach the cache.
+/// Shutdown cancels and awaits every retained task.
+#[derive(Debug)]
+pub(super) struct ModelWork {
+    shutdown: CancellationToken,
+    dialog: CancellationToken,
+    handles: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Default for ModelWork {
+    fn default() -> Self {
+        let shutdown = CancellationToken::new();
+        let dialog = shutdown.child_token();
+        Self {
+            shutdown,
+            dialog,
+            handles: Vec::new(),
+        }
+    }
+}
+
+impl ModelWork {
+    fn open_dialog(&mut self) {
+        self.dialog.cancel();
+        self.dialog = self.shutdown.child_token();
+    }
+
+    pub(super) fn close_dialog(&self) {
+        self.dialog.cancel();
+    }
+
+    fn token(&self, outlives_dialog: bool) -> CancellationToken {
+        if outlives_dialog {
+            self.shutdown.child_token()
+        } else {
+            self.dialog.child_token()
+        }
+    }
+
+    fn retain(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.handles.retain(|handle| !handle.is_finished());
+        self.handles.push(handle);
+    }
+
+    pub(super) async fn drain(&mut self) {
+        self.shutdown.cancel();
+        for handle in self.handles.drain(..) {
+            let _ = handle.await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained(&self) -> usize {
+        self.handles.len()
+    }
+}
+
+fn setup(overlay: &mut Overlay) -> Option<&mut LoginOverlay> {
+    match overlay {
+        Overlay::Model(model) => model.setup_mut(),
+        _ => None,
+    }
+}
+
+fn model_dialog(overlay: &mut Overlay) -> Option<&mut ModelOverlay> {
+    match overlay {
+        Overlay::Model(model) => Some(model),
+        _ => None,
+    }
+}
+
+fn endpoint_status(dialog: Option<&ModelOverlay>, spec: &ProviderSpec) -> Option<ProviderStatus> {
+    dialog
+        .and_then(|dialog| dialog.provider_at_endpoint(spec))
+        .map(|entry| entry.status)
+}
+
+/// Providers a refresh queries: authenticated, reachable, enabled, able to list models live and,
+/// unless forced, past their discovery freshness.
+fn refresh_drafts(
+    registry: &ProviderRegistry,
+    credentials: &HashMap<String, ProviderCredential>,
+    store: &crate::config::ConfigStore,
+    force: bool,
+) -> Vec<(ProviderSpec, ConnectionDraft)> {
+    let auth = AuthStore::with_credentials(credentials);
+    registry
+        .available_providers(&auth)
+        .into_iter()
+        .filter(|provider| connection::model_provider_is_enabled(&provider.id, credentials))
+        .filter(|provider| connection::supports_live_model_listing(provider.api_format))
+        .filter(|provider| force || store.provider_discovery_is_stale(provider))
+        .map(|provider| {
+            (
+                provider.clone(),
+                ConnectionDraft::new(provider.clone(), auth.clone()),
+            )
+        })
+        .collect()
+}
 
 fn now_unix_millis() -> u64 {
     let Ok(duration) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
@@ -95,11 +204,7 @@ impl App {
             self.session.config.default_model = Some(model);
         }
 
-        let choices = self.selectable_model_choices();
-        let hidden_models = self.session.config.hidden_models.clone();
-        if let Overlay::Model(overlay) = &mut self.state.view.overlay {
-            overlay.replace_choices(choices, hidden_models);
-        }
+        self.replace_model_inventory();
         for warning in warnings {
             self.state.add_warning(warning);
         }
@@ -108,80 +213,164 @@ impl App {
 
     pub(super) fn open_model_settings(&mut self) {
         let warnings = self.reload_model_config();
-        let choices = self.selectable_model_choices();
-        let selected_provider = self.session.config.default_provider.as_deref();
-        let selected_model = self.session.config.default_model.as_deref();
-        let mut overlay = ModelOverlay::new(
-            choices,
-            self.session.config.hidden_models.clone(),
-            selected_provider,
-            selected_model,
-        );
-        for warning in warnings {
-            overlay.add_error(warning);
+        let generation = self.next_background_request_id();
+        self.model_work.open_dialog();
+        let mut overlay = ModelOverlay::new(self.model_inventory(None), generation);
+        if !warnings.is_empty() {
+            overlay.error(warnings.join("; "));
         }
         self.state.view.overlay = Overlay::Model(Box::new(overlay));
+        let unauthenticated = connection::registry_for_session(&self.session.config)
+            .providers()
+            .iter()
+            .filter(|provider| !provider.requires_auth())
+            .cloned()
+            .collect();
+        self.spawn_provider_reachability_checks(generation, unauthenticated);
         self.refresh_provider_models(false);
     }
 
+    /// Reloads settings and credentials, then refreshes an open dialog's projection. Credential
+    /// saves and finished transitions call this so browsing never shows stale status, current
+    /// or default markers.
+    pub(super) fn refresh_model_inventory(&mut self) {
+        if matches!(self.state.view.overlay, Overlay::Model(_)) {
+            self.reload_model_config();
+            self.replace_model_inventory();
+        }
+    }
+
+    /// Replaces an open dialog's projection, keeping its phase, query and highlights, and probes
+    /// only endpoints this dialog has not checked.
+    fn replace_model_inventory(&mut self) {
+        if !matches!(self.state.view.overlay, Overlay::Model(_)) {
+            return;
+        }
+        let Overlay::Model(open) = &self.state.view.overlay else {
+            return;
+        };
+        let inventory = self.model_inventory(Some(open));
+        let Some(overlay) = model_dialog(&mut self.state.view.overlay) else {
+            return;
+        };
+        let generation = overlay.generation;
+        let unprobed = overlay.replace_inventory(inventory);
+        self.spawn_provider_reachability_checks(generation, unprobed);
+    }
+
+    /// Keeps the open dialog's `current` marker on the live connection.
+    pub(super) fn sync_model_dialog_connection(&mut self) {
+        let current = self.live_model_identity();
+        if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+            overlay.set_current(current);
+        }
+    }
+
+    fn live_model_identity(&self) -> Option<(String, String)> {
+        self.session
+            .connection
+            .as_ref()
+            .map(|connection| (connection.provider_id().into(), connection.model().into()))
+    }
+
+    /// F5 probes endpoints that need no credential again as well as refreshing catalogs, so a
+    /// local server started or stopped since the dialog opened shows without reopening it.
     pub(super) fn force_refresh_provider_models(&mut self) {
+        let generation = self.next_background_request_id();
+        let Some(overlay) = model_dialog(&mut self.state.view.overlay)
+            .filter(|overlay| overlay.refresh_request.is_none())
+        else {
+            return;
+        };
+        let keyless = overlay.restart_reachability(generation);
+        self.spawn_provider_reachability_checks(generation, keyless);
         self.refresh_provider_models(true);
     }
 
+    /// Refreshes every eligible configured native provider that supports live listing. Choosing
+    /// the providers probes endpoints and reads the discovery cache, so it runs on an owned
+    /// blocking thread and reports back before any fetch starts.
     fn refresh_provider_models(&mut self, force: bool) {
-        let auth = AuthStore::with_credentials(&self.provider_credentials);
-        let registry = connection::registry_for_session(&self.session.config);
-        let drafts = registry
-            .available_providers(&auth)
-            .into_iter()
-            .filter(|provider| {
-                connection::model_provider_is_enabled(&provider.id, &self.provider_credentials)
-            })
-            .filter(|provider| connection::supports_live_model_listing(provider.api_format))
-            .filter(|provider| {
-                force
-                    || self
-                        .config_store
-                        .config_store()
-                        .provider_discovery_is_stale(provider)
-            })
-            .map(|provider| {
-                (
-                    provider.clone(),
-                    connection::ConnectionDraft::new(provider.clone(), auth.clone()),
-                )
-            })
-            .collect::<Vec<_>>();
-        if drafts.is_empty() {
-            if force {
-                if let Overlay::Model(overlay) = &mut self.state.view.overlay {
-                    overlay.message = Some("No refreshable configured providers".to_string());
-                }
-                self.state.request_redraw();
-            }
+        if model_dialog(&mut self.state.view.overlay)
+            .is_some_and(|overlay| overlay.refresh_request.is_some())
+        {
             return;
         }
-
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-
         let request_id = self.next_background_request_id();
-        if let Overlay::Model(overlay) = &mut self.state.view.overlay {
-            overlay.begin_provider_refresh(request_id, drafts.len());
+        if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+            overlay.refresh_request = Some(request_id);
+        }
+        let registry = connection::registry_for_session(&self.session.config);
+        let credentials = self.provider_credentials.clone();
+        let store = self.config_store.config_store().clone();
+        let sender = self.events.sender();
+        let cancellation = self.model_work.token(true);
+        let handle = tokio::spawn(async move {
+            let Ok(drafts) = tokio::task::spawn_blocking(move || {
+                refresh_drafts(&registry, &credentials, &store, force)
+            })
+            .await
+            else {
+                return;
+            };
+            if cancellation.is_cancelled() {
+                return;
+            }
+            let _ = sender.send(crate::app::events::Event::App(
+                crate::app::events::AppEvent::ProviderRefreshPlanned {
+                    request_id,
+                    forced: force,
+                    drafts,
+                },
+            ));
+        });
+        self.model_work.retain(handle);
+    }
+
+    pub(super) fn handle_provider_refresh_planned(
+        &mut self,
+        request_id: u64,
+        forced: bool,
+        drafts: Vec<(ProviderSpec, ConnectionDraft)>,
+    ) {
+        let overlay = model_dialog(&mut self.state.view.overlay)
+            .filter(|overlay| overlay.refresh_request == Some(request_id));
+        if drafts.is_empty() {
+            if let Some(overlay) = overlay {
+                overlay.refresh_request = None;
+                if forced {
+                    overlay.info("No configured provider supports model refresh.");
+                }
+            }
+            self.state.request_redraw();
+            return;
+        }
+        if let Some(overlay) = overlay {
+            overlay.info("Refreshing provider models...");
         }
         self.state.request_redraw();
         let sender = self.events.sender();
-        tokio::spawn(async move {
+        let cancellation = self.model_work.token(true);
+        let handle = tokio::spawn(async move {
             const MAX_CONCURRENT_REFRESHES: usize = 4;
             let mut results = futures::stream::iter(drafts)
-                .map(|(provider, draft)| async move {
-                    let result = connection::fetch_listed_models(draft).await;
-                    (provider, result)
+                .map(|(provider, draft)| {
+                    let cancellation = cancellation.clone();
+                    async move {
+                        let result =
+                            connection::fetch_listed_models_cancellable(draft, &cancellation).await;
+                        (provider, result)
+                    }
                 })
                 .buffer_unordered(MAX_CONCURRENT_REFRESHES)
                 .collect::<Vec<_>>()
                 .await;
+            if cancellation.is_cancelled() {
+                return;
+            }
             results.sort_unstable_by(|left, right| left.0.id.cmp(&right.0.id));
             let _ = sender.send(crate::app::events::Event::App(
                 crate::app::events::AppEvent::ProviderModelsRefreshed {
@@ -190,6 +379,7 @@ impl App {
                 },
             ));
         });
+        self.model_work.retain(handle);
     }
 
     pub(super) fn handle_provider_models_refreshed(
@@ -239,30 +429,69 @@ impl App {
 
         let mut warnings = self.reload_model_config();
         errors.append(&mut warnings);
-        let choices = self.selectable_model_choices();
-        let hidden_models = self.session.config.hidden_models.clone();
-        let message = format!("Provider models updated ({refreshed} refreshed)");
-        if let Overlay::Model(overlay) = &mut self.state.view.overlay
-            && overlay.accepts_provider_refresh(request_id)
-        {
-            overlay.finish_provider_refresh(choices, hidden_models, message, errors);
+        let message = if refreshed == 0 {
+            "No provider catalogs refreshed; available models are unchanged".to_string()
+        } else {
+            format!("Provider models updated ({refreshed} refreshed)")
+        };
+        let accepts = model_dialog(&mut self.state.view.overlay)
+            .is_some_and(|overlay| overlay.refresh_request == Some(request_id));
+        if accepts {
+            self.replace_model_inventory();
+            if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+                overlay.refresh_request = None;
+                if errors.is_empty() {
+                    overlay.info(message);
+                } else {
+                    overlay.error(format!("{message}. {}", errors.join("; ")));
+                }
+            }
         }
         self.state.request_redraw();
     }
 
-    pub(super) fn connect_model_choice(&mut self, choice: &ModelChoice) {
+    /// Configures the highlighted model. A staged custom provider is saved first, through the
+    /// same path that always saved it on model selection.
+    pub(super) fn select_model(&mut self, choice: &ModelChoice) {
         if self.transition_pending() {
+            if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+                overlay.error("Another model or session change is still loading.");
+            }
             return;
         }
-        let connection = match self.connection_for_choice(choice) {
+        let staged = model_dialog(&mut self.state.view.overlay)
+            .is_some_and(|overlay| overlay.staged_is_selected());
+        let provider_id = if staged {
+            self.save_staged_custom_provider(&choice.model)
+        } else {
+            Ok(choice.provider_id.clone())
+        };
+        let connection = provider_id.and_then(|provider_id| {
+            connection::connection_for_saved_model(
+                &provider_id,
+                &choice.model,
+                &self.session.config,
+                &self.provider_credentials,
+            )
+            .map_err(|error| error.to_string())
+        });
+        let connection = match connection {
             Ok(connection) => connection,
             Err(error) => {
-                self.show_model_connection_error(error);
+                if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+                    overlay.error(format!("Could not use {}: {error}", choice.display_label()));
+                }
                 return;
             }
         };
-        self.connect_in_background(Some(connection), true);
+        if let Some(transition) = self.connect_in_background(Some(connection), true)
+            && let Some(overlay) = model_dialog(&mut self.state.view.overlay)
+        {
+            overlay.begin_pending(transition);
+            overlay.info(format!("Switching to {}...", choice.display_label()));
+        }
     }
+
     fn reload_model_config(&mut self) -> Vec<String> {
         let (settings, mut warnings) = self.config_store.config_store().load_settings_with_project(
             &self.session.config.cwd,
@@ -275,11 +504,19 @@ impl App {
         warnings
     }
 
-    fn selectable_model_choices(&self) -> Vec<ModelChoice> {
-        let mut choices = Vec::new();
-        choices.extend(
-            connection::selectable_model_rows(&self.session.config, &self.provider_credentials)
+    /// Known models of authenticated providers. An endpoint that needs no credential keeps its
+    /// models until the dialog finds it unreachable, so nothing here dials the network.
+    fn selectable_model_choices(&self, dialog: Option<&ModelOverlay>) -> Vec<ModelChoice> {
+        let registry = connection::registry_for_session(&self.session.config);
+        let mut choices =
+            connection::authenticated_model_rows(&self.session.config, &self.provider_credentials)
                 .into_iter()
+                .filter(|row| {
+                    registry.provider(&row.provider_id).is_none_or(|spec| {
+                        spec.auth != AuthRequirement::None
+                            || endpoint_status(dialog, spec) != Some(ProviderStatus::Unreachable)
+                    })
+                })
                 .map(|row| {
                     ModelChoice::with_name(
                         row.provider_id,
@@ -287,84 +524,139 @@ impl App {
                         row.model_id,
                         row.model_name,
                     )
-                }),
-        );
-
+                })
+                .collect::<Vec<_>>();
         choices.sort_by_key(ModelChoice::display_label);
         choices
     }
 
-    fn connection_for_choice(&self, choice: &ModelChoice) -> Result<Connection, String> {
-        connection::connection_for_saved_model(
-            &choice.provider_id,
-            &choice.model,
-            &self.session.config,
-            &self.provider_credentials,
-        )
-        .map_err(|error| error.to_string())
+    fn project_controls_visibility(&self) -> bool {
+        self.session.config.project_trusted
+            && crate::config::project_overrides_hidden_models(&self.session.config.cwd)
     }
 
-    fn show_model_connection_error(&mut self, error: impl Into<String>) {
-        if let Overlay::Model(model) = &mut self.state.view.overlay {
-            model.add_error(error.into());
+    /// Projects runtime catalogs, credentials and effective settings for the model dialog.
+    /// Ready providers keep native order ahead of plugin-only providers and setup candidates.
+    fn model_inventory(&self, dialog: Option<&ModelOverlay>) -> ModelInventory {
+        let registry = connection::registry_for_session(&self.session.config);
+        let models = self.selectable_model_choices(dialog);
+        let has_models = |id: &str| models.iter().any(|choice| choice.provider_id == id);
+        let mut ready = Vec::new();
+        let mut setup = Vec::new();
+        for spec in registry.providers() {
+            let status = if spec.requires_auth() {
+                let configured = self
+                    .provider_credentials
+                    .get(spec.id.as_str())
+                    .is_some_and(ProviderCredential::has_auth_material)
+                    || spec.api_key_from_env().is_some();
+                if configured {
+                    ProviderStatus::Configured
+                } else {
+                    ProviderStatus::Unconfigured
+                }
+            } else if endpoint_status(dialog, spec) == Some(ProviderStatus::Reachable) {
+                ProviderStatus::Reachable
+            } else {
+                ProviderStatus::Checking
+            };
+            let entry = ProviderEntry {
+                id: spec.id.clone(),
+                name: spec.name.clone(),
+                status,
+                eligible: connection::model_provider_is_enabled(
+                    &spec.id,
+                    &self.provider_credentials,
+                ),
+                spec: Some(spec.clone()),
+            };
+            if has_models(&spec.id) || status == ProviderStatus::Configured {
+                ready.push(entry);
+            } else {
+                setup.push(entry);
+            }
+        }
+        for choice in &models {
+            if registry.provider(&choice.provider_id).is_none()
+                && !ready.iter().any(|entry| entry.id == choice.provider_id)
+            {
+                ready.push(ProviderEntry {
+                    id: choice.provider_id.clone(),
+                    name: choice.provider_name.clone(),
+                    status: ProviderStatus::Plugin,
+                    eligible: true,
+                    spec: None,
+                });
+            }
+        }
+        ready.extend(setup);
+        ModelInventory {
+            providers: ready,
+            models,
+            hidden_models: self.session.config.hidden_models.clone(),
+            project_controls_visibility: self.project_controls_visibility(),
+            current: self.live_model_identity(),
+            default: self
+                .session
+                .config
+                .default_provider
+                .clone()
+                .zip(self.session.config.default_model.clone()),
         }
     }
 
-    pub(super) fn open_provider_connector(&mut self) {
-        let mut providers = connection::registry_for_session(&self.session.config)
-            .providers()
-            .to_vec();
-        providers.sort_by_cached_key(|provider| {
-            let configured = self
-                .provider_credentials
-                .get(provider.id.as_str())
-                .is_some_and(ProviderCredential::has_auth_material)
-                || (provider.requires_auth() && provider.api_key_from_env().is_some());
-            (!configured, provider.name.to_lowercase())
-        });
-        let mut login = LoginOverlay::with_provider_credentials_and_providers(
-            0,
-            self.provider_credentials.clone(),
-            providers,
-        );
-        login.open_provider_list();
-        self.state.view.overlay = Overlay::Login(Box::new(login));
-        self.spawn_provider_reachability_checks();
-    }
-
-    pub(super) fn fetch_login_models(&mut self) {
-        let stage = match &self.state.view.overlay {
-            Overlay::Login(login) => login.stage,
-            _ => return,
+    /// Saves a native API key before discovery, or validates a custom draft without saving it.
+    pub(super) fn submit_setup(&mut self) {
+        let Some(login) = setup(&mut self.state.view.overlay) else {
+            return;
         };
-        let (custom, force_live) = match stage {
-            crate::state::LoginStage::ProviderList => (false, false),
-            crate::state::LoginStage::ProviderApiKey => {
-                if self.save_entered_provider_key().is_err() {
-                    return;
-                }
-                (false, true)
-            }
-            crate::state::LoginStage::CustomCredentials => (true, true),
-            _ => return,
-        };
-        let draft = match &mut self.state.view.overlay {
-            Overlay::Login(login) => {
-                let result = if custom {
-                    login.custom_connection_draft()
-                } else {
-                    login.selected_provider_connection_draft()
-                };
-                match result {
-                    Ok(draft) => draft,
+        let (draft, saved_credential) = match login.stage {
+            LoginStage::ProviderApiKey => {
+                let (provider_id, api_key) = match login.entered_provider_api_key() {
+                    Ok(key) => key,
                     Err(error) => {
-                        login.show_error(error);
+                        login.error = Some(error);
                         return;
                     }
+                };
+                if let Err(error) = self
+                    .config_store
+                    .config_store()
+                    .save_provider_api_key(&provider_id, &api_key)
+                {
+                    login.error = Some(error.to_string());
+                    return;
                 }
+                let credential = ProviderCredential::api_key(api_key);
+                self.provider_credentials
+                    .insert(provider_id, credential.clone());
+                (login.provider_draft(credential), true)
+            }
+            LoginStage::CustomCredentials => {
+                let saved = login
+                    .editing
+                    .as_ref()
+                    .and_then(|provider| self.provider_credentials.get(&provider.id))
+                    .cloned();
+                (login.custom_connection_draft(saved), false)
             }
             _ => return,
         };
+        // The provider is configured as soon as its key is saved, even if discovery is dismissed.
+        if saved_credential {
+            self.refresh_model_inventory();
+        }
+        match draft {
+            Ok(draft) => self.start_setup_discovery(draft, true),
+            Err(error) => {
+                if let Some(login) = setup(&mut self.state.view.overlay) {
+                    login.show_error(error);
+                }
+            }
+        }
+    }
+
+    fn start_setup_discovery(&mut self, draft: ConnectionDraft, force_live: bool) {
         let draft = if force_live
             || self
                 .config_store
@@ -375,21 +667,24 @@ impl App {
         } else {
             draft.use_cached_models()
         };
-
         let request_id = self.next_background_request_id();
-        if let Overlay::Login(login) = &mut self.state.view.overlay {
-            login.begin_validating(request_id, draft.clone());
-        } else {
+        let Some(login) = setup(&mut self.state.view.overlay) else {
             return;
-        }
+        };
+        login.begin_validating(request_id, draft.clone());
         self.state.request_redraw();
         let sender = self.events.sender();
-        tokio::spawn(async move {
-            let result = connection::fetch_models_detailed(draft).await;
+        let cancellation = self.model_work.token(false);
+        let handle = tokio::spawn(async move {
+            let result = tokio::select! {
+                () = cancellation.cancelled() => return,
+                result = connection::fetch_models_detailed(draft) => result,
+            };
             let _ = sender.send(crate::app::events::Event::App(
                 crate::app::events::AppEvent::LoginModelsFetched { request_id, result },
             ));
         });
+        self.model_work.retain(handle);
     }
 
     pub(super) fn handle_login_models_fetched(
@@ -397,161 +692,165 @@ impl App {
         request_id: u64,
         result: std::result::Result<connection::FetchedModels, String>,
     ) {
-        let draft = match &self.state.view.overlay {
-            Overlay::Login(login)
-                if login.request_id == request_id
-                    && login.stage == crate::state::LoginStage::Validating =>
-            {
-                login.pending_connection().cloned()
-            }
-            _ => return,
+        let Some(login) = setup(&mut self.state.view.overlay).filter(|login| {
+            login.request_id == request_id && login.stage == LoginStage::Validating
+        }) else {
+            return;
         };
-        match result {
-            Ok(mut fetched) => {
-                if fetched.live
-                    && let Some(draft) = draft
-                {
-                    if let Err(error) = self
-                        .config_store
-                        .config_store()
-                        .replace_discovered_provider_models(
-                            draft.provider(),
-                            fetched.models.clone(),
-                        )
-                    {
-                        if let Overlay::Login(login) = &mut self.state.view.overlay {
-                            login.show_error(error.to_string());
-                        }
-                        return;
-                    }
-                    self.reload_model_config();
-                    if let Some(provider) = connection::registry_for_session(&self.session.config)
-                        .provider(draft.provider_id())
-                        .cloned()
-                    {
-                        if !provider.id.starts_with("custom-") {
-                            fetched
-                                .models
-                                .retain(|model| provider.model(model).is_some());
-                        }
-                        if let Overlay::Login(login) = &mut self.state.view.overlay {
-                            login.replace_pending_connection(draft.with_provider(provider));
-                        }
-                    }
-                }
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.show_models(fetched.models);
-                }
+        let draft = login.pending_connection().cloned();
+        let custom = login.is_custom();
+        let saved = if login.form_stage() == LoginStage::OAuthMethod {
+            "Signed in"
+        } else {
+            "Key saved"
+        };
+        let result = result.and_then(|fetched| {
+            if !custom
+                && fetched.live
+                && let Some(draft) = &draft
+            {
+                self.config_store
+                    .config_store()
+                    .replace_discovered_provider_models(draft.provider(), fetched.models.clone())
+                    .map_err(|error| error.to_string())?;
             }
-            Err(error) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.show_error(error);
+            Ok(fetched.models)
+        });
+        if custom {
+            let Some(login) = setup(&mut self.state.view.overlay) else {
+                return;
+            };
+            match result {
+                Ok(models) => {
+                    login.models = models;
+                    let login = login.clone();
+                    if login.editing.is_some() {
+                        self.save_custom_edit(&login);
+                    } else if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+                        overlay.stage_custom(login);
+                        overlay.info("Choose a model to save this provider.");
+                    }
                 }
+                Err(error) => login.show_error(error),
+            }
+        } else {
+            self.refresh_model_inventory();
+            let Some(overlay) = model_dialog(&mut self.state.view.overlay) else {
+                return;
+            };
+            overlay.leave_setup();
+            if let Some(draft) = &draft {
+                overlay.focus_provider(draft.provider_id());
+            }
+            match result {
+                Ok(_) => overlay.info(format!("{saved}. Choose a model.")),
+                Err(error) => overlay.error(format!("{saved}; model discovery failed: {error}")),
             }
         }
+        self.state.request_redraw();
     }
 
-    fn spawn_provider_reachability_checks(&self) {
-        let sender = self.events.sender();
-        for provider in connection::registry_for_session(&self.session.config)
-            .providers()
-            .iter()
-            .filter(|entry| !entry.requires_auth())
-            .cloned()
-        {
-            let sender = sender.clone();
-            tokio::task::spawn_blocking(move || {
-                let reachable = provider.is_reachable();
+    fn spawn_provider_reachability_checks(
+        &mut self,
+        generation: u64,
+        providers: Vec<mimir_provider::registry::ProviderSpec>,
+    ) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        for provider in providers {
+            let sender = self.events.sender();
+            let cancellation = self.model_work.token(false);
+            let handle = tokio::spawn(async move {
+                let probed = provider.clone();
+                let Ok(reachable) =
+                    tokio::task::spawn_blocking(move || probed.is_reachable()).await
+                else {
+                    return;
+                };
+                if cancellation.is_cancelled() {
+                    return;
+                }
                 let _ = sender.send(crate::app::events::Event::App(
                     crate::app::events::AppEvent::ProviderReachabilityResolved {
-                        provider_id: provider.id,
+                        generation,
+                        provider: Box::new(provider),
                         reachable,
                     },
                 ));
             });
+            self.model_work.retain(handle);
         }
     }
 
     pub(super) fn handle_provider_reachability_resolved(
         &mut self,
-        provider_id: &str,
+        generation: u64,
+        provider: &mimir_provider::registry::ProviderSpec,
         reachable: bool,
     ) {
-        let Overlay::Login(login) = &mut self.state.view.overlay else {
-            return;
-        };
-        login.update_provider_reachability(provider_id, reachable);
-        self.state.request_redraw();
+        if let Some(overlay) = model_dialog(&mut self.state.view.overlay)
+            && overlay.update_reachability(generation, provider, reachable)
+        {
+            self.replace_model_inventory();
+            self.state.request_redraw();
+        }
     }
 
+    /// Saves visibility globally, then reports the effective result. Trusted project settings can
+    /// mask the global map, so the effect is read back rather than assumed.
     pub(super) fn toggle_model_visibility(&mut self, choice: &ModelChoice) {
-        match self
+        let Some(overlay) = model_dialog(&mut self.state.view.overlay) else {
+            return;
+        };
+        let was_hidden = overlay.is_hidden(choice);
+        let neighbor = overlay.visible_neighbor(choice);
+        let show_hidden = overlay.show_hidden;
+        let current = overlay.is_current(choice);
+        let default = overlay.is_default(choice);
+        if let Err(error) = self
             .config_store
             .config_store()
             .toggle_hidden_model(&choice.provider_id, &choice.model)
         {
-            Ok(_) => {
-                let (settings, warnings) =
-                    self.config_store.config_store().load_settings_with_project(
-                        &self.session.config.cwd,
-                        self.session.config.project_trusted,
-                    );
-                self.session.config.hidden_models = settings.hidden_models;
-                let hidden_models = self.session.config.hidden_models.clone();
-                if let Overlay::Model(model) = &mut self.state.view.overlay {
-                    model.hidden_models = hidden_models;
-                    model.clamp_selection();
+            overlay.error(format!("Visibility was not saved: {error}"));
+            return;
+        }
+        let (settings, warnings) = self.config_store.config_store().load_settings_with_project(
+            &self.session.config.cwd,
+            self.session.config.project_trusted,
+        );
+        self.session.config.hidden_models = settings.hidden_models;
+        let hidden_models = self.session.config.hidden_models.clone();
+        let project = self.project_controls_visibility();
+        if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+            overlay.replace_hidden_models(hidden_models, project);
+            let hidden = overlay.is_hidden(choice);
+            if hidden == was_hidden {
+                overlay.info("Saved globally; project visibility is unchanged.");
+            } else if hidden {
+                if !show_hidden && let Some(neighbor) = neighbor {
+                    overlay.highlight_model(neighbor);
                 }
-                for warning in warnings {
-                    self.state.add_warning(warning);
-                }
+                overlay.info(if current {
+                    "Hidden from selection. Your current model is unchanged."
+                } else if default {
+                    "Hidden from selection. Your saved default is unchanged."
+                } else {
+                    "Hidden from selection."
+                });
+            } else {
+                overlay.info("Visible in selection again.");
             }
-            Err(error) => {
-                if let Overlay::Model(model) = &mut self.state.view.overlay {
-                    model.add_error(error.to_string());
-                }
-            }
+        }
+        for warning in warnings {
+            self.state.add_warning(warning);
         }
     }
 
-    fn save_entered_provider_key(&mut self) -> std::result::Result<(), ()> {
-        let (provider_id, api_key) = match &mut self.state.view.overlay {
-            Overlay::Login(login) => match login.entered_provider_api_key() {
-                Ok(key) => key,
-                Err(error) => {
-                    login.error = Some(error);
-                    return Err(());
-                }
-            },
-            _ => return Err(()),
-        };
-
-        match self
-            .config_store
-            .config_store()
-            .save_provider_api_key(&provider_id, &api_key)
-        {
-            Ok(()) => {
-                self.provider_credentials.insert(
-                    provider_id.clone(),
-                    ProviderCredential::api_key(api_key.clone()),
-                );
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.remember_provider_api_key(provider_id, api_key);
-                }
-                Ok(())
-            }
-            Err(error) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.error = Some(error.to_string());
-                }
-                Err(())
-            }
-        }
-    }
     fn start_chatgpt_oauth_request(&mut self, request_id: u64) -> CancellationToken {
         self.cancel_chatgpt_oauth_login();
-        let cancellation = CancellationToken::new();
+        let cancellation = self.model_work.token(false);
         self.pending_chatgpt_oauth = Some(ChatGptOAuthRequest {
             request_id,
             cancellation: cancellation.clone(),
@@ -577,7 +876,7 @@ impl App {
 
     pub(super) fn begin_chatgpt_device_oauth_login(&mut self) {
         let request_id = self.next_background_request_id();
-        if let Overlay::Login(login) = &mut self.state.view.overlay {
+        if let Some(login) = setup(&mut self.state.view.overlay) {
             login.begin_oauth_device_login(request_id);
         } else {
             return;
@@ -585,7 +884,7 @@ impl App {
         let cancellation = self.start_chatgpt_oauth_request(request_id);
         self.state.request_redraw();
         let sender = self.events.sender();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let client = reqwest::Client::new();
             let result = async {
                 let session = crate::oauth::chatgpt::start_device_code_session_with_cancellation(
@@ -615,7 +914,9 @@ impl App {
                 crate::app::events::AppEvent::ChatGptOAuthFinished { request_id, result },
             ));
         });
+        self.model_work.retain(handle);
     }
+
     pub(super) fn start_chatgpt_browser_oauth_login(&mut self) {
         let request_id = self.next_background_request_id();
         let flow = crate::oauth::chatgpt::create_authorization_flow();
@@ -625,14 +926,14 @@ impl App {
         let listener = match crate::oauth::chatgpt::bind_browser_callback_listener() {
             Ok(listener) => listener,
             Err(error) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                if let Some(login) = setup(&mut self.state.view.overlay) {
                     login.show_error(error);
                 }
                 self.state.request_redraw();
                 return;
             }
         };
-        if let Overlay::Login(login) = &mut self.state.view.overlay {
+        if let Some(login) = setup(&mut self.state.view.overlay) {
             login.begin_oauth_browser_login(request_id, flow);
         } else {
             return;
@@ -644,7 +945,7 @@ impl App {
         }
         self.state.request_redraw();
         let sender = self.events.sender();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let client = reqwest::Client::new();
             let result = async {
                 let input = crate::oauth::chatgpt::wait_for_browser_callback_on_listener(
@@ -667,22 +968,24 @@ impl App {
                 crate::app::events::AppEvent::ChatGptOAuthFinished { request_id, result },
             ));
         });
+        self.model_work.retain(handle);
     }
+
     pub(super) fn submit_chatgpt_browser_oauth_login(
         &mut self,
         input: String,
         verifier: String,
         expected_state: Option<String>,
     ) {
-        let request_id = match &self.state.view.overlay {
-            Overlay::Login(login) => login.request_id,
-            _ => return,
+        let Some(request_id) = setup(&mut self.state.view.overlay).map(|login| login.request_id)
+        else {
+            return;
         };
         self.cancel_chatgpt_oauth_login();
         let cancellation = self.start_chatgpt_oauth_request(request_id);
         self.state.request_redraw();
         let sender = self.events.sender();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let client = reqwest::Client::new();
             let result =
                 crate::oauth::chatgpt::exchange_browser_authorization_input_with_cancellation(
@@ -697,13 +1000,15 @@ impl App {
                 crate::app::events::AppEvent::ChatGptOAuthFinished { request_id, result },
             ));
         });
+        self.model_work.retain(handle);
     }
+
     pub(super) fn handle_chatgpt_oauth_device_code_started(
         &mut self,
         request_id: u64,
         info: DeviceCodeInfo,
     ) {
-        let Overlay::Login(login) = &mut self.state.view.overlay else {
+        let Some(login) = setup(&mut self.state.view.overlay) else {
             return;
         };
         login.show_oauth_device_code(request_id, info);
@@ -715,17 +1020,13 @@ impl App {
         request_id: u64,
         result: std::result::Result<ProviderCredential, String>,
     ) {
-        let should_handle = match &self.state.view.overlay {
-            Overlay::Login(login) => {
-                login.request_id == request_id
-                    && matches!(
-                        login.stage,
-                        crate::state::LoginStage::OAuthDeviceCode
-                            | crate::state::LoginStage::OAuthBrowserCode
-                    )
-            }
-            _ => false,
-        };
+        let should_handle = setup(&mut self.state.view.overlay).is_some_and(|login| {
+            login.request_id == request_id
+                && matches!(
+                    login.stage,
+                    LoginStage::OAuthDeviceCode | LoginStage::OAuthBrowserCode
+                )
+        });
         if !should_handle {
             return;
         }
@@ -733,82 +1034,117 @@ impl App {
         match result {
             Ok(credential) => self.complete_chatgpt_oauth_login(credential),
             Err(error) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                if let Some(login) = setup(&mut self.state.view.overlay) {
                     login.show_error(error);
                 }
             }
         }
+        self.state.request_redraw();
     }
+
+    /// Saves the OAuth credential globally before model discovery, as for API keys.
     fn complete_chatgpt_oauth_login(&mut self, credential: ProviderCredential) {
-        let Overlay::Login(login) = &mut self.state.view.overlay else {
+        let Some(login) = setup(&mut self.state.view.overlay) else {
             return;
         };
         if let Err(error) = self
             .config_store
             .config_store()
-            .save_provider_credential("chatgpt", &credential)
+            .save_provider_credential(CHATGPT_PROVIDER_ID, &credential)
         {
             login.show_error(error.to_string());
             return;
         }
         self.provider_credentials
-            .insert("chatgpt".to_string(), credential.clone());
-        login.remember_provider_credential("chatgpt".to_string(), credential);
-        login.open_provider_list();
-        if let Some(index) = login
-            .filtered_providers()
-            .iter()
-            .position(|entry| entry.id == "chatgpt")
-        {
-            login.selected_provider = index;
+            .insert(CHATGPT_PROVIDER_ID.to_string(), credential.clone());
+        let draft = login.provider_draft(credential);
+        self.refresh_model_inventory();
+        match draft {
+            Ok(draft) => self.start_setup_discovery(draft, false),
+            Err(error) => {
+                if let Some(login) = setup(&mut self.state.view.overlay) {
+                    login.show_error(error);
+                }
+            }
         }
-        self.fetch_login_models();
     }
 
-    pub(super) fn save_custom_provider_from_login(
-        &mut self,
-        model: &str,
-    ) -> Result<Option<String>> {
-        let Overlay::Login(login) = &self.state.view.overlay else {
-            return Ok(None);
-        };
-        let Some(draft) = &login.pending_connection else {
-            return Ok(None);
-        };
-        if !draft.provider_id().starts_with("custom-") {
-            return Ok(None);
+    /// Persists a validated custom draft's definition and credentials once a model is chosen.
+    fn save_staged_custom_provider(&mut self, model: &str) -> std::result::Result<String, String> {
+        let login = model_dialog(&mut self.state.view.overlay)
+            .and_then(|overlay| overlay.staged_login().cloned())
+            .ok_or_else(|| "The custom provider draft is no longer available".to_string())?;
+        let provider_id = self.save_custom_provider(&login, Some(model))?;
+        if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+            overlay.clear_staged();
+            overlay.focus_provider(&provider_id);
+            overlay.highlight_model(model.to_string());
         }
-        let provider_id = login.custom_provider_id().map_err(|error| eyre!(error))?;
-        let name = login.custom_provider_name().map_err(|error| eyre!(error))?;
-        let base_url = draft.provider().base_url.clone();
-        let api_key = login.custom_api_key();
-        let auth = draft.provider().auth;
+        Ok(provider_id)
+    }
+
+    /// Saves an edited custom provider as soon as its endpoint validates. Its ID never changes,
+    /// so the current connection, saved defaults and hidden models keep referring to it.
+    fn save_custom_edit(&mut self, login: &LoginOverlay) {
+        match self.save_custom_provider(login, None) {
+            Ok(provider_id) => {
+                if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
+                    overlay.leave_setup();
+                    overlay.focus_provider(&provider_id);
+                    overlay.info("Provider updated. Choose a model to use the new settings.");
+                }
+            }
+            Err(error) => {
+                if let Some(login) = setup(&mut self.state.view.overlay) {
+                    login.show_error(error);
+                }
+            }
+        }
+    }
+
+    /// Writes a validated custom provider, then any entered key; a blank key keeps the saved
+    /// one. The definition commits first, so a failed save changes no key on disk or in memory,
+    /// and a failed key save leaves the provider retryable with its previous key.
+    fn save_custom_provider(
+        &mut self,
+        login: &LoginOverlay,
+        default_model: Option<&str>,
+    ) -> std::result::Result<String, String> {
+        let provider = login
+            .pending_connection()
+            .ok_or_else(|| "The custom provider draft was not validated".to_string())?
+            .provider();
         let mut models = login.models.clone();
         models.sort();
         models.dedup();
-
-        let saved_api_key = if let Some(api_key) = api_key {
-            self.config_store
-                .config_store()
-                .save_provider_api_key(&provider_id, &api_key)?;
-            Some(api_key)
-        } else {
-            None
-        };
-        self.config_store.config_store().save_custom_provider(
-            &provider_id,
-            &name,
-            &base_url,
-            auth,
-            model,
-            &models,
-        )?;
-        if let Some(api_key) = saved_api_key {
-            self.provider_credentials
-                .insert(provider_id.clone(), ProviderCredential::api_key(api_key));
+        let store = self.config_store.config_store();
+        store
+            .save_custom_provider(
+                &provider.id,
+                &provider.name,
+                &provider.base_url,
+                provider.auth,
+                default_model,
+                &models,
+            )
+            .map_err(|error| format!("Could not finish saving provider: {error}"))?;
+        let key = login.custom_api_key().map(|api_key| {
+            store
+                .save_provider_api_key(&provider.id, &api_key)
+                .map(|()| api_key)
+        });
+        if let Some(Ok(api_key)) = &key {
+            self.provider_credentials.insert(
+                provider.id.clone(),
+                ProviderCredential::api_key(api_key.clone()),
+            );
         }
         self.reload_saved_connection_settings();
-        Ok(Some(provider_id))
+        self.replace_model_inventory();
+        match key {
+            Some(Err(error)) => Err(format!("Provider saved, but its key was not: {error}")),
+            _ => Ok(provider.id.clone()),
+        }
     }
 }
 

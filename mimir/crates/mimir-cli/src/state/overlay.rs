@@ -19,7 +19,10 @@ pub(crate) use self::agents::{
     AgentsAction, AgentsOverlay, AgentsRunMode, AgentsSection, SubagentSetting,
 };
 pub use self::login::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod};
-pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
+pub use self::model::{
+    ModelChoice, ModelFocus, ModelInventory, ModelNotice, ModelOverlay, ModelPhase, ProviderEntry,
+    ProviderKey, ProviderRow, ProviderStatus,
+};
 pub use self::sessions::SessionsOverlay;
 
 pub use self::settings::{SettingsChange, SettingsOverlay};
@@ -36,7 +39,6 @@ pub enum Overlay {
     None,
     CommandMenu(Box<CommandPalette>),
     Commands(Box<CommandPalette>),
-    Login(Box<LoginOverlay>),
     Model(Box<ModelOverlay>),
     Settings(Box<SettingsOverlay>),
     Sessions(Box<SessionsOverlay>),
@@ -60,8 +62,8 @@ impl Overlay {
                 commands.clamp_selection();
                 true
             }
-            Self::Login(login) => login.insert_paste_text(text),
             Self::Model(model) => model.insert_paste_text(text),
+            Self::Sessions(sessions) if sessions.details.is_some() => false,
             Self::Sessions(sessions) => {
                 sessions.filter.insert_str(text);
                 sessions.clamp_selection();

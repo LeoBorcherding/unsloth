@@ -1,4 +1,6 @@
-use crate::state::{TextEditor, clamp_choice_index, next_choice_index, previous_choice_index};
+use crate::state::{
+    ListTop, TextEditor, clamp_choice_index, next_choice_index, previous_choice_index,
+};
 
 use super::{
     AcceptedCommand, CommandArgument, CommandAvailability, CommandDescriptor, CommandGeneration,
@@ -302,6 +304,7 @@ pub struct CommandPalette {
     busy: bool,
     pub filter: TextEditor,
     pub selected: usize,
+    top: ListTop<String>,
 }
 
 impl CommandPalette {
@@ -313,6 +316,7 @@ impl CommandPalette {
             busy: false,
             filter,
             selected: 0,
+            top: ListTop::default(),
         }
     }
 
@@ -322,6 +326,7 @@ impl CommandPalette {
             busy: false,
             filter: TextEditor::new(),
             selected: 0,
+            top: ListTop::default(),
         }
     }
 
@@ -388,6 +393,44 @@ impl CommandPalette {
 
     pub fn clamp_selection(&mut self) {
         self.selected = clamp_choice_index(self.selected, self.filtered_commands().len());
+    }
+
+    /// Moves by a page without wrapping.
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.filtered_commands().len();
+        if len == 0 {
+            return;
+        }
+        self.selected = if delta < 0 {
+            self.selected.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.selected
+                .saturating_add(delta.unsigned_abs())
+                .min(len - 1)
+        };
+    }
+
+    /// First visible row of a `rows`-high list over `filtered` that keeps the highlight in view.
+    pub fn list_start(&self, filtered: &[CommandItem], rows: usize) -> usize {
+        self.top.start(
+            filtered.iter().map(|command| &command.name),
+            self.selected,
+            rows,
+        )
+    }
+
+    pub fn reveal(&mut self, rows: usize) {
+        let filtered = self.filtered_commands();
+        self.top = self.top.revealed(
+            filtered.iter().map(|command| &command.name),
+            self.selected,
+            rows,
+        );
+    }
+
+    /// Commands available before any query, which sizes the dialog so typing never resizes it.
+    pub fn available_count(&self) -> usize {
+        filtered_commands(&self.snapshot, "", self.busy).len()
     }
 }
 

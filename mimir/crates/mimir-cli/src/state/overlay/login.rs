@@ -1,7 +1,3 @@
-#[cfg(test)]
-use mimir_provider::registry::ProviderRegistry;
-use std::collections::{HashMap, HashSet};
-
 use mimir_provider::registry::{
     ApiFormat, AuthRequirement, AuthStore, ProviderCredential, ProviderSpec,
     normalize_openai_chat_base_url,
@@ -9,25 +5,26 @@ use mimir_provider::registry::{
 
 use crate::oauth::chatgpt::{AuthorizationFlow, DeviceCodeInfo};
 
-use crate::llm::connection::{Connection, ConnectionDraft};
+use crate::llm::connection::ConnectionDraft;
 use crate::state::TextEditor;
-use crate::state::choice_index;
 
+const CUSTOM_PROVIDER_PREFIX: &str = "custom-";
+
+/// Provider setup inside the model dialog. A native provider stays pinned for the whole setup;
+/// `provider` is `None` for a custom provider.
 #[derive(Debug, Clone)]
 pub struct LoginOverlay {
+    pub provider: Option<ProviderSpec>,
+    /// The saved custom provider this form edits. Its ID stays fixed when the name changes.
+    pub editing: Option<ProviderSpec>,
     pub name: TextEditor,
     pub base_url: TextEditor,
     pub api_key: TextEditor,
     pub active_field: LoginField,
     pub stage: LoginStage,
     pub request_id: u64,
-    pub selected_provider: usize,
-
-    pub provider_filter: TextEditor,
-    pub model_filter: TextEditor,
+    /// Models validated for a custom draft. The draft is saved only when one is selected.
     pub models: Vec<String>,
-    pub selected_model: usize,
-    pub provider_credentials: HashMap<String, ProviderCredential>,
     pub oauth_device_code: Option<DeviceCodeInfo>,
 
     pub oauth_method: OAuthLoginMethod,
@@ -37,54 +34,55 @@ pub struct LoginOverlay {
 
     pub pending_connection: Option<ConnectionDraft>,
     pub error: Option<String>,
-    providers: Vec<ProviderSpec>,
-    env_configured: HashSet<String>,
-    local_reachability: HashMap<String, bool>,
 }
 
 impl LoginOverlay {
-    #[cfg(test)]
-    pub fn new(request_id: u64) -> Self {
-        Self::with_provider_credentials(request_id, HashMap::new())
+    pub fn for_provider(provider: ProviderSpec) -> Self {
+        let oauth = Self::provider_uses_chatgpt_oauth(&provider);
+        let mut login = Self::blank(Some(provider));
+        if oauth {
+            login.open_oauth_method_picker();
+        } else {
+            login.open_provider_api_key();
+        }
+        login
     }
 
-    #[cfg(test)]
-    pub fn with_provider_credentials(
-        request_id: u64,
-        provider_credentials: HashMap<String, ProviderCredential>,
-    ) -> Self {
-        let registry = ProviderRegistry::builtin();
-        Self::with_provider_credentials_and_providers(
-            request_id,
-            provider_credentials,
-            registry.providers().to_vec(),
-        )
+    pub fn custom() -> Self {
+        let mut login = Self::blank(None);
+        login.open_custom_connection();
+        login
     }
 
-    pub fn with_provider_credentials_and_providers(
-        request_id: u64,
-        provider_credentials: HashMap<String, ProviderCredential>,
-        providers: Vec<ProviderSpec>,
-    ) -> Self {
-        let env_configured = providers
-            .iter()
-            .filter(|entry| entry.requires_auth() && entry.api_key_from_env().is_some())
-            .map(|entry| entry.id.clone())
-            .collect();
+    /// Whether the custom form can round-trip a saved provider: one it created, still in the
+    /// only API format it writes.
+    pub fn edits_custom(provider: &ProviderSpec) -> bool {
+        provider.id.starts_with(CUSTOM_PROVIDER_PREFIX)
+            && provider.api_format == ApiFormat::OpenAiChatCompletions
+    }
+
+    /// The custom form prefilled from a saved provider. The key field starts blank because the
+    /// saved key is never shown; leaving it blank keeps that key.
+    pub fn edit_custom(provider: ProviderSpec) -> Self {
+        let mut login = Self::blank(None);
+        login.name.insert_str(&provider.name);
+        login.base_url.insert_str(&provider.base_url);
+        login.editing = Some(provider);
+        login.open_custom_connection();
+        login
+    }
+
+    fn blank(provider: Option<ProviderSpec>) -> Self {
         Self {
+            provider,
+            editing: None,
             name: TextEditor::new(),
             base_url: TextEditor::new(),
             api_key: TextEditor::new(),
             active_field: LoginField::Name,
-            stage: LoginStage::ProviderList,
-            request_id,
-            selected_provider: 0,
-
-            provider_filter: TextEditor::new(),
-            model_filter: TextEditor::new(),
+            stage: LoginStage::CustomCredentials,
+            request_id: 0,
             models: Vec::new(),
-            selected_model: 0,
-            provider_credentials,
             oauth_device_code: None,
 
             oauth_method: OAuthLoginMethod::BrowserCode,
@@ -94,10 +92,24 @@ impl LoginOverlay {
 
             pending_connection: None,
             error: None,
-            providers,
-            env_configured,
-            local_reachability: HashMap::new(),
         }
+    }
+
+    pub fn provider_name(&self) -> String {
+        self.provider
+            .as_ref()
+            .or(self.editing.as_ref())
+            .map_or_else(
+                || {
+                    self.custom_provider_name()
+                        .unwrap_or_else(|_| "Custom provider".to_string())
+                },
+                |provider| provider.name.clone(),
+            )
+    }
+
+    pub const fn is_custom(&self) -> bool {
+        self.provider.is_none()
     }
 
     pub const fn active_editor_mut(&mut self) -> &mut TextEditor {
@@ -124,39 +136,50 @@ impl LoginOverlay {
         };
     }
 
-    pub fn custom_connection_draft(&self) -> Result<ConnectionDraft, String> {
+    /// The provider the form describes. An edit keeps the saved provider's other settings, and
+    /// `saved` is its stored credential, which a blank key field keeps. Only a live listing
+    /// validates it, so models saved for an old endpoint never vouch for a new one.
+    pub fn custom_connection_draft(
+        &self,
+        saved: Option<ProviderCredential>,
+    ) -> Result<ConnectionDraft, String> {
         let provider_id = self.custom_provider_id()?;
         let name = self.custom_provider_name()?;
         let base_url = normalize_openai_chat_base_url(&self.base_url.text())
             .map_err(|error| error.to_string())?;
-        let api_key = self.custom_api_key();
-        let auth = if api_key.is_some() {
-            AuthRequirement::Required
-        } else {
-            AuthRequirement::None
-        };
-        let mut auth_store = AuthStore::no_credentials();
-        if let Some(api_key) = api_key {
-            auth_store.insert_provider_key(provider_id.clone(), api_key);
-        }
-        Ok(ConnectionDraft::new(
-            ProviderSpec {
-                id: provider_id,
-                name,
-                base_url,
-                api_format: ApiFormat::OpenAiChatCompletions,
+        let (mut provider, mut auth_store) = match &self.editing {
+            Some(provider) => (provider.clone(), AuthStore::environment()),
+            None => (
+                ProviderSpec {
+                    id: String::new(),
+                    name: String::new(),
+                    base_url: String::new(),
+                    api_format: ApiFormat::OpenAiChatCompletions,
 
-                credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
-                auth,
-                env_keys: Vec::new(),
-                headers: Vec::new(),
-                cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
-                cache_hints_configured: false,
-                default_model: String::new(),
-                models: Vec::new(),
-            },
-            auth_store,
-        ))
+                    credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
+                    auth: AuthRequirement::None,
+                    env_keys: Vec::new(),
+                    headers: Vec::new(),
+                    cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+                    cache_hints_configured: false,
+                    default_model: String::new(),
+                    models: Vec::new(),
+                },
+                AuthStore::no_credentials(),
+            ),
+        };
+        provider.id = provider_id;
+        provider.name = name;
+        provider.base_url = base_url;
+        if let Some(credential) = self
+            .custom_api_key()
+            .map(ProviderCredential::api_key)
+            .or(saved)
+        {
+            provider.auth = AuthRequirement::Required;
+            auth_store.insert_provider_credential(provider.id.clone(), credential);
+        }
+        Ok(ConnectionDraft::new(provider, auth_store).require_live_models())
     }
 
     pub fn custom_provider_name(&self) -> Result<String, String> {
@@ -170,6 +193,9 @@ impl LoginOverlay {
     }
 
     pub fn custom_provider_id(&self) -> Result<String, String> {
+        if let Some(provider) = &self.editing {
+            return Ok(provider.id.clone());
+        }
         let slug = self
             .custom_provider_name()?
             .chars()
@@ -188,7 +214,7 @@ impl LoginOverlay {
         if slug.is_empty() {
             Err("Name needs letters or numbers".to_string())
         } else {
-            Ok(format!("custom-{slug}"))
+            Ok(format!("{CUSTOM_PROVIDER_PREFIX}{slug}"))
         }
     }
 
@@ -205,13 +231,6 @@ impl LoginOverlay {
         self.error = None;
     }
 
-    pub fn show_models(&mut self, models: Vec<String>) {
-        self.stage = LoginStage::ModelPicker;
-        self.models = models;
-        self.selected_model = 0;
-        self.model_filter.clear();
-        self.error = None;
-    }
     pub fn open_oauth_method_picker(&mut self) {
         self.stage = LoginStage::OAuthMethod;
         self.oauth_method = OAuthLoginMethod::BrowserCode;
@@ -250,23 +269,11 @@ impl LoginOverlay {
         }
     }
 
-    pub fn remember_provider_credential(
-        &mut self,
-        provider_id: String,
-        credential: ProviderCredential,
-    ) {
-        self.provider_credentials.insert(provider_id, credential);
-    }
-
+    /// Returns to the stage that collects this provider's input and reports the error there.
     pub fn show_error(&mut self, error: impl Into<String>) {
-        self.stage = self.error_return_stage();
+        self.stage = self.form_stage();
         self.pending_connection = None;
         self.error = Some(error.into());
-    }
-
-    pub fn open_provider_list(&mut self) {
-        self.stage = LoginStage::ProviderList;
-        self.error = None;
     }
 
     pub fn open_custom_connection(&mut self) {
@@ -282,72 +289,8 @@ impl LoginOverlay {
         self.error = None;
     }
 
-    pub fn return_from_model_picker(&mut self) {
-        self.stage = match self.pending_connection {
-            Some(ref draft) if draft.provider_id().starts_with("custom-") => {
-                LoginStage::CustomCredentials
-            }
-            Some(_) | None => LoginStage::ProviderList,
-        };
-    }
-
-    pub fn providers(&self) -> &[ProviderSpec] {
-        &self.providers
-    }
-
-    pub fn filtered_providers(&self) -> Vec<&ProviderSpec> {
-        let filter = self.provider_filter.text().trim().to_lowercase();
-        self.providers()
-            .iter()
-            .filter(|entry| {
-                filter.is_empty()
-                    || entry.name.to_lowercase().contains(&filter)
-                    || entry.id.to_lowercase().contains(&filter)
-                    || (entry.id == "chatgpt" && "openai".contains(&filter))
-            })
-            .collect()
-    }
-
-    pub fn custom_provider_is_visible(&self) -> bool {
-        let filter = self.provider_filter.text().trim().to_lowercase();
-        filter.is_empty() || "custom provider".contains(&filter)
-    }
-
-    pub fn provider_choice_count(&self) -> usize {
-        self.filtered_providers().len() + usize::from(self.custom_provider_is_visible())
-    }
-
-    pub fn selected_provider_is_custom(&self) -> bool {
-        self.custom_provider_is_visible()
-            && self.selected_provider == self.filtered_providers().len()
-    }
-
-    pub fn selected_provider_entry(&self) -> Option<&ProviderSpec> {
-        self.filtered_providers()
-            .get(self.selected_provider)
-            .copied()
-    }
-
-    pub fn select_previous_provider(&mut self) {
-        self.selected_provider =
-            choice_index::previous(self.selected_provider, self.provider_choice_count());
-    }
-
-    pub fn select_next_provider(&mut self) {
-        self.selected_provider =
-            choice_index::next(self.selected_provider, self.provider_choice_count());
-    }
-
-    pub fn clamp_provider_selection(&mut self) {
-        self.selected_provider =
-            choice_index::clamp(self.selected_provider, self.provider_choice_count());
-    }
-
-    pub fn selected_provider_connection_draft(&self) -> Result<ConnectionDraft, String> {
-        let entry = self
-            .selected_provider_entry()
-            .ok_or_else(|| "No provider selected".to_string())?;
-        self.provider_connection_draft(entry)
+    pub fn provider_uses_chatgpt_oauth(entry: &ProviderSpec) -> bool {
+        entry.id == "chatgpt" && entry.api_format == ApiFormat::ChatGptResponses
     }
 
     pub fn entered_oauth_authorization_input(&self) -> Result<String, String> {
@@ -362,7 +305,8 @@ impl LoginOverlay {
 
     pub fn entered_provider_api_key(&self) -> Result<(String, String), String> {
         let entry = self
-            .selected_provider_entry()
+            .provider
+            .as_ref()
             .ok_or_else(|| "No provider selected".to_string())?;
         let key_text = self.api_key.text();
         let key = key_text.trim();
@@ -372,101 +316,22 @@ impl LoginOverlay {
         Ok((entry.id.clone(), key.to_string()))
     }
 
-    pub fn remember_provider_api_key(&mut self, provider_id: String, api_key: String) {
-        self.provider_credentials
-            .insert(provider_id, ProviderCredential::api_key(api_key));
-    }
-
-    pub fn provider_status(&self, entry: &ProviderSpec) -> ProviderStatus {
-        if entry.requires_auth() {
-            if self.provider_configured(entry) {
-                ProviderStatus::Configured
-            } else {
-                ProviderStatus::Unconfigured
-            }
-        } else {
-            match self.local_reachability.get(entry.id.as_str()).copied() {
-                Some(true) => ProviderStatus::Reachable,
-                Some(false) => ProviderStatus::Unreachable,
-                None => ProviderStatus::Checking,
-            }
-        }
-    }
-
-    pub fn update_provider_reachability(&mut self, provider_id: &str, reachable: bool) {
-        self.local_reachability
-            .insert(provider_id.to_string(), reachable);
-    }
-
-    pub fn provider_status_label(&self, entry: &ProviderSpec) -> &'static str {
-        self.provider_status(entry).label()
-    }
-
-    pub fn provider_configured(&self, entry: &ProviderSpec) -> bool {
-        self.env_configured.contains(entry.id.as_str())
-            || self
-                .provider_credentials
-                .get(entry.id.as_str())
-                .is_some_and(ProviderCredential::has_auth_material)
-    }
-
-    pub fn provider_uses_chatgpt_oauth(entry: &ProviderSpec) -> bool {
-        entry.id == "chatgpt" && entry.api_format == ApiFormat::ChatGptResponses
-    }
-
-    pub fn filtered_models(&self) -> Vec<&str> {
-        let filter = self.model_filter.text().to_lowercase();
-        self.models
-            .iter()
-            .map(String::as_str)
-            .filter(|model| {
-                filter.trim().is_empty()
-                    || model.to_lowercase().contains(&filter)
-                    || self.model_display(model).to_lowercase().contains(&filter)
-            })
-            .collect()
-    }
-
-    pub fn model_display(&self, model: &str) -> String {
-        self.pending_connection
+    /// The pinned provider with a credential that has already been saved.
+    pub fn provider_draft(
+        &self,
+        credential: ProviderCredential,
+    ) -> Result<ConnectionDraft, String> {
+        let entry = self
+            .provider
             .as_ref()
-            .map_or_else(|| model.to_string(), |draft| draft.model_display(model))
-    }
-
-    pub fn selected_model(&self) -> Option<String> {
-        self.filtered_models()
-            .get(self.selected_model)
-            .map(|model| (*model).to_string())
-    }
-
-    pub fn select_previous_model(&mut self) {
-        let len = self.filtered_models().len();
-        self.selected_model = choice_index::previous(self.selected_model, len);
-    }
-
-    pub fn select_next_model(&mut self) {
-        let len = self.filtered_models().len();
-        self.selected_model = choice_index::next(self.selected_model, len);
-    }
-
-    pub fn clamp_model_selection(&mut self) {
-        let len = self.filtered_models().len();
-        self.selected_model = choice_index::clamp(self.selected_model, len);
-    }
-
-    pub fn connection_for_model(&self, model: &str) -> Result<Connection, String> {
-        self.pending_connection
-            .as_ref()
-            .ok_or_else(|| "No connection is pending".to_string())
-            .and_then(|draft| draft.with_model(model))
+            .ok_or_else(|| "No provider selected".to_string())?;
+        let mut auth = AuthStore::no_credentials();
+        auth.insert_provider_credential(entry.id.clone(), credential);
+        Ok(ConnectionDraft::new(entry.clone(), auth))
     }
 
     pub fn pending_connection(&self) -> Option<&ConnectionDraft> {
         self.pending_connection.as_ref()
-    }
-
-    pub fn replace_pending_connection(&mut self, draft: ConnectionDraft) {
-        self.pending_connection = Some(draft);
     }
 
     pub(super) fn insert_paste_text(&mut self, text: &str) -> bool {
@@ -475,48 +340,21 @@ impl LoginOverlay {
                 self.api_key.insert_str(text);
                 true
             }
-            LoginStage::ProviderList => {
-                self.provider_filter.insert_str(text);
-                self.clamp_provider_selection();
-                true
-            }
             LoginStage::CustomCredentials => {
                 self.active_editor_mut().insert_str(text);
-                true
-            }
-            LoginStage::ModelPicker => {
-                self.model_filter.insert_str(text);
-                self.clamp_model_selection();
                 true
             }
             LoginStage::Validating | LoginStage::OAuthMethod | LoginStage::OAuthDeviceCode => false,
         }
     }
 
-    fn provider_connection_draft(&self, entry: &ProviderSpec) -> Result<ConnectionDraft, String> {
-        let auth = if entry.requires_auth() {
-            if let Some(credential) = self.provider_credentials.get(entry.id.as_str()) {
-                let mut auth = AuthStore::no_credentials();
-                auth.insert_provider_credential(entry.id.clone(), credential.clone());
-                auth
-            } else if self.env_configured.contains(entry.id.as_str()) {
-                AuthStore::environment()
-            } else {
-                return Err(format!("Credentials are required for {}", entry.name));
+    pub(crate) fn form_stage(&self) -> LoginStage {
+        match &self.provider {
+            None => LoginStage::CustomCredentials,
+            Some(provider) if Self::provider_uses_chatgpt_oauth(provider) => {
+                LoginStage::OAuthMethod
             }
-        } else {
-            AuthStore::no_credentials()
-        };
-
-        Ok(ConnectionDraft::new(entry.clone(), auth))
-    }
-
-    fn error_return_stage(&self) -> LoginStage {
-        match self.pending_connection {
-            Some(ref draft) if draft.provider_id().starts_with("custom-") => {
-                LoginStage::CustomCredentials
-            }
-            Some(_) | None => LoginStage::ProviderList,
+            Some(_) => LoginStage::ProviderApiKey,
         }
     }
 }
@@ -559,7 +397,6 @@ pub enum LoginField {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginStage {
-    ProviderList,
     ProviderApiKey,
 
     OAuthMethod,
@@ -568,110 +405,151 @@ pub enum LoginStage {
     Validating,
 
     OAuthDeviceCode,
-    ModelPicker,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderStatus {
-    Configured,
-    Unconfigured,
-    Checking,
-    Reachable,
-    Unreachable,
-}
-
-impl ProviderStatus {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Configured => "configured",
-            Self::Unconfigured => "unconfigured",
-            Self::Checking => "checking",
-            Self::Reachable => "reachable",
-            Self::Unreachable => "unreachable",
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use mimir_provider::registry::ProviderRegistry;
+
     use super::*;
+
+    fn builtin(id: &str) -> ProviderSpec {
+        ProviderRegistry::builtin()
+            .provider(id)
+            .expect("builtin provider should exist")
+            .clone()
+    }
 
     #[test]
     fn login_api_key_is_visible_text() {
-        let overlay = LoginOverlay::new(1);
+        let overlay = LoginOverlay::custom();
 
         assert_eq!(overlay.api_key.mask_char(), None);
     }
 
     #[test]
-    fn provider_list_is_default_stage() {
-        let overlay = LoginOverlay::new(1);
-
-        assert_eq!(overlay.stage, LoginStage::ProviderList);
+    fn provider_setup_starts_at_its_credential_stage() {
+        assert_eq!(
+            LoginOverlay::for_provider(builtin("openrouter")).stage,
+            LoginStage::ProviderApiKey
+        );
+        assert_eq!(
+            LoginOverlay::for_provider(builtin("chatgpt")).stage,
+            LoginStage::OAuthMethod
+        );
+        assert_eq!(LoginOverlay::custom().stage, LoginStage::CustomCredentials);
     }
 
     #[test]
-    fn provider_filter_limits_choices_and_clamps_selection() {
-        let mut overlay = LoginOverlay::new(1);
-        overlay.selected_provider = overlay.provider_choice_count() - 1;
-        overlay.provider_filter.insert_str("openrouter");
+    fn pinned_provider_requires_key_entry() {
+        let mut overlay = LoginOverlay::for_provider(builtin("openrouter"));
+        assert_eq!(
+            overlay.entered_provider_api_key().unwrap_err(),
+            "API key is required for OpenRouter"
+        );
 
-        overlay.clamp_provider_selection();
-
-        let providers = overlay.filtered_providers();
-        assert_eq!(providers.len(), 1);
-        assert_eq!(providers[0].id, "openrouter");
-        assert_eq!(overlay.selected_provider, 0);
-    }
-
-    #[test]
-    fn unconfigured_provider_requires_key_entry() {
-        let mut overlay = LoginOverlay::new(1);
-        overlay.env_configured.clear();
-        overlay.selected_provider = overlay
-            .providers()
-            .iter()
-            .position(|entry| entry.id == "openrouter")
-            .unwrap();
-        let entry = overlay.selected_provider_entry().unwrap();
-
-        assert_eq!(overlay.provider_status(entry), ProviderStatus::Unconfigured);
-        assert!(overlay.selected_provider_connection_draft().is_err());
-
-        overlay.open_provider_api_key();
-        overlay.api_key.insert_str("key");
+        overlay.api_key.insert_str(" key ");
 
         assert_eq!(
             overlay.entered_provider_api_key().unwrap(),
             ("openrouter".to_string(), "key".to_string())
         );
-    }
-
-    #[test]
-    fn env_configured_provider_uses_environment_auth() {
-        let mut overlay = LoginOverlay::new(1);
-        overlay.env_configured.clear();
-        overlay.env_configured.insert("openrouter".to_string());
-        overlay.selected_provider = overlay
-            .providers()
-            .iter()
-            .position(|entry| entry.id == "openrouter")
+        let draft = overlay
+            .provider_draft(ProviderCredential::api_key("key"))
             .unwrap();
-
-        let draft = overlay.selected_provider_connection_draft().unwrap();
-
         assert_eq!(draft.provider_id(), "openrouter");
     }
 
     #[test]
     fn custom_connection_blank_key_uses_no_auth() {
-        let mut overlay = LoginOverlay::new(1);
-        overlay.open_custom_connection();
+        let mut overlay = LoginOverlay::custom();
         overlay.name.insert_str("Local");
         overlay.base_url.insert_str("http://localhost:11434");
 
-        let draft = overlay.custom_connection_draft().unwrap();
+        let draft = overlay.custom_connection_draft(None).unwrap();
 
         assert_eq!(draft.provider().auth, AuthRequirement::None);
+        assert_eq!(draft.provider_id(), "custom-local");
+    }
+
+    fn saved_custom() -> ProviderSpec {
+        let mut provider = builtin("openrouter");
+        provider.id = "custom-local".to_string();
+        provider.name = "Local".to_string();
+        provider.base_url = "http://localhost:11434/v1".to_string();
+        provider.api_format = ApiFormat::OpenAiChatCompletions;
+        provider.auth = AuthRequirement::Required;
+        provider.models = vec![mimir_provider::registry::ModelSpec::new("model-a")];
+        provider
+    }
+
+    fn resolved_key(draft: &ConnectionDraft) -> String {
+        let connection = draft.with_model("model-a").unwrap();
+        match &connection.resolved().unwrap().auth {
+            mimir_provider::registry::ResolvedAuth::ApiKey(key)
+            | mimir_provider::registry::ResolvedAuth::Bearer(key) => key.clone(),
+            other => panic!("expected an API key, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_form_created_chat_providers_are_editable() {
+        assert!(LoginOverlay::edits_custom(&saved_custom()));
+        assert!(!LoginOverlay::edits_custom(&builtin("openrouter")));
+        let mut responses = saved_custom();
+        responses.api_format = ApiFormat::OpenAiResponses;
+        assert!(!LoginOverlay::edits_custom(&responses));
+    }
+
+    #[test]
+    fn custom_edit_keeps_its_id_and_the_saved_key_when_the_key_is_blank() {
+        let mut edit = LoginOverlay::edit_custom(saved_custom());
+        assert_eq!(edit.name.text(), "Local");
+        assert_eq!(edit.base_url.text(), "http://localhost:11434/v1");
+        assert_eq!(edit.api_key.text(), "", "the saved key is never shown");
+        edit.name.clear();
+        edit.name.insert_str("Renamed box");
+        edit.base_url.clear();
+        edit.base_url.insert_str("http://10.0.0.2:8080");
+
+        let draft = edit
+            .custom_connection_draft(Some(ProviderCredential::api_key("sk-saved")))
+            .unwrap();
+
+        assert_eq!(draft.provider_id(), "custom-local");
+        assert_eq!(draft.provider().name, "Renamed box");
+        assert_eq!(draft.provider().base_url, "http://10.0.0.2:8080/v1");
+        assert_eq!(draft.provider().auth, AuthRequirement::Required);
+        assert_eq!(
+            edit.provider_name(),
+            "Local",
+            "the title keeps the saved name"
+        );
+        assert_eq!(resolved_key(&draft), "sk-saved");
+
+        edit.api_key.insert_str("sk-new");
+        let draft = edit
+            .custom_connection_draft(Some(ProviderCredential::api_key("sk-saved")))
+            .unwrap();
+        assert_eq!(resolved_key(&draft), "sk-new");
+    }
+
+    #[test]
+    fn errors_return_to_the_form_that_collects_input() {
+        let mut custom = LoginOverlay::custom();
+        custom.name.insert_str("Local");
+        custom.base_url.insert_str("http://localhost:11434");
+        let draft = custom.custom_connection_draft(None).unwrap();
+        custom.begin_validating(3, draft);
+        custom.show_error("unreachable");
+        assert_eq!(custom.stage, LoginStage::CustomCredentials);
+        assert_eq!(custom.name.text(), "Local");
+        assert!(custom.pending_connection.is_none());
+
+        let mut oauth = LoginOverlay::for_provider(builtin("chatgpt"));
+        oauth.begin_oauth_device_login(4);
+        oauth.show_error("denied");
+        assert_eq!(oauth.stage, LoginStage::OAuthMethod);
+        assert_eq!(oauth.error.as_deref(), Some("denied"));
     }
 }

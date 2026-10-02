@@ -1678,7 +1678,7 @@ fn save_custom_provider_writes_models_without_api_key() {
             "Local",
             "http://localhost:11434/v1",
             AuthRequirement::Required,
-            "model-a",
+            Some("model-a"),
             &["model-a".to_string()],
         )
         .expect("custom provider should save");
@@ -1895,7 +1895,7 @@ fn malformed_models_warns_without_rewriting_file() {
             "Local",
             "http://localhost:11434/v1",
             AuthRequirement::None,
-            "manual",
+            Some("manual"),
             &[],
         )
         .unwrap_err();

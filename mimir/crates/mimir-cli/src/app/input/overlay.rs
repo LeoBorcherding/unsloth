@@ -10,7 +10,15 @@ impl App {
         &mut self,
         action: OverlayInputAction,
     ) -> color_eyre::Result<()> {
-        let effect = self.state.view.overlay.handle_input(action);
+        if action != OverlayInputAction::Back && self.dialog_too_small()
+            || self.model_details_unavailable(action)
+        {
+            return Ok(());
+        }
+        let page_rows = self.state.view.root_area.map_or(0, |area| {
+            crate::ui::dialog_page_rows(&self.state.view.overlay, area)
+        });
+        let effect = self.state.view.overlay.handle_input(action, page_rows);
         self.apply_overlay_effect(effect).await?;
 
         self.state.view.dirty = true;
@@ -41,16 +49,9 @@ impl App {
             OverlayEffect::ContinueInlineCommand { text, cursor } => {
                 self.continue_inline_command(&text, cursor).await;
             }
-            OverlayEffect::OpenModel => {
-                let command_palette_return = self.current_command_palette_return();
-                self.open_model_settings();
-                self.state.view.command_palette_return = command_palette_return;
-            }
             OverlayEffect::RefreshProviderModels => self.force_refresh_provider_models(),
-            OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
-            OverlayEffect::ConnectModelChoice(choice) => {
-                self.connect_model_choice(&choice);
-            }
+            OverlayEffect::SelectModel(choice) => self.select_model(&choice),
+            OverlayEffect::ReloadSessions => self.reload_sessions(),
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
             OverlayEffect::SetWebSearchProvider(provider) => {
                 self.set_web_search_provider(provider);
@@ -120,7 +121,7 @@ impl App {
                     self.state.cancel_stream();
                 }
             }
-            OverlayEffect::SubmitLogin => self.submit_login(),
+            OverlayEffect::SubmitSetup => self.submit_setup(),
 
             OverlayEffect::CancelChatGptOAuth => self.cancel_chatgpt_oauth_login(),
 
@@ -133,10 +134,32 @@ impl App {
             } => {
                 self.submit_chatgpt_browser_oauth_login(input, verifier, expected_state);
             }
-            OverlayEffect::ConnectModel(model) => self.connect_model(&model)?,
             OverlayEffect::ResumeSession(session) => self.resume_session(session),
         }
         Ok(())
+    }
+
+    /// Commands, Sessions and Models accept only Escape while their meaning cannot be rendered.
+    fn dialog_too_small(&self) -> bool {
+        matches!(
+            self.state.view.overlay,
+            Overlay::Commands(_) | Overlay::Sessions(_) | Overlay::Model(_)
+        ) && self
+            .state
+            .view
+            .root_area
+            .is_some_and(crate::ui::dialog_too_small)
+    }
+
+    /// F3 opens model details only when they add what the dialog cannot already show.
+    fn model_details_unavailable(&self, action: OverlayInputAction) -> bool {
+        let (Overlay::Model(model), Some(area)) =
+            (&self.state.view.overlay, self.state.view.root_area)
+        else {
+            return false;
+        };
+        matches!(action, OverlayInputAction::EditText(edit) if edit.function_key() == Some(3))
+            && !crate::ui::model_details_available(model, area)
     }
 
     fn current_command_palette_return(&self) -> Option<Box<CommandPalette>> {

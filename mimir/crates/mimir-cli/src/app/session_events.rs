@@ -6,6 +6,7 @@ use super::App;
 impl App {
     pub(super) fn reconcile_live_session(&mut self) {
         self.session = self.controller().presentation().as_ref().clone();
+        self.sync_model_dialog_connection();
         self.refresh_startup_splash_integrations();
         self.sync_input_mode_to_session_mode(self.session.mode);
         self.refresh_status_from_session();

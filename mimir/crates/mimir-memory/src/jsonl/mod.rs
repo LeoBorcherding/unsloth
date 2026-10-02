@@ -1498,6 +1498,7 @@ struct SessionSummaryMessage {
     role: Role,
     title: Option<String>,
     model: Option<String>,
+    last_request_tokens: Option<u64>,
 }
 
 fn session_info_from_summary(
@@ -1544,6 +1545,14 @@ fn session_info_from_summary(
         .iter()
         .filter_map(|projection| projection.model())
         .next_back();
+    let last_request_tokens =
+        active_path
+            .iter()
+            .rev()
+            .find_map(|entry| match entry.projection.as_ref()? {
+                SessionSummaryProjection::Message(message) => message.last_request_tokens,
+                _ => None,
+            });
     let cwd = (!header.cwd.trim().is_empty()).then(|| PathBuf::from(header.cwd.trim()));
 
     Ok(SessionInfo {
@@ -1555,6 +1564,7 @@ fn session_info_from_summary(
         title,
         message_count: projected.len(),
         model,
+        last_request_tokens,
     })
 }
 
@@ -1730,6 +1740,13 @@ impl SessionSummaryParser {
             Message::Assistant(message) => summary_optional_string(message.model.as_deref()),
             _ => None,
         };
+        let last_request_tokens = match message {
+            Message::Assistant(message) => message
+                .request_token_anchor
+                .as_ref()
+                .map(|anchor| anchor.confirmed_prompt_tokens),
+            _ => None,
+        };
         self.entries.push(SessionSummaryEntry {
             id,
             parent_id,
@@ -1739,6 +1756,7 @@ impl SessionSummaryParser {
                 role,
                 title,
                 model,
+                last_request_tokens,
             })),
         });
     }

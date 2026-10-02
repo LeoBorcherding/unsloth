@@ -332,6 +332,7 @@ async fn opened_controller_config_retains_contributed_models_for_startup_resolut
         path: Some(config.dir.join("resumed-contributed-model.jsonl")),
         cwd: Some(config.cwd),
         created_at: chrono::Utc::now(),
+        last_request_tokens: None,
         updated_at: chrono::Utc::now(),
         title: "persisted request".to_string(),
         message_count: 1,

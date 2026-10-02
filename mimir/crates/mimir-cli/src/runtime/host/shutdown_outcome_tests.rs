@@ -2497,7 +2497,7 @@ async fn request_settings_preserve_agent_history_and_prompt_registrations() {
     selected.reasoning = crate::session::ThinkingEffort::Low;
     let settings = host.config().clone();
     assert!(
-        host.update_request_configuration(&selected, &settings, true)
+        host.update_request_configuration(&runtime, &selected, &settings, true)
             .await
             .unwrap()
     );
@@ -2537,7 +2537,7 @@ async fn request_settings_preserve_agent_history_and_prompt_registrations() {
     );
     let revision = persisted.generation;
     assert!(
-        host.update_request_configuration(&selected, &host.config().clone(), true)
+        host.update_request_configuration(&runtime, &selected, &host.config().clone(), true)
             .await
             .unwrap()
     );
@@ -2554,6 +2554,87 @@ async fn request_settings_preserve_agent_history_and_prompt_registrations() {
             .generation,
         revision
     );
+    assert!(runtime.close_session(&mut host).await.completed());
+}
+
+#[tokio::test]
+async fn request_settings_rebuild_the_connection_when_its_credential_was_replaced() {
+    use crate::runtime::config::SessionConfiguration;
+    use mimir_provider::registry::{AuthRequirement, AuthStore};
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::from_agent_dir(temp.path());
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+    let mut provider = test_provider("host-rekey-model");
+    provider.id = "host-rekey-provider".to_string();
+    provider.auth = AuthRequirement::Required;
+    store
+        .save_provider_api_key(&provider.id, "old-key")
+        .unwrap();
+    let (credentials, _) = store.load_auth();
+    let connection = crate::llm::connection::ConnectionDraft::new(
+        provider.clone(),
+        AuthStore::with_credentials(&credentials),
+    )
+    .with_model("host-rekey-model")
+    .unwrap();
+    let mut session_config = SessionConfig::with_id(temp.path(), "host-rekey");
+    session_config
+        .custom_providers
+        .insert(provider.id.clone(), provider.clone());
+    let mut host = runtime
+        .open_session(
+            SessionHostOpen {
+                session_config,
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(connection),
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
+        .await
+        .expect("rekey session host should open")
+        .0;
+    let mut selected = SessionConfiguration::from_host(&host, host.mode).effective();
+    let settings = host.config().clone();
+    let agent = host.session().agent().unwrap();
+
+    selected.reasoning = crate::session::ThinkingEffort::Low;
+    assert!(
+        host.update_request_configuration(&runtime, &selected, &settings, false)
+            .await
+            .unwrap(),
+        "an unchanged credential keeps the request-only path"
+    );
+    assert!(Arc::ptr_eq(&agent, &host.session().agent().unwrap()));
+
+    store
+        .save_provider_api_key(&provider.id, "new-key")
+        .unwrap();
+    assert!(
+        !host
+            .update_request_configuration(&runtime, &selected, &settings, false)
+            .await
+            .unwrap(),
+        "a replaced credential must rebuild the connection"
+    );
+    host.apply_configuration(&runtime, &selected, &settings, false, None)
+        .await
+        .unwrap();
+    let rebuilt = host.session().agent().unwrap();
+    assert!(!Arc::ptr_eq(&agent, &rebuilt));
+    assert!(
+        host.update_request_configuration(&runtime, &selected, &host.config().clone(), false)
+            .await
+            .unwrap(),
+        "the rebuilt generation carries the replaced credential"
+    );
+    assert!(Arc::ptr_eq(&rebuilt, &host.session().agent().unwrap()));
     assert!(runtime.close_session(&mut host).await.completed());
 }
 

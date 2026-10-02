@@ -416,24 +416,23 @@ impl ConfigStore {
         .map(drop)
     }
 
+    /// Saves a custom provider's definition. `default_model` is `None` when an edit keeps the
+    /// provider's saved default.
     pub fn save_custom_provider(
         &self,
         provider_id: &str,
         name: &str,
         base_url: &str,
         auth: AuthRequirement,
-        selected_model: &str,
+        default_model: Option<&str>,
         discovered_models: &[String],
     ) -> io::Result<()> {
-        if selected_model.trim().is_empty() {
+        if default_model.is_some_and(|model| model.trim().is_empty()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "selected model must not be empty",
             ));
         }
-        let mut endpoint = provider_models::empty_provider(provider_id);
-        endpoint.base_url = base_url.to_string();
-        self.replace_discovered_provider_models(&endpoint, discovered_models.iter().cloned())?;
         DocumentSnapshot::modify(&self.models_path(), |root| {
             let providers = object_field(root, "providers");
             let provider = object_field(providers, provider_id);
@@ -444,21 +443,31 @@ impl ConfigStore {
                 Value::String(ApiFormat::OpenAiChatCompletions.as_str().to_string()),
             );
             provider.insert("auth".to_string(), Value::String(auth.as_str().to_string()));
-            provider.insert(
-                "defaultModel".to_string(),
-                Value::String(selected_model.to_string()),
-            );
-            // Listings are replaceable discovery state, not user-owned model patches.
-            // A manually entered model remains explicit even if /models omits it.
-            if !discovered_models.iter().any(|id| id == selected_model) {
-                object_field(provider, "models")
-                    .entry(selected_model.to_string())
-                    .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(selected_model) = default_model {
+                provider.insert(
+                    "defaultModel".to_string(),
+                    Value::String(selected_model.to_string()),
+                );
+                // Listings are replaceable discovery state, not user-owned model patches.
+                // A manually entered model remains explicit even if /models omits it.
+                if !discovered_models.iter().any(|id| id == selected_model) {
+                    object_field(provider, "models")
+                        .entry(selected_model.to_string())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                }
             }
             provider.remove("apiKey");
             Ok(())
-        })
-        .map(drop)
+        })?;
+        let mut endpoint = provider_models::empty_provider(provider_id);
+        endpoint.base_url = base_url.to_string();
+        self.replace_discovered_provider_models(&endpoint, discovered_models.iter().cloned())
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Provider definition saved, but model cache was not: {error}"),
+                )
+            })
     }
 
     fn update_global_settings<T>(
@@ -473,6 +482,18 @@ impl ConfigStore {
         })?;
         Ok(result.expect("successful update ran the edit"))
     }
+}
+
+/// Whether trusted project settings define `hiddenModels`, which replaces the global map.
+pub fn project_overrides_hidden_models(cwd: &Path) -> bool {
+    std::fs::read_to_string(ProjectResource::Settings.path(cwd))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|value| {
+            value
+                .get("hiddenModels")
+                .is_some_and(serde_json::Value::is_object)
+        })
 }
 
 #[cfg(test)]

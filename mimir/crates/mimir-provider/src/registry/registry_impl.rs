@@ -63,15 +63,23 @@ impl ProviderRegistry {
         &self.providers
     }
 
-    /// Returns providers available with the supplied auth store.
+    /// Returns providers whose auth resolves with the supplied auth store. Never touches the
+    /// network, so endpoint reachability is the caller's to establish.
     #[must_use]
-    pub fn available_providers(&self, auth: &AuthStore) -> Vec<&ProviderSpec> {
+    pub fn authenticated_providers(&self, auth: &AuthStore) -> Vec<&ProviderSpec> {
         self.providers
             .iter()
-            .filter(|provider| {
-                resolve_provider_auth(provider, provider.api_format, auth).is_ok()
-                    && (provider.auth != AuthRequirement::None || provider.is_reachable())
-            })
+            .filter(|provider| resolve_provider_auth(provider, provider.api_format, auth).is_ok())
+            .collect()
+    }
+
+    /// Returns authenticated providers whose endpoint answers. Unauthenticated providers are
+    /// probed synchronously, so async callers must run this on a blocking thread.
+    #[must_use]
+    pub fn available_providers(&self, auth: &AuthStore) -> Vec<&ProviderSpec> {
+        self.authenticated_providers(auth)
+            .into_iter()
+            .filter(|provider| provider.auth != AuthRequirement::None || provider.is_reachable())
             .collect()
     }
 
@@ -84,7 +92,16 @@ impl ProviderRegistry {
             .collect()
     }
 
-    /// Returns flat model rows for auth-configured providers.
+    /// Returns flat model rows for authenticated providers without probing endpoints.
+    #[must_use]
+    pub fn authenticated_model_rows(&self, auth: &AuthStore) -> Vec<ModelRow> {
+        self.authenticated_providers(auth)
+            .into_iter()
+            .flat_map(provider_model_rows)
+            .collect()
+    }
+
+    /// Returns flat model rows for authenticated, reachable providers.
     #[must_use]
     pub fn available_model_rows(&self, auth: &AuthStore) -> Vec<ModelRow> {
         self.available_providers(auth)

@@ -5,6 +5,7 @@ pub(crate) use conversation::SubagentNotice;
 
 mod history_checkpoint;
 mod input_mode;
+mod list_top;
 mod overlay_input;
 mod plan;
 mod stats_state;
@@ -37,15 +38,16 @@ pub use conversation::{
 };
 pub use history_checkpoint::{HistoryCheckpointNotice, HistoryCheckpointState};
 pub use input_mode::InputMode;
+pub(crate) use list_top::ListTop;
 pub(crate) use overlay::{
     AgentsAction, AgentsOverlay, AgentsRunMode, AgentsSection, ExtensionAction, ExtensionPage,
     ExtensionsOverlay, SubagentSetting,
 };
 pub use overlay::{
-    LoginField, LoginOverlay, LoginStage, ModelChoice, ModelOverlay, ModelOverlayAction,
-    ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay, SettingsChange, SettingsOverlay,
-    StatsOverlay, StatsPeriod, StatsTab, TreeActionTarget, TreeMode, TreeNavigationSelection,
-    TreeOverlay, WarningsOverlay,
+    LoginField, LoginOverlay, LoginStage, ModelChoice, ModelFocus, ModelInventory, ModelNotice,
+    ModelOverlay, ModelPhase, OAuthLoginMethod, Overlay, ProviderEntry, ProviderKey, ProviderRow,
+    ProviderStatus, SessionsOverlay, SettingsChange, SettingsOverlay, StatsOverlay, StatsPeriod,
+    StatsTab, TreeActionTarget, TreeMode, TreeNavigationSelection, TreeOverlay, WarningsOverlay,
 };
 pub(crate) use overlay_input::{OverlayEffect, OverlayInputAction};
 pub use plan::{PlanAction, PlanActionChooser, PlanControlFocus, PlanState};

@@ -17,7 +17,18 @@ const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct ConnectionDraft {
     provider: ProviderSpec,
     auth: AuthStore,
-    refresh_live_models: bool,
+    models: ModelSource,
+}
+
+/// Where setup discovery takes a draft's models from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelSource {
+    /// The models already known for the provider, without a request.
+    Known,
+    /// A live listing, falling back to known models unless authentication failed.
+    LiveOrKnown,
+    /// Only a live listing, because it validates an endpoint the known models never reached.
+    Live,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,21 +81,18 @@ impl ConnectionDraft {
         Self {
             provider,
             auth,
-            refresh_live_models: true,
+            models: ModelSource::LiveOrKnown,
         }
     }
 
     pub fn use_cached_models(mut self) -> Self {
-        self.refresh_live_models = false;
+        self.models = ModelSource::Known;
         self
     }
 
-    pub fn with_provider(&self, provider: ProviderSpec) -> Self {
-        Self {
-            provider,
-            auth: self.auth.clone(),
-            refresh_live_models: self.refresh_live_models,
-        }
+    pub fn require_live_models(mut self) -> Self {
+        self.models = ModelSource::Live;
+        self
     }
 
     pub fn provider_id(&self) -> &str {
@@ -95,6 +103,7 @@ impl ConnectionDraft {
         &self.provider
     }
 
+    #[cfg(test)]
     pub fn with_model(&self, model: impl Into<String>) -> Result<Connection, String> {
         let model = model.into();
         let registry = ProviderRegistry::with_configured([self.provider.clone()]);
@@ -106,14 +115,6 @@ impl ConnectionDraft {
 
     pub fn status_label(&self) -> String {
         self.provider.name.clone()
-    }
-
-    pub fn model_display(&self, model: &str) -> String {
-        if self.provider.id == "openrouter" {
-            format!("{}/{model}", self.provider.id)
-        } else {
-            model.to_string()
-        }
     }
 }
 
@@ -496,9 +497,36 @@ pub async fn prepare_session_catalog<SAuth: BuildHasher>(
     Ok(registrations)
 }
 
+/// Rows of reachable native providers plus plugin catalogs. Probes unauthenticated endpoints
+/// synchronously, so it must not run on the UI thread.
 pub fn selectable_model_rows<SAuth: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
+) -> Vec<ModelRow> {
+    model_rows(
+        session_config,
+        credentials,
+        ProviderRegistry::available_model_rows,
+    )
+}
+
+/// Rows of every authenticated native provider plus plugin catalogs, without probing endpoints.
+/// The model dialog verifies reachability separately and in the background.
+pub fn authenticated_model_rows<SAuth: BuildHasher>(
+    session_config: &crate::session::SessionConfig,
+    credentials: &HashMap<String, ProviderCredential, SAuth>,
+) -> Vec<ModelRow> {
+    model_rows(
+        session_config,
+        credentials,
+        ProviderRegistry::authenticated_model_rows,
+    )
+}
+
+fn model_rows<SAuth: BuildHasher>(
+    session_config: &crate::session::SessionConfig,
+    credentials: &HashMap<String, ProviderCredential, SAuth>,
+    native_rows: fn(&ProviderRegistry, &AuthStore) -> Vec<ModelRow>,
 ) -> Vec<ModelRow> {
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
@@ -507,8 +535,7 @@ pub fn selectable_model_rows<SAuth: BuildHasher>(
         .iter()
         .map(|provider| provider.id.as_str())
         .collect::<std::collections::HashSet<_>>();
-    let mut rows = registry
-        .available_model_rows(&auth)
+    let mut rows = native_rows(&registry, &auth)
         .into_iter()
         .filter(|row| model_provider_is_enabled(&row.provider_id, credentials))
         .collect::<Vec<_>>();
@@ -646,12 +673,19 @@ fn environment_default_model(entry: &ProviderSpec) -> Option<String> {
 }
 
 pub async fn fetch_models_detailed(draft: ConnectionDraft) -> Result<FetchedModels, String> {
-    if draft.refresh_live_models && supports_live_model_listing(draft.provider.api_format) {
+    if draft.models != ModelSource::Known && supports_live_model_listing(draft.provider.api_format)
+    {
         match bounded_list_provider_models(&draft, &CancellationToken::new()).await {
             Ok(models) => return Ok(FetchedModels { models, live: true }),
             Err(error) if is_auth_error(&error) => {
                 return Err(format!(
                     "Could not authenticate with {} while fetching models: {error}",
+                    draft.provider.name
+                ));
+            }
+            Err(error) if draft.models == ModelSource::Live => {
+                return Err(format!(
+                    "Could not list models from {}: {error}",
                     draft.provider.name
                 ));
             }
@@ -668,10 +702,6 @@ pub async fn fetch_models_detailed(draft: ConnectionDraft) -> Result<FetchedMode
             live: false,
         })
     }
-}
-
-pub async fn fetch_listed_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
-    fetch_listed_models_cancellable(draft, &CancellationToken::new()).await
 }
 
 pub async fn fetch_listed_models_cancellable(
@@ -995,10 +1025,12 @@ mod tests {
         let mut provider = openai_proxy_provider();
         provider.base_url = format!("http://{address}/v1");
 
-        let models =
-            fetch_listed_models(ConnectionDraft::new(provider, AuthStore::no_credentials()))
-                .await
-                .expect("an empty successful listing should replace stale discovery");
+        let models = fetch_listed_models_cancellable(
+            ConnectionDraft::new(provider, AuthStore::no_credentials()),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("an empty successful listing should replace stale discovery");
 
         assert!(models.is_empty());
         server.await.expect("test server should finish");
@@ -1153,10 +1185,6 @@ mod tests {
             connection.display_label(),
             "openrouter/anthropic/claude-sonnet-4.5"
         );
-        assert_eq!(
-            draft.model_display("anthropic/claude-sonnet-4.5"),
-            "openrouter/anthropic/claude-sonnet-4.5"
-        );
     }
 
     #[test]
@@ -1184,6 +1212,27 @@ mod tests {
         assert!(rows.iter().any(|row| row.provider_id == "openai"
             && row.model_id == "custom-default"
             && row.is_default));
+    }
+
+    #[test]
+    fn selectable_rows_need_a_reachable_endpoint_and_authenticated_rows_do_not() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let port = closed.local_addr().expect("listener address").port();
+        drop(closed);
+        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        let mut provider = openai_proxy_provider();
+        provider.id = "local-closed".to_string();
+        provider.auth = AuthRequirement::None;
+        provider.base_url = format!("http://127.0.0.1:{port}/v1");
+        config
+            .custom_providers
+            .insert(provider.id.clone(), provider);
+        let credentials = HashMap::<String, ProviderCredential>::new();
+        let listed = |rows: Vec<ModelRow>| rows.iter().any(|row| row.provider_id == "local-closed");
+
+        assert!(!listed(selectable_model_rows(&config, &credentials)));
+        assert!(listed(authenticated_model_rows(&config, &credentials)));
     }
 
     #[test]

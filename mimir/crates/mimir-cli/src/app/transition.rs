@@ -105,12 +105,13 @@ impl App {
         self.pending_transition.is_some()
     }
 
+    /// Starts the single pending transition and returns its identity.
     pub(super) fn start_transition(
         &mut self,
         operation: impl Future<Output = Result<TransitionResult, String>> + Send + 'static,
-    ) {
+    ) -> Option<u64> {
         if self.transition_pending() {
-            return;
+            return None;
         }
         let id = self.next_background_request_id();
         let sender = self.events.sender();
@@ -128,6 +129,7 @@ impl App {
             }));
         });
         self.pending_transition = Some(PendingTransition { id, task });
+        Some(id)
     }
 
     pub(super) fn configure_in_background(
@@ -148,11 +150,16 @@ impl App {
         });
     }
 
-    pub(super) fn connect_in_background(&mut self, connection: Option<Connection>, save: bool) {
+    /// Configures the session first, then saves the global default. A failed save keeps the
+    /// active connection and is reported, never rolled back.
+    pub(super) fn connect_in_background(
+        &mut self,
+        connection: Option<Connection>,
+        save: bool,
+    ) -> Option<u64> {
         if self.transition_pending() {
-            return;
+            return None;
         }
-        self.state.view.overlay = Overlay::None;
         let controller = self.controller().clone();
         let store = self.config_store.config_store().clone();
         let config = self.session.config.clone();
@@ -168,20 +175,28 @@ impl App {
                     feedback: false,
                 });
             };
-            let mut message = "Ready".to_string();
-            if save
-                && let Err(error) =
+            let (message, feedback) = match save
+                .then(|| {
                     store.save_global_default_model(connection.provider_id(), connection.model())
+                })
+                .transpose()
             {
-                message = format!("Model saved with error: {error}");
-            }
+                Ok(_) => ("Ready".to_string(), false),
+                Err(error) => (
+                    format!(
+                        "Using {}; default could not be saved: {error}",
+                        connection.display_label()
+                    ),
+                    true,
+                ),
+            };
             Ok(TransitionResult::Configured {
                 message,
                 warnings: Vec::new(),
                 model: true,
-                feedback: false,
+                feedback,
             })
-        });
+        })
     }
 
     pub(super) fn open_session_in_background(
@@ -262,6 +277,25 @@ impl App {
         });
     }
 
+    /// Whether the open model picker is waiting on transition `id`. Late results for a picker
+    /// the user already closed never reopen it.
+    fn model_picker_waits_on(&self, id: u64) -> bool {
+        matches!(&self.state.view.overlay, Overlay::Model(model) if model.is_pending(id))
+    }
+
+    /// A model picker waiting on transition `id` returns to browsing with the failure, keeping
+    /// its query and highlight; any other failure is reported in the transcript.
+    fn report_transition_failure(&mut self, id: u64, error: &str) {
+        match &mut self.state.view.overlay {
+            Overlay::Model(model) if model.is_pending(id) => {
+                model.fail_pending(format!("Could not use this model: {error}"));
+            }
+            _ => self
+                .state
+                .push_system(format!("Could not finish loading: {error}")),
+        }
+    }
+
     pub(super) fn finish_transition(&mut self, id: u64, result: Result<TransitionResult, String>) {
         if self
             .pending_transition
@@ -276,8 +310,7 @@ impl App {
                 if !self.state.is_shell_mode() {
                     self.sync_input_mode_to_session_mode(self.controller().presentation().mode);
                 }
-                self.state
-                    .push_system(format!("Could not finish loading: {error}"));
+                self.report_transition_failure(id, &error);
             }
             Ok(TransitionResult::Configured {
                 message,
@@ -293,8 +326,10 @@ impl App {
                 }
                 self.session = self.controller().presentation().as_ref().clone();
                 self.provider_credentials = self.config_store.config_store().load_auth().0;
-                if model {
-                    self.state.view.overlay = Overlay::None;
+                if model && self.model_picker_waits_on(id) {
+                    self.close_overlay();
+                } else {
+                    self.refresh_model_inventory();
                 }
                 self.refresh_agents_overlay();
             }

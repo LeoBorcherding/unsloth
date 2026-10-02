@@ -222,7 +222,7 @@ fn onboarding_does_not_copy_discovery_listing_into_user_models() {
             "Router",
             "https://router.test/v1",
             AuthRequirement::None,
-            "deepseek-v4.1-flash",
+            Some("deepseek-v4.1-flash"),
             &[
                 "deepseek-v4.1-flash".to_string(),
                 "opaque-discovered".to_string(),
@@ -302,7 +302,7 @@ fn onboarding_preserves_explicit_patches_and_manual_models() {
             "Router",
             "https://router.test/v1",
             AuthRequirement::None,
-            "manual-only",
+            Some("manual-only"),
             &["discovered".to_string()],
         )
         .unwrap();
@@ -346,7 +346,7 @@ fn custom_provider_ids_do_not_need_magic_prefix_for_discovery() {
             "Router",
             "https://router.test/v1",
             AuthRequirement::None,
-            "deepseek-v4.1-flash",
+            Some("deepseek-v4.1-flash"),
             &["deepseek-v4.1-flash".to_string(), "unknown".to_string()],
         )
         .unwrap();
@@ -373,7 +373,7 @@ fn discovery_selected_default_survives_kept_explicit_models() {
             "Router",
             "https://router.test/v1",
             AuthRequirement::None,
-            "discovered",
+            Some("discovered"),
             &["discovered".to_string()],
         )
         .unwrap();

@@ -4,6 +4,8 @@ mod process;
 #[path = "tui_cli/plan.rs"]
 mod plan;
 
+#[path = "tui_cli/dialogs.rs"]
+mod dialogs;
 #[path = "support/provider.rs"]
 mod provider;
 

@@ -82,6 +82,21 @@ impl TextEdit {
         }
     }
 
+    /// The lowercase letter of a Ctrl chord without Alt, such as `t` for Ctrl+T.
+    pub(crate) const fn ctrl_character(self) -> Option<char> {
+        match (self.key, self.modifiers.ctrl, self.modifiers.alt) {
+            (TextEditKey::Char(character), true, false) => Some(character.to_ascii_lowercase()),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn function_key(self) -> Option<u8> {
+        match self.key {
+            TextEditKey::F(number) => Some(number),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn is_tab(self) -> bool {
         matches!(self.key, TextEditKey::Tab)
     }

@@ -25,8 +25,26 @@ impl App {
         self.cancel_sessions();
         self.cancel_stats();
         let request_id = self.next_background_request_id();
+        self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(
+            request_id,
+            self.session.config.id.clone(),
+        )));
+        self.spawn_sessions_listing(request_id);
+    }
+
+    /// F5 replaces the listing request while keeping the query and surviving highlight.
+    pub(super) fn reload_sessions(&mut self) {
+        self.cancel_sessions();
+        let request_id = self.next_background_request_id();
+        let Overlay::Sessions(sessions) = &mut self.state.view.overlay else {
+            return;
+        };
+        sessions.begin_reload(request_id);
+        self.spawn_sessions_listing(request_id);
+    }
+
+    fn spawn_sessions_listing(&mut self, request_id: u64) {
         self.pending_sessions_request = Some(request_id);
-        self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(request_id)));
         let dir = self.session.config.dir.clone();
         let sender = self.events.sender();
         let cancellation = tokio_util::sync::CancellationToken::new();
@@ -302,45 +320,6 @@ impl App {
         }
     }
 
-    pub(super) fn submit_login(&mut self) {
-        self.fetch_login_models();
-    }
-
-    pub(super) fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
-        if self.transition_pending() {
-            return Ok(());
-        }
-        let custom_provider_id = match self.save_custom_provider_from_login(model) {
-            Ok(provider_id) => provider_id,
-            Err(error) => {
-                if let Overlay::Login(login) = &mut self.state.view.overlay {
-                    login.error = Some(error.to_string());
-                }
-                return Ok(());
-            }
-        };
-
-        let connection = if let Some(provider_id) = custom_provider_id.as_deref() {
-            crate::llm::connection::connection_for_saved_model(
-                provider_id,
-                model,
-                &self.session.config,
-                &self.provider_credentials,
-            )
-            .map_err(|error| color_eyre::eyre::eyre!(error))?
-        } else {
-            match &self.state.view.overlay {
-                Overlay::Login(login) => login
-                    .connection_for_model(model)
-                    .map_err(|error| color_eyre::eyre::eyre!(error))?,
-                _ => return Ok(()),
-            }
-        };
-
-        self.connect_in_background(Some(connection), true);
-        Ok(())
-    }
-
     #[cfg(test)]
     pub(super) fn set_connected_provider(&mut self, connection: Connection) {
         self.state.stats.context_window = connection.context_window();
@@ -356,7 +335,17 @@ impl App {
     }
 
     pub(super) fn resume_session(&mut self, session: SessionListItem) {
-        if self.transition_pending() || session.id == self.session.config.id {
+        let notice = if session.id == self.session.config.id {
+            Some("This session is already open")
+        } else if self.transition_pending() {
+            Some("Another session or model change is still loading.")
+        } else {
+            None
+        };
+        if let Some(notice) = notice {
+            if let Overlay::Sessions(sessions) = &mut self.state.view.overlay {
+                sessions.notice = Some(notice.to_string());
+            }
             return;
         }
         self.cancel_pending_tree_fork_for_transition();

@@ -62,7 +62,7 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
     let help_width = notice
         .as_ref()
         .map_or(area.width, |(notice, _)| notice.x - area.x - 1);
-    let line = if app.state.view.quit_armed {
+    let mut line = if app.state.view.quit_armed {
         quit_hint_line()
     } else if viewing_warnings {
         item_line(&WARNINGS_VIEW, help_width)
@@ -73,6 +73,14 @@ pub(in crate::ui) fn render_composer_help(app: &App, area: Rect, buf: &mut Buffe
             help_width,
         )
     };
+    if app.state.view.overlay.is_open() {
+        for span in &mut line.spans {
+            span.style = span
+                .style
+                .fg(subtle_color())
+                .remove_modifier(Modifier::BOLD);
+        }
+    }
     Paragraph::new(line).render(
         Rect {
             width: help_width,
@@ -203,6 +211,26 @@ mod tests {
         assert_eq!(buffer[(7, 0)].fg, subtle_color());
         assert!(!buffer[(7, 0)].modifier.contains(Modifier::BOLD));
         assert!(buffer.content.iter().all(|cell| cell.bg == app_bg()));
+    }
+
+    #[tokio::test]
+    async fn composer_chrome_is_quiet_behind_a_dialog() {
+        let mut app = App::new();
+        app.state.view.overlay = crate::state::Overlay::Sessions(Box::new(
+            crate::state::SessionsOverlay::loading(1, "open"),
+        ));
+        let area = Rect::new(0, 0, 80, 1);
+        let mut buffer = Buffer::empty(area);
+        render_composer_help(&app, area, &mut buffer);
+        assert_eq!(buffer[(0, 0)].fg, subtle_color());
+        assert!(!buffer[(0, 0)].modifier.contains(Modifier::BOLD));
+
+        let area = Rect::new(0, 0, 80, 3);
+        let mut buffer = Buffer::empty(area);
+        let mut cache = crate::ui::prompt::PromptRenderCache::default();
+        crate::ui::prompt::render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+        assert_eq!(buffer[(0, 0)].symbol(), "╭");
+        assert_eq!(buffer[(0, 0)].fg, subtle_color());
     }
 
     #[tokio::test]

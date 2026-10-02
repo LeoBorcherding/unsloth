@@ -36,16 +36,23 @@ pub(super) fn render_full_prompt_border(
     area: Rect,
     input_mode: InputMode,
     active_goal: bool,
+    dialog_open: bool,
     buf: &mut Buffer,
 ) {
     if area.is_empty() {
         return;
     }
 
+    let border_style = if dialog_open {
+        Style::default().fg(subtle_color())
+    } else {
+        prompt_border_style_for(input_mode)
+    }
+    .bg(app_bg());
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(prompt_border_style_for(input_mode).bg(app_bg()))
+        .border_style(border_style)
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(area, buf);
 
@@ -57,11 +64,7 @@ pub(super) fn render_full_prompt_border(
     let badge = format!(" {label} ");
     let badge_width = badge.cell_width();
     if area.height > 1 && badge_width.saturating_add(2) <= area.width {
-        Paragraph::new(Span::styled(
-            badge,
-            prompt_border_style_for(input_mode).bg(app_bg()),
-        ))
-        .render(
+        Paragraph::new(Span::styled(badge, border_style)).render(
             Rect::new(
                 area.right().saturating_sub(1).saturating_sub(badge_width),
                 area.bottom().saturating_sub(1),
