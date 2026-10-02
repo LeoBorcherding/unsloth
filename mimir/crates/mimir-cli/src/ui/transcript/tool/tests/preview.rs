@@ -1,6 +1,97 @@
 use super::support::*;
 
 #[test]
+fn explicit_public_text_replaces_machine_output_in_preview_and_full_view() {
+    for kind in [ToolDisplayKind::Generic, ToolDisplayKind::Mcp] {
+        let machine = r#"{"result":"machine report","session_id":"private-diagnostic"}"#;
+        let mut tool = tool_with_kind("external_worker", kind, "", Some(machine));
+        tool.display_content = vec![
+            mimir_types::DisplayContent::text("Finished · 00:02\nThe worker's actual response."),
+            mimir_types::DisplayContent::text(
+                "Task: Inspect the picker\nExact handoff and activity",
+            ),
+        ];
+        for width in [100, 60] {
+            for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+                let text = rendered(&tool, width, mode);
+                assert!(text.contains("The worker's actual response."), "{text}");
+                assert!(text.contains("Task: Inspect the picker"), "{text}");
+                assert!(!text.contains("machine report"), "{text}");
+                assert!(!text.contains("private-diagnostic"), "{text}");
+            }
+        }
+        assert_eq!(tool.output().as_deref(), Some(machine));
+        tool.display_content.clear();
+        assert!(rendered(&tool, 100, ToolOutputMode::Full).contains("machine report"));
+    }
+}
+
+#[test]
+fn mixed_public_resources_remain_readable_without_machine_or_binary_dump() {
+    use mimir_types::DisplayContent;
+    for kind in [ToolDisplayKind::Generic, ToolDisplayKind::Mcp] {
+        let mut tool = tool_with_kind("external", kind, "", Some("MODEL_ONLY_SECRET"));
+        tool.display_content = vec![
+            DisplayContent::text("Report attached"),
+            DisplayContent::ResourceText {
+                uri: "resource://report".into(),
+                mime_type: Some("text/plain".into()),
+                text: "Actual report contents".into(),
+            },
+            DisplayContent::ResourceLink {
+                uri: "https://example.com/report".into(),
+                name: "report".into(),
+                title: Some("Full report".into()),
+                description: Some("Additional findings".into()),
+                mime_type: None,
+                size: None,
+            },
+            DisplayContent::ResourceBlob {
+                uri: "resource://binary".into(),
+                mime_type: Some("application/pdf".into()),
+                blob: "BINARY_PAYLOAD".into(),
+            },
+        ];
+        let text = rendered(&tool, 100, ToolOutputMode::Full);
+        for expected in [
+            "Report attached",
+            "resource://report",
+            "Actual report contents",
+            "Full report",
+            "https://example.com/report",
+            "Additional findings",
+            "resource://binary",
+            "application/pdf",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        assert!(text.find("Report attached") < text.find("Actual report contents"));
+        assert!(text.find("Actual report contents") < text.find("Additional findings"));
+        assert!(!text.contains("MODEL_ONLY_SECRET"));
+        assert!(!text.contains("BINARY_PAYLOAD"));
+    }
+}
+
+#[test]
+fn clipped_preview_keeps_the_lead_not_a_false_middle_tail() {
+    let output = format!(
+        "Finished\nActual response\nTask: Inspect the picker\nDetails\n{}",
+        "middle-only\n".repeat(2_100)
+    );
+    let tool = tool_with_kind(
+        "external_worker",
+        ToolDisplayKind::Generic,
+        "",
+        Some(&output),
+    );
+    let text = rendered(&tool, 100, ToolOutputMode::Preview);
+    assert!(text.contains("Actual response"), "{text}");
+    assert!(text.contains("Task: Inspect the picker"), "{text}");
+    assert!(text.contains("output clipped"), "{text}");
+    assert!(!text.contains("middle-only"), "{text}");
+}
+
+#[test]
 fn generic_and_mcp_preview_count_wrapped_rows_and_keep_tail_links() {
     for kind in [ToolDisplayKind::Generic, ToolDisplayKind::Mcp] {
         let output = format!("{}\nhttps://example.com/tail\nlast", "x".repeat(960));

@@ -2715,7 +2715,9 @@ dependencies = [
  "chrono",
  "fs2",
  "futures",
+ "heck",
  "mimir-memory",
+ "mimir-plugin-sdk",
  "mimir-runtime",
  "mimir-test-support",
  "mimir-tools",
@@ -2739,6 +2741,7 @@ dependencies = [
  "wasmtime-wasi-http",
  "wat",
  "windows-sys 0.61.2",
+ "wit-parser 0.259.0",
 ]
 
 [[package]]

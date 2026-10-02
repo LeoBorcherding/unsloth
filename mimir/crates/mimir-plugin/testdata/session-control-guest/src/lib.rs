@@ -41,6 +41,10 @@ enum Action {
     Snapshot {
         name: String,
     },
+    ReadMessages {
+        name: Option<String>,
+        selection: api::MessageSelection,
+    },
     /// Without a name, the callback's current session.
     Status {
         name: Option<String>,
@@ -174,6 +178,29 @@ impl Commands for Probe {
                 json!({"released": name})
             }
             Action::Snapshot { name } => json!(self.session(&name)?.snapshot(context).await?),
+            Action::ReadMessages { name, selection } => {
+                let session = match name {
+                    Some(name) => self.session(&name)?,
+                    None => Rc::new(
+                        api::current(context)?.ok_or("this call has no associated session")?,
+                    ),
+                };
+                let page = session.read_messages(context, selection).await?;
+                let bytes: u64 = page
+                    .messages
+                    .iter()
+                    .map(|message| {
+                        u64::try_from(serde_json::to_vec(message).unwrap().len()).unwrap()
+                    })
+                    .sum();
+                if bytes != page.bytes {
+                    return Err(format!(
+                        "host page bytes {} differ from SDK JSON {bytes}",
+                        page.bytes
+                    ));
+                }
+                json!(page)
+            }
             Action::Status { name: Some(name) } => {
                 json!(self.session(&name)?.status(context).await?)
             }

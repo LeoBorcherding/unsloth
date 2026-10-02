@@ -6,6 +6,7 @@ wasmtime::component::bindgen!({
         "mimir:sessions/session-control.create": store,
         "mimir:sessions/session-control.open": store,
         "mimir:sessions/session-control.[method]session.snapshot": store,
+        "mimir:sessions/session-control.[method]session.read-messages": store,
         "mimir:sessions/session-control.[method]session.subscribe": store,
         "mimir:sessions/session-control.[method]session.subscribe-detail": store,
         "mimir:sessions/session-control.[method]session.status": store,
@@ -59,3 +60,11 @@ wasmtime::component::bindgen!({
     },
     exports: { default: async | store },
 });
+
+// Only Message's data graph is serializable. Generated from the same WIT as the
+// SDK, including its snake-case names; resources retain their ownership semantics.
+include!(concat!(env!("OUT_DIR"), "/message-serde.rs"));
+
+#[cfg(test)]
+#[path = "message_serde_tests.rs"]
+mod message_serde_tests;

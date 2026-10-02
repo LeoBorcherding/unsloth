@@ -41,7 +41,12 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
+[build-dependencies]
+heck = "0.5"
+wit-parser = "=0.259.0"
+
 [dev-dependencies]
+mimir-plugin-sdk = { path = "../mimir-plugin-sdk" }
 mimir-test-support.workspace = true
 wat.workspace = true
 

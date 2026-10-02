@@ -254,7 +254,12 @@ pub(in crate::ui::transcript::tool) fn preview_output_rows(
     if omitted == 0 && !clipped {
         return false;
     }
-    let at = if omitted > 0 {
+    let at = if clipped {
+        // The bounded prefix has no true tail. Showing its last two rows can
+        // disguise arbitrary middle output as the outcome; keep the lead instead.
+        lines.truncate(4);
+        lines.len()
+    } else if omitted > 0 {
         lines.drain(2..lines.len() - 2);
         2
     } else {

@@ -106,7 +106,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@7.0.0",
+        "mimir:sessions/session-control@7.1.0",
         HostImport::SessionControl,
         "session_control",
     ),
@@ -595,13 +595,14 @@ mod tests {
     }
 
     #[test]
-    fn session_control_guest_importing_a_subset_links() {
+    fn session_control_7_0_guest_importing_a_subset_links_to_7_1() {
         let mut config = wasmtime::Config::new();
         config
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        // A component that imports only part of the contract, with its typed error.
+        // Preserve the released 7.0 import and resource/error signatures. The
+        // additive 7.1 host resolves it through ordinary same-major linking.
         let bytes = wat::parse_str(
             r#"(component
                 (type $service (instance

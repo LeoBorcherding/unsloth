@@ -151,6 +151,22 @@ interface session-control {
         bytes: u64,
     }
 
+    /// A contiguous page of the visible active-branch conversation, including
+    /// messages preceding compaction. Absent start selects max(total - max-messages, 0).
+    /// Bounds are 1..4096 messages and 1..4 MiB. Bytes sum individually
+    /// JSON-encoded WIT messages (SDK Serde encoding), not native or wire bytes.
+    record message-selection { start: option<u64>, max-messages: u32, max-bytes: u32 }
+    record message-page {
+        session-id: string,
+        revision: context-revision,
+        /// Message indexes, with an exclusive end; non-message rows do not count.
+        start: u64,
+        end: u64,
+        total-messages: u64,
+        messages: list<message>,
+        bytes: u64,
+    }
+
     record snapshot {
         info: session-info,
         configuration: configuration,
@@ -264,6 +280,10 @@ interface session-control {
         /// at the next prompt boundary; an in-flight request may be cancelled on release.
         attach-mcp: async func(context: borrow<call-context>, servers: list<mcp-server>) -> result<mcp-attachment, session-error>;
         snapshot: async func(context: borrow<call-context>) -> result<snapshot, session-error>;
+        /// Read without mutation or model work. Start beyond total, invalid bounds,
+        /// or a first message larger than max-bytes is invalid. Later messages that
+        /// would exceed the budget end the page; messages are never truncated.
+        read-messages: async func(context: borrow<call-context>, selection: message-selection) -> result<message-page, session-error>;
         /// Bounded committed model conversation. Zero selects no messages;
         /// limits may not exceed 4096 messages or 4 MiB.
         context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, session-error>;

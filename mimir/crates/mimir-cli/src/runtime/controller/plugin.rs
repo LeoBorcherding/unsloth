@@ -7,6 +7,7 @@ mod catalog_tests;
 
 mod context;
 mod mcp;
+mod messages;
 #[cfg(test)]
 mod skill_tests;
 use api::PluginMcpAttachment as _;
@@ -366,6 +367,14 @@ impl PluginSession for SessionAccess {
             SessionAttachment::release_plugin(owner).await?;
         }
         Ok(())
+    }
+
+    async fn read_messages(
+        &self,
+        selection: api::MessageSelection,
+    ) -> Result<api::MessagePage, SessionError> {
+        let controller = self.controller()?;
+        messages::read(&controller, selection).await
     }
 
     async fn context_snapshot(

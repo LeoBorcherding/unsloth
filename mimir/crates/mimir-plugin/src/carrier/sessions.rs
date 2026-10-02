@@ -20,6 +20,38 @@ fn operation(store: &GuestStore, context: &CallContext) -> Result<OperationConte
     Ok(operation)
 }
 
+/// Capture the querying tool's request mode before releasing the store borrow.
+fn executing_mode(
+    store: &GuestStore,
+    context: &CallContext,
+) -> Result<Option<(String, wit::Mode)>, SessionError> {
+    operation(store, context)?;
+    Ok(store
+        .call_context(context)
+        .map_err(SessionError::Invalid)?
+        .tool_context
+        .as_ref()
+        .map(|tool| {
+            let mode = match tool.session_mode {
+                mimir_types::SessionMode::Build => wit::Mode::Build,
+                mimir_types::SessionMode::Plan => wit::Mode::Plan,
+            };
+            (tool.session_id.clone(), mode)
+        }))
+}
+
+fn project_executing_mode(
+    id: &str,
+    configuration: &mut wit::Configuration,
+    executing: Option<(String, wit::Mode)>,
+) {
+    // Queued settings remain authoritative for ordinary inspection and other
+    // sessions. Only the querying tool's own session exposes its executing mode.
+    if let Some((_, mode)) = executing.filter(|(session_id, _)| session_id == id) {
+        configuration.mode = mode;
+    }
+}
+
 fn session(
     store: &GuestStore,
     handle: &Resource<wit::Session>,
@@ -233,6 +265,20 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         session.cancel_request(&id).await
     }
 
+    async fn read_messages(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        selection: wit::MessageSelection,
+    ) -> Result<wit::MessagePage, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.read_messages(selection).await
+    }
+
     async fn context_snapshot(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
@@ -345,12 +391,12 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
     ) -> Result<wit::Snapshot, SessionError> {
-        let session = accessor.with(|mut access| {
+        let (session, executing) = accessor.with(|mut access| {
             let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
+            Ok::<_, SessionError>((session(store, &handle)?, executing_mode(store, &context)?))
         })?;
-        let snapshot = session.snapshot().await?;
+        let mut snapshot = session.snapshot().await?;
+        project_executing_mode(&snapshot.info.id, &mut snapshot.configuration, executing);
         mimir_types::metrics::PLUGIN_SNAPSHOTS.increment();
         mimir_types::metrics::PLUGIN_SNAPSHOT_MESSAGES.add(snapshot.messages.len());
         Ok(snapshot)
@@ -360,12 +406,13 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
     ) -> Result<wit::SessionStatus, SessionError> {
-        let session = accessor.with(|mut access| {
+        let (session, executing) = accessor.with(|mut access| {
             let store = access.get();
-            operation(store, &context)?;
-            session(store, &handle)
+            Ok::<_, SessionError>((session(store, &handle)?, executing_mode(store, &context)?))
         })?;
-        session.status().await
+        let mut status = session.status().await?;
+        project_executing_mode(&status.info.id, &mut status.configuration, executing);
+        Ok(status)
     }
     fn subscribe(
         access: Access<GuestStore>,
@@ -437,3 +484,7 @@ impl wit::HostMcpAttachmentWithStore<GuestStore> for HasSelf<GuestStore> {
         attachment.close().await
     }
 }
+
+#[cfg(test)]
+#[path = "sessions_mode_tests.rs"]
+mod tests;

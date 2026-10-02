@@ -9,10 +9,11 @@ use tokio::sync::mpsc;
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Answer, CommandResult, Completion, Configuration, ConfigurationChange, ContextRevision,
     ContextSelection, ContextSnapshot, Delivery, Event, EventDetail, GoalCause, GoalChange,
-    GoalInfo, GoalPhase, GoalStart, Input, McpRemote, McpServer, McpStdio, McpTransport, Mode,
-    ModelChoice, Notice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question,
-    QuestionOption, ReasoningControl, RequestInfo, RequestStatus, SessionError, SessionInfo,
-    SessionPage, SessionStatus, SkillDescription, Snapshot, UserRequest,
+    GoalInfo, GoalPhase, GoalStart, Input, McpRemote, McpServer, McpStdio, McpTransport,
+    MessagePage, MessageSelection, Mode, ModelChoice, Notice, PlanArtifact, PlanDecision,
+    PlanStatus, ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo,
+    RequestStatus, SessionError, SessionInfo, SessionPage, SessionStatus, SkillDescription,
+    Snapshot, UserRequest,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -66,6 +67,10 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired or storage cannot be read.
     async fn status(&self) -> Result<SessionStatus, SessionError>;
+    /// Read a bounded visible active-branch page, including pre-compaction history.
+    /// Bytes use JSON-encoded WIT messages, matching the SDK's Serde encoding.
+    async fn read_messages(&self, selection: MessageSelection)
+    -> Result<MessagePage, SessionError>;
     /// Read a bounded committed model conversation without mutating it.
     async fn context_snapshot(
         &self,

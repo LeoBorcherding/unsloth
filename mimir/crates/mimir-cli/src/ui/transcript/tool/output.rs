@@ -60,6 +60,16 @@ fn preview_bounds(kind: ToolDisplayKind) -> (usize, usize) {
 }
 
 fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
+    // Explicit public content is the tool owner's presentation, not its model report.
+    // Preserve mixed MCP resources as well as plain text; never append model-only data.
+    if !tool.display_content.is_empty() {
+        return tool
+            .display_content
+            .iter()
+            .map(public_block_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     if kind == ToolDisplayKind::Agent
         && tool.status.is_finished()
         && let Some(projection) = &tool.output_projection
@@ -84,6 +94,36 @@ fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
         return format!("{patch}\n\n{output}");
     }
     output.to_string()
+}
+fn public_block_text(block: &mimir_types::DisplayContent) -> String {
+    use mimir_types::DisplayContent;
+    match block {
+        DisplayContent::Text { text } => text.clone(),
+        DisplayContent::ResourceText { uri, text, .. } => format!("{uri}\n{text}"),
+        DisplayContent::ResourceLink {
+            uri,
+            name,
+            title,
+            description,
+            ..
+        } => {
+            let mut text = format!("{}: {uri}", title.as_deref().unwrap_or(name));
+            if let Some(description) = description {
+                text.push('\n');
+                text.push_str(description);
+            }
+            text
+        }
+        DisplayContent::ResourceBlob { uri, mime_type, .. } => format!(
+            "{uri} [{}]",
+            mime_type.as_deref().unwrap_or("binary resource")
+        ),
+        DisplayContent::Image { source } => source
+            .url
+            .as_ref()
+            .map_or_else(|| "[Image]".to_string(), |url| format!("[Image] {url}")),
+        DisplayContent::Audio { mime_type, .. } => format!("[Audio: {mime_type}]"),
+    }
 }
 
 pub(super) fn bounded_text(
