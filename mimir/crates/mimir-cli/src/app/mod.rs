@@ -111,9 +111,9 @@ fn startup_splash_info(
     mcp: &crate::mcp::McpRuntime,
     runtime: &crate::runtime::RuntimeHost,
 ) -> StartupSplashInfo {
-    let mut skill_names = crate::skills::skill_metas(&session.prompt_context)
+    let mut skill_names = crate::skills::skill_choices(&session.prompt_context)
         .into_iter()
-        .map(|skill| skill.name)
+        .map(|skill| skill.label)
         .collect::<Vec<_>>();
     skill_names.sort_unstable();
     skill_names.dedup();

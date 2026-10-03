@@ -16,8 +16,8 @@ world component {
     import mimir:state/plugin-state@3.0.0;
     import mimir:commands/command-handlers@3.0.0;
     import mimir:commands/human-commands@3.0.0;
-    import mimir:prompt/skill-handlers@2.0.0;
-    import mimir:prompt/prompt-context@2.0.0;
+    import mimir:prompt/skill-handlers@3.0.0;
+    import mimir:prompt/prompt-context@3.0.0;
     import mimir:agent/agent-handlers@5.0.0;
     import mimir:agent/agent-interception@5.0.0;
     import mimir:agents/agent-runtime@2.0.0;
@@ -59,7 +59,7 @@ world component-full {
     export mimir:tui/completion-handler@8.0.0;
     export mimir:observations/session-observer@8.0.0;
     export mimir:commands/human-command-handler@3.0.0;
-    export mimir:prompt/lazy-skill-handler@2.0.0;
+    export mimir:prompt/lazy-skill-handler@3.0.0;
     export mimir:agent/turn-input-handler@5.0.0;
     export mimir:agent/model-request-handler@5.0.0;
     export mimir:agent/model-response-stream-handler@5.0.0;

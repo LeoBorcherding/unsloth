@@ -9,7 +9,7 @@ wit_bindgen::generate!({
             include mimir:plugin/component@6.0.0;
             export mimir:agent/tool-execution-handler@5.0.0;
             export mimir:commands/human-command-handler@3.0.0;
-            export mimir:prompt/lazy-skill-handler@2.0.0;
+            export mimir:prompt/lazy-skill-handler@3.0.0;
         }
     "#,
     world: "fixture",
@@ -214,6 +214,7 @@ impl exports::mimir::plugin_core::lifecycle::Guest for WorkspaceScout {
             "workspace-scout",
             "Read and search the current workspace through the installed WorkspaceScout guest tool.",
             30,
+            prompt_context::SkillListing::Listed,
         )
         .expect("workspace-scout skill should register");
         let command = human_commands::add(&human_commands::Descriptor {

@@ -757,11 +757,12 @@ impl ToolStartedUpdate {
         arguments: &Value,
         presentation: ToolPresentation,
     ) -> Self {
+        let name = name.into();
         Self {
             id: id.into(),
             invocation_id: None,
-            name: name.into(),
-            input: ToolInput::from_arguments(arguments),
+            input: ToolInput::from_arguments(&name, arguments),
+            name,
             presentation,
         }
     }
@@ -1275,8 +1276,7 @@ pub(crate) fn find_subagent_launch_mut<'a>(
     run: &mimir_types::SubagentRunPresentation,
 ) -> Option<&'a mut ToolCall> {
     find_tool_matching_mut(parts, |tool| {
-        tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-            && matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
+        matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
             && subagent_attempt_matches(tool, run)
     })
 }

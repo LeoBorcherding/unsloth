@@ -2,7 +2,7 @@
   (type $runtime-type (instance (export "call-context" (type (sub resource)))))
   (import "mimir:plugin-core/plugin-runtime@3.0.1" (instance $runtime (type $runtime-type)))
   (type $skill-handlers-type (instance (export "lazy-skill" (type (sub resource)))))
-  (import "mimir:prompt/skill-handlers@2.0.0" (instance $skills (type $skill-handlers-type)))
+  (import "mimir:prompt/skill-handlers@3.0.0" (instance $skills (type $skill-handlers-type)))
   (alias export $runtime "call-context" (type $context))
   (alias export $skills "lazy-skill" (type $wrong-handler))
   (core module $module

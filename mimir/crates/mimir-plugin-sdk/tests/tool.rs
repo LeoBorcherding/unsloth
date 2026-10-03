@@ -20,3 +20,12 @@ fn text_result_has_the_plain_output_defaults() {
         json!("retryable")
     );
 }
+
+#[test]
+fn presentation_helper_builds_a_full_row_of_the_given_kind() {
+    let row = tool::presentation("Review Bot", tool::ToolDisplayKind::Agent);
+    assert_eq!(row.title, "Review Bot");
+    assert!(matches!(row.display_kind, tool::ToolDisplayKind::Agent));
+    assert!(matches!(row.preview, tool::ToolPreviewPolicy::Full));
+    assert!(row.subagent.is_none() && row.running_title.is_none() && !row.quiet);
+}

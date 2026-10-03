@@ -142,3 +142,84 @@ fn queued_guidance_is_visible_before_worker_starts() {
     let rendered = rendered(&tool, 120, ToolOutputMode::Full);
     assert!(rendered.contains("Guidance queued before start"));
 }
+
+fn plugin_worker(status: SubagentRunStatus, tool_status: ToolStatus, output: &str) -> ToolCall {
+    let mut run = SubagentRunPresentation::new("worker-1", "review-bot", "Fix the parser", status);
+    run.model = Some("Opus 5.5 · high".into());
+    let mut tool = ToolCall::running(
+        "tool-1",
+        "review_bot",
+        &json!({"prompt": "Fix it", "description": "Fix the parser"}),
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent, "Review Bot")
+            .with_preview(mimir_tools::ToolPreviewPolicy::Compact)
+            .with_subagent(run),
+    );
+    if tool_status == ToolStatus::Running {
+        tool.set_live_output(output);
+    } else {
+        tool.status = tool_status;
+        tool.set_complete_output(output);
+    }
+    tool
+}
+
+#[test]
+fn plugin_worker_rows_render_like_native_subagents() {
+    let running = plugin_worker(
+        SubagentRunStatus::Running,
+        ToolStatus::Running,
+        "Reading src/parser.rs\nEditing src/parser.rs\n",
+    );
+    assert!(running.input.subagent.is_none());
+    let preview = rendered_rows(&running, 100, ToolOutputMode::Preview);
+    assert_eq!(preview, ["⠋ Review Bot running: Fix the parser"]);
+    let full = rendered(&running, 100, ToolOutputMode::Full);
+    assert!(full.contains("├ Model: Opus 5.5 · high"), "{full}");
+    assert!(full.contains("└ Activity: Editing src/parser.rs"), "{full}");
+
+    let finished = plugin_worker(
+        SubagentRunStatus::Completed,
+        ToolStatus::Done,
+        "Fixed the parser and ran its tests.",
+    );
+    let preview = rendered(&finished, 100, ToolOutputMode::Preview);
+    assert_eq!(preview, "✓ Review Bot finished: Fix the parser");
+    assert!(!preview.contains("Subagent") && !preview.contains("delegated"));
+    let full = rendered(&finished, 100, ToolOutputMode::Full);
+    assert!(
+        full.contains("└ Result: Fixed the parser and ran its tests."),
+        "{full}"
+    );
+
+    let failed = plugin_worker(
+        SubagentRunStatus::Failed,
+        ToolStatus::Error,
+        "Review Bot exited: unrecognized model",
+    );
+    let preview = rendered(&failed, 100, ToolOutputMode::Preview);
+    assert!(
+        preview.starts_with("✗ Review Bot failed: Fix the parser"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("└ Review Bot exited: unrecognized model"),
+        "{preview}"
+    );
+}
+
+#[test]
+fn plugin_tools_with_brief_like_inputs_stay_generic() {
+    let tool = tool_with_input_presentation(
+        "create_task",
+        RuntimeToolPresentation::new(ToolDisplayKind::Generic, "Create task"),
+        json!({"description": "Bug fix", "brief": {"objective": "Fix"}, "message": "hi", "agent_id": "x"}),
+        Some("created"),
+    );
+    assert!(tool.input.subagent.is_none());
+    let preview = rendered(&tool, 100, ToolOutputMode::Preview);
+    assert!(preview.contains("Create task"), "{preview}");
+    assert!(
+        !preview.contains("Subagent") && !preview.contains("delegated"),
+        "{preview}"
+    );
+}

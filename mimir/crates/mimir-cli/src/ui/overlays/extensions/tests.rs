@@ -41,7 +41,7 @@ fn plugin_skill_rows_show_local_names_sources_and_full_identity_in_details() {
             id: "skill:plugin:org.example.research:review".into(),
             tab: ExtensionTab::Skills,
             scope: ExtensionScope::Global,
-            name: "org.example.research:review".into(),
+            name: "review".into(),
             description: "Inspect changes".into(),
             status: "available".into(),
             details: vec![ExtensionDetail::Field(
@@ -67,10 +67,6 @@ fn plugin_skill_rows_show_local_names_sources_and_full_identity_in_details() {
     let (_, lines) = rendered(&manager, 100, 32);
     let text = lines.join("\n");
     assert!(text.contains("org.example.research:review"), "{text}");
-    assert_eq!(
-        manager.selected_entry().unwrap().name,
-        "org.example.research:review"
-    );
 }
 
 #[test]

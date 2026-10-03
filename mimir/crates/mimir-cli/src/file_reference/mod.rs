@@ -18,8 +18,8 @@ use nucleo::{
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
+use crate::skills::SkillChoice;
 use mimir_agent::RunReferenceKind;
-use mimir_tools::skills::SkillMeta;
 
 use crate::state::ReferenceToken;
 
@@ -58,7 +58,7 @@ pub(crate) enum MentionKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MentionSelection {
-    Skill(SkillMeta),
+    Skill(SkillChoice),
     Subagent(SubagentMention),
     File(FileReferenceMatch),
     Completion(mimir_plugin::CompletionCandidate),
@@ -97,13 +97,6 @@ struct NamedMatch<T> {
     by_name: bool,
 }
 
-/// Catalogue-derived presentation kept beside, never substituted for, a selection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SkillMatch {
-    skill: SkillMeta,
-    label: String,
-}
-
 /// With an empty query or a directory listing, the `All` mode shows at most
 /// this many skills and subagents each after the files.
 const BROWSE_NAMED_LIMIT: usize = 3;
@@ -128,7 +121,7 @@ pub(crate) struct FileReferenceSnapshot {
 pub(crate) struct MentionPicker {
     active_token: Option<ReferenceToken>,
     snapshot: FileReferenceSnapshot,
-    skill_matches: Vec<NamedMatch<SkillMatch>>,
+    skill_matches: Vec<NamedMatch<SkillChoice>>,
     subagent_matches: Vec<NamedMatch<SubagentMention>>,
     completion_matches: Vec<mimir_plugin::CompletionCandidate>,
     mode: MentionSearchMode,
@@ -148,7 +141,7 @@ impl MentionPicker {
     pub(crate) fn open_or_update_with_catalog(
         &mut self,
         token: ReferenceToken,
-        skills: Vec<SkillMeta>,
+        skills: Vec<SkillChoice>,
         subagents: Vec<SubagentMention>,
     ) -> bool {
         let query = token.search_query.clone();
@@ -538,20 +531,12 @@ fn mention_rank(
     )
 }
 
-fn filtered_skill_matches(skills: Vec<SkillMeta>, query: &str) -> Vec<NamedMatch<SkillMatch>> {
-    let labels = crate::skills::display::labels(skills.iter().map(|skill| skill.name.as_str()));
-    let candidates = skills
-        .into_iter()
-        .map(|skill| SkillMatch {
-            label: labels[&skill.name].name.clone(),
-            skill,
-        })
-        .collect();
+fn filtered_skill_matches(skills: Vec<SkillChoice>, query: &str) -> Vec<NamedMatch<SkillChoice>> {
     filtered_named_matches(
-        candidates,
+        skills,
         query,
-        |candidate| &candidate.skill.name,
-        |candidate| &candidate.skill.description,
+        |skill| &skill.meta.name,
+        |skill| &skill.meta.description,
     )
 }
 
@@ -628,12 +613,12 @@ fn filtered_named_matches<T>(
     named
 }
 
-fn skill_mention_match(candidate: SkillMatch) -> MentionMatch {
+fn skill_mention_match(skill: SkillChoice) -> MentionMatch {
     MentionMatch {
-        display_name: candidate.label,
-        description: Some(candidate.skill.description.clone()),
+        display_name: skill.label.clone(),
+        description: Some(skill.meta.description.clone()),
         kind: MentionKind::Skill,
-        selection: MentionSelection::Skill(candidate.skill),
+        selection: MentionSelection::Skill(skill),
     }
 }
 

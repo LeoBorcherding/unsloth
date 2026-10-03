@@ -1,4 +1,3 @@
-pub(crate) mod display;
 pub(crate) mod file;
 
 use std::{
@@ -60,6 +59,7 @@ impl NativePromptContext {
                     applied.body == skill.content
                         && applied.source_path == skill.meta.path
                         && applied.descriptor.description == skill.meta.description
+                        && applied.descriptor.listing == skill.listing
                 });
                 (!unchanged).then_some(name)
             })
@@ -169,6 +169,7 @@ impl NativePromptContext {
                     description: skill.meta.description,
                     source_path: skill.meta.path.clone(),
                     bundled: skill.meta.bundled,
+                    listing: skill.listing,
                     layer,
                     order: i32::try_from(order).unwrap_or(i32::MAX),
                 };
@@ -298,16 +299,27 @@ async fn read_skill_document(
         .map_err(|error| format!("Failed to read skill doc: {error}"))
 }
 
-pub(crate) fn skill_metas(
+/// A skill people can pick. `meta` keeps the canonical identity a selection
+/// submits; `label` is the catalog's short name, the one the model sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkillChoice {
+    pub(crate) meta: mimir_tools::skills::SkillMeta,
+    pub(crate) label: String,
+}
+
+pub(crate) fn skill_choices(
     snapshot: &mimir_tools::prompt_context::PromptContextSnapshot,
-) -> Vec<mimir_tools::skills::SkillMeta> {
+) -> Vec<SkillChoice> {
     snapshot
         .skills()
-        .map(|skill| mimir_tools::skills::SkillMeta {
-            name: skill.name().to_string(),
-            description: skill.description().to_string(),
-            path: skill.source_path().map(str::to_string),
-            bundled: skill.bundled(),
+        .map(|skill| SkillChoice {
+            meta: mimir_tools::skills::SkillMeta {
+                name: skill.name().to_string(),
+                description: skill.description().to_string(),
+                path: skill.source_path().map(str::to_string),
+                bundled: skill.bundled(),
+            },
+            label: skill.short_name().to_string(),
         })
         .collect()
 }

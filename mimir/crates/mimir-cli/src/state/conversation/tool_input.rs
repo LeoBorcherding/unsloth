@@ -8,7 +8,7 @@ use super::{SubagentToolInput, ToolInput};
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
 
 impl ToolInput {
-    pub(crate) fn from_arguments(arguments: &Value) -> Self {
+    pub(crate) fn from_arguments(name: &str, arguments: &Value) -> Self {
         let patch = string_argument(arguments, "patch");
         let ask_questions = ask_questions_argument(arguments);
         let question = string_argument(arguments, "question").or_else(|| {
@@ -41,7 +41,7 @@ impl ToolInput {
         let session_id = u32_argument(arguments, "session_id");
         let url = string_argument(arguments, "url");
         let status_items = status_items_argument(arguments);
-        let subagent = subagent_argument(arguments);
+        let subagent = subagent_argument(name, arguments);
         let summary = patch
             .as_deref()
             .and_then(summarize_patch_input)
@@ -95,42 +95,41 @@ impl ToolInput {
     }
 }
 
-fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
+/// Only the native subagent tools carry subagent inputs; any other tool,
+/// including a plugin's, is described by its presentation instead.
+fn subagent_argument(name: &str, arguments: &Value) -> Option<SubagentToolInput> {
+    use crate::subagents::definition::{
+        AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, SEND_SUBAGENT_MESSAGE_TOOL_NAME,
+    };
     let object = arguments.as_object()?;
-    if object.contains_key("message") {
-        return Some(SubagentToolInput::Message {
+    match name {
+        SEND_SUBAGENT_MESSAGE_TOOL_NAME => Some(SubagentToolInput::Message {
             agent_id: string_argument(arguments, "agent_id"),
-        });
-    }
-    if object.contains_key("agent_id") {
-        return Some(SubagentToolInput::Result {
+        }),
+        GET_SUBAGENT_RESULT_TOOL_NAME => Some(SubagentToolInput::Result {
             agent_id: string_argument(arguments, "agent_id"),
-        });
+        }),
+        AGENT_TOOL_NAME => {
+            let operation = object.get("operation").and_then(Value::as_object);
+            Some(SubagentToolInput::Launch {
+                agent: operation
+                    .and_then(|operation| operation.get("agent"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                description: string_argument(arguments, "description")
+                    .map(|description| take_chars(&description, TOOL_INPUT_PREVIEW_CHARS)),
+                handle: operation
+                    .and_then(|operation| operation.get("handle"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                background: arguments
+                    .get("run_in_background")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            })
+        }
+        _ => None,
     }
-    let operation = object.get("operation").and_then(Value::as_object);
-    if operation.is_some()
-        || object.contains_key("brief")
-        || object.contains_key("description")
-        || object.contains_key("run_in_background")
-    {
-        return Some(SubagentToolInput::Launch {
-            agent: operation
-                .and_then(|operation| operation.get("agent"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            description: string_argument(arguments, "description")
-                .map(|description| take_chars(&description, TOOL_INPUT_PREVIEW_CHARS)),
-            handle: operation
-                .and_then(|operation| operation.get("handle"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            background: arguments
-                .get("run_in_background")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-        });
-    }
-    None
 }
 
 fn summarize_patch_input(patch: &str) -> Option<String> {

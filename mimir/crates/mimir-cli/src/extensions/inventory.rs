@@ -218,7 +218,7 @@ impl ExtensionInventory {
                     id: format!("skill:plugin:{}", skill.name()),
                     tab: ExtensionTab::Skills,
                     scope: ExtensionScope::Global,
-                    name: skill.name().into(),
+                    name: skill.short_name().into(),
                     description: skill.description().into(),
                     status: if enabled != policy.is_enabled(skill.name()) {
                         "pending apply"
@@ -244,7 +244,7 @@ impl ExtensionInventory {
                     id: format!("skill:retained:{:?}", skill.generation()),
                     tab: ExtensionTab::Skills,
                     scope: ExtensionScope::Effective,
-                    name: skill.name().into(),
+                    name: skill.short_name().into(),
                     description: skill.description().into(),
                     status: "pending removal".into(),
                     details: vec![skill_source(&skill)],
@@ -294,10 +294,15 @@ fn first_clause(message: &str) -> (&str, &str) {
 }
 
 fn skill_source(skill: &mimir_tools::prompt_context::PinnedSkill) -> ExtensionDetail {
-    skill.source_path().map_or_else(
-        || ExtensionDetail::Field("Source", skill.source_label()),
-        |path| ExtensionDetail::Path("Path", PathBuf::from(path)),
-    )
+    if let Some(path) = skill.source_path() {
+        ExtensionDetail::Path("Path", PathBuf::from(path))
+    } else if let Some(plugin) = skill.owner().guest_qualifier() {
+        ExtensionDetail::Field("Source", format!("plugin {plugin}"))
+    } else if skill.bundled() {
+        ExtensionDetail::Field("Source", "bundled with Mimir".into())
+    } else {
+        ExtensionDetail::Field("Source", "registered by Mimir".into())
+    }
 }
 
 pub(super) fn scope(path: &Path, cwd: &Path) -> ExtensionScope {

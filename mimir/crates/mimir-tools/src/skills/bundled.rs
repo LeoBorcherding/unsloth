@@ -22,6 +22,7 @@ pub fn load_bundled(skill: &BundledSkill) -> LoadedSkill {
             path: None,
             bundled: true,
         },
+        listing: crate::prompt_context::SkillListing::Listed,
         content: skill.body.to_string(),
     }
 }

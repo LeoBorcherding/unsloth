@@ -181,7 +181,7 @@ fn mention_line(
     let tag = (mode != MentionSearchMode::Filesystem).then(|| {
         let kind = mention_kind_label(mention_match.kind);
         if let MentionSelection::Skill(skill) = &mention_match.selection
-            && let Some(source) = crate::skills::display::source_label(&skill.name)
+            && let Some(source) = mimir_tools::prompt_context::skill_plugin_label(&skill.meta.name)
         {
             let source_width =
                 usize::from(row_width).saturating_sub(usize::from(kind.cell_width()) + 10);
@@ -488,11 +488,14 @@ mod tests {
         let mut picker = MentionPicker::default();
         picker.open_or_update_with_catalog(
             crate::state::ReferenceToken::new(0, 7, "review".into()),
-            vec![SkillMeta {
-                name: "org.example.research:review".into(),
-                description: "Inspect changes".into(),
-                path: None,
-                bundled: false,
+            vec![crate::skills::SkillChoice {
+                label: "review".into(),
+                meta: SkillMeta {
+                    name: "org.example.research:review".into(),
+                    description: "Inspect changes".into(),
+                    path: None,
+                    bundled: false,
+                },
             }],
             Vec::new(),
         );
@@ -576,11 +579,14 @@ mod tests {
             display_name: "deploy".to_string(),
             description: Some("Deploy application".to_string()),
             kind: MentionKind::Skill,
-            selection: MentionSelection::Skill(SkillMeta {
-                name: "deploy".to_string(),
-                description: "Deploy application".to_string(),
-                path: None,
-                bundled: false,
+            selection: MentionSelection::Skill(crate::skills::SkillChoice {
+                label: "deploy".to_string(),
+                meta: SkillMeta {
+                    name: "deploy".to_string(),
+                    description: "Deploy application".to_string(),
+                    path: None,
+                    bundled: false,
+                },
             }),
         };
         let skill_line = mention_line(&skill, false, 48, MentionSearchMode::All);
@@ -684,11 +690,14 @@ mod tests {
             display_name: "deploy\nnow".to_string(),
             description: Some("Deploy\tapplication\rquickly".to_string()),
             kind: MentionKind::Skill,
-            selection: MentionSelection::Skill(SkillMeta {
-                name: "deploy".to_string(),
-                description: "Deploy application quickly".to_string(),
-                path: None,
-                bundled: false,
+            selection: MentionSelection::Skill(crate::skills::SkillChoice {
+                label: "deploy".to_string(),
+                meta: SkillMeta {
+                    name: "deploy".to_string(),
+                    description: "Deploy application quickly".to_string(),
+                    path: None,
+                    bundled: false,
+                },
             }),
         };
 

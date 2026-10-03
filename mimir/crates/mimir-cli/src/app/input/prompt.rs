@@ -329,7 +329,7 @@ impl App {
             MentionSelection::Skill(skill) => {
                 self.state
                     .prompt
-                    .insert_skill_mention(&token, &selected.display_name, &skill);
+                    .insert_skill_mention(&token, &selected.display_name, &skill.meta);
                 self.state.mentions.close();
             }
             MentionSelection::Subagent(subagent) => {
@@ -396,7 +396,7 @@ impl App {
             self.request_composer_completions();
             return;
         };
-        let skills = crate::skills::skill_metas(&self.session.prompt_context.clone());
+        let skills = crate::skills::skill_choices(&self.session.prompt_context);
         let plan_mode = self.state.is_plan_mode();
         let subagents = self
             .subagents

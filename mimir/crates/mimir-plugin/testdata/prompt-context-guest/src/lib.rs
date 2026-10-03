@@ -7,7 +7,7 @@ wit_bindgen::generate!({
     inline: r#"package mimir:fixture;
         world fixture {
             include mimir:plugin/component@6.0.0;
-            export mimir:prompt/lazy-skill-handler@2.0.0;
+            export mimir:prompt/lazy-skill-handler@3.0.0;
         }
     "#,
     world: "fixture",
@@ -45,8 +45,20 @@ impl exports::mimir::plugin_core::lifecycle::Guest for PromptContextGuest {
         .unwrap();
         drop(temporary);
 
-        let skill = prompt_context::add_skill("deploy", "guest deploy", 9).unwrap();
-        skill.update("guest deploy replaced", 9).unwrap();
+        let skill = prompt_context::add_skill(
+            "deploy",
+            "guest deploy",
+            9,
+            prompt_context::SkillListing::Listed,
+        )
+        .unwrap();
+        skill
+            .update(
+                "guest deploy replaced",
+                9,
+                prompt_context::SkillListing::Unlisted,
+            )
+            .unwrap();
         REGISTRATIONS.with(|registrations| *registrations.borrow_mut() = Some((original, skill)));
     }
 }

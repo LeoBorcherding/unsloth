@@ -383,12 +383,12 @@ fn skills_block(opts: &AgentContractOptions) -> String {
          - Do not treat skills as executable templates; they are documentation to follow.\n\
          - Avoid deep reference-chasing; read directly required skill references and stop when the task is unblocked.",
     );
-    let skills = opts.prompt_context.skills().collect::<Vec<_>>();
+    let skills = opts.prompt_context.listed_skills().collect::<Vec<_>>();
     if !skills.is_empty() {
         text.push_str("\n\nAvailable skills:");
         for skill in skills {
             let description = skill_prompt_description_lines(skill.description());
-            let _ = write!(text, "\n- {}: {}", skill.name(), description[0]);
+            let _ = write!(text, "\n- {}: {}", skill.short_name(), description[0]);
             for line in description.iter().skip(1) {
                 let _ = write!(text, "\n  {line}");
             }
@@ -552,6 +552,7 @@ mod tests {
                     description: description.to_string(),
                     source_path: path.map(str::to_string),
                     bundled: path.is_none(),
+                    listing: mimir_tools::prompt_context::SkillListing::Listed,
                     layer: mimir_tools::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
@@ -960,6 +961,46 @@ mod tests {
                 .combined_instructions()
                 .contains("/abs/path/to/SKILL.md")
         );
+    }
+
+    #[test]
+    fn plugin_skills_list_by_short_name_and_unlisted_skills_stay_out() {
+        use mimir_tools::prompt_context::{
+            PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor, SkillListing,
+        };
+        let registry = PromptContextRegistry::new();
+        for (name, listing) in [
+            ("deploy", SkillListing::Listed),
+            ("routine", SkillListing::Unlisted),
+        ] {
+            registry
+                .add_skill(
+                    PromptOwner::guest("com.example.kit", "activation"),
+                    SkillDescriptor {
+                        local_name: name.to_string(),
+                        description: format!("{name} description"),
+                        source_path: None,
+                        bundled: false,
+                        listing,
+                        layer: PromptLayer::Plugin,
+                        order: 0,
+                    },
+                    std::sync::Arc::new(|_, _| Box::pin(std::future::ready(Ok(String::new())))),
+                )
+                .unwrap();
+        }
+        let opts = AgentContractOptions {
+            mode: SessionMode::Build,
+            prompt_context: registry.snapshot(),
+            ..Default::default()
+        };
+
+        let instructions = render_agent_contract(&opts, vec![tool(mimir_tools::tool_names::SKILL)])
+            .combined_instructions();
+
+        assert!(instructions.contains("Available skills:\n- deploy: deploy description"));
+        assert!(!instructions.contains("routine"));
+        assert!(!instructions.contains("com.example.kit:deploy"));
     }
 
     #[test]

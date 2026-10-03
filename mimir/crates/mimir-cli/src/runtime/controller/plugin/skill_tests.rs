@@ -86,6 +86,7 @@ async fn catalog_projection_preserves_effective_identity_without_loading_bodies(
                     description: format!("{name} description"),
                     source_path: path,
                     bundled,
+                    listing: mimir_tools::prompt_context::SkillListing::Listed,
                     layer: if name == "lazy" {
                         PromptLayer::Plugin
                     } else {

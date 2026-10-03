@@ -515,7 +515,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
             _ => "agent",
         };
         let version = match package {
-            "commands" => "3.0.0",
+            "commands" | "prompt" => "3.0.0",
             "tui" => "8.0.0",
             "agent" => "5.0.0",
             _ => "2.0.0",
@@ -713,6 +713,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
                 description: "guest deploy".to_string(),
                 source_path: None,
                 bundled: false,
+                listing: mimir_tools::prompt_context::SkillListing::Listed,
                 layer: PromptLayer::Plugin,
                 order: 9,
             },
@@ -728,6 +729,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
                 description: "guest deploy replaced".to_string(),
                 source_path: None,
                 bundled: false,
+                listing: mimir_tools::prompt_context::SkillListing::Unlisted,
                 layer: PromptLayer::Plugin,
                 order: 9,
             },
@@ -767,10 +769,10 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
     let expected_skill = expected.skills().next().unwrap();
     assert_eq!(actual_skill.name(), expected_skill.name());
     assert_eq!(actual_skill.description(), expected_skill.description());
-
+    assert_eq!(actual_skill.short_name(), "deploy");
     assert_eq!(
-        actual_skill.source_label(),
-        "plugin://com.example.prompt-context:deploy"
+        actual_skill.listing(),
+        mimir_tools::prompt_context::SkillListing::Unlisted
     );
     assert_eq!(actual_skill.generation(), expected_skill.generation());
     assert_eq!(

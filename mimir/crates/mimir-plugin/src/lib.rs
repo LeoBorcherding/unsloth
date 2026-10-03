@@ -106,4 +106,4 @@ pub use package::{
     SUPPORTED_MANIFEST_VERSION, valid_plugin_id,
 };
 
-pub use carrier::{ToolCallContext, ToolInvocation};
+pub use carrier::{ToolCallContext, ToolInvocation, subagent_run_from_wit};

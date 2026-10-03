@@ -3851,6 +3851,7 @@ fn styled_and_interrupted_calls_render_the_same_live_and_on_replay() {
             label: "Started tasks".into(),
             item: item.into(),
         }),
+        subagent: None,
     };
     let calls = [
         ("a", "Bug fix PR", false),

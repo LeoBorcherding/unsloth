@@ -2,7 +2,8 @@
 //!
 //! Supported disk format:
 //! - `<skills-root>/<name>/SKILL.md` with YAML frontmatter containing `name`
-//!   and `description`.
+//!   and `description`. `disable-model-invocation: true` leaves the skill out
+//!   of the model's skill list while keeping it readable by name.
 
 pub mod bundled;
 pub mod discovery;
@@ -26,6 +27,7 @@ pub struct SkillMeta {
 #[derive(Debug, Clone)]
 pub struct LoadedSkill {
     pub meta: SkillMeta,
+    pub listing: crate::prompt_context::SkillListing,
     /// Markdown body (frontmatter stripped).
     pub content: String,
 }

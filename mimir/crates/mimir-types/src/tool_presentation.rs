@@ -144,6 +144,9 @@ pub struct ToolRowStyle {
     pub title: Option<String>,
     pub quiet: bool,
     pub group: Option<ToolRowGroup>,
+    /// The latest state of the worker the call runs, when its owner reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<Box<SubagentRunPresentation>>,
 }
 
 impl ToolRowStyle {
@@ -151,6 +154,9 @@ impl ToolRowStyle {
         presentation.running_title.clone_from(&self.title);
         presentation.quiet = self.quiet;
         presentation.group.clone_from(&self.group);
+        if let Some(run) = &self.subagent {
+            presentation.subagent = Some(run.as_ref().clone());
+        }
     }
 }
 
@@ -306,6 +312,29 @@ mod tests {
     }
 
     #[test]
+    fn row_style_runs_replace_only_when_reported() {
+        let run = crate::SubagentRunPresentation::new(
+            "worker-1",
+            "review-bot",
+            "Fix the parser",
+            crate::SubagentRunStatus::Running,
+        );
+        let mut presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Review Bot");
+        ToolRowStyle {
+            subagent: Some(Box::new(run.clone())),
+            ..ToolRowStyle::default()
+        }
+        .apply(&mut presentation);
+        assert_eq!(presentation.subagent.as_ref(), Some(&run));
+        ToolRowStyle {
+            title: Some("Review Bot".into()),
+            ..ToolRowStyle::default()
+        }
+        .apply(&mut presentation);
+        assert_eq!(presentation.subagent, Some(run));
+    }
+
+    #[test]
     fn row_style_round_trips_and_older_presentations_load_unstyled() {
         let mut styled = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");
         ToolRowStyle {
@@ -316,6 +345,7 @@ mod tests {
                 label: "Started tasks".into(),
                 item: "Bug fix".into(),
             }),
+            subagent: None,
         }
         .apply(&mut styled);
         assert_eq!(styled.running_title.as_deref(), Some("Creating task"));
@@ -325,6 +355,13 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ToolPresentation>(value).unwrap(),
             styled
+        );
+
+        assert!(
+            serde_json::to_value(ToolRowStyle::default())
+                .unwrap()
+                .get("subagent")
+                .is_none()
         );
 
         let plain = ToolPresentation::new(ToolDisplayKind::Generic, "Create task");

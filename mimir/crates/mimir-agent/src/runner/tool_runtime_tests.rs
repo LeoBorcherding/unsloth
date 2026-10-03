@@ -32,6 +32,7 @@ mod tests {
     struct ToolCallIdTool;
 
     struct RowStylingTool;
+    struct RunReportingTool(Arc<tokio::sync::Notify>);
 
     struct ReverseCompletionTool {
         release_first: Arc<tokio::sync::Notify>,
@@ -519,11 +520,96 @@ mod tests {
                     label: "Started tasks".into(),
                     item: "Bug fix".into(),
                 }),
+                subagent: None,
             }));
             ToolResult::success("started").with_presentation(
                 mimir_tools::ToolPresentationOverride::default().with_title("Task"),
             )
         }
+    }
+
+    #[async_trait]
+    impl Tool for RunReportingTool {
+        fn name(&self) -> &'static str {
+            "RunReporting"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object", "properties": { "outcome": { "type": "string" } } })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::None
+        }
+
+        async fn execute(&self, input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            let run = |status| {
+                mimir_types::SubagentRunPresentation::new("worker-1", "worker", "Fix it", status)
+            };
+            ctx.report(mimir_tools::ToolUpdate::Style(mimir_tools::ToolRowStyle {
+                subagent: Some(Box::new(run(mimir_types::SubagentRunStatus::Running))),
+                ..mimir_tools::ToolRowStyle::default()
+            }));
+            match input["outcome"].as_str() {
+                Some("error") => ToolResult::error("worker failed"),
+                Some("cancel") => {
+                    self.0.notify_one();
+                    ctx.cancel_token.cancelled().await;
+                    ToolResult::error("worker cancelled")
+                }
+                Some("override") => ToolResult::success("stopped").with_presentation(
+                    mimir_tools::ToolPresentationOverride::default()
+                        .with_subagent(run(mimir_types::SubagentRunStatus::Stopped)),
+                ),
+                _ => ToolResult::success("done"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reported_runs_settle_with_the_call_unless_the_result_sets_one() {
+        use mimir_types::SubagentRunStatus::{Completed, Failed, Interrupted, Stopped};
+        let started = Arc::new(tokio::sync::Notify::new());
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(RunReportingTool(Arc::clone(&started)))
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        state.tool_ctx.extensions.insert(agent.event_emitter());
+        let status = |outcome: &'static str, ctx: ToolContext| {
+            let agent = &agent;
+            let metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+            async move {
+                run_tools_parallel(
+                    agent,
+                    &ctx,
+                    &[(
+                        outcome.to_string(),
+                        "RunReporting".to_string(),
+                        json!({ "outcome": outcome }),
+                    )],
+                    metadata,
+                )
+                .await
+                .remove(0)
+                .presentation
+                .subagent
+                .map(|run| run.status)
+            }
+        };
+
+        assert_eq!(status("ok", state.tool_ctx.clone()).await, Some(Completed));
+        assert_eq!(status("error", state.tool_ctx.clone()).await, Some(Failed));
+        assert_eq!(
+            status("override", state.tool_ctx.clone()).await,
+            Some(Stopped)
+        );
+        let (cancelled, ()) = tokio::join!(status("cancel", state.tool_ctx.clone()), async {
+            started.notified().await;
+            state.tool_ctx.cancel_token.cancel();
+        });
+        assert_eq!(cancelled, Some(Interrupted));
     }
 
     #[tokio::test]

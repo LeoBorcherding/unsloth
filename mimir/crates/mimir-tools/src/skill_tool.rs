@@ -86,11 +86,11 @@ impl Tool for SkillTool {
         else {
             return ToolResult::error("The active skill catalog is unavailable.");
         };
-        let Some(skill) = catalog.find_skill_named(name) else {
+        let Some(skill) = catalog.find_short_name(name) else {
             let suggestions = catalog
                 .skills()
-                .filter(|skill| skill.name().contains(name) || name.contains(skill.name()))
-                .map(|skill| skill.name().to_string())
+                .map(|skill| skill.short_name().to_string())
+                .filter(|short| short.contains(name) || name.contains(short.as_str()))
                 .take(5)
                 .collect::<Vec<_>>();
             let mut message = format!("Skill '{name}' not found.");
@@ -176,6 +176,7 @@ mod tests {
                     description: skill.meta.description,
                     source_path,
                     bundled: skill.meta.bundled,
+                    listing: crate::prompt_context::SkillListing::Listed,
                     layer: crate::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
@@ -270,6 +271,58 @@ mod tests {
             .await;
         assert!(r.is_error);
         assert!(r.content.contains("not found"));
+    }
+
+    #[tokio::test]
+    async fn plugin_skills_read_by_short_name_even_when_unlisted() {
+        let registry = crate::prompt_context::PromptContextRegistry::new();
+        registry
+            .add_skill(
+                crate::prompt_context::PromptOwner::guest("dev.example.kit", "activation"),
+                crate::prompt_context::SkillDescriptor {
+                    local_name: "review".into(),
+                    description: "Review".into(),
+                    source_path: None,
+                    bundled: false,
+                    listing: crate::prompt_context::SkillListing::Unlisted,
+                    layer: crate::prompt_context::PromptLayer::Plugin,
+                    order: 0,
+                },
+                std::sync::Arc::new(|path, _| {
+                    Box::pin(async move { Ok(path.unwrap_or_else(|| "body".into())) })
+                }),
+            )
+            .unwrap();
+        let ctx = test_ctx();
+        ctx.extensions.insert(registry.snapshot());
+        let tool = SkillTool::new();
+
+        let body = tool
+            .execute(serde_json::json!({"name": "review"}), &ctx)
+            .await;
+        assert!(!body.is_error, "{}", body.content);
+        assert_eq!(body.content, "body");
+        assert_eq!(
+            body.metadata.as_ref().unwrap()["skill_name"],
+            "dev.example.kit:review"
+        );
+        let document = tool
+            .execute(
+                serde_json::json!({"name": "review", "path": "references/rubric.md"}),
+                &ctx,
+            )
+            .await;
+        assert_eq!(document.content, "references/rubric.md");
+
+        let qualified = tool
+            .execute(serde_json::json!({"name": "dev.example.kit:review"}), &ctx)
+            .await;
+        assert!(qualified.is_error);
+        assert!(
+            qualified.content.contains("Did you mean: review?"),
+            "{}",
+            qualified.content
+        );
     }
 
     #[tokio::test]

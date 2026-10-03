@@ -273,12 +273,17 @@ pub(super) fn grouped_exploration_lines(
     segment
 }
 
+/// A call that runs a worker: a native launch, or any tool whose presentation
+/// is an agent run, such as a plugin's external coding agent.
 pub(super) fn tool_is_groupable_subagent(tool: &ToolCall) -> bool {
-    tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+    tool_display_kind(tool) == mimir_tools::ToolDisplayKind::Agent
         && tool.presentation.subagent.is_some()
-        && matches!(
+        && !matches!(
             tool.input.subagent,
-            Some(crate::state::SubagentToolInput::Launch { .. })
+            Some(
+                crate::state::SubagentToolInput::Result { .. }
+                    | crate::state::SubagentToolInput::Message { .. }
+            )
         )
 }
 

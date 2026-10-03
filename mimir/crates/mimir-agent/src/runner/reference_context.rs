@@ -497,8 +497,10 @@ async fn resolve_skills(
             rendered.push('\n');
         }
         rendered.push_str("<skill>\n");
-        let _ = writeln!(rendered, "<name>{}</name>", loaded.name());
-        let _ = writeln!(rendered, "<path>{}</path>", loaded.source_label());
+        let _ = writeln!(rendered, "<name>{}</name>", loaded.short_name());
+        if let Some(path) = loaded.source_path() {
+            let _ = writeln!(rendered, "<path>{path}</path>");
+        }
         rendered.push_str(&content);
         if !content.ends_with('\n') {
             rendered.push('\n');
@@ -514,19 +516,13 @@ fn skill_error(
     loaded: Option<&mimir_tools::prompt_context::PinnedSkill>,
     message: &str,
 ) -> String {
+    let name = loaded.map_or(skill.name(), |loaded| loaded.short_name());
     let path = loaded.map_or_else(
-        || {
-            skill.path().map_or_else(
-                || format!("registry://{}", skill.name()),
-                |path| path.display().to_string(),
-            )
-        },
-        mimir_tools::prompt_context::PinnedSkill::source_label,
+        || skill.path().map(|path| path.display().to_string()),
+        |loaded| loaded.source_path().map(str::to_string),
     );
-    format!(
-        "<skill>\n<name>{}</name>\n<path>{path}</path>\n{message}\n</skill>\n",
-        skill.name()
-    )
+    let path = path.map_or_else(String::new, |path| format!("<path>{path}</path>\n"));
+    format!("<skill>\n<name>{name}</name>\n{path}{message}\n</skill>\n")
 }
 
 fn reference_key(reference: &RunReference) -> (PathBuf, RunReferenceKind, Option<LineRange>) {
@@ -821,6 +817,7 @@ mod tests {
                     description: "Test skill".to_string(),
                     source_path: Some(path.display().to_string()),
                     bundled: false,
+                    listing: mimir_tools::prompt_context::SkillListing::Listed,
                     layer: mimir_tools::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
@@ -1353,7 +1350,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guest_skill_rendering_preserves_plugin_provenance() {
+    async fn guest_skills_render_their_short_name_without_a_pseudo_path() {
         use mimir_tools::prompt_context::{
             PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor,
         };
@@ -1367,6 +1364,7 @@ mod tests {
                     description: "Deploy through the plugin".to_string(),
                     source_path: None,
                     bundled: false,
+                    listing: mimir_tools::prompt_context::SkillListing::Listed,
                     layer: PromptLayer::Plugin,
                     order: 0,
                 },
@@ -1389,8 +1387,9 @@ mod tests {
         )
         .await;
 
-        assert!(rendered.contains("<path>plugin://com.example.plugin:deploy</path>"));
-        assert!(!rendered.contains("bundled://"));
+        assert!(rendered.starts_with("<skill>\n<name>deploy</name>\nplugin body"));
+        assert!(!rendered.contains("<path>"));
+        assert!(!rendered.contains("com.example.plugin"));
     }
 
     #[tokio::test]
@@ -1409,6 +1408,7 @@ mod tests {
                     description: "old description".to_string(),
                     source_path: None,
                     bundled: false,
+                    listing: mimir_tools::prompt_context::SkillListing::Listed,
                     layer: PromptLayer::Project,
                     order: 0,
                 },
@@ -1427,6 +1427,7 @@ mod tests {
                     description: "new description".to_string(),
                     source_path: None,
                     bundled: false,
+                    listing: mimir_tools::prompt_context::SkillListing::Listed,
                     layer: PromptLayer::Project,
                     order: 0,
                 },

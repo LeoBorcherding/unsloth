@@ -377,7 +377,7 @@ optional_exports! {
         "get-provider": () => (ProviderCallback,),
         "infer": (ProviderCallback, CallContext, provider_handler::Invocation, agent_types::ModelRequest) => (Result<provider_handler::Response, String>,),
     },
-    lazy_skill: prompt::lazy_skill_handler = "mimir:prompt/lazy-skill-handler@2.0.0" {
+    lazy_skill: prompt::lazy_skill_handler = "mimir:prompt/lazy-skill-handler@3.0.0" {
         "get-handler": () => (SkillCallback,),
         "load-skill": (SkillCallback, CallContext, prompt_context_handler::Request) => (Result<String, String>,),
     },
@@ -864,4 +864,4 @@ mod model_runtime_guest_contract_tests;
 #[cfg(all(test, unix))]
 mod host_process_tests;
 
-pub use tool_invocation::{ToolCallContext, ToolInvocation};
+pub use tool_invocation::{ToolCallContext, ToolInvocation, subagent_run_from_wit};

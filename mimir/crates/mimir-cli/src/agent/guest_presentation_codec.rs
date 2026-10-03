@@ -50,21 +50,17 @@ enum_codec!(
     ToolResultState,
     [Normal, Empty, NoMatches]
 );
-enum_codec!(
-    pub(crate) status_to_wit,
-    status_from_wit,
-    SubagentRunStatus,
-    SubagentRunStatus,
-    [
-        Queued,
-        Running,
-        Completed,
-        Failed,
-        Deadline,
-        Stopped,
-        Interrupted
-    ]
-);
+pub(crate) fn status_to_wit(value: host::SubagentRunStatus) -> wit::SubagentRunStatus {
+    match value {
+        host::SubagentRunStatus::Queued => wit::SubagentRunStatus::Queued,
+        host::SubagentRunStatus::Running => wit::SubagentRunStatus::Running,
+        host::SubagentRunStatus::Completed => wit::SubagentRunStatus::Completed,
+        host::SubagentRunStatus::Failed => wit::SubagentRunStatus::Failed,
+        host::SubagentRunStatus::Deadline => wit::SubagentRunStatus::Deadline,
+        host::SubagentRunStatus::Stopped => wit::SubagentRunStatus::Stopped,
+        host::SubagentRunStatus::Interrupted => wit::SubagentRunStatus::Interrupted,
+    }
+}
 
 fn location_to_wit(value: &host::ToolLocation) -> wit::ToolLocation {
     wit::ToolLocation {
@@ -95,27 +91,6 @@ pub(crate) fn subagent_to_wit(
         timeout_ms: value.timeout_ms,
         remaining_ms: value.remaining_ms,
         phase: value.phase.clone(),
-        tool_uses: value.tool_uses,
-        tokens: value.tokens,
-        context_percent: value.context_percent,
-        compactions: value.compactions,
-        elapsed_ms: value.elapsed_ms,
-    }
-}
-fn subagent_from_wit(value: wit::SubagentRunPresentation) -> host::SubagentRunPresentation {
-    host::SubagentRunPresentation {
-        attempt: value.attempt,
-        agent_id: value.agent_id,
-        agent: value.agent,
-        model: value.model,
-        description: value.description,
-        status: status_from_wit(value.status),
-        continued: value.continued,
-        background: value.background,
-        turns: value.turns,
-        timeout_ms: value.timeout_ms,
-        remaining_ms: value.remaining_ms,
-        phase: value.phase,
         tool_uses: value.tool_uses,
         tokens: value.tokens,
         context_percent: value.context_percent,
@@ -179,7 +154,7 @@ pub(super) fn presentation_from_wit(value: wit::ToolPresentation) -> host::ToolP
         locations: value.locations.into_iter().map(location_from_wit).collect(),
         result_state: state_from_wit(value.result_state),
         preview: preview_from_wit(value.preview),
-        subagent: value.subagent.map(subagent_from_wit),
+        subagent: value.subagent.map(mimir_plugin::subagent_run_from_wit),
         semantic_content: value.semantic_content.map(semantic_from_wit),
         quiet: value.quiet,
         group: value.group.map(group_from_wit),
@@ -213,7 +188,7 @@ pub(super) fn overrides_from_wit(
             .map(|values| values.into_iter().map(location_from_wit).collect()),
         result_state: value.result_state.map(state_from_wit),
         preview: value.preview.map(preview_from_wit),
-        subagent: value.subagent.map(subagent_from_wit),
+        subagent: value.subagent.map(mimir_plugin::subagent_run_from_wit),
     }
 }
 pub(crate) fn invocation_to_wit(value: &host::ToolInvocation) -> wit::ToolInvocation {

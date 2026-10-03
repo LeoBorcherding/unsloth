@@ -43,13 +43,7 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
     } else {
         group_header(&runs)
     };
-    let marker = if runs.iter().any(|entry| {
-        inline_running(*entry)
-            && matches!(
-                entry.tool.input.subagent,
-                Some(SubagentToolInput::Launch { .. })
-            )
-    }) {
+    let marker = if runs.iter().any(|entry| inline_running(*entry)) {
         '⠋'
     } else {
         marker
@@ -92,9 +86,23 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
     segment
 }
 
+/// A native run animates where its owner shows it; a plugin's worker runs
+/// inside its own call, so its row animates while the call runs.
 fn inline_running(entry: AgentRun<'_>) -> bool {
     entry.run.status == SubagentRunStatus::Running
-        && entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Inline
+        && match entry.tool.input.subagent {
+            Some(_) => entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Inline,
+            None => entry.tool.status == crate::state::ToolStatus::Running,
+        }
+}
+
+/// "Subagent" for native runs; a plugin's row names its worker by its title.
+fn worker_label(tool: &ToolCall) -> &str {
+    if tool.input.subagent.is_some() {
+        "Subagent"
+    } else {
+        tool.presentation.title.trim()
+    }
 }
 
 fn historical_delegation(entry: AgentRun<'_>) -> bool {
@@ -111,10 +119,11 @@ fn historical_delegation(entry: AgentRun<'_>) -> bool {
 
 fn single_header(entry: AgentRun<'_>) -> (char, String, Style) {
     let description = description(entry.run);
+    let worker = worker_label(entry.tool);
     if historical_delegation(entry) {
         return (
             '↓',
-            format!("Subagent delegated: {description}"),
+            format!("{worker} delegated: {description}"),
             theme::muted_style(),
         );
     }
@@ -124,7 +133,7 @@ fn single_header(entry: AgentRun<'_>) -> (char, String, Style) {
     } else {
         lifecycle_word(status)
     };
-    let title = format!("Subagent {label}: {description}");
+    let title = format!("{worker} {label}: {description}");
     (status_marker(status), title, status_style(status))
 }
 
@@ -245,8 +254,13 @@ fn description(run: &SubagentRunPresentation) -> String {
 fn activity(tool: &ToolCall) -> Option<String> {
     tool.output()
         .as_deref()
-        .map(single_line)
-        .filter(|activity| !activity.is_empty())
+        .and_then(|output| {
+            output
+                .lines()
+                .rev()
+                .map(single_line)
+                .find(|line| !line.is_empty())
+        })
         .or_else(|| {
             tool.presentation
                 .subagent

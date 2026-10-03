@@ -96,7 +96,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "issue_31_policy",
     ),
     entry(
-        "mimir:prompt/prompt-context@2.0.0",
+        "mimir:prompt/prompt-context@3.0.0",
         HostImport::PromptContext,
         "prompt_context",
     ),
@@ -177,7 +177,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:prompt/skill-handlers@2.0.0",
+        "mimir:prompt/skill-handlers@3.0.0",
         HostImport::SkillHandlers,
         "prompt_context",
     ),
@@ -646,10 +646,24 @@ mod tests {
                 (type $service (instance
                     (alias outer 1 $call-context (type $context))
                     (export "call-context" (type $exported (eq $context)))
+                    (type $status (enum "queued" "running" "completed" "failed" "deadline"
+                        "stopped" "interrupted"))
+                    (export "subagent-run-status" (type $status-type (eq $status)))
+                    (type $run (record
+                        (field "attempt" (option u32)) (field "agent-id" string)
+                        (field "agent" string) (field "model" (option string))
+                        (field "description" string) (field "status" $status-type)
+                        (field "continued" bool) (field "background" bool) (field "turns" u32)
+                        (field "timeout-ms" (option u64)) (field "remaining-ms" (option u64))
+                        (field "phase" string) (field "tool-uses" u32) (field "tokens" u64)
+                        (field "context-percent" (option u8)) (field "compactions" u32)
+                        (field "elapsed-ms" u64)))
+                    (export "subagent-run-presentation" (type $run-type (eq $run)))
                     (type $update (variant
                         (case "progress" string)
                         (case "stdout" (list u8))
-                        (case "stderr" (list u8))))
+                        (case "stderr" (list u8))
+                        (case "run" $run-type)))
                     (export "update" (type $update-type (eq $update)))
                     (type $borrowed (borrow $exported))
                     (export "report"

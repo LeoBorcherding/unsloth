@@ -1,5 +1,6 @@
 use mimir_tools::prompt_context::{
     PromptContribution, PromptLayer, PromptSectionSpec, PromptStability, SkillDescriptor,
+    SkillListing,
 };
 
 use super::{
@@ -30,12 +31,21 @@ fn section(
     }
 }
 
-fn skill(name: String, description: String, order: i32) -> SkillDescriptor {
+fn skill(
+    name: String,
+    description: String,
+    order: i32,
+    listing: wit::SkillListing,
+) -> SkillDescriptor {
     SkillDescriptor {
         local_name: name,
         description,
         source_path: None,
         bundled: false,
+        listing: match listing {
+            wit::SkillListing::Listed => SkillListing::Listed,
+            wit::SkillListing::Unlisted => SkillListing::Unlisted,
+        },
         layer: PromptLayer::Plugin,
         order,
     }
@@ -130,6 +140,7 @@ impl wit::Host for GuestStore {
         name: String,
         description: String,
         order: i32,
+        listing: wit::SkillListing,
     ) -> Result<Resource<wit::Skill>, String> {
         let callback = self
             .activation()
@@ -142,7 +153,7 @@ impl wit::Host for GuestStore {
             .prompt_registry()?
             .add_skill(
                 self.activation().prompt_owner.clone(),
-                skill(name.clone(), description, order),
+                skill(name.clone(), description, order, listing),
                 guest_skill_loader(callback, name.clone(), self.activation().interceptor()),
             )
             .map_err(|error| error.to_string())?;
@@ -187,6 +198,7 @@ impl wit::HostSkill for GuestStore {
         handle: Resource<wit::Skill>,
         description: String,
         order: i32,
+        listing: wit::SkillListing,
     ) -> Result<(), String> {
         let registration = self
             .prompts
@@ -205,7 +217,7 @@ impl wit::HostSkill for GuestStore {
             .replace_skill(
                 self.activation().prompt_owner.clone(),
                 registration.contribution.generation(),
-                skill(name.clone(), description, order),
+                skill(name.clone(), description, order, listing),
                 guest_skill_loader(callback, name.clone(), self.activation().interceptor()),
             )
             .map_err(|error| error.to_string())?;

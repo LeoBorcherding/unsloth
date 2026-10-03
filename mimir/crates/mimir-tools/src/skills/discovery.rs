@@ -48,6 +48,8 @@ struct SkillRoot {
 struct DiskSkillFrontmatter {
     name: String,
     description: String,
+    #[serde(default, rename = "disable-model-invocation")]
+    disable_model_invocation: bool,
     #[serde(flatten)]
     _unused: serde_yaml::Mapping,
 }
@@ -216,6 +218,11 @@ pub fn parse_disk_skill(skill_file: &Path, content: &str) -> Result<LoadedSkill,
             path: Some(skill_file.display().to_string()),
             bundled: false,
         },
+        listing: if frontmatter.disable_model_invocation {
+            crate::prompt_context::SkillListing::Unlisted
+        } else {
+            crate::prompt_context::SkillListing::Listed
+        },
         content: body,
     })
 }
@@ -320,6 +327,29 @@ mod tests {
         let custom = catalog.skills().iter().find(|s| s.meta.name == "my-skill");
         assert!(custom.is_some(), "Should discover skills format skill");
         assert!(!custom.unwrap().meta.bundled);
+    }
+
+    #[test]
+    fn disable_model_invocation_unlists_the_skill() {
+        use crate::prompt_context::SkillListing;
+        let path = Path::new("/skills/quiet/SKILL.md");
+        let parse = |flag: &str| {
+            parse_disk_skill(
+                path,
+                &format!("---\nname: quiet\ndescription: Quiet\n{flag}---\nBody"),
+            )
+            .map(|skill| skill.listing)
+        };
+        assert_eq!(parse(""), Ok(SkillListing::Listed));
+        assert_eq!(
+            parse("disable-model-invocation: false\n"),
+            Ok(SkillListing::Listed)
+        );
+        assert_eq!(
+            parse("disable-model-invocation: true\n"),
+            Ok(SkillListing::Unlisted)
+        );
+        assert!(parse("disable-model-invocation: maybe\n").is_err());
     }
 
     #[test]

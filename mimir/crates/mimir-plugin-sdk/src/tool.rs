@@ -22,9 +22,10 @@
 
 use crate::{
     CallContext, Plugin, json,
-    raw::{agent_handlers, agent_types, presentation, tool_catalog},
+    raw::{agent_handlers, agent_types, presentation as display, tool_catalog},
 };
 
+pub use display::{ToolDisplayKind, ToolPreviewPolicy};
 pub use tool_catalog::PermissionLevel;
 
 pub trait Tool: serde::de::DeserializeOwned + schemars::JsonSchema + 'static {
@@ -34,6 +35,15 @@ pub trait Tool: serde::de::DeserializeOwned + schemars::JsonSchema + 'static {
     /// What the tool does and when to use it, shown to the model.
     const DESCRIPTION: &'static str;
     const PERMISSION: PermissionLevel = PermissionLevel::ReadOnly;
+
+    /// How calls read in the transcript; never shown to the model. The default
+    /// is a generic row titled with [`Tool::NAME`]. A tool that runs an external
+    /// worker returns [`ToolDisplayKind::Agent`] and reports its run with
+    /// [`crate::tool_updates::run`], so the call renders as a subagent row.
+    #[must_use]
+    fn presentation() -> agent_types::ToolPresentation {
+        presentation(Self::NAME, ToolDisplayKind::Generic)
+    }
 
     /// The final result. `Err` reports a failed call the model may retry.
     async fn run(
@@ -62,19 +72,7 @@ pub fn __contribution<T: Tool>() -> tool_catalog::Contribution {
             examples: Vec::new(),
             recovery: "Correct the input to match the schema and retry.".into(),
             permission_level: T::PERMISSION,
-            presentation: agent_types::ToolPresentation {
-                title: T::NAME.into(),
-                running_title: None,
-                display_kind: presentation::ToolDisplayKind::Generic,
-                summary: None,
-                locations: Vec::new(),
-                result_state: presentation::ToolResultState::Normal,
-                preview: presentation::ToolPreviewPolicy::Full,
-                subagent: None,
-                semantic_content: None,
-                quiet: false,
-                group: None,
-            },
+            presentation: T::presentation(),
         },
         expected_generation: None,
         pin_predecessor: false,
@@ -100,6 +98,27 @@ pub async fn __run<T: Tool>(
             is_error: true,
             ..text(error)
         },
+    }
+}
+
+/// A row titled `title` of display `kind`, showing its full output.
+#[must_use]
+pub fn presentation(
+    title: impl Into<String>,
+    kind: ToolDisplayKind,
+) -> agent_types::ToolPresentation {
+    agent_types::ToolPresentation {
+        title: title.into(),
+        running_title: None,
+        display_kind: kind,
+        summary: None,
+        locations: Vec::new(),
+        result_state: display::ToolResultState::Normal,
+        preview: ToolPreviewPolicy::Full,
+        subagent: None,
+        semantic_content: None,
+        quiet: false,
+        group: None,
     }
 }
 

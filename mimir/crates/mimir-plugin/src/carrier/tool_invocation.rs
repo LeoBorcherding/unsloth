@@ -5,7 +5,10 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use super::{
     CallContext, GuestStore, agent_types as types,
-    bindings::mimir::{sessions::session_control, tools::tool_invocation as wit},
+    bindings::mimir::{
+        presentation::types as presentation, sessions::session_control,
+        tools::tool_invocation as wit,
+    },
 };
 
 type Invoke = dyn Fn(
@@ -125,7 +128,68 @@ fn row_style(
                 })
             })
             .transpose()?,
+        subagent: None,
     })
+}
+
+/// Converts a guest-described worker run.
+#[must_use]
+pub fn subagent_run_from_wit(
+    value: presentation::SubagentRunPresentation,
+) -> mimir_types::SubagentRunPresentation {
+    use mimir_types::SubagentRunStatus as Status;
+    use presentation::SubagentRunStatus as Wire;
+    mimir_types::SubagentRunPresentation {
+        attempt: value.attempt,
+        agent_id: value.agent_id,
+        agent: value.agent,
+        model: value.model,
+        description: value.description,
+        status: match value.status {
+            Wire::Queued => Status::Queued,
+            Wire::Running => Status::Running,
+            Wire::Completed => Status::Completed,
+            Wire::Failed => Status::Failed,
+            Wire::Deadline => Status::Deadline,
+            Wire::Stopped => Status::Stopped,
+            Wire::Interrupted => Status::Interrupted,
+        },
+        continued: value.continued,
+        background: value.background,
+        turns: value.turns,
+        timeout_ms: value.timeout_ms,
+        remaining_ms: value.remaining_ms,
+        phase: value.phase,
+        tool_uses: value.tool_uses,
+        tokens: value.tokens,
+        context_percent: value.context_percent,
+        compactions: value.compactions,
+        elapsed_ms: value.elapsed_ms,
+    }
+}
+
+/// A live run report: its texts render as single transcript lines.
+fn reported_run(
+    run: presentation::SubagentRunPresentation,
+) -> Result<mimir_types::SubagentRunPresentation, String> {
+    row_text("run agent", run.agent.clone(), ROW_GROUP_LABEL_CHARS)?;
+    row_text("run description", run.description.clone(), ROW_TITLE_CHARS)?;
+    if let Some(model) = &run.model {
+        row_text("run model", model.clone(), ROW_GROUP_ITEM_CHARS)?;
+    }
+    if !run.phase.is_empty() {
+        row_text("run phase", run.phase.clone(), ROW_GROUP_ITEM_CHARS)?;
+    }
+    Ok(subagent_run_from_wit(run))
+}
+
+/// The row style this call last published; each WIT update replaces its part.
+fn latest_style(tool_context: &mimir_tools::ToolContext) -> mimir_tools::ToolRowStyle {
+    tool_context
+        .extensions
+        .get::<mimir_tools::ToolUpdateEmitter>()
+        .and_then(|updates| updates.style())
+        .unwrap_or_default()
 }
 
 impl wit::Host for GuestStore {
@@ -141,6 +205,10 @@ impl wit::Host for GuestStore {
                 stream: mimir_tools::ShellOutputStream::Stderr,
                 bytes,
             },
+            wit::Update::Run(run) => mimir_tools::ToolUpdate::Style(mimir_tools::ToolRowStyle {
+                subagent: Some(Box::new(reported_run(run)?)),
+                ..latest_style(tool_context)
+            }),
         };
         tool_context.report(update);
         Ok(())
@@ -152,7 +220,10 @@ impl wit::Host for GuestStore {
         style: super::bindings::mimir::presentation::types::ToolRowStyle,
     ) -> Result<(), String> {
         let tool_context = self.updatable_tool_call(&context)?;
-        tool_context.report(mimir_tools::ToolUpdate::Style(row_style(style)?));
+        tool_context.report(mimir_tools::ToolUpdate::Style(mimir_tools::ToolRowStyle {
+            subagent: latest_style(tool_context).subagent,
+            ..row_style(style)?
+        }));
         Ok(())
     }
 

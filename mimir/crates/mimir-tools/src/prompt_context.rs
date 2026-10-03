@@ -102,12 +102,23 @@ pub struct PromptSectionSpec {
     pub order: i32,
 }
 
+/// Whether the model's skill list names a skill. An unlisted skill stays
+/// readable by its exact name and selectable by people; other skills can
+/// route to it.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum SkillListing {
+    #[default]
+    Listed,
+    Unlisted,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SkillDescriptor {
     pub local_name: String,
     pub description: String,
     pub source_path: Option<String>,
     pub bundled: bool,
+    pub listing: SkillListing,
     pub layer: PromptLayer,
     pub order: i32,
 }
@@ -686,14 +697,26 @@ impl PromptContextRegistry {
             .filter(|record| is_published(record.publication.as_ref()))
             .collect::<Vec<_>>();
         sections.sort_by(|left, right| section_key(left).cmp(&section_key(right)));
-        let mut skills = state
+        let published = state
             .current_skills
             .values()
             .filter_map(|generation| state.skills.get(generation).cloned())
             .filter(|record| is_published(record.publication.as_ref()))
-            .filter(|record| !apply_policy || state.skill_policy.is_enabled(&record.effective_name))
             .collect::<Vec<_>>();
-        skills.sort_by(|left, right| skill_key(left).cmp(&skill_key(right)));
+        // Names resolve against every published skill so enablement and
+        // listing never rename another skill.
+        let mut names = short_skill_names(&published);
+        let mut skills = published
+            .into_iter()
+            .filter(|record| !apply_policy || state.skill_policy.is_enabled(&record.effective_name))
+            .map(|record| PinnedSkill {
+                short_name: names
+                    .remove(&record.generation)
+                    .expect("every published skill has a short name"),
+                record,
+            })
+            .collect::<Vec<_>>();
+        skills.sort_by(|left, right| skill_key(&left.record).cmp(&skill_key(&right.record)));
         PromptContextSnapshot { sections, skills }
     }
 
@@ -720,6 +743,60 @@ fn skill_key(record: &SkillRecord) -> (PromptLayer, i32, &str, &str, PromptGener
         &record.descriptor.local_name,
         record.generation,
     )
+}
+
+/// The name people and the model use for each skill. Native names never
+/// change. A plugin skill uses its local name unless another skill shares it,
+/// then `<plugin label>:<local>`, and its canonical name only when that
+/// collides too.
+fn short_skill_names(records: &[Arc<SkillRecord>]) -> HashMap<PromptGeneration, Arc<str>> {
+    let compact = |record: &SkillRecord| {
+        record
+            .owner
+            .guest_qualifier()
+            .map(|plugin| format!("{}:{}", plugin_label(plugin), record.descriptor.local_name))
+    };
+    let mut locals = HashMap::<String, usize>::new();
+    let mut compacts = HashMap::<String, usize>::new();
+    for record in records {
+        *locals
+            .entry(canonical_skill_name(&record.descriptor.local_name))
+            .or_default() += 1;
+        if let Some(compact) = compact(record) {
+            *compacts.entry(canonical_skill_name(&compact)).or_default() += 1;
+        }
+    }
+    records
+        .iter()
+        .map(|record| {
+            let local = &record.descriptor.local_name;
+            let name = compact(record)
+                .and_then(|compact| {
+                    if locals[&canonical_skill_name(local)] == 1 {
+                        Some(Arc::from(local.as_str()))
+                    } else {
+                        (compacts[&canonical_skill_name(&compact)] == 1).then(|| compact.into())
+                    }
+                })
+                .unwrap_or_else(|| Arc::clone(&record.effective_name));
+            (record.generation, name)
+        })
+        .collect()
+}
+
+/// The last segment of a plugin ID, used to tell same-named skills apart.
+#[must_use]
+pub fn plugin_label(plugin_id: &str) -> &str {
+    plugin_id.rsplit('.').next().unwrap_or(plugin_id)
+}
+
+/// The plugin label in a canonical skill identity. Local names cannot contain
+/// `:`, so only a plugin qualifier introduces one.
+#[must_use]
+pub fn skill_plugin_label(canonical_name: &str) -> Option<&str> {
+    canonical_name
+        .split_once(':')
+        .map(|(plugin, _)| plugin_label(plugin))
 }
 
 fn canonical_skill_name(name: &str) -> String {
@@ -763,7 +840,7 @@ fn verify_owner(
 #[derive(Clone, Debug, Default)]
 pub struct PromptContextSnapshot {
     sections: Vec<Arc<SectionRecord>>,
-    skills: Vec<Arc<SkillRecord>>,
+    skills: Vec<PinnedSkill>,
 }
 
 impl PromptContextSnapshot {
@@ -778,37 +855,46 @@ impl PromptContextSnapshot {
     }
 
     pub fn skills(&self) -> impl Iterator<Item = PinnedSkill> + '_ {
-        self.skills
-            .iter()
-            .cloned()
-            .map(|record| PinnedSkill { record })
+        self.skills.iter().cloned()
     }
 
+    /// Skills the model's skill list names.
+    pub fn listed_skills(&self) -> impl Iterator<Item = PinnedSkill> + '_ {
+        self.skills()
+            .filter(|skill| skill.listing() == SkillListing::Listed)
+    }
+
+    /// Finds a skill by its canonical identity.
     #[must_use]
     pub fn find_skill_named(&self, name: &str) -> Option<PinnedSkill> {
-        self.skills.iter().find_map(|record| {
-            record
-                .effective_name
-                .eq_ignore_ascii_case(name)
-                .then(|| PinnedSkill {
-                    record: Arc::clone(record),
-                })
-        })
+        self.skills
+            .iter()
+            .find(|skill| skill.name().eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
+    /// Finds a skill by the short name the model sees, listed or not.
+    #[must_use]
+    pub fn find_short_name(&self, name: &str) -> Option<PinnedSkill> {
+        self.skills
+            .iter()
+            .find(|skill| skill.short_name().eq_ignore_ascii_case(name))
+            .cloned()
     }
 
     #[must_use]
     pub fn find_skill(&self, name: &str, source_path: Option<&Path>) -> Option<PinnedSkill> {
-        self.skills.iter().find_map(|record| {
-            let name_matches = record.effective_name.eq_ignore_ascii_case(name);
-            let path_matches = match (source_path, record.descriptor.source_path.as_deref()) {
-                (Some(selected), Some(registered)) => Path::new(registered) == selected,
-                (None, None) => true,
-                _ => false,
-            };
-            (name_matches && path_matches).then(|| PinnedSkill {
-                record: Arc::clone(record),
+        self.skills
+            .iter()
+            .find(|skill| {
+                let path_matches = match (source_path, skill.source_path()) {
+                    (Some(selected), Some(registered)) => Path::new(registered) == selected,
+                    (None, None) => true,
+                    _ => false,
+                };
+                skill.name().eq_ignore_ascii_case(name) && path_matches
             })
-        })
+            .cloned()
     }
 }
 
@@ -842,6 +928,7 @@ impl PinnedPromptSection<'_> {
 #[derive(Clone, Debug)]
 pub struct PinnedSkill {
     record: Arc<SkillRecord>,
+    short_name: Arc<str>,
 }
 
 impl PinnedSkill {
@@ -855,14 +942,26 @@ impl PinnedSkill {
         self.record.generation
     }
 
+    /// Canonical identity: selections, policy and persistence use it.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.record.effective_name
     }
 
+    /// The name people and the model see; unique within its snapshot.
+    #[must_use]
+    pub fn short_name(&self) -> &str {
+        &self.short_name
+    }
+
     #[must_use]
     pub fn description(&self) -> &str {
         &self.record.descriptor.description
+    }
+
+    #[must_use]
+    pub fn listing(&self) -> SkillListing {
+        self.record.descriptor.listing
     }
 
     #[must_use]
@@ -873,19 +972,6 @@ impl PinnedSkill {
     #[must_use]
     pub fn bundled(&self) -> bool {
         self.record.descriptor.bundled
-    }
-
-    #[must_use]
-    pub fn source_label(&self) -> String {
-        if let Some(path) = self.source_path() {
-            path.to_string()
-        } else if self.bundled() {
-            format!("bundled://{}", self.name())
-        } else if self.owner().is_guest() {
-            format!("plugin://{}", self.name())
-        } else {
-            format!("registry://{}", self.name())
-        }
     }
 
     pub async fn load_body(&self, context: SkillLoadContext) -> SkillLoadResult {
@@ -931,9 +1017,135 @@ mod tests {
             description: format!("{name} description"),
             source_path: None,
             bundled: false,
+            listing: SkillListing::Listed,
             layer,
             order: 0,
         }
+    }
+
+    fn short_names(registry: &PromptContextRegistry) -> Vec<(String, String)> {
+        let mut names = registry
+            .inventory_snapshot()
+            .skills()
+            .map(|skill| (skill.name().to_string(), skill.short_name().to_string()))
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    fn add(registry: &PromptContextRegistry, owner: Option<&str>, descriptor: SkillDescriptor) {
+        let loader: SkillBodyLoader = Arc::new(|_, _| Box::pin(async { Ok("body".into()) }));
+        let owner = owner.map_or_else(
+            || PromptOwner::native("native"),
+            |plugin| PromptOwner::guest(plugin, format!("{plugin}-activation")),
+        );
+        registry.add_skill(owner, descriptor, loader).unwrap();
+    }
+
+    #[test]
+    fn unique_plugin_skills_use_local_names() {
+        let registry = PromptContextRegistry::new();
+        add(
+            &registry,
+            Some("org.example.research"),
+            skill("review", PromptLayer::Plugin),
+        );
+        add(&registry, None, skill("deploy", PromptLayer::User));
+        assert_eq!(
+            short_names(&registry),
+            [
+                ("deploy".into(), "deploy".into()),
+                ("org.example.research:review".into(), "review".into()),
+            ]
+        );
+        let review = registry.snapshot().find_short_name("REVIEW").unwrap();
+        assert_eq!(review.name(), "org.example.research:review");
+        assert_eq!(skill_plugin_label(review.name()), Some("research"));
+        assert_eq!(skill_plugin_label("deploy"), None);
+        assert!(
+            registry
+                .snapshot()
+                .find_short_name("org.example.research:review")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn colliding_plugin_skills_use_plugin_labels_and_native_names_never_change() {
+        let registry = PromptContextRegistry::new();
+        add(&registry, None, skill("review", PromptLayer::User));
+        add(
+            &registry,
+            Some("org.example.alpha"),
+            skill("review", PromptLayer::Plugin),
+        );
+        add(
+            &registry,
+            Some("net.example.beta"),
+            skill("Review", PromptLayer::Plugin),
+        );
+        assert_eq!(
+            short_names(&registry),
+            [
+                ("net.example.beta:Review".into(), "beta:Review".into()),
+                ("org.example.alpha:review".into(), "alpha:review".into()),
+                ("review".into(), "review".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn colliding_plugin_labels_keep_canonical_names() {
+        let registry = PromptContextRegistry::new();
+        add(
+            &registry,
+            Some("org.example.tools"),
+            skill("review", PromptLayer::Plugin),
+        );
+        add(
+            &registry,
+            Some("net.example.tools"),
+            skill("review", PromptLayer::Plugin),
+        );
+        assert_eq!(
+            short_names(&registry),
+            [
+                (
+                    "net.example.tools:review".into(),
+                    "net.example.tools:review".into()
+                ),
+                (
+                    "org.example.tools:review".into(),
+                    "org.example.tools:review".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn policy_and_listing_never_rename_other_skills() {
+        let registry = PromptContextRegistry::new();
+        add(&registry, None, skill("review", PromptLayer::User));
+        add(
+            &registry,
+            Some("org.example.alpha"),
+            SkillDescriptor {
+                listing: SkillListing::Unlisted,
+                ..skill("review", PromptLayer::Plugin)
+            },
+        );
+        registry.set_skill_policy(SkillPolicy::from_disabled_names(["review"]));
+        let snapshot = registry.snapshot();
+        let alpha = snapshot
+            .find_skill_named("org.example.alpha:review")
+            .unwrap();
+        assert_eq!(alpha.short_name(), "alpha:review");
+        assert_eq!(alpha.listing(), SkillListing::Unlisted);
+        assert_eq!(snapshot.listed_skills().count(), 0);
+        assert_eq!(
+            snapshot.find_short_name("alpha:review").unwrap().name(),
+            alpha.name()
+        );
     }
 
     #[tokio::test]

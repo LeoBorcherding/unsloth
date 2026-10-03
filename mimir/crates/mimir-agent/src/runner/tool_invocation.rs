@@ -911,17 +911,38 @@ fn finish_tool_execution(
         .get()
         .and_then(|value| value.as_ref().ok())
         .unwrap_or(&request.presentation);
-    let mut presentation = result.presentation.as_ref().map_or_else(
-        || admitted.clone(),
-        |overrides| overrides.resolve(admitted.clone()),
-    );
-    if let Some(style) = request
+    let mut styled = admitted.clone();
+    let style = request
         .tool_ctx
         .extensions
         .get::<mimir_tools::ToolUpdateEmitter>()
-        .and_then(|updates| updates.style())
+        .and_then(|updates| updates.style());
+    if let Some(style) = &style {
+        style.apply(&mut styled);
+    }
+    let mut presentation = result
+        .presentation
+        .as_ref()
+        .map_or(styled.clone(), |overrides| overrides.resolve(styled));
+    let interrupted = result.is_error && request.tool_ctx.cancel_token.is_cancelled();
+    // A run the call reported settles with the call unless its result says otherwise.
+    if style.is_some_and(|style| style.subagent.is_some())
+        && result
+            .presentation
+            .as_ref()
+            .is_none_or(|overrides| overrides.subagent.is_none())
+        && let Some(run) = presentation
+            .subagent
+            .as_mut()
+            .filter(|run| !run.status.is_terminal())
     {
-        style.apply(&mut presentation);
+        run.status = if interrupted {
+            mimir_types::SubagentRunStatus::Interrupted
+        } else if result.is_error {
+            mimir_types::SubagentRunStatus::Failed
+        } else {
+            mimir_types::SubagentRunStatus::Completed
+        };
     }
     result.display_content = mimir_types::bounded_display_content(result.display_content);
     if let Some(notice) = input_repair_notice(&request.input_repairs) {
@@ -937,7 +958,7 @@ fn finish_tool_execution(
         invocation_id: request.invocation_id,
         presentation,
         // A failure after cancellation reports the interruption, not the tool.
-        interrupted: result.is_error && request.tool_ctx.cancel_token.is_cancelled(),
+        interrupted,
         persistence_error,
         tool_id: request.tool_id,
         tool_name: request.tool_name,

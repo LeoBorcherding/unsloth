@@ -85,6 +85,7 @@ fn skill_prompt_context(
                 description: description.to_string(),
                 source_path: Some(path.display().to_string()),
                 bundled: false,
+                listing: mimir_tools::prompt_context::SkillListing::Listed,
                 layer: mimir_tools::prompt_context::PromptLayer::Project,
                 order: 0,
             },

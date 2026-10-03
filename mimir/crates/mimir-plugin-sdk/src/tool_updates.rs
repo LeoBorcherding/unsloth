@@ -2,7 +2,9 @@
 
 use crate::{CallContext, raw::tool_invocation};
 
-pub use crate::raw::presentation::{ToolRowGroup, ToolRowStyle};
+pub use crate::raw::presentation::{
+    SubagentRunPresentation, SubagentRunStatus, ToolRowGroup, ToolRowStyle,
+};
 
 /// Reports transient progress for the current host-assigned tool call.
 ///
@@ -41,4 +43,17 @@ pub fn stderr(context: &CallContext, bytes: impl Into<Vec<u8>>) -> Result<(), St
 /// or its deadline has expired.
 pub fn style_row(context: &CallContext, style: &ToolRowStyle) -> Result<(), String> {
     tool_invocation::style_row(context, style)
+}
+
+/// Reports the latest state of the worker the current call runs, such as an
+/// external coding agent. A tool presented as [`crate::tool::ToolDisplayKind::Agent`]
+/// then renders as a subagent row: its latest [`progress`] line, else the run's
+/// `phase`, is the activity, and a running state settles from the call's result
+/// unless the result sets its own run. Text fields are single lines.
+///
+/// # Errors
+/// Returns an error if a text is blank, multi-line or over its limit, the context is invalid or
+/// not an admitted tool execution, the call is cancelled or its deadline has expired.
+pub fn run(context: &CallContext, run: &SubagentRunPresentation) -> Result<(), String> {
+    tool_invocation::report(context, &tool_invocation::Update::Run(run.clone()))
 }
