@@ -21,7 +21,9 @@ enum Action {
         tool: Option<String>,
         input: Value,
     },
-    Catalog,
+    Catalog {
+        cwd: String,
+    },
     List {
         cwd: Option<String>,
         cursor: Option<String>,
@@ -38,16 +40,45 @@ enum Action {
     Drop {
         name: String,
     },
-    Snapshot {
+    /// Awaited release of one attachment.
+    Close {
         name: String,
-    },
-    ReadMessages {
-        name: Option<String>,
-        selection: api::MessageSelection,
     },
     /// Without a name, the callback's current session.
     Status {
         name: Option<String>,
+    },
+    ReadEntries {
+        name: Option<String>,
+        selection: api::EntrySelection,
+    },
+    ReadEntryChunk {
+        name: String,
+        selection: api::ChunkSelection,
+    },
+    /// The first `count` view items.
+    View {
+        name: String,
+        count: usize,
+    },
+    Children {
+        name: String,
+    },
+    ChildOutcome {
+        name: String,
+        handle: String,
+        attempt: u32,
+    },
+    StopChild {
+        name: String,
+        handle: String,
+        attempt: u32,
+    },
+    SteerChild {
+        name: String,
+        handle: String,
+        attempt: u32,
+        text: String,
     },
     /// Without a name, the callback's current session.
     Notify {
@@ -62,6 +93,8 @@ enum Action {
         name: String,
         input: api::Input,
         delivery: api::Delivery,
+        #[serde(default)]
+        key: Option<String>,
         wait: bool,
     },
     Wait {
@@ -107,6 +140,19 @@ impl Plugin for Probe {
     }
 }
 
+fn terminal(state: &api::ViewState, request_id: &str) -> bool {
+    state.requests.iter().any(|request| {
+        request.id == request_id
+            && matches!(
+                request.status,
+                api::RequestStatus::Completed
+                    | api::RequestStatus::Cancelled
+                    | api::RequestStatus::Failed
+                    | api::RequestStatus::Interrupted
+            )
+    })
+}
+
 impl Probe {
     fn session(&self, name: &str) -> Result<Rc<api::Session>, String> {
         self.sessions
@@ -116,15 +162,28 @@ impl Probe {
             .ok_or_else(|| format!("unknown attachment: {name}"))
     }
 
+    fn named_or_current(
+        &self,
+        context: &CallContext,
+        name: Option<String>,
+    ) -> Result<Rc<api::Session>, String> {
+        match name {
+            Some(name) => self.session(&name),
+            None => Ok(Rc::new(
+                api::current(context)?.ok_or("this call has no associated session")?,
+            )),
+        }
+    }
+
     async fn attach(
         &self,
         context: &CallContext,
         name: String,
         session: api::Session,
     ) -> Result<Value, String> {
-        let snapshot = session.snapshot(context).await?;
+        let state = session.state(context).await?;
         self.sessions.borrow_mut().insert(name, Rc::new(session));
-        serde_json::to_value(snapshot).map_err(|error| error.to_string())
+        serde_json::to_value(state).map_err(|error| error.to_string())
     }
 }
 
@@ -152,7 +211,7 @@ impl Commands for Probe {
                     json!(snapshot.list())
                 }
             }
-            Action::Catalog => json!(api::catalog()),
+            Action::Catalog { cwd } => json!(api::catalog(context, cwd).await?),
             Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
             Action::Create {
                 name,
@@ -177,20 +236,38 @@ impl Commands for Probe {
                     .ok_or("unknown attachment")?;
                 json!({"released": name})
             }
-            Action::Snapshot { name } => json!(self.session(&name)?.snapshot(context).await?),
-            Action::ReadMessages { name, selection } => {
-                let session = match name {
-                    Some(name) => self.session(&name)?,
-                    None => Rc::new(
-                        api::current(context)?.ok_or("this call has no associated session")?,
-                    ),
+            Action::Close { name } => {
+                self.session(&name)?.close(context).await?;
+                // Closing again succeeds and later calls report closed.
+                self.session(&name)?.close(context).await?;
+                let after = match self.session(&name)?.state(context).await {
+                    Err(api::SessionError::Closed) => "closed",
+                    _ => "open",
                 };
-                let page = session.read_messages(context, selection).await?;
+                self.sessions.borrow_mut().remove(&name);
+                json!({"closed": name, "after": after})
+            }
+            Action::Status { name } => {
+                json!(self.named_or_current(context, name)?.state(context).await?)
+            }
+            Action::ReadEntries { name, selection } => {
+                let page = self
+                    .named_or_current(context, name)?
+                    .read_entries(context, selection)
+                    .await?;
                 let bytes: u64 = page
-                    .messages
+                    .entries
                     .iter()
-                    .map(|message| {
-                        u64::try_from(serde_json::to_vec(message).unwrap().len()).unwrap()
+                    .map(|entry| match entry {
+                        api::PageEntry::Entry(entry) => {
+                            u64::try_from(serde_json::to_vec(entry).unwrap().len()).unwrap()
+                        }
+                        api::PageEntry::Oversized(header) => u64::try_from(
+                            json!({"id": header.id, "bytes": header.bytes})
+                                .to_string()
+                                .len(),
+                        )
+                        .unwrap(),
                     })
                     .sum();
                 if bytes != page.bytes {
@@ -201,14 +278,38 @@ impl Commands for Probe {
                 }
                 json!(page)
             }
-            Action::Status { name: Some(name) } => {
-                json!(self.session(&name)?.status(context).await?)
+            Action::ReadEntryChunk { name, selection } => {
+                json!(
+                    self.session(&name)?
+                        .read_entry_chunk(context, selection)
+                        .await?
+                )
             }
-            Action::Status { name: None } => {
-                let session =
-                    api::current(context)?.ok_or("this call has no associated session")?;
-                json!(session.status(context).await?)
+            Action::View { name, count } => {
+                let mut view = self.session(&name)?.open_view(api::ViewDetail::Full)?;
+                let mut items = Vec::new();
+                while items.len() < count {
+                    items.push(view.next().await.ok_or("the view ended")?);
+                }
+                json!(items)
             }
+            Action::Children { name } => json!(self.session(&name)?.children(context).await?),
+            Action::ChildOutcome {
+                name,
+                handle,
+                attempt,
+            } => json!(self.session(&name)?.child_outcome(&handle, attempt)?),
+            Action::StopChild {
+                name,
+                handle,
+                attempt,
+            } => json!(self.session(&name)?.stop_child(&handle, attempt)?),
+            Action::SteerChild {
+                name,
+                handle,
+                attempt,
+                text,
+            } => json!(self.session(&name)?.steer_child(&handle, attempt, &text)?),
             Action::Notify {
                 name: Some(name),
                 notice,
@@ -238,18 +339,19 @@ impl Commands for Probe {
                 name,
                 input,
                 delivery,
+                key,
                 wait,
             } => {
                 let session = self.session(&name)?;
-                let mut events = session.subscribe()?;
-                let id = session.prompt(context, input, delivery).await?;
+                let mut view = session.open_view(api::ViewDetail::Lifecycle)?;
+                let id = session.prompt(context, input, delivery, key).await?;
                 if wait {
                     loop {
-                        let event = events
+                        let event = view
                             .next()
                             .await
-                            .ok_or("session events ended before completion")?;
-                        if let api::Event::Completed(completion) = event
+                            .ok_or("the view ended before completion")?;
+                        if let api::ViewItem::Completed(completion) = event.item
                             && completion.request_id == id
                         {
                             break json!(completion);
@@ -261,59 +363,50 @@ impl Commands for Probe {
             }
             Action::Question { name } => {
                 let session = self.session(&name)?;
-                let mut events = session.subscribe()?;
-                if let Some(request) = session.snapshot(context).await?.user_request {
-                    json!(request)
-                } else {
-                    loop {
-                        let event = events
-                            .next()
-                            .await
-                            .ok_or("session ended before asking a question")?;
-                        if let api::Event::Observation(observation) = event && let mimir_plugin_sdk::raw::session_observation::Event::UserRequestReady(request) = observation.event {
-                            break json!(request.request);
+                let mut view = session.open_view(api::ViewDetail::Lifecycle)?;
+                loop {
+                    let event = view
+                        .next()
+                        .await
+                        .ok_or("the view ended before a question")?;
+                    match event.item {
+                        api::ViewItem::Start(start) | api::ViewItem::Reset(start)
+                            if start.state.user_request.is_some() =>
+                        {
+                            break json!(start.state.user_request);
                         }
+                        api::ViewItem::State(state) if state.user_request.is_some() => {
+                            break json!(state.user_request);
+                        }
+                        api::ViewItem::Observation(observed) => {
+                            if let mimir_plugin_sdk::raw::session_observation::Event::UserRequestReady(request) = observed.observation.event {
+                                break json!(request.request);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
             Action::Wait { name, request_id } => {
                 let session = self.session(&name)?;
-                let mut events = session.subscribe()?;
-                let snapshot = session.snapshot(context).await?;
-                if snapshot.requests.iter().any(|request| {
-                    request.id == request_id
-                        && matches!(
-                            request.status,
-                            api::RequestStatus::Completed
-                                | api::RequestStatus::Cancelled
-                                | api::RequestStatus::Failed
-                                | api::RequestStatus::Interrupted
-                        )
-                }) {
-                    json!(snapshot)
-                } else {
-                    loop {
-                        let event = events
-                            .next()
-                            .await
-                            .ok_or("session events ended before completion")?;
-                        if matches!(event, api::Event::Completed(ref completion) if completion.request_id == request_id)
-                            || matches!(event, api::Event::Resync)
+                let mut view = session.open_view(api::ViewDetail::Lifecycle)?;
+                loop {
+                    let event = view
+                        .next()
+                        .await
+                        .ok_or("the view ended before completion")?;
+                    let state = match event.item {
+                        api::ViewItem::Start(start) | api::ViewItem::Reset(start) => start.state,
+                        api::ViewItem::State(state) => state,
+                        api::ViewItem::Completed(completion)
+                            if completion.request_id == request_id =>
                         {
-                            let snapshot = session.snapshot(context).await?;
-                            if snapshot.requests.iter().any(|request| {
-                                request.id == request_id
-                                    && matches!(
-                                        request.status,
-                                        api::RequestStatus::Completed
-                                            | api::RequestStatus::Cancelled
-                                            | api::RequestStatus::Failed
-                                            | api::RequestStatus::Interrupted
-                                    )
-                            }) {
-                                break json!(snapshot);
-                            }
+                            session.state(context).await?
                         }
+                        _ => continue,
+                    };
+                    if terminal(&state, &request_id) {
+                        break json!(state);
                     }
                 }
             }

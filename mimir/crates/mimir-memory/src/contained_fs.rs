@@ -6,7 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{Error, ErrorKind, Read};
+use std::io::{Error, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -183,6 +183,38 @@ impl ContainedDir {
         self.ensure_still_named()
     }
 
+    /// Atomically replaces derived cache bytes without filesystem synchronization.
+    /// A crash may lose this file. Callers must be able to rebuild it from durable state.
+    pub fn write_cache(&self, relative: impl AsRef<Path>, bytes: &[u8]) -> std::io::Result<()> {
+        self.ensure_still_named()?;
+        let (parent, leaf) = split_relative(relative.as_ref())?;
+        let temporary = parent.join(format!(".cache-{}.tmp", uuid::Uuid::new_v4()));
+        let (temporary_parent, temporary_leaf) = self.open_parent(&temporary, false)?;
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let mut file = temporary_parent
+            .open_with(temporary_leaf, &options)?
+            .into_std();
+        let result = (|| {
+            self.validate_mutable_file(&file)?;
+            file.write_all(bytes)?;
+            self.validate_mutable_file(&file)?;
+            drop(file);
+            let (source_parent, source_leaf) = self.open_parent(&temporary, false)?;
+            let (target_parent, target_leaf) =
+                self.open_parent(parent.join(leaf).as_path(), false)?;
+            source_parent.rename(source_leaf, &target_parent, target_leaf)?;
+            self.ensure_still_named()
+        })();
+        if result.is_err() {
+            let (parent, leaf) = self.open_parent(&temporary, false)?;
+            let _ = parent.remove_file(leaf);
+        }
+        result
+    }
     /// Removes a contained file leaf without following it.
     pub fn remove_file(&self, relative: impl AsRef<Path>) -> std::io::Result<()> {
         self.ensure_still_named()?;
@@ -468,7 +500,6 @@ fn invalid_path(message: &'static str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     #[test]
     fn mutable_open_handle_link_count_is_rechecked() {

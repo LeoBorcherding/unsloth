@@ -4,16 +4,19 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
-use tokio::sync::mpsc;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
-    Answer, CommandResult, Completion, Configuration, ConfigurationChange, ContextRevision,
-    ContextSelection, ContextSnapshot, Delivery, Event, EventDetail, GoalCause, GoalChange,
-    GoalInfo, GoalPhase, GoalStart, Input, McpRemote, McpServer, McpStdio, McpTransport,
-    MessagePage, MessageSelection, Mode, ModelChoice, Notice, PlanArtifact, PlanDecision,
-    PlanStatus, ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo,
-    RequestStatus, SessionError, SessionInfo, SessionPage, SessionStatus, SkillDescription,
-    Snapshot, UserRequest,
+    Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, ChunkSelection, CommandResult,
+    Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
+    Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
+    Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader, EntryPage,
+    EntrySelection, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
+    JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
+    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginSnapshot,
+    ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus,
+    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
+    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
+    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -26,11 +29,20 @@ pub trait PluginMcpAttachment: Send + Sync {
     async fn close(&self) -> Result<(), SessionError>;
 }
 
+/// One reader of a session's public view. Items keep coming until the session
+/// closes; a reader that falls behind receives a reset rather than a gap.
+#[async_trait]
+pub trait SessionView: Send {
+    /// The next item, or `None` once the session has closed.
+    async fn next(&mut self) -> Option<ViewEvent>;
+}
+
 /// Access to one live session incarnation, either owning or ambient.
 /// Only dropping the last owning attachment retires its runtime resources.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
-    /// List the session's host-resolved human commands.
+    /// List the session's host-resolved human commands, omitting those that
+    /// need the native terminal UI.
     ///
     /// # Errors
     /// Returns an error if the session has retired or its command registry is unavailable.
@@ -55,34 +67,40 @@ pub trait PluginSession: Send + Sync {
         servers: Vec<McpServer>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Option<Arc<dyn PluginMcpAttachment>>, SessionError>;
-    /// Release this attachment and await any retirement it starts.
+    /// Release this attachment and await any retirement it starts, including
+    /// the release of the session's cross-process execution lease.
     async fn release(self: Arc<Self>) -> Result<(), String>;
-    /// Read current state and persisted conversation.
+    /// Capture state, the saved root cut and the live cursor together.
     ///
     /// # Errors
-    /// Returns an error if the session has retired or storage cannot be read.
-    async fn snapshot(&self) -> Result<Snapshot, SessionError>;
-    /// Read session and request state without converting messages.
-    ///
-    /// # Errors
-    /// Returns an error if the session has retired or storage cannot be read.
-    async fn status(&self) -> Result<SessionStatus, SessionError>;
-    /// Read a bounded visible active-branch page, including pre-compaction history.
-    /// Bytes use JSON-encoded WIT messages, matching the SDK's Serde encoding.
-    async fn read_messages(&self, selection: MessageSelection)
-    -> Result<MessagePage, SessionError>;
+    /// Returns an error if the session has retired.
+    fn open_view(&self, detail: ViewDetail) -> Result<Box<dyn SessionView>, SessionError>;
+    /// The state views deliver, read once.
+    async fn state(&self) -> Result<ViewState, SessionError>;
+    /// Read a bounded page of an immutable journal cut.
+    async fn read_entries(&self, selection: EntrySelection) -> Result<EntryPage, SessionError>;
+    /// Read part of one entry's exact JSON encoding.
+    async fn read_entry_chunk(&self, selection: ChunkSelection)
+    -> Result<EntryChunk, SessionError>;
     /// Read a bounded committed model conversation without mutating it.
     async fn context_snapshot(
         &self,
         selection: ContextSelection,
     ) -> Result<ContextSnapshot, SessionError>;
-    /// Subscribe to changes while this attachment remains live. `Lifecycle`
-    /// filters events before they are queued for the plugin.
+    /// The effective skill catalog, without loading skill bodies.
     ///
     /// # Errors
     /// Returns an error if the session has retired.
-    fn subscribe(&self, detail: EventDetail) -> Result<mpsc::Receiver<Event>, SessionError>;
-    async fn prompt(&self, input: Input, delivery: Delivery) -> Result<String, SessionError>;
+    fn skills(&self) -> Result<Vec<SkillDescription>, SessionError>;
+    /// The current plan and its Markdown.
+    async fn plan(&self) -> Result<Option<PlanArtifact>, SessionError>;
+    /// Admit a prompt. A saved submission key returns its original request.
+    async fn prompt(
+        &self,
+        input: Input,
+        delivery: Delivery,
+        submission_key: Option<String>,
+    ) -> Result<String, SessionError>;
     /// Add guidance to the active model run.
     ///
     /// # Errors
@@ -110,6 +128,33 @@ pub trait PluginSession: Send + Sync {
     fn answer(&self, request_id: &str, answers: Vec<Answer>) -> Result<(), SessionError>;
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError>;
     fn cancel_all(&self);
+    /// The session's native children; never claims a completion.
+    async fn children(&self) -> Result<Vec<ChildInfo>, SessionError>;
+    /// Exactly this attempt's outcome once it is terminal, read without
+    /// claiming it. A continuation never replaces an earlier attempt's outcome.
+    ///
+    /// # Errors
+    /// Returns an error if the session retired or the child or attempt is unknown.
+    fn child_outcome(
+        &self,
+        handle: &str,
+        attempt: u32,
+    ) -> Result<Option<ChildOutcome>, SessionError>;
+    /// Queue guidance for exactly one attempt.
+    ///
+    /// # Errors
+    /// Returns an error if the session retired, the child is unknown or the text is empty.
+    fn steer_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        text: String,
+    ) -> Result<ChildControl, SessionError>;
+    /// Request cancellation of exactly one attempt.
+    ///
+    /// # Errors
+    /// Returns an error if the session retired or the child is unknown.
+    fn stop_child(&self, handle: &str, attempt: u32) -> Result<ChildControl, SessionError>;
 }
 
 /// Shared session creation and restoration. Implementations reuse one live
@@ -122,7 +167,8 @@ pub trait SessionControl: Send + Sync {
     /// Returns an error if the requested incarnation is unavailable, not ready,
     /// or retiring.
     fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, SessionError>;
-    fn catalog(&self) -> Vec<ProviderChoice>;
+    /// Selectable choices under `cwd`'s effective settings.
+    async fn catalog(&self, cwd: String) -> Result<Vec<ProviderChoice>, SessionError>;
     async fn list(
         &self,
         cwd: Option<String>,

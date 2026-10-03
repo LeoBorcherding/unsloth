@@ -24,7 +24,7 @@ async fn new_session_ignores_old_controller_updates() {
     .expect("previous session should retire in the background");
     assert!(!old_controller.is_busy());
     assert!(app.state.transcript.turns.is_empty());
-    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert!(app.state.transcript.pending_inputs().is_empty());
     assert!(app.state.prompt.is_empty());
 }
 
@@ -47,7 +47,7 @@ async fn realtime_follow_up_is_durable_before_the_current_request_releases() {
     );
     drop(occupied);
     drain_until_idle(&mut app).await;
-    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert!(app.state.transcript.pending_inputs().is_empty());
     assert!(
         app.state
             .transcript
@@ -544,10 +544,10 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     assert_eq!(
         app.state
             .transcript
-            .optimistic_user_turns()
+            .pending_inputs()
             .last()
-            .map(crate::state::OptimisticUserTurn::text_content),
-        Some("steer this".to_string())
+            .map(crate::state::PendingInput::text),
+        Some("steer this")
     );
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -556,7 +556,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
             if matches!(update, crate::runtime::controller::SessionUpdate::Finished(Ok(outcome)) if outcome.stop_reason == StopReason::Cancelled) { break; }
         }
     }).await.expect("old request should finish as cancelled");
-    while !app.state.transcript.optimistic_user_turns().is_empty() {
+    while !app.state.transcript.pending_inputs().is_empty() {
         handle_next_session_event(&mut app, "follow-up should start").await;
     }
     assert!(
@@ -579,7 +579,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
             .iter()
             .any(|part| matches!(part, crate::state::TurnPart::WorkDuration(_)))
     );
-    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert!(app.state.transcript.pending_inputs().is_empty());
     assert_eq!(
         app.state
             .transcript
@@ -794,7 +794,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
             .any(|command| command.command_id == id
                 && command.status == mimir_memory::PromptCommandStatus::Cancelled)
     );
-    assert!(app.state.transcript.optimistic_user_turns().is_empty());
+    assert!(app.state.transcript.pending_inputs().is_empty());
     drop(occupied);
     assert!(!app.controller().is_busy());
 }

@@ -106,12 +106,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@7.1.0",
+        "mimir:sessions/session-control@8.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@6.0.0",
+        interface: "mimir:observations/session-observation@7.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -121,32 +121,32 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "agent_runtime",
     ),
     entry(
-        "mimir:agent/agent-interception@4.0.0",
+        "mimir:agent/agent-interception@5.0.0",
         HostImport::AgentInterception,
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@5.0.0",
+        "mimir:tools/tool-invocation@6.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
     entry(
-        "mimir:tool-catalog/tool-catalog@5.0.0",
+        "mimir:tool-catalog/tool-catalog@6.0.0",
         HostImport::ToolCatalog,
         "tool_catalog",
     ),
     entry(
-        "mimir:model/model-runtime@4.0.0",
+        "mimir:model/model-runtime@5.0.0",
         HostImport::ModelRuntime,
         "model_runtime",
     ),
     entry(
-        "mimir:model-provider/provider-handlers@3.0.0",
+        "mimir:model-provider/provider-handlers@4.0.0",
         HostImport::ProviderCatalog,
         "provider_contribution",
     ),
     entry(
-        "mimir:model-provider/provider-catalog@3.0.0",
+        "mimir:model-provider/provider-catalog@4.0.0",
         HostImport::ProviderCatalog,
         "provider_contribution",
     ),
@@ -182,12 +182,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "prompt_context",
     ),
     entry(
-        "mimir:agent/agent-handlers@4.0.0",
+        "mimir:agent/agent-handlers@5.0.0",
         HostImport::AgentHandlers,
         "agent_interceptor",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@4.0.0",
+        interface: "mimir:agent/agent-types@5.0.0",
         service: None,
         fixture: "agent_interceptor",
     },
@@ -202,7 +202,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         fixture: "human_command",
     },
     ImportEntry {
-        interface: "mimir:presentation/types@2.0.0",
+        interface: "mimir:presentation/types@3.0.0",
         service: None,
         fixture: "tool_catalog",
     },
@@ -516,7 +516,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@7.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@8.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -595,14 +595,13 @@ mod tests {
     }
 
     #[test]
-    fn session_control_7_0_guest_importing_a_subset_links_to_7_1() {
+    fn session_control_guest_importing_a_subset_links() {
         let mut config = wasmtime::Config::new();
         config
             .wasm_component_model_async(true)
             .concurrency_support(true);
         let engine = Engine::new(&config).unwrap();
-        // Preserve the released 7.0 import and resource/error signatures. The
-        // additive 7.1 host resolves it through ordinary same-major linking.
+        // A guest that imports only the methods it uses links to the full host.
         let bytes = wat::parse_str(
             r#"(component
                 (type $service (instance
@@ -617,7 +616,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@7.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@8.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -656,7 +655,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@5.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@6.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();

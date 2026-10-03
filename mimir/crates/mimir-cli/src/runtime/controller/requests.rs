@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use mimir_agent::RunInput;
 use mimir_memory::{PromptCommandStatus, SessionAppendItem, SessionAppendParent};
-use mimir_plugin::session_control::{Completion, Event, SessionError};
+use mimir_plugin::session_control::{Completion, SessionError};
 use tokio_util::sync::CancellationToken;
 
 use super::{PromptError, PromptOutcome, SessionController, SessionUpdate};
@@ -40,7 +40,7 @@ impl SessionController {
 
     // The caller holds lifecycle admission until the cancellation token is installed.
     fn prompt_lease(self: &Arc<Self>, id: String) -> PromptLease {
-        self.updates.begin_request();
+        self.updates.begin_request(&id);
         let token = CancellationToken::new();
         *self
             .prompt_cancel
@@ -144,6 +144,8 @@ impl SessionController {
                 input: Arc::new(input.clone()),
                 steered: false,
             });
+        } else if lease.is_none() {
+            self.publish_update(SessionUpdate::State);
         }
         if let Some(lease) = lease {
             lease.spawn(input, None, None);
@@ -158,6 +160,36 @@ impl SessionController {
         }
         acceptance.pending = false;
         Ok(InputReceipt { id, completion })
+    }
+
+    /// Admits the built input, unless a request saved anywhere in this
+    /// conversation already carries `key`; then that request's ID is returned
+    /// and nothing new is built or checked. Keyed admissions are serialized so
+    /// concurrent deliveries admit once.
+    pub(crate) async fn submit_keyed(
+        self: &Arc<Self>,
+        key: Option<String>,
+        delivery: InputDelivery,
+        input: impl FnOnce() -> Result<RunInput, SessionError>,
+    ) -> Result<String, SessionError> {
+        let Some(key) = key else {
+            return self
+                .submit(input()?, delivery)
+                .await
+                .map(|receipt| receipt.id);
+        };
+        let _keyed = self.keyed_admission.lock().await;
+        if let Some(id) = self
+            .memory
+            .submitted_request(&self.session_id, &key)
+            .await
+            .map_err(|error| SessionError::Failed(format!("failed to read requests: {error}")))?
+        {
+            return Ok(id);
+        }
+        self.submit(input()?.with_submission_key(key), delivery)
+            .await
+            .map(|receipt| receipt.id)
     }
 
     /// Hand a durable follow-up to its queue, or honour a cancel that arrived
@@ -325,6 +357,7 @@ impl SessionController {
                 None,
             );
         }
+        self.publish_update(SessionUpdate::State);
         Ok(())
     }
 
@@ -372,6 +405,7 @@ impl SessionController {
             .iter()
             .rev()
             .find(|command| command.command_id == id)
+            && previous.submission_key.as_deref() == input.submission_key()
             && (previous.status == status
                 || (status == PromptCommandStatus::Completed
                     && matches!(
@@ -397,11 +431,11 @@ impl SessionController {
             ),
             Err(error) => ("error", Some(error.to_string())),
         };
-        let _ = self.api_updates.send(Event::Completed(Completion {
+        self.updates.completed(Completion {
             request_id: id.to_string(),
             stop_reason: reason.to_string(),
             error,
-        }));
+        });
         self.complete_request_observer(id, outcome, sequence);
     }
 }
@@ -631,7 +665,36 @@ impl Drop for QueuedAcceptance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::controller::view::{Read, Record};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Request completions published to public views after creation, in order.
+    struct Completions(crate::runtime::controller::delivery::ViewReader);
+
+    impl Completions {
+        fn new(controller: &SessionController) -> Self {
+            Self(controller.updates.view_reader_at_head())
+        }
+
+        fn try_recv(&mut self) -> Result<Completion, ()> {
+            while let Some((_, record)) = self.0.try_read() {
+                if let Record::Completed(completion) = record {
+                    return Ok(completion);
+                }
+            }
+            Err(())
+        }
+
+        async fn recv(&mut self) -> Result<Completion, ()> {
+            loop {
+                match self.0.read().await {
+                    Read::Record(_, Record::Completed(completion)) => return Ok(completion),
+                    Read::Record(..) | Read::Reset(..) | Read::Lagged => {}
+                    Read::Empty | Read::Closed => return Err(()),
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn exact_cancellation_preserves_other_requests_and_late_persistence() {
@@ -660,15 +723,13 @@ mod tests {
             .await
             .unwrap()
             .id;
-        let mut events = controller.api_updates.subscribe();
+        let mut events = Completions::new(&controller);
         assert!(!controller.cancel_request("unknown").await.unwrap());
         assert!(controller.cancel_request(&queued).await.unwrap());
         assert!(!active.token.is_cancelled());
         assert_eq!(controller.follow_ups.ids(), vec![successor.clone()]);
         assert!(!controller.cancel_request(&queued).await.unwrap());
-        let Event::Completed(completion) = events.try_recv().unwrap() else {
-            panic!("terminal cancellation");
-        };
+        let completion = events.try_recv().unwrap();
         assert_eq!(completion.request_id, queued);
         assert_eq!(completion.stop_reason, "cancelled");
         assert!(
@@ -694,9 +755,7 @@ mod tests {
             Some(QueuedFollowUpPersistence::CancelAfterPersist)
         ));
         controller.flush_cancelled_requests().await.unwrap();
-        let Event::Completed(completion) = events.try_recv().unwrap() else {
-            panic!("late terminal cancellation");
-        };
+        let completion = events.try_recv().unwrap();
         assert_eq!(completion.request_id, "late");
         assert_eq!(completion.stop_reason, "cancelled");
         assert_eq!(controller.follow_ups.ids(), vec![successor]);
@@ -753,7 +812,7 @@ mod tests {
             .reserve(&config.id)
             .unwrap()
             .attach(controller.clone());
-        let mut events = controller.api_updates.subscribe();
+        let mut events = Completions::new(&controller);
         let first = controller
             .submit(RunInput::new("first"), InputDelivery::Start)
             .await
@@ -768,15 +827,10 @@ mod tests {
             .unwrap()
             .id;
         assert!(controller.cancel_request(&first).await.unwrap());
-        let completion = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            loop {
-                if let Event::Completed(completion) = events.recv().await.unwrap() {
-                    break completion;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(completion.request_id, first);
         assert_eq!(completion.stop_reason, "cancelled");
         assert!(drained.is_cancelled());
@@ -1077,7 +1131,7 @@ mod tests {
         if cancel_before_seal {
             assert!(controller.cancel_request(lease.id()).await.unwrap());
         } else {
-            runs.stop(&child).unwrap();
+            runs.stop(&child, 1).unwrap();
         }
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
@@ -1085,7 +1139,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut events = controller.api_updates.subscribe();
+        let mut events = Completions::new(&controller);
         let mut settling =
             Box::pin(lease.drain_outcome(Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn))));
         assert!(futures::poll!(&mut settling).is_pending());
@@ -1126,9 +1180,7 @@ mod tests {
             checkpoint: Some(checkpoint),
             projection_commit: None,
         });
-        let Event::Completed(completion) = events.try_recv().unwrap() else {
-            panic!("terminal event");
-        };
+        let completion = events.try_recv().unwrap();
         assert_eq!(completion.request_id, old_id);
         assert!(events.try_recv().is_err());
         let successor = controller.acquire_prompt().unwrap();
@@ -1203,7 +1255,7 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(2), child_started.notified())
             .await
             .unwrap();
-        let mut events = controller.api_updates.subscribe();
+        let mut events = Completions::new(&controller);
         // This is the exact frontend Ctrl+C/disconnect path: no controller cancel.
         token.cancel();
         tokio::select! {
@@ -1214,12 +1266,10 @@ mod tests {
         assert!(!running.is_finished());
         assert!(controller.acquire_prompt().is_err());
         assert!(!runs.snapshot(&child).unwrap().status.is_terminal());
-        while let Ok(event) = events.try_recv() {
-            assert!(
-                !matches!(event, Event::Completed(_)),
-                "no terminal before child cleanup"
-            );
-        }
+        assert!(
+            events.try_recv().is_err(),
+            "no terminal before child cleanup"
+        );
         barrier.release.cancel();
         let completion = tokio::time::timeout(std::time::Duration::from_secs(2), running)
             .await
@@ -1236,11 +1286,7 @@ mod tests {
         );
         let id = completion.id.clone();
         drop(completion);
-        let terminal = loop {
-            if let Event::Completed(completion) = events.try_recv().unwrap() {
-                break completion;
-            }
-        };
+        let terminal = events.try_recv().unwrap();
         assert_eq!(terminal.request_id, id);
         assert_eq!(terminal.stop_reason, "cancelled");
         assert!(events.try_recv().is_err());
@@ -1314,7 +1360,7 @@ mod tests {
             .reserve(&config.id)
             .unwrap()
             .attach(controller.clone());
-        let mut events = controller.api_updates.subscribe();
+        let mut events = Completions::new(&controller);
         let id = controller
             .submit(RunInput::new("wait for cancellation"), InputDelivery::Start)
             .await
@@ -1337,11 +1383,7 @@ mod tests {
             .unwrap();
         assert!(drained.is_cancelled());
         assert!(controller.host.lock().await.is_none());
-        let completion = loop {
-            if let Event::Completed(completion) = events.recv().await.unwrap() {
-                break completion;
-            }
-        };
+        let completion = events.recv().await.unwrap();
         assert_eq!(completion.request_id, id);
         assert_eq!(completion.stop_reason, "cancelled");
         assert!(completion.error.is_none());
@@ -1379,16 +1421,14 @@ mod tests {
             .unwrap()
             .id;
         controller.cancel_queued_inputs();
-        let mut events = controller.api_updates.subscribe();
+        let mut events = Completions::new(&controller);
         let mut flush = Box::pin(controller.flush_cancelled_requests());
         assert!(futures::poll!(&mut flush).is_pending());
         drop(flush);
         assert_eq!(controller.follow_ups.late_cancelled_count(), 1);
         controller.flush_cancelled_requests().await.unwrap();
         assert_eq!(controller.follow_ups.late_cancelled_count(), 0);
-        let Event::Completed(completion) = events.try_recv().unwrap() else {
-            panic!("cancellation must be delivered after persistence");
-        };
+        let completion = events.try_recv().unwrap();
         assert_eq!(completion.request_id, id);
         assert_eq!(completion.stop_reason, "cancelled");
         let projection = controller.projection().await.unwrap();
@@ -1676,7 +1716,7 @@ mod tests {
         ));
         let frontend = opening.attach(controller.clone());
         let plugin = runtime.sessions.get(&config.id).unwrap();
-        let mut events = controller.api_updates.subscribe();
+        let mut events = Completions::new(&controller);
         let lease = controller.acquire_prompt().unwrap();
         let queued = controller
             .submit(RunInput::new("plugin follow-up"), InputDelivery::FollowUp)
@@ -1706,9 +1746,8 @@ mod tests {
         drop(completed);
         let completion = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
-                if let Event::Completed(completion) = events.recv().await.unwrap()
-                    && completion.request_id == queued
-                {
+                let completion = events.recv().await.unwrap();
+                if completion.request_id == queued {
                     break completion;
                 }
             }

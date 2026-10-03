@@ -56,7 +56,7 @@ async fn guidance_is_not_delivered_while_the_real_driver_is_cleaning_up() {
         let id = runs.launch_with_cleanup_barrier(cleanup.clone());
         wait_for_calls(&observed, 1).await;
         if stopped {
-            runs.stop(&id).unwrap();
+            runs.stop(&id, 1).unwrap();
         } else {
             observed.release(1);
         }

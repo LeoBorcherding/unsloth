@@ -1,4 +1,4 @@
-package mimir:presentation@2.0.0;
+package mimir:presentation@3.0.0;
 
 interface types {
     enum image-detail { auto, low, high }
@@ -20,11 +20,23 @@ interface types {
         turns: u32, timeout-ms: option<u64>, remaining-ms: option<u64>, phase: string,
         tool-uses: u32, tokens: u64, context-percent: option<u8>, compactions: u32, elapsed-ms: u64,
     }
+    /// Public meaning of a tool's result for frontends that render it directly.
+    enum tool-semantic-content { answer-markdown, report-markdown }
+    /// Adjacent calls from one model turn that share `key` render as one row:
+    /// "<label> · <item>, <item>".
+    record tool-row-group { key: string, label: string, item: string }
+    /// How a running call reads in the transcript. `title` replaces the
+    /// catalog title while it runs; a quiet call shows only with details
+    /// expanded, unless it fails.
+    record tool-row-style { title: option<string>, quiet: bool, group: option<tool-row-group> }
     /// Resolved display semantics. Never part of a model-facing tool definition.
+    /// `running-title`, `quiet` and `group` are the call's latest row style.
+    /// Renderers use these values rather than guessing from tool names.
     record tool-presentation {
-        title: string, display-kind: tool-display-kind, summary: option<string>,
-        locations: list<tool-location>, result-state: tool-result-state,
+        title: string, running-title: option<string>, display-kind: tool-display-kind,
+        summary: option<string>, locations: list<tool-location>, result-state: tool-result-state,
         preview: tool-preview-policy, subagent: option<subagent-run-presentation>,
+        semantic-content: option<tool-semantic-content>, quiet: bool, group: option<tool-row-group>,
     }
     /// Explicit final overrides; generic/full are values, not missing-field sentinels.
     record tool-presentation-override {

@@ -692,8 +692,8 @@ impl SessionEntry {
         )
     }
 
-    pub(crate) fn into_parts(self) -> (String, Option<String>, String, SessionEntryPayload) {
-        (self.id, self.parent_id, self.timestamp, self.payload)
+    pub(crate) fn payload(&self) -> &SessionEntryPayload {
+        &self.payload
     }
 }
 
@@ -794,6 +794,9 @@ pub struct SessionPromptCommand {
     pub images: Vec<PromptCommandImage>,
     pub prompt_intent: PromptIntent,
     pub task_intent: TaskIntent,
+    /// The submitter's opaque idempotency key; a repeated key names this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

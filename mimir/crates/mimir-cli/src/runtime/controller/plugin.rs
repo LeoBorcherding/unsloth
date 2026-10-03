@@ -3,11 +3,15 @@
 #[cfg(test)]
 mod access_tests;
 #[cfg(test)]
+mod admission_tests;
+#[cfg(test)]
 mod catalog_tests;
 
+mod children;
 mod context;
+mod entries;
+pub(super) use entries::EntryCache;
 mod mcp;
-mod messages;
 #[cfg(test)]
 mod skill_tests;
 use api::PluginMcpAttachment as _;
@@ -18,7 +22,6 @@ use async_trait::async_trait;
 use mimir_agent::{RunSkill, SessionMode};
 use mimir_memory::JsonlSessionStore;
 use mimir_plugin::session_control::{self as api, PluginSession, SessionControl, SessionError};
-use tokio::sync::{broadcast, mpsc};
 
 use crate::{
     runtime::{
@@ -126,6 +129,7 @@ impl PluginSession for SessionAccess {
             .command_snapshot()
             .map_err(|_| SessionError::Closed)?
             .descriptors()
+            .filter(|d| !d.terminal_only)
             .map(|d| Descriptor {
                 name: d.name.clone(),
                 description: d.description.clone(),
@@ -369,12 +373,29 @@ impl PluginSession for SessionAccess {
         Ok(())
     }
 
-    async fn read_messages(
+    fn open_view(
         &self,
-        selection: api::MessageSelection,
-    ) -> Result<api::MessagePage, SessionError> {
-        let controller = self.controller()?;
-        messages::read(&controller, selection).await
+        detail: api::ViewDetail,
+    ) -> Result<Box<dyn mimir_plugin::session_control::SessionView>, SessionError> {
+        self.controller()?.open_view(detail)
+    }
+
+    async fn state(&self) -> Result<api::ViewState, SessionError> {
+        self.controller()?.view_state().await
+    }
+
+    async fn read_entries(
+        &self,
+        selection: api::EntrySelection,
+    ) -> Result<api::EntryPage, SessionError> {
+        entries::read(&*self.controller()?, selection).await
+    }
+
+    async fn read_entry_chunk(
+        &self,
+        selection: api::ChunkSelection,
+    ) -> Result<api::EntryChunk, SessionError> {
+        entries::chunk(&*self.controller()?, selection).await
     }
 
     async fn context_snapshot(
@@ -385,113 +406,85 @@ impl PluginSession for SessionAccess {
         context::snapshot(&controller, selection).await
     }
 
-    async fn snapshot(&self) -> Result<api::Snapshot, SessionError> {
+    fn skills(&self) -> Result<Vec<api::SkillDescription>, SessionError> {
+        Ok(skill_descriptions(
+            &self.controller()?.presentation().prompt_context,
+        ))
+    }
+
+    async fn plan(&self) -> Result<Option<api::PlanArtifact>, SessionError> {
         let controller = self.controller()?;
         let projection = controller
-            .projection()
+            .memory
+            .resume_session(&controller.session_id)
             .await
-            .map_err(SessionError::Failed)?;
-        let plan = snapshot_plan(
+            .map_err(|error| {
+                SessionError::Failed(format!("failed to read session plan: {error}"))
+            })?;
+        snapshot_plan(
             &controller.cwd,
             &controller.session_id,
             projection.latest_plan_lifecycle.as_ref(),
         )
-        .map_err(SessionError::Failed)?;
-        let api::SessionStatus {
-            info,
-            configuration,
-            active_request,
-            requests,
-            goal,
-            user_request,
-        } = session_status(&controller, &projection);
-        Ok(api::Snapshot {
-            info,
-            configuration,
-            active_request,
-            requests,
-            goal,
-            messages: projection
-                .display_items
-                .iter()
-                .filter_map(|entry| match &entry.item {
-                    mimir_memory::SessionDisplayItem::Message(message) => Some(
-                        crate::agent::guest_interception_codec::message_to_wit(message),
-                    ),
-                    _ => None,
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(SessionError::Failed)?,
-
-            skills: skill_descriptions(&controller.presentation().prompt_context),
-            plan,
-            user_request,
-        })
+        .map_err(SessionError::Failed)
     }
 
-    async fn status(&self) -> Result<api::SessionStatus, SessionError> {
-        let controller = self.controller()?;
-        let projection = controller
-            .projection()
-            .await
-            .map_err(SessionError::Failed)?;
-        Ok(session_status(&controller, &projection))
+    async fn children(&self) -> Result<Vec<api::ChildInfo>, SessionError> {
+        self.controller()?.view_children().await
     }
 
-    fn subscribe(
+    fn child_outcome(
         &self,
-        detail: api::EventDetail,
-    ) -> Result<mpsc::Receiver<api::Event>, SessionError> {
-        let controller = self.controller()?;
-        let mut updates = controller.api_updates.subscribe();
-        let (sender, receiver) = mpsc::channel(64);
-        tokio::spawn(async move {
-            loop {
-                let event = tokio::select! {
-                    () = sender.closed() => return,
-                    event = updates.recv() => match event {
-                        Ok(event) => event,
-                        Err(broadcast::error::RecvError::Lagged(_)) => api::Event::Resync,
-                        Err(broadcast::error::RecvError::Closed) => return,
-                    },
-                };
-                // Filter before queueing so skipped events never reach guest memory.
-                if detail == api::EventDetail::Lifecycle && !lifecycle_event(&event) {
-                    continue;
-                }
-                if sender.send(event).await.is_err() {
-                    return;
-                }
-            }
-        });
-        Ok(receiver)
+        handle: &str,
+        attempt: u32,
+    ) -> Result<Option<api::ChildOutcome>, SessionError> {
+        children::outcome(&*self.controller()?, handle, attempt)
+    }
+
+    fn steer_child(
+        &self,
+        handle: &str,
+        attempt: u32,
+        text: String,
+    ) -> Result<api::ChildControl, SessionError> {
+        children::steer(&*self.controller()?, handle, attempt, text)
+    }
+
+    fn stop_child(&self, handle: &str, attempt: u32) -> Result<api::ChildControl, SessionError> {
+        children::stop(&*self.controller()?, handle, attempt)
     }
 
     async fn prompt(
         &self,
         input: api::Input,
         delivery: api::Delivery,
+        submission_key: Option<String>,
     ) -> Result<String, SessionError> {
         let controller = self.controller()?;
-        let (_, supports_images) = controller
-            .input_context()
-            .map_err(|_| SessionError::Closed)?;
-        if !supports_images && !input.images.is_empty() {
-            return Err(SessionError::Invalid(
-                "selected model does not accept image input".into(),
-            ));
+        if let Some(key) = &submission_key
+            && (key.is_empty() || key.len() > MAX_SUBMISSION_KEY_BYTES)
+        {
+            return Err(SessionError::Invalid(format!(
+                "submission key must be 1..={MAX_SUBMISSION_KEY_BYTES} bytes"
+            )));
         }
-        let input = super::plugin_input(input).map_err(SessionError::Invalid)?;
+        let delivery = match delivery {
+            api::Delivery::Start => super::InputDelivery::Start,
+            api::Delivery::FollowUp => super::InputDelivery::FollowUp,
+        };
         controller
-            .submit(
-                input,
-                match delivery {
-                    api::Delivery::Start => super::InputDelivery::Start,
-                    api::Delivery::FollowUp => super::InputDelivery::FollowUp,
-                },
-            )
+            .submit_keyed(submission_key, delivery, || {
+                let (_, supports_images) = controller
+                    .input_context()
+                    .map_err(|_| SessionError::Closed)?;
+                if !supports_images && !input.images.is_empty() {
+                    return Err(SessionError::Invalid(
+                        "selected model does not accept image input".into(),
+                    ));
+                }
+                super::plugin_input(input).map_err(SessionError::Invalid)
+            })
             .await
-            .map(|receipt| receipt.id)
     }
 
     fn notify(
@@ -576,11 +569,13 @@ impl PluginSession for SessionAccess {
     }
 }
 
-/// Status shared by snapshots; it never converts conversation messages.
-fn session_status(
+const MAX_SUBMISSION_KEY_BYTES: usize = 256;
+
+/// Host-confirmed state from one saved projection plus live admission state.
+pub(super) fn view_state(
     controller: &super::SessionController,
     projection: &mimir_memory::SessionProjectionSnapshot,
-) -> api::SessionStatus {
+) -> api::ViewState {
     let lifecycle = controller
         .lifecycle
         .lock()
@@ -592,7 +587,7 @@ fn session_status(
         .as_ref()
         .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
     let queued = controller.follow_ups.ids();
-    api::SessionStatus {
+    api::ViewState {
         info: api::SessionInfo {
             id: controller.session_id.clone(),
             cwd: controller.cwd.display().to_string(),
@@ -623,13 +618,34 @@ fn session_status(
                 api::RequestInfo {
                     id: command.command_id.clone(),
                     status,
+                    submission_key: command.submission_key.clone(),
                 }
             })
             .collect(),
+        plan: projection
+            .latest_plan_lifecycle
+            .as_ref()
+            .map(|lifecycle| api::PlanSummary {
+                id: lifecycle.artifact.plan_id.clone(),
+                name: lifecycle.artifact.display_name.clone(),
+                status: plan_status(lifecycle.status),
+            }),
         goal: projection.goal.as_ref().map(goal_info),
         user_request: user_request
             .as_ref()
             .map(crate::runtime::host::observation::guest_user_request),
+    }
+}
+
+pub(super) const fn plan_status(status: mimir_memory::PlanLifecycleStatus) -> api::PlanStatus {
+    use mimir_memory::PlanLifecycleStatus as Status;
+    match status {
+        Status::ReviewPending => api::PlanStatus::ReviewPending,
+        Status::SavedStopped => api::PlanStatus::SavedStopped,
+        Status::Accepted => api::PlanStatus::Accepted,
+        Status::Implementing => api::PlanStatus::Implementing,
+        Status::Completed => api::PlanStatus::Completed,
+        Status::Abandoned => api::PlanStatus::Abandoned,
     }
 }
 
@@ -679,37 +695,11 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
     }
 }
 
-/// Lifecycle subscribers observe request and tool progress, not streamed content.
-fn lifecycle_event(event: &api::Event) -> bool {
-    use mimir_plugin::session_observation::Event as Observed;
-    match event {
-        api::Event::Completed(_) | api::Event::Configured(_) | api::Event::Resync => true,
-        api::Event::Display(_) => false,
-        api::Event::Observation(observation) => matches!(
-            observation.event,
-            Observed::InputAccepted(_)
-                | Observed::TurnStarted(_)
-                | Observed::TurnCompleted(_)
-                | Observed::ToolStarted(_)
-                | Observed::ToolCompletionStatus(_)
-                | Observed::UserRequestReady(_)
-                | Observed::ToolApprovalRequested(_)
-                | Observed::ToolApprovalSettled(_)
-                | Observed::Status(_)
-                | Observed::ModelRequestStarted(_)
-                | Observed::TokenWarning(_)
-                | Observed::ModelRetryScheduled(_)
-                | Observed::RunError(_)
-        ),
-    }
-}
-
 pub(super) fn snapshot_plan(
     cwd: &std::path::Path,
     session_id: &str,
     lifecycle: Option<&mimir_memory::SessionPlanLifecycle>,
 ) -> Result<Option<api::PlanArtifact>, String> {
-    use mimir_memory::PlanLifecycleStatus as Status;
     let Some(lifecycle) = lifecycle else {
         return Ok(None);
     };
@@ -720,14 +710,7 @@ pub(super) fn snapshot_plan(
     else {
         return Ok(None);
     };
-    let status = match lifecycle.status {
-        Status::ReviewPending => api::PlanStatus::ReviewPending,
-        Status::SavedStopped => api::PlanStatus::SavedStopped,
-        Status::Accepted => api::PlanStatus::Accepted,
-        Status::Implementing => api::PlanStatus::Implementing,
-        Status::Completed => api::PlanStatus::Completed,
-        Status::Abandoned => api::PlanStatus::Abandoned,
-    };
+    let status = plan_status(lifecycle.status);
     let (sections, stages) =
         crate::runtime::host::observation::guest_plan_parts(&document.proposal);
     Ok(Some(api::PlanArtifact {
@@ -749,10 +732,11 @@ impl SessionControl for RuntimeHost {
         Ok(Arc::new(SessionAccess::Ambient(self.sessions.current(id)?)))
     }
 
-    fn catalog(&self) -> Vec<api::ProviderChoice> {
+    async fn catalog(&self, cwd: String) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        let cwd = session_directory(cwd.into()).await?;
         let (mut config, _) = SessionConfig::for_cwd_with_launch_options(
             self.config_store(),
-            std::env::current_dir().unwrap_or_default(),
+            cwd,
             None,
             crate::trust::ProjectTrustInteraction::Headless,
         );
@@ -762,10 +746,17 @@ impl SessionControl for RuntimeHost {
         let (credentials, _) = self.config_store().load_auth();
         let selectable = crate::llm::connection::selectable_model_rows(&config, &credentials)
             .into_iter()
-            .filter(|row| !row.model_id.trim().is_empty())
+            .filter(|row| {
+                !row.model_id.trim().is_empty()
+                    && !crate::llm::connection::model_is_hidden(
+                        &config,
+                        &row.provider_id,
+                        &row.model_id,
+                    )
+            })
             .map(|row| (row.provider_id, row.model_id))
             .collect::<std::collections::HashSet<_>>();
-        config::provider_choices(&config)
+        Ok(config::provider_choices(&config)
             .into_iter()
             .filter_map(|mut provider| {
                 provider
@@ -796,7 +787,7 @@ impl SessionControl for RuntimeHost {
                     })
                     .collect(),
             })
-            .collect()
+            .collect())
     }
 
     async fn list(
@@ -804,15 +795,9 @@ impl SessionControl for RuntimeHost {
         cwd: Option<String>,
         cursor: Option<String>,
     ) -> Result<api::SessionPage, SessionError> {
+        // The folder rule keeps listings for removed workspaces.
         let cwd = match cwd {
-            Some(cwd) => {
-                // Match session creation while retaining listings for removed workspaces.
-                Some(
-                    tokio::fs::canonicalize(&cwd)
-                        .await
-                        .unwrap_or_else(|_| cwd.into()),
-                )
-            }
+            Some(cwd) => Some(session_cwd(cwd.into()).await?),
             None => None,
         };
         let listing = JsonlSessionStore::discover_sessions(
@@ -975,15 +960,23 @@ impl RuntimeHost {
     }
 }
 
-/// The canonical folder a plugin asked a session to run in.
-async fn session_directory(cwd: PathBuf) -> Result<PathBuf, SessionError> {
-    let cwd = tokio::fs::canonicalize(cwd)
+async fn session_cwd(cwd: PathBuf) -> Result<PathBuf, SessionError> {
+    tokio::task::spawn_blocking(move || mimir_memory::session_cwd(&cwd))
         .await
-        .map_err(|error| SessionError::Invalid(format!("invalid session directory: {error}")))?;
-    if !cwd.is_dir() {
-        return Err(SessionError::Invalid(
-            "session directory is not a folder".into(),
-        ));
+        .map_err(|error| SessionError::Failed(format!("folder lookup failed: {error}")))
+}
+
+/// The existing folder a session runs in, under the shared folder identity.
+async fn session_directory(cwd: PathBuf) -> Result<PathBuf, SessionError> {
+    let cwd = session_cwd(cwd).await?;
+    if !tokio::fs::metadata(&cwd)
+        .await
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(SessionError::Invalid(format!(
+            "session directory is not an existing folder: {}",
+            cwd.display()
+        )));
     }
     Ok(cwd)
 }

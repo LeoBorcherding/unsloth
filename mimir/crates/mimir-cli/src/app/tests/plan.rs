@@ -1474,10 +1474,10 @@ async fn realtime_follow_up_defers_plan_binding_until_the_shared_run_boundary() 
     assert_eq!(
         app.state
             .transcript
-            .optimistic_user_turns()
+            .pending_inputs()
             .last()
-            .map(crate::state::OptimisticUserTurn::text_content),
-        Some("tighten scope".to_string())
+            .map(crate::state::PendingInput::text),
+        Some("tighten scope")
     );
     assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.view.dirty);

@@ -93,6 +93,8 @@ pub(crate) struct CommandDescriptor {
     pub(crate) availability: CommandAvailability,
     // Native lifecycle actions may remain invocable without being suggested.
     suggest_while_busy: bool,
+    /// Only the native terminal UI can carry out this command.
+    pub(crate) terminal_only: bool,
 }
 
 impl CommandDescriptor {
@@ -110,7 +112,13 @@ impl CommandDescriptor {
             order,
             availability: CommandAvailability::IdleOnly,
             suggest_while_busy: true,
+            terminal_only: false,
         }
+    }
+
+    pub(crate) fn terminal_only(mut self) -> Self {
+        self.terminal_only = true;
+        self
     }
 
     pub(crate) fn availability(mut self, availability: CommandAvailability) -> Self {
@@ -805,6 +813,10 @@ impl AcceptedCommand {
 
     pub(crate) fn is_native(&self) -> bool {
         self.entry.owner.namespace.is_none()
+    }
+
+    pub(crate) fn is_terminal_only(&self) -> bool {
+        self.entry.descriptor.terminal_only
     }
 
     /// Only non-submitting native goal actions bypass model admission.

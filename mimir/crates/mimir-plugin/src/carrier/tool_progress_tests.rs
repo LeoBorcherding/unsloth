@@ -190,20 +190,25 @@ async fn non_execution_and_expired_contexts_cannot_report() {
 fn style_row(
     store: &mut GuestStore,
     context: &CallContext,
-    style: wit::RowStyle,
+    style: crate::presentation_types::ToolRowStyle,
 ) -> Result<(), String> {
     <GuestStore as wit::Host>::style_row(store, Resource::new_borrow(context.rep()), style)
 }
 
-fn row_style(title: Option<&str>, group: Option<(&str, &str, &str)>) -> wit::RowStyle {
-    wit::RowStyle {
+fn row_style(
+    title: Option<&str>,
+    group: Option<(&str, &str, &str)>,
+) -> crate::presentation_types::ToolRowStyle {
+    crate::presentation_types::ToolRowStyle {
         title: title.map(Into::into),
         quiet: true,
-        group: group.map(|(key, label, item)| wit::RowGroup {
-            key: key.into(),
-            label: label.into(),
-            item: item.into(),
-        }),
+        group: group.map(
+            |(key, label, item)| crate::presentation_types::ToolRowGroup {
+                key: key.into(),
+                label: label.into(),
+                item: item.into(),
+            },
+        ),
     }
 }
 

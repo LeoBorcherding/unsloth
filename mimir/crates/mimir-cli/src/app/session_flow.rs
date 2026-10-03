@@ -46,11 +46,12 @@ impl App {
     fn spawn_sessions_listing(&mut self, request_id: u64) {
         self.pending_sessions_request = Some(request_id);
         let dir = self.session.config.dir.clone();
+        let cwd = self.session.config.cwd.clone();
         let sender = self.events.sender();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let task_cancellation = cancellation.clone();
         let handle = tokio::spawn(async move {
-            let result = mimir_memory::JsonlSessionStore::new(&dir)
+            let result = mimir_memory::JsonlSessionStore::with_cwd(&dir, &cwd)
                 .sessions(task_cancellation)
                 .await
                 .map_err(|error| error.to_string());
@@ -174,8 +175,8 @@ impl App {
         );
     }
 
-    pub(super) fn stop_subagent(&mut self, run_id: &str) {
-        let _ = self.subagents.stop(run_id);
+    pub(super) fn stop_subagent(&mut self, run_id: &str, attempt: u32) {
+        let _ = self.subagents.stop(run_id, attempt);
         self.refresh_agents_overlay();
     }
 

@@ -77,6 +77,17 @@ pub struct SessionDisplayEntry {
     pub item: SessionDisplayItem,
 }
 
+/// The public transcript of one immutable journal cut.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionDisplayCut {
+    /// Normalized cut; `Root` for an empty journal.
+    pub leaf: SessionLeafTarget,
+    /// Journal entry IDs from the root to the cut, in order.
+    pub path: Vec<String>,
+    /// Public entries on that path, in path order.
+    pub entries: Vec<SessionDisplayEntry>,
+}
+
 /// Display item for rebuilding the active visible transcript.
 #[expect(
     clippy::large_enum_variant,

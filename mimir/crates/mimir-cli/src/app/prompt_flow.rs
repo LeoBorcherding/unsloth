@@ -144,7 +144,7 @@ impl App {
         if steered {
             let id = input.prompt_command_id().expect("accepted input has an id");
             if !self.applied_steering_before_receipt.remove(id) {
-                self.state.push_optimistic_user(id, text);
+                self.state.push_pending_input(id, text);
             }
         } else {
             if self.session.stream_kind == Some(crate::session::ActiveStreamKind::AgentTurn) {
@@ -152,7 +152,7 @@ impl App {
                 self.state.clear_active_user_requests();
                 self.state.view.clear_model_retry();
             }
-            self.state.push_optimistic_user(
+            self.state.push_pending_input(
                 input
                     .prompt_command_id()
                     .expect("accepted input has an id")
@@ -170,7 +170,7 @@ impl App {
         if self.state.transcript.commit_assistant() {
             self.state.stats.record_assistant_turn();
         }
-        if !self.state.promote_optimistic_user(id) {
+        if !self.state.promote_pending_input(id) {
             self.state.push_user(visible_text);
             self.applied_steering_before_receipt.insert(id.to_string());
         }
@@ -178,7 +178,7 @@ impl App {
 
     pub(super) async fn cancel_pending_follow_ups(&mut self) {
         for id in self.controller().cancel_queued_inputs() {
-            self.state.discard_optimistic_user(&id);
+            self.state.discard_pending_input(&id);
         }
         if let Err(error) = self.controller().flush_cancelled_requests().await {
             self.state.push_system(error);

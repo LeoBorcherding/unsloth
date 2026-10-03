@@ -84,7 +84,7 @@ fn installed_frontend_runs_native_tools_and_restores_authoritative_history() {
     install(&sandbox);
     let mut frontend = FrontendProcess::spawn(&sandbox);
     let session = create(&mut frontend, 1, "one", sandbox.project());
-    frontend.call(2, "subscribe", json!({"handle":"one"}));
+    frontend.call(2, "view", json!({"handle":"one"}));
     let request = frontend.prompt(3, "one", "write evidence then answer", "start");
     agent_request(&provider).tool(
         "write-evidence",
@@ -101,9 +101,9 @@ fn installed_frontend_runs_native_tools_and_restores_authoritative_history() {
     let second = frontend.prompt(4, "one", "answer again", "start");
     agent_request(&provider).text("same answer");
     frontend.completed(&second);
-    let snapshot = frontend.call(5, "snapshot", json!({"handle":"one"}));
+    let snapshot = frontend.call(5, "history", json!({"handle":"one"}));
     assert_eq!(
-        snapshot["messages"]
+        snapshot["entries"]
             .as_array()
             .unwrap()
             .iter()
@@ -122,10 +122,72 @@ fn installed_frontend_runs_native_tools_and_restores_authoritative_history() {
     frontend.finish();
     let mut reopened = FrontendProcess::spawn(&sandbox);
     reopened.call(1, "open", json!({"handle":"one","session":session}));
-    let restored = reopened.call(2, "snapshot", json!({"handle":"one"}));
-    assert_eq!(restored["messages"], snapshot["messages"]);
+    let restored = reopened.call(2, "history", json!({"handle":"one"}));
+    assert_eq!(restored["entries"], snapshot["entries"]);
+    assert_eq!(
+        restored["cut"], snapshot["cut"],
+        "reopening reads the same saved cut"
+    );
     provider.assert_no_request();
     reopened.finish();
+}
+
+#[test]
+fn a_second_process_opens_a_conversation_only_after_its_owner_closes_it() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    install(&sandbox);
+    let mut owner = FrontendProcess::spawn(&sandbox);
+    let session = create(&mut owner, 1, "one", sandbox.project());
+    owner.call(2, "view", json!({"handle":"one"}));
+    let request = owner.prompt(3, "one", "remember this", "start");
+    agent_request(&provider).text("remembered");
+    owner.completed(&request);
+
+    let mut second = FrontendProcess::spawn(&sandbox);
+    second.send(1, "open", json!({"handle":"one","session":session}));
+    let refused = second.response(1);
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("another Mimir process")),
+        "{refused}"
+    );
+    let catalog = second.call(2, "catalog", json!({"cwd":sandbox.project()}));
+    assert!(
+        catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|provider| provider["id"] == "process-test"),
+        "{catalog}"
+    );
+    assert_eq!(owner.call(4, "close", json!({"handle":"one"})), "closed");
+    second.call(3, "open", json!({"handle":"one","session":session}));
+    let history = second.call(4, "history", json!({"handle":"one"}));
+    assert!(history["entries"].to_string().contains("remembered"));
+    second.call(5, "view", json!({"handle":"one"}));
+    let repeated = second.call(6, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[]},"delivery":"start","key":"client-1"}));
+    agent_request(&provider).text("ran once");
+    second.completed(repeated.as_str().unwrap());
+    let again = second.call(7, "prompt", json!({"handle":"one","input":{"text":"once","images":[],"skills":[]},"delivery":"start","key":"client-1"}));
+    assert_eq!(
+        again, repeated,
+        "a repeated submission key never runs again"
+    );
+    let state = second.call(8, "state", json!({"handle":"one"}));
+    assert_eq!(
+        state["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|request| request["submission_key"] == "client-1")
+            .count(),
+        1
+    );
+    provider.assert_no_request();
+    owner.finish();
+    second.finish();
 }
 
 #[test]
@@ -137,8 +199,8 @@ fn exact_cancellation_preserves_queued_and_cross_session_work() {
     let first = create(&mut frontend, 1, "one", sandbox.project());
     let second = create(&mut frontend, 2, "two", sandbox.project());
     assert_ne!(first, second);
-    frontend.call(3, "subscribe", json!({"handle":"one"}));
-    frontend.call(4, "subscribe", json!({"handle":"two"}));
+    frontend.call(3, "view", json!({"handle":"one"}));
+    frontend.call(4, "view", json!({"handle":"two"}));
     let active = frontend.prompt(5, "one", "held first", "start");
     let held = agent_request(&provider);
     frontend.send(6, "prompt", json!({"handle":"one","input":{"text":"must reject busy","images":[],"skills":[]},"delivery":"start"}));
@@ -165,25 +227,25 @@ fn exact_cancellation_preserves_queued_and_cross_session_work() {
     held_other.text("other session completed");
     frontend.completed(&queued);
     frontend.completed(&other);
-    let one = frontend.call(11, "snapshot", json!({"handle":"one"}));
-    let two = frontend.call(12, "snapshot", json!({"handle":"two"}));
+    let one = frontend.call(11, "history", json!({"handle":"one"}));
+    let two = frontend.call(12, "history", json!({"handle":"two"}));
     assert!(
-        one["messages"]
+        one["entries"]
             .to_string()
             .contains("queued successor completed")
     );
     assert!(
-        !one["messages"]
+        !one["entries"]
             .to_string()
             .contains("other session completed")
     );
     assert!(
-        !one["messages"]
+        !one["entries"]
             .to_string()
             .contains("cancelled transport cannot append")
     );
     assert!(
-        two["messages"]
+        two["entries"]
             .to_string()
             .contains("other session completed")
     );
@@ -248,34 +310,36 @@ fn sdk_commands_control_shared_sessions_and_native_tools_without_model_admission
         "during held model"
     );
     frontend.call(8, "open", json!({"handle":"child","session":child_id}));
-    frontend.call(9, "subscribe", json!({"handle":"child"}));
+    frontend.call(9, "view", json!({"handle":"child"}));
     probe(&mut frontend, 10, &json!({"action":"drop","name":"work"}));
     probe(&mut frontend, 11, &json!({"action":"drop","name":"second"}));
     held.text("frontend still owns the session");
     frontend.completed(active["accepted"].as_str().unwrap());
-    let snapshot = frontend.call(12, "snapshot", json!({"handle":"child"}));
+    let snapshot = frontend.call(12, "history", json!({"handle":"child"}));
     assert!(
-        snapshot["messages"]
+        snapshot["entries"]
             .to_string()
             .contains("frontend still owns the session")
     );
-    let parent = frontend.call(13, "snapshot", json!({"handle":"parent"}));
+    let parent = frontend.call(13, "history", json!({"handle":"parent"}));
     // The explicitly invoked parent read_file owns a durable tool round. Only
     // that round belongs here: command Display responses are not messages.
-    let messages = parent["messages"].as_array().unwrap();
+    let entries = parent["entries"].as_array().unwrap();
     assert_eq!(
-        messages.len(),
+        entries.len(),
         2,
-        "Display must not add transcript messages: {parent}"
+        "Display must not add transcript entries: {parent}"
     );
-    let blocks = messages[0]["assistant"]["content"]["blocks"]
+    let blocks = entries[0]["item"]["message"]["assistant"]["content"]["blocks"]
         .as_array()
         .unwrap();
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0]["tool_call"]["name"], "read_file");
-    assert_eq!(messages[1]["tool_result"]["tool_name"], "read_file");
-    assert_eq!(messages[1]["tool_result"]["is_error"], false);
-    assert!(parent["requests"].as_array().unwrap().is_empty());
+    let result = &entries[1]["item"]["message"]["tool_result"];
+    assert_eq!(result["tool_name"], "read_file");
+    assert_eq!(result["is_error"], false);
+    let state = frontend.call(14, "state", json!({"handle":"parent"}));
+    assert!(state["requests"].as_array().unwrap().is_empty());
     frontend.finish();
 }
 
@@ -315,7 +379,7 @@ fn eof_and_interrupt_await_native_process_cleanup() {
     for interrupt in [false, true] {
         let mut frontend = FrontendProcess::spawn(&sandbox);
         create(&mut frontend, 1, "one", sandbox.project());
-        frontend.call(2, "subscribe", json!({"handle":"one"}));
+        frontend.call(2, "view", json!({"handle":"one"}));
         frontend.prompt(3, "one", "hold a native process", "start");
         let pid_path: PathBuf =
             sandbox

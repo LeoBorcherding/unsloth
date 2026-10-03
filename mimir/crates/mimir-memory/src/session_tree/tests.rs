@@ -132,6 +132,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
             images: Vec::new(),
             prompt_intent: PromptIntent::Continue,
             task_intent: TaskIntent::AutoRoute,
+            submission_key: None,
         }),
         SessionEntryPayload::RunLifecycle(run_lifecycle("run-1", RunLifecycleStatus::Completed)),
         SessionEntryPayload::PlanLifecycle(SessionPlanLifecycle {
@@ -439,6 +440,7 @@ fn prompt_command_entry(
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
+            submission_key: None,
         },
     )
 }
@@ -569,6 +571,7 @@ fn hidden_goal_continuation_is_valid_but_empty_ordinary_requests_are_not() {
         task_intent: TaskIntent::Goal {
             goal: mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-1"), None),
         },
+        submission_key: None,
     };
     validate_prompt_command("resume", &command).expect("typed goal resume has no visible text");
     let restored = serde_json::from_value(serde_json::to_value(&command).unwrap()).unwrap();
@@ -610,6 +613,7 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
         images: Vec::new(),
         prompt_intent: PromptIntent::Continue,
         task_intent: TaskIntent::AutoRoute,
+        submission_key: None,
     };
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("Inspect auth")),
@@ -1487,6 +1491,7 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
         images: Vec::new(),
         prompt_intent: PromptIntent::Continue,
         task_intent: TaskIntent::AutoRoute,
+        submission_key: None,
     };
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("completed request")),

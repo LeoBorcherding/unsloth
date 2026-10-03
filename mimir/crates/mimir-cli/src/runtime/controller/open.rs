@@ -8,6 +8,10 @@ use crate::runtime::{RuntimeHost, SessionHost, SessionHostOpen, config::SessionC
 use color_eyre::eyre::{Report, eyre};
 
 impl RuntimeHost {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "every executable open shares this one reservation, lease and recovery boundary"
+    )]
     pub(crate) async fn open_controller(
         &self,
         mut request: SessionHostOpen,
@@ -26,6 +30,7 @@ impl RuntimeHost {
             .sessions
             .reserve(&request.session_config.id)
             .map_err(ConfigurationError::InvalidState)?;
+        let lease = lease(&request.session_config)?;
         let runtime = self.clone();
         // The reservation tracks this owned task through process shutdown. A
         // cancelled caller cannot drop a partially composed plugin Context.
@@ -95,11 +100,13 @@ impl RuntimeHost {
                 host,
                 Arc::new(Mutex::new(CancellationToken::new())),
             ));
+            controller.hold_lease(lease);
             if watch_plugins {
                 controller.watch_plugin_catalog();
             }
             let initialized = async {
                 controller.persist_goal_changes().await?;
+                controller.seed_view_children().await;
                 // Fix the initial target before any attachment/request is exposed.
                 let _commit = controller.observation_broker.projection_commit().await;
                 let target = controller
@@ -131,6 +138,20 @@ impl RuntimeHost {
             tracing::warn!(session_id = %host.config().id, "failed session opening cleanup did not settle");
         }
     }
+}
+
+/// Every executable open takes the cross-process lease before reading or
+/// creating the journal; the controller holds it through shutdown.
+fn lease(
+    config: &crate::session::SessionConfig,
+) -> Result<mimir_memory::SessionLease, ConfigurationError> {
+    mimir_memory::SessionLease::try_acquire(&config.dir, &config.id)
+        .map_err(|error| ConfigurationError::from(Report::new(error)))?
+        .ok_or_else(|| {
+            ConfigurationError::InvalidState(
+                "this conversation is open in another Mimir process; close it there first".into(),
+            )
+        })
 }
 
 impl SessionHostOpen {
@@ -207,5 +228,56 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(runtime.sessions.get("cancelled-opening").is_none());
+    }
+
+    #[tokio::test]
+    async fn another_runtime_executes_a_conversation_only_after_awaited_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "handoff");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let request = || SessionHostOpen {
+            session_config: config.clone(),
+            mode: mimir_agent::SessionMode::Build,
+            frontend: crate::runtime::SessionFrontend::Headless,
+            interactive: false,
+            connection: None,
+            resolve_default: false,
+            mcp_servers: Vec::new(),
+            require_trace: false,
+            tool_extensions: mimir_tools::Extensions::default(),
+        };
+        let runtime = || {
+            RuntimeHost::new(
+                crate::config::ConfigStore::from_agent_dir(&config.agent_dir),
+                crate::runtime::SessionFrontend::Headless,
+            )
+        };
+        // Two runtimes stand in for two Mimir processes: the lease is an OS
+        // file lock, which separate opens conflict on even within one process.
+        let (frontend, tui) = (runtime(), runtime());
+        let (owner, _) = frontend.open_controller(request(), false).await.unwrap();
+        let journal = config.dir.join("handoff.jsonl");
+        let saved = std::fs::read(&journal).unwrap();
+        let Err(ConfigurationError::InvalidState(message)) =
+            tui.open_controller(request(), true).await
+        else {
+            panic!("a second executor must be refused while the first owns the lease");
+        };
+        assert!(message.contains("another Mimir process"), "{message}");
+        assert!(tui.sessions.get("handoff").is_none());
+
+        crate::runtime::session_registry::SessionAttachment::release_plugin(owner)
+            .await
+            .unwrap();
+        assert!(frontend.sessions.get("handoff").is_none());
+        let (resumed, _) = tui.open_controller(request(), true).await.unwrap();
+        assert!(
+            std::fs::read(&journal).unwrap().starts_with(&saved),
+            "release and reopening keep saved history"
+        );
+        resumed.release().await.unwrap();
+        frontend.shutdown().await.unwrap();
+        tui.shutdown().await.unwrap();
     }
 }

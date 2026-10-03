@@ -558,7 +558,7 @@ fn model_rows<SAuth: BuildHasher>(
     rows
 }
 
-fn model_is_hidden(
+pub(crate) fn model_is_hidden(
     session_config: &crate::session::SessionConfig,
     provider_id: &str,
     model_id: &str,

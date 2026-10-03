@@ -29,11 +29,18 @@ pub(super) fn text_render_count() -> usize {
     TEXT_RENDER_COUNT.get()
 }
 
+#[cfg(test)]
+thread_local! {
+    static MODE_BLOCK_RENDER_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn mode_block_render_count() -> usize {
+    MODE_BLOCK_RENDER_COUNT.get()
+}
+
 // Only these parts change presentation between preview and expanded transcript.
-pub(super) fn parts_output_mode(
-    parts: &[TurnPart],
-    mode: ToolOutputMode,
-) -> Option<ToolOutputMode> {
+fn parts_output_mode(parts: &[TurnPart], mode: ToolOutputMode) -> Option<ToolOutputMode> {
     parts
         .iter()
         .any(|part| {
@@ -53,7 +60,8 @@ pub(super) struct PartsRenderCache {
     assistant_markdown: StreamingAssistantMessageCache,
     plan_stages: super::plan_card::StageRows,
     configuration: Option<(u16, ToolOutputMode, bool, u64)>,
-    blocks: HashMap<usize, CachedBlock>,
+    // Text blocks key on `None` and serve both modes; tool-like blocks key on their mode.
+    blocks: HashMap<(usize, Option<ToolOutputMode>), CachedBlock>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,34 +79,58 @@ impl PartsRenderCache {
         count: usize,
     ) {
         let configuration = (width, mode, details, theme::theme_revision());
-        if let Some((old_width, old_mode, old_details, old_theme)) = self.configuration {
-            if old_width != width || old_details != details || old_theme != configuration.3 {
-                self.blocks.clear();
-                self.plan_stages = super::plan_card::StageRows::default();
-            } else if old_mode != mode {
-                self.blocks
-                    .retain(|_, block| parts_output_mode(&block.source, mode).is_none());
-            }
+        if self
+            .configuration
+            .is_some_and(|(old_width, _, old_details, old_theme)| {
+                (old_width, old_details, old_theme) != (width, details, configuration.3)
+            })
+        {
+            self.blocks.clear();
+            self.plan_stages = super::plan_card::StageRows::default();
         }
         self.configuration = Some(configuration);
-        self.blocks.retain(|index, _| *index < count);
+        self.blocks.retain(|(index, _), _| *index < count);
+    }
+
+    pub(super) fn release(&mut self, mode: ToolOutputMode) {
+        self.blocks.retain(|(_, cached), _| *cached != Some(mode));
+    }
+
+    fn key(&self, index: usize, source: &[TurnPart]) -> (usize, Option<ToolOutputMode>) {
+        let mode = self
+            .configuration
+            .map_or(ToolOutputMode::Preview, |(_, mode, _, _)| mode);
+        (index, parts_output_mode(source, mode))
     }
 
     fn get(&self, index: usize, source: &[TurnPart]) -> Option<Vec<RenderedSegment>> {
         self.blocks
-            .get(&index)
+            .get(&self.key(index, source))
             .filter(|block| block.source == source)
             .map(|block| block.segments.clone())
     }
 
     fn insert(&mut self, index: usize, source: &[TurnPart], segments: &[RenderedSegment]) {
+        let key = self.key(index, source);
+        #[cfg(test)]
+        if key.1.is_some() {
+            MODE_BLOCK_RENDER_COUNT.set(MODE_BLOCK_RENDER_COUNT.get() + 1);
+        }
         self.blocks.insert(
-            index,
+            key,
             CachedBlock {
                 source: source.to_vec(),
                 segments: segments.to_vec(),
             },
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn mode_block_count(&self, mode: ToolOutputMode) -> usize {
+        self.blocks
+            .keys()
+            .filter(|(_, cached)| *cached == Some(mode))
+            .count()
     }
 }
 
@@ -116,7 +148,8 @@ pub(super) fn turn_lines_with_mode(
     render_turn(turn, width, output_mode, false).lines.to_vec()
 }
 
-pub(super) fn render_turn(
+#[cfg(test)]
+fn render_turn(
     turn: &Turn,
     width: u16,
     output_mode: ToolOutputMode,

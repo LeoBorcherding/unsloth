@@ -21,6 +21,16 @@ pub(crate) fn tool_output_artifact_dir(
         .join(session_id))
 }
 
+/// One child's marker-protected artifact subtree under its parent session's
+/// artifact directory.
+pub(crate) fn subagent_tool_output_artifact_dir(
+    session_artifact_dir: &Path,
+    run_id: &str,
+) -> mimir_types::Result<PathBuf> {
+    mimir_memory::validate_session_id(run_id)?;
+    Ok(session_artifact_dir.join("subagents").join(run_id))
+}
+
 /// Optional lightweight classifier model settings for mode routing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassifierSettings {
@@ -236,7 +246,9 @@ impl SessionConfig {
         project_trust_override: Option<bool>,
         interaction: ProjectTrustInteraction,
     ) -> (Self, Vec<String>) {
-        let cwd = cwd.into();
+        // One folder identity for every frontend, so a session started in one
+        // is found by the others.
+        let cwd = mimir_memory::session_cwd(&cwd.into());
         let mut config = Self::with_id(&cwd, mimir_memory::new_session_id());
         config.agent_dir = store.agent_dir().to_path_buf();
 
@@ -302,11 +314,12 @@ impl SessionConfig {
         &self,
         run_id: &str,
     ) -> mimir_types::Result<PathBuf> {
-        mimir_memory::validate_session_id(run_id)?;
-        Ok(self
-            .tool_output_artifact_dir()?
-            .join("subagents")
-            .join(run_id))
+        subagent_tool_output_artifact_dir(&self.tool_output_artifact_dir()?, run_id)
+    }
+
+    /// The directory holding this session's native child journals.
+    pub(crate) fn subagent_journal_dir(&self) -> PathBuf {
+        self.dir.join("subagents").join(&self.id)
     }
 
     /// Returns the full JSONL path for this session.

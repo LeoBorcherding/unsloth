@@ -237,7 +237,7 @@ mod tests {
             if receipt_first {
                 app.handle_follow_up_accepted(&input, true);
                 assert_eq!(app.state.transcript.turns.len(), 1);
-                assert_eq!(app.state.transcript.optimistic_user_turns().len(), 1);
+                assert_eq!(app.state.transcript.pending_inputs().len(), 1);
             }
             app.handle_steering_applied(Some("steer-1"), input.visible_text());
             if !receipt_first {
@@ -252,10 +252,72 @@ mod tests {
                 app.state.transcript.turns[2].text_content(),
                 "correct the scope"
             );
-            assert!(app.state.transcript.optimistic_user_turns().is_empty());
+            assert!(app.state.transcript.pending_inputs().is_empty());
             assert!(app.applied_steering_before_receipt.is_empty());
             assert!(app.state.view.is_streaming);
         }
+    }
+
+    #[tokio::test]
+    async fn pending_steering_stays_beside_composer_without_moving_transcript_rows() {
+        fn screen_rows(app: &mut App) -> Vec<String> {
+            let area = ratatui::layout::Rect::new(0, 0, 80, 20);
+            let mut buffer = ratatui::buffer::Buffer::empty(area);
+            crate::ui::render_app_for_test(app, area, &mut buffer);
+            (0..area.height)
+                .map(|row| {
+                    (0..area.width)
+                        .map(|column| buffer[(column, row)].symbol())
+                        .collect()
+                })
+                .collect()
+        }
+
+        let mut app = app();
+        for index in 0..30 {
+            app.state.push_user(format!("earlier prompt {index}"));
+        }
+        app.state.begin_stream();
+        app.apply_text_delta(0, "work before guidance");
+        let idle = screen_rows(&mut app);
+        let messages = app.state.view.messages_area.expect("transcript area");
+        let transcript = usize::from(messages.top())..usize::from(messages.bottom());
+
+        let cancelled =
+            mimir_agent::RunInput::new("cancel this one").with_prompt_command_id("follow-1");
+        let steering =
+            mimir_agent::RunInput::new("correct the scope").with_prompt_command_id("steer-1");
+        app.handle_follow_up_accepted(&cancelled, true);
+        app.handle_follow_up_accepted(&steering, true);
+        let pending = screen_rows(&mut app);
+        assert_eq!(app.state.view.messages_area, Some(messages));
+        assert_eq!(pending[transcript.clone()], idle[transcript.clone()]);
+        assert!(
+            pending[transcript.end].contains("↳ 2 queued · correct the scope"),
+            "{pending:#?}"
+        );
+
+        assert!(app.state.discard_pending_input("follow-1"));
+        let after_cancel = screen_rows(&mut app);
+        assert_eq!(after_cancel[transcript.clone()], idle[transcript.clone()]);
+        assert!(after_cancel[transcript.end].contains("↳ queued · correct the scope"));
+
+        app.handle_steering_applied(Some("steer-1"), steering.visible_text());
+        let applied = screen_rows(&mut app);
+        assert_eq!(app.state.view.messages_area, Some(messages));
+        assert!(
+            !applied.iter().any(|row| row.contains("queued")),
+            "{applied:#?}"
+        );
+        assert_eq!(
+            applied
+                .iter()
+                .filter(|row| row.contains("correct the scope"))
+                .count(),
+            1,
+            "{applied:#?}"
+        );
+        assert!(app.state.transcript.pending_inputs().is_empty());
     }
 
     #[tokio::test]

@@ -4,8 +4,8 @@ use mimir_plugin::presentation_types as wit;
 use mimir_types as host;
 
 macro_rules! enum_codec {
-    ($to:ident, $from:ident, $host:ident, $wire:ident, [$($variant:ident),+]) => {
-        fn $to(value: host::$host) -> wit::$wire {
+    ($to_vis:vis $to:ident, $from:ident, $host:ident, $wire:ident, [$($variant:ident),+]) => {
+        $to_vis fn $to(value: host::$host) -> wit::$wire {
             match value { $(host::$host::$variant => wit::$wire::$variant),+ }
         }
         fn $from(value: wit::$wire) -> host::$host {
@@ -51,7 +51,7 @@ enum_codec!(
     [Normal, Empty, NoMatches]
 );
 enum_codec!(
-    status_to_wit,
+    pub(crate) status_to_wit,
     status_from_wit,
     SubagentRunStatus,
     SubagentRunStatus,
@@ -79,7 +79,9 @@ fn location_from_wit(value: wit::ToolLocation) -> host::ToolLocation {
     }
 }
 
-fn subagent_to_wit(value: &host::SubagentRunPresentation) -> wit::SubagentRunPresentation {
+pub(crate) fn subagent_to_wit(
+    value: &host::SubagentRunPresentation,
+) -> wit::SubagentRunPresentation {
     wit::SubagentRunPresentation {
         attempt: value.attempt,
         agent_id: value.agent_id.clone(),
@@ -122,31 +124,65 @@ fn subagent_from_wit(value: wit::SubagentRunPresentation) -> host::SubagentRunPr
     }
 }
 
+enum_codec!(
+    semantic_to_wit,
+    semantic_from_wit,
+    ToolSemanticContent,
+    ToolSemanticContent,
+    [AnswerMarkdown, ReportMarkdown]
+);
+
+fn group_to_wit(value: &host::ToolRowGroup) -> wit::ToolRowGroup {
+    wit::ToolRowGroup {
+        key: value.key.clone(),
+        label: value.label.clone(),
+        item: value.item.clone(),
+    }
+}
+fn group_from_wit(value: wit::ToolRowGroup) -> host::ToolRowGroup {
+    host::ToolRowGroup {
+        key: value.key,
+        label: value.label,
+        item: value.item,
+    }
+}
+
+pub(crate) fn row_style_to_wit(value: &host::ToolRowStyle) -> wit::ToolRowStyle {
+    wit::ToolRowStyle {
+        title: value.title.clone(),
+        quiet: value.quiet,
+        group: value.group.as_ref().map(group_to_wit),
+    }
+}
+
 pub(crate) fn presentation_to_wit(value: &host::ToolPresentation) -> wit::ToolPresentation {
     wit::ToolPresentation {
         title: value.title.clone(),
+        running_title: value.running_title.clone(),
         display_kind: kind_to_wit(value.display_kind),
         summary: value.summary.clone(),
         locations: value.locations.iter().map(location_to_wit).collect(),
         result_state: state_to_wit(value.result_state),
         preview: preview_to_wit(value.preview),
         subagent: value.subagent.as_ref().map(subagent_to_wit),
+        semantic_content: value.semantic_content.map(semantic_to_wit),
+        quiet: value.quiet,
+        group: value.group.as_ref().map(group_to_wit),
     }
 }
 pub(super) fn presentation_from_wit(value: wit::ToolPresentation) -> host::ToolPresentation {
     host::ToolPresentation {
         title: value.title,
-        running_title: None,
+        running_title: value.running_title,
         display_kind: kind_from_wit(value.display_kind),
         summary: value.summary,
         locations: value.locations.into_iter().map(location_from_wit).collect(),
         result_state: state_from_wit(value.result_state),
         preview: preview_from_wit(value.preview),
         subagent: value.subagent.map(subagent_from_wit),
-
-        semantic_content: None,
-        quiet: false,
-        group: None,
+        semantic_content: value.semantic_content.map(semantic_from_wit),
+        quiet: value.quiet,
+        group: value.group.map(group_from_wit),
     }
 }
 pub(super) fn overrides_to_wit(

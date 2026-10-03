@@ -2091,7 +2091,7 @@ async fn stopping_a_queued_run_never_builds_it() {
         "guidance queued"
     );
 
-    runs.stop(&queued_id).expect("queued run should stop");
+    runs.stop(&queued_id, 1).expect("queued run should stop");
     tokio::time::timeout(TEST_TIMEOUT, runs.wait_for_stopped())
         .await
         .unwrap()
@@ -2099,10 +2099,7 @@ async fn stopping_a_queued_run_never_builds_it() {
     let stopped = runs.outcome(&queued_id).unwrap().unwrap();
     assert_eq!(stopped.snapshot.status, SubagentRunStatus::Stopped);
     let delivery = runs.steer(&queued_id, 1, "too late").unwrap();
-    assert_eq!(
-        delivery.not_delivered,
-        Some(GuidanceNotDeliveredReason::Terminal)
-    );
+    assert_eq!(delivery.refused, Some(AttemptRefusal::Terminal));
 
     active_release
         .send(())
@@ -2156,7 +2153,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
         .expect("background run should launch")
         .id;
     let (_, _, running_release) = next_build_start(&mut starts).await;
-    runs.stop(&running_background)
+    runs.stop(&running_background, 1)
         .expect("running background should stop");
     assert_eq!(
         wait_outcome(&runs, &running_background)
@@ -2188,7 +2185,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
             .status,
         SubagentRunStatus::Queued
     );
-    runs.stop(&queued_background)
+    runs.stop(&queued_background, 1)
         .expect("queued background should stop");
     assert_eq!(
         wait_outcome(&runs, &queued_background)
@@ -2204,7 +2201,7 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
     assert_eq!(queued_completion.run_id, queued_background);
     assert!(runs.claim_completion(&queued_completion.run_id));
 
-    runs.stop(&foreground)
+    runs.stop(&foreground, 1)
         .expect("foreground run should stop without notifying");
     assert_eq!(
         wait_outcome(&runs, &foreground).await.snapshot.status,
@@ -2294,10 +2291,8 @@ async fn background_completion_signals_once_and_retains_the_full_result() {
         .expect("completed run should have an outcome");
     assert_eq!(retained.result, completed.result);
     assert_eq!(
-        runs.steer(&background_id, 1, "too late")
-            .unwrap()
-            .not_delivered,
-        Some(GuidanceNotDeliveredReason::Terminal)
+        runs.steer(&background_id, 1, "too late").unwrap().refused,
+        Some(AttemptRefusal::Terminal)
     );
 
     let completion = tokio::time::timeout(TEST_TIMEOUT, completion_rx.recv())
@@ -2573,7 +2568,7 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
         .durable(&handle)
         .unwrap();
     assert_eq!(record.status, mimir_types::SubagentRunStatus::Running);
-    original.stop(&handle).unwrap();
+    original.stop(&handle, 1).unwrap();
     let _ = wait_outcome(&original, &handle).await;
     drop(release);
     drop(original);
@@ -2605,8 +2600,8 @@ async fn reopening_running_worker_stays_interrupted_until_explicit_continuation(
         reopened
             .steer(&handle, 1, "resume implicitly")
             .unwrap()
-            .not_delivered,
-        Some(GuidanceNotDeliveredReason::Terminal)
+            .refused,
+        Some(AttemptRefusal::Terminal)
     );
     assert_eq!(builds.load(Ordering::SeqCst), 0);
     provider.release(1);
@@ -3752,4 +3747,83 @@ async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first
         SubagentRunStatus::Stopped
     );
     assert!(!warm_handles(&runs).contains(&run_id));
+}
+
+#[tokio::test]
+async fn a_stale_attempt_stop_never_cancels_a_continued_attempt_and_reads_never_claim() {
+    let runs = SubagentRuns::new("stop-race-session", 1, |_| {});
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let observed_changes = Arc::clone(&changes);
+    runs.observe_changes(move |runs, handle| {
+        let attempt = runs
+            .child(handle)
+            .expect("a changed child exists")
+            .snapshot
+            .attempt;
+        observed_changes
+            .lock()
+            .expect("change lock")
+            .push((handle.to_string(), attempt));
+    });
+    let provider = ReleasingCaptureProvider::default();
+    let observed_provider = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+    let run_id = runs
+        .launch(launch("first pass", true, 10))
+        .expect("first attempt should launch")
+        .id;
+    while observed_provider.call_count() == 0 {
+        tokio::task::yield_now().await;
+    }
+    observed_provider.release(1);
+    let first = wait_outcome(&runs, &run_id).await;
+    assert_eq!(first.snapshot.attempt, 1);
+    assert!(runs.completion_is_pending(&run_id));
+    for _ in 0..3 {
+        assert!(runs.child(&run_id).unwrap().completion_pending);
+        assert!(runs.children()[0].completion_pending);
+        assert!(runs.outcome(&run_id).unwrap().is_some());
+    }
+    assert!(
+        runs.completion_is_pending(&run_id),
+        "views and outcome reads leave the parent's completion pending"
+    );
+
+    let continued = runs
+        .continue_handle(
+            &run_id,
+            continuation_request(launch("second pass", true, 10)),
+        )
+        .expect("terminal handle should continue");
+    assert_eq!(continued.attempt, 2);
+    while observed_provider.call_count() < 2 {
+        tokio::task::yield_now().await;
+    }
+    let stale = runs.stop(&run_id, 1).unwrap();
+    assert_eq!(stale.refused, Some(AttemptRefusal::AttemptChanged));
+    assert_eq!(stale.snapshot.attempt, 2);
+    assert_eq!(
+        runs.snapshot(&run_id).unwrap().status,
+        SubagentRunStatus::Running,
+        "a delayed stop for attempt 1 leaves attempt 2 running"
+    );
+    assert_eq!(runs.stop(&run_id, 2).unwrap().refused, None);
+    let stopped = wait_outcome(&runs, &run_id).await;
+    assert_eq!(stopped.snapshot.attempt, 2);
+    assert_eq!(stopped.snapshot.status, SubagentRunStatus::Stopped);
+    assert_eq!(
+        runs.stop(&run_id, 2).unwrap().refused,
+        Some(AttemptRefusal::Terminal)
+    );
+    assert!(runs.stop(&run_id, 0).is_err());
+    let changes = changes.lock().expect("change lock").clone();
+    assert!(changes.contains(&(run_id.clone(), 1)));
+    assert_eq!(
+        changes.last(),
+        Some(&(run_id.clone(), 2)),
+        "settlement of the continued attempt is reported with its attempt"
+    );
 }

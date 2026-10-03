@@ -130,11 +130,11 @@ counters! {
     PLUGIN_STATE_WRITTEN_BYTES => plugin_state_written_bytes;
     /// Microseconds spent in plugin-state file and directory fsyncs.
     PLUGIN_STATE_FSYNC_MICROS => plugin_state_fsync_us;
-    /// Plugin `session.snapshot()` calls answered.
-    PLUGIN_SNAPSHOTS => plugin_snapshots;
-    /// Transcript messages converted for those snapshots.
-    PLUGIN_SNAPSHOT_MESSAGES => plugin_snapshot_messages;
-    /// Session subscription events delivered into guest streams.
+    /// Plugin `read-entries` pages and `read-entry-chunk` reads answered.
+    PLUGIN_ENTRY_READS => plugin_entry_reads;
+    /// JSON bytes of the entries and chunks those reads returned.
+    PLUGIN_ENTRY_READ_BYTES => plugin_entry_read_bytes;
+    /// Session view items delivered into guest streams.
     PLUGIN_SESSION_EVENTS => plugin_session_events;
     /// Model response events (inference or intercepted turns) delivered into guest streams.
     PLUGIN_MODEL_EVENTS => plugin_model_events;
@@ -166,7 +166,7 @@ mod tests {
             after.plugin_state_fsync_us - before.plugin_state_fsync_us,
             3_000
         );
-        assert_eq!(after.plugin_snapshots, before.plugin_snapshots);
+        assert_eq!(after.plugin_entry_reads, before.plugin_entry_reads);
     }
 
     #[test]

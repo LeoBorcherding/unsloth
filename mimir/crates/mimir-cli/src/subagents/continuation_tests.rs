@@ -255,3 +255,68 @@ async fn stale_notifications_finish_only_when_no_background_work_remains() {
         SessionHostFollowUp::Finished
     ));
 }
+
+#[tokio::test]
+async fn an_attempts_outcome_stays_readable_after_its_child_is_continued() {
+    let runs = SubagentRuns::new("session-a", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+    let first = runs.launch(launch("first attempt", true, 30)).unwrap();
+    observed.release(1);
+    wait_outcome(&runs, &first.id).await;
+    runs.set_outcome_for_test(&first.id, Some("first result".into()), None);
+    let second = runs
+        .continue_handle(
+            &first.id,
+            continuation_request(launch("second attempt", true, 30)),
+        )
+        .unwrap();
+    assert_eq!(second.attempt, 2);
+
+    // Attempt 2 runs; attempt 1's announcement is read only now.
+    let read = |attempt| {
+        runs.attempt_outcome(&first.id, attempt)
+            .unwrap()
+            .map(|record| (record.attempt, record.status, record.result))
+    };
+    assert_eq!(
+        read(1),
+        Some((
+            1,
+            SubagentRunStatus::Completed,
+            Some("first result".to_string())
+        ))
+    );
+    assert_eq!(read(2), None, "attempt 2 still runs");
+    assert!(runs.attempt_outcome(&first.id, 3).is_err());
+    assert!(runs.attempt_outcome("agent-missing", 1).is_err());
+
+    observed.release(1);
+    wait_outcome(&runs, &first.id).await;
+    assert!(runs.completion_is_pending(&first.id));
+    assert_eq!(
+        read(1),
+        Some((
+            1,
+            SubagentRunStatus::Completed,
+            Some("first result".to_string())
+        )),
+        "a later attempt never replaces an earlier outcome"
+    );
+    assert_eq!(
+        read(2),
+        Some((
+            2,
+            SubagentRunStatus::Completed,
+            Some("captured child result".to_string())
+        ))
+    );
+    assert!(
+        runs.completion_is_pending(&first.id),
+        "reading never claims the completion the parent is owed"
+    );
+}

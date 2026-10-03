@@ -563,7 +563,7 @@ mod tests {
 
         assert!(matches!(
             agents.activate(),
-            AgentsAction::Stop(run_id) if run_id == "agent-123"
+            AgentsAction::Stop { run_id, attempt: 1 } if run_id == "agent-123"
         ));
     }
 
@@ -582,7 +582,7 @@ mod tests {
         agents.select_next();
         assert!(matches!(
             agents.activate(),
-            AgentsAction::Stop(run_id) if run_id == "agent-123"
+            AgentsAction::Stop { run_id, attempt: 1 } if run_id == "agent-123"
         ));
     }
 

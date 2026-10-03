@@ -1,4 +1,5 @@
-//! Exercise the page through a real SDK component, not only the native adapter.
+//! Exercise pages, views and release through a real SDK component, not only
+//! the native adapter.
 use super::*;
 use mimir_plugin::{
     FoundationHost, Frontend, GuestHumanCommandCallback, GuestInterceptor,
@@ -72,7 +73,7 @@ impl Guest {
             .mount(Arc::new(FoundationHost::new(
                 root.join("state"),
                 Frontend::Headless,
-                "visible-messages",
+                "visible-entries",
                 root,
                 mimir_tools::prompt_context::PromptContextRegistry::new(),
             )))
@@ -124,7 +125,7 @@ impl Guest {
 }
 
 #[tokio::test]
-async fn sdk_visible_page_is_bounded_and_resource_survives_invalid_selection() {
+async fn sdk_entry_page_is_bounded_and_close_leaves_other_owners_live() {
     let fixture = Fixture::new();
     let owner = fixture
         .runtime
@@ -135,7 +136,7 @@ async fn sdk_visible_page_is_bounded_and_resource_survives_invalid_selection() {
     let messages: Vec<_> = (0..512)
         .map(|index| Message::user(format!("é🦀 {index}: {}", "x".repeat(4096))))
         .collect();
-    fixture
+    let journal = fixture
         .append(
             &messages
                 .iter()
@@ -144,55 +145,75 @@ async fn sdk_visible_page_is_bounded_and_resource_survives_invalid_selection() {
                 .collect::<Vec<_>>(),
         )
         .await;
+    fixture
+        .controller
+        .updates
+        .checkpoint(SessionLeafTarget::entry(journal.last().unwrap()));
     let path = fixture
         .controller
         .memory
         .session_path(&fixture.controller.session_id);
     let before = tokio::fs::read(&path).await.unwrap();
     let guest = Guest::new(&fixture).await;
+    guest
+        .command(json!({"action": "open", "name": "owned", "id": fixture.controller.session_id}))
+        .await
+        .unwrap();
+    let view = guest
+        .command(json!({"action": "view", "name": "owned", "count": 1}))
+        .await
+        .unwrap();
+    let start = &view[0]["item"]["start"];
+    assert_eq!(start["recovering"], false);
+    assert_eq!(start["state"]["info"]["id"], fixture.controller.session_id);
+    let cut = start["root"]["cut"].clone();
+    assert_eq!(cut["leaf"], json!(journal.last().unwrap()));
+    let selection = json!({"cut": cut, "anchor": "latest", "max_entries": 4, "max_bytes": 20_000});
     let host = fixture.controller.host.lock().await;
     let page = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        guest.command(json!({
-            "action": "read_messages", "name": null,
-            "selection": {"start": null, "max_messages": 4, "max_bytes": 20_000},
-        })),
+        guest.command(json!({"action": "read_entries", "name": null, "selection": selection})),
     )
     .await
     .unwrap()
     .unwrap();
     drop(host);
-    assert_eq!(page["start"], 508);
-    assert_eq!(page["end"], 512);
-    assert_eq!(page["total_messages"], 512);
-    assert_eq!(page["messages"].as_array().unwrap().len(), 4);
+    let ids = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["entry"]["id"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, journal[508..]);
+    assert_eq!(page["older"], true);
+    assert_eq!(page["newer"], false);
     assert!(page["bytes"].as_u64().unwrap() <= 20_000);
-    assert_eq!(page["session_id"], fixture.controller.session_id);
-    guest
-        .command(json!({"action": "open", "name": "owned", "id": fixture.controller.session_id}))
-        .await
-        .unwrap();
     let attachment_page = guest
-        .command(json!({
-            "action": "read_messages", "name": "owned",
-            "selection": {"start": 508, "max_messages": 4, "max_bytes": 20_000},
-        }))
+        .command(json!({"action": "read_entries", "name": "owned", "selection": selection}))
         .await
         .unwrap();
     assert_eq!(attachment_page, page);
     let error = guest
         .command(json!({
-            "action": "read_messages", "name": "owned",
-            "selection": {"start": 0, "max_messages": 1, "max_bytes": 1},
+            "action": "read_entries", "name": "owned",
+            "selection": {"cut": cut, "anchor": "latest", "max_entries": 1, "max_bytes": 0},
         }))
         .await
         .unwrap_err();
-    assert!(error.contains("exceeding max-bytes"), "{error}");
-    let status = guest
-        .command(json!({"action": "status", "name": "owned"}))
+    assert!(error.contains("1 KiB..4 MiB"), "{error}");
+    let closed = guest
+        .command(json!({"action": "close", "name": "owned"}))
         .await
         .unwrap();
-    assert_eq!(status["info"]["id"], fixture.controller.session_id);
+    assert_eq!(closed, json!({"closed": "owned", "after": "closed"}));
+    assert!(
+        fixture
+            .runtime
+            .sessions
+            .get(&fixture.controller.session_id)
+            .is_some(),
+        "closing one attachment leaves the other owner's session live"
+    );
     assert_eq!(tokio::fs::read(path).await.unwrap(), before);
     guest.context.shutdown().await;
     owner.release().await.unwrap();

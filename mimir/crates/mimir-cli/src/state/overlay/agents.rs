@@ -73,7 +73,10 @@ impl SubagentSetting {
 #[derive(Debug, Clone)]
 pub(crate) enum AgentsAction {
     None,
-    Stop(String),
+    Stop {
+        run_id: String,
+        attempt: u32,
+    },
     Steer {
         run_id: String,
         attempt: u32,
@@ -240,8 +243,9 @@ impl AgentsOverlay {
                         AgentsAction::None
                     }
                     RunActionChoice::Stop => {
+                        let attempt = *attempt;
                         self.run_mode = AgentsRunMode::List;
-                        AgentsAction::Stop(run_id)
+                        AgentsAction::Stop { run_id, attempt }
                     }
                 }
             }

@@ -3,7 +3,7 @@
 use super::{
     JsonlSessionStore, MimirError, Result, SessionAppendItem, SessionAppendOutcome,
     SessionAppendParent, SessionAppendResult, SessionEntry, SessionHeader, SessionPathIndex,
-    SessionRevision, SessionRevisionAppendOutcome, SessionSummaryAppendContext,
+    SessionRevision, SessionRevisionAppendOutcome, SessionSummary, SessionSummaryAppendContext,
     active_summary_target, append_error, build_append_entries, timestamp,
     validate_summary_header_session_id,
 };
@@ -12,6 +12,7 @@ struct PreparedAppend {
     header_present: bool,
     entries: Vec<SessionEntry>,
     cache_writes: bool,
+    summary: Option<SessionSummary>,
 }
 
 struct PersistedAppend {
@@ -198,7 +199,7 @@ impl JsonlSessionStore {
         parent: SessionAppendParent,
         items: &[SessionAppendItem],
     ) -> SessionAppendResult {
-        let prepared = self.prepare_append(session_id, parent, items).await?;
+        let mut prepared = self.prepare_append(session_id, parent, items).await?;
         if prepared.entries.is_empty() {
             return Ok(SessionAppendOutcome::default());
         }
@@ -208,10 +209,15 @@ impl JsonlSessionStore {
             .durable_file_stamp(session_id)
             .await
             .map_err(empty_append_error)?;
+        let summary = prepared.summary.take().map(|mut summary| {
+            summary.extend(&prepared.entries);
+            summary
+        });
         self.apply_append_to_cache(session_id, prepared, persisted.header);
         if let Some(session) = self.cached.lock().get_mut(session_id) {
             session.durable_stamp = durable_stamp;
         }
+        self.publish_summary_index(session_id, summary);
         Ok(SessionAppendOutcome {
             entry_ids: persisted.entry_ids,
         })
@@ -264,6 +270,7 @@ impl JsonlSessionStore {
             header_present: session.header.is_some(),
             entries,
             cache_writes: true,
+            summary: None,
         })
     }
 
@@ -299,6 +306,7 @@ impl JsonlSessionStore {
             header_present: true,
             entries,
             cache_writes: false,
+            summary: Some(summary),
         })
     }
 

@@ -126,13 +126,16 @@ async fn mode_capture_is_call_local_owned_and_rejects_expired_contexts() {
 struct InspectionSession {
     id: String,
     queued: wit::Configuration,
+    /// Counts releases and holds each until notified.
+    release: Option<(
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<tokio::sync::Notify>,
+    )>,
 }
 
-#[async_trait::async_trait]
-impl PluginSession for InspectionSession {
-    async fn status(&self) -> Result<wit::SessionStatus, SessionError> {
-        tokio::task::yield_now().await;
-        Ok(wit::SessionStatus {
+impl InspectionSession {
+    fn view_state(&self) -> wit::ViewState {
+        wit::ViewState {
             info: wit::SessionInfo {
                 id: self.id.clone(),
                 cwd: ".".into(),
@@ -142,28 +145,29 @@ impl PluginSession for InspectionSession {
             configuration: self.queued.clone(),
             active_request: Some("executing-request".into()),
             requests: vec![],
+            plan: None,
             goal: None,
             user_request: None,
-        })
+        }
     }
+}
 
-    async fn snapshot(&self) -> Result<wit::Snapshot, SessionError> {
-        let status = self.status().await?;
-        Ok(wit::Snapshot {
-            info: status.info,
-            configuration: status.configuration,
-            active_request: status.active_request,
-            requests: status.requests,
-            messages: vec![],
-            skills: vec![],
-            plan: None,
-            goal: status.goal,
-            user_request: status.user_request,
-        })
+/// Supports state inspection and counted release; reaching any other method
+/// fails the test.
+#[async_trait::async_trait]
+impl PluginSession for InspectionSession {
+    async fn state(&self) -> Result<wit::ViewState, SessionError> {
+        tokio::task::yield_now().await;
+        Ok(self.view_state())
     }
-
+    async fn release(self: Arc<Self>) -> Result<(), String> {
+        let (releases, finish) = self.release.as_ref().expect("release is not exercised");
+        releases.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        finish.notified().await;
+        Err("cleanup report".into())
+    }
     fn commands(&self) -> Result<Vec<crate::human_commands::Descriptor>, SessionError> {
-        unreachable!("inspection cannot invoke commands")
+        unreachable!("not exercised")
     }
     async fn command(
         &self,
@@ -171,80 +175,103 @@ impl PluginSession for InspectionSession {
         _: String,
         _: tokio_util::sync::CancellationToken,
     ) -> Result<wit::CommandResult, SessionError> {
-        unreachable!("inspection cannot invoke commands")
+        unreachable!("not exercised")
     }
     async fn tools(
         self: Arc<Self>,
         _: crate::ToolCallContext,
     ) -> Result<crate::ToolInvocation, String> {
-        unreachable!("inspection cannot invoke tools")
+        unreachable!("not exercised")
     }
     async fn attach_mcp(
         self: Arc<Self>,
         _: Vec<wit::McpServer>,
         _: tokio_util::sync::CancellationToken,
     ) -> Result<Option<Arc<dyn crate::session_control::PluginMcpAttachment>>, SessionError> {
-        unreachable!("inspection cannot attach MCP")
+        unreachable!("not exercised")
     }
-    async fn release(self: Arc<Self>) -> Result<(), String> {
-        unreachable!("inspection cannot release a session")
-    }
-    async fn read_messages(
+    fn open_view(
         &self,
-        _: wit::MessageSelection,
-    ) -> Result<wit::MessagePage, SessionError> {
-        unreachable!("inspection cannot read message pages")
+        _: wit::ViewDetail,
+    ) -> Result<Box<dyn crate::session_control::SessionView>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn read_entries(&self, _: wit::EntrySelection) -> Result<wit::EntryPage, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn read_entry_chunk(
+        &self,
+        _: wit::ChunkSelection,
+    ) -> Result<wit::EntryChunk, SessionError> {
+        unreachable!("not exercised")
     }
     async fn context_snapshot(
         &self,
         _: wit::ContextSelection,
     ) -> Result<wit::ContextSnapshot, SessionError> {
-        unreachable!("inspection cannot read model context")
+        unreachable!("not exercised")
     }
-    fn subscribe(
+    fn skills(&self) -> Result<Vec<wit::SkillDescription>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn plan(&self) -> Result<Option<wit::PlanArtifact>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn prompt(
         &self,
-        _: wit::EventDetail,
-    ) -> Result<tokio::sync::mpsc::Receiver<wit::Event>, SessionError> {
-        unreachable!("inspection cannot subscribe")
-    }
-    async fn prompt(&self, _: wit::Input, _: wit::Delivery) -> Result<String, SessionError> {
-        unreachable!("inspection cannot prompt")
+        _: wit::Input,
+        _: wit::Delivery,
+        _: Option<String>,
+    ) -> Result<String, SessionError> {
+        unreachable!("not exercised")
     }
     fn steer(&self, _: String) -> Result<(), SessionError> {
-        unreachable!("inspection cannot steer")
+        unreachable!("not exercised")
     }
     fn notify(&self, _: &str, _: &str, _: wit::Notice) -> Result<(), SessionError> {
-        unreachable!("inspection cannot notify")
+        unreachable!("not exercised")
     }
     async fn configure(
         &self,
         _: wit::ConfigurationChange,
     ) -> Result<wit::Configuration, SessionError> {
-        unreachable!("inspection cannot change queued settings")
+        unreachable!("not exercised")
     }
     async fn decide_plan(
         &self,
         _: String,
         _: wit::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
-        unreachable!("inspection cannot decide a plan")
+        unreachable!("not exercised")
     }
     async fn change_goal(&self, _: wit::GoalChange) -> Result<Option<String>, SessionError> {
-        unreachable!("inspection cannot change goals")
+        unreachable!("not exercised")
     }
     fn answer(&self, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
-        unreachable!("inspection cannot answer")
+        unreachable!("not exercised")
     }
     async fn cancel_request(&self, _: &str) -> Result<bool, SessionError> {
-        unreachable!("inspection cannot cancel requests")
+        unreachable!("not exercised")
     }
     fn cancel_all(&self) {
-        unreachable!("inspection cannot cancel work")
+        unreachable!("not exercised")
+    }
+    async fn children(&self) -> Result<Vec<wit::ChildInfo>, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn child_outcome(&self, _: &str, _: u32) -> Result<Option<wit::ChildOutcome>, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn steer_child(&self, _: &str, _: u32, _: String) -> Result<wit::ChildControl, SessionError> {
+        unreachable!("not exercised")
+    }
+    fn stop_child(&self, _: &str, _: u32) -> Result<wit::ChildControl, SessionError> {
+        unreachable!("not exercised")
     }
 }
 
 #[tokio::test]
-async fn status_and_snapshot_agree_for_callbacks_and_ordinary_inspection() {
+async fn state_projects_only_the_querying_tools_mode() {
     use wit::HostSessionWithStore;
 
     let plugin = crate::PluginRuntime::new(None).unwrap();
@@ -275,6 +302,7 @@ async fn status_and_snapshot_agree_for_callbacks_and_ordinary_inspection() {
             let session = Arc::new(InspectionSession {
                 id: id.into(),
                 queued: configuration(queued),
+                release: None,
             });
             let handle = attach(store.data_mut(), session.clone()).unwrap();
             // Read as a frontend both before and after the tool callback. The
@@ -291,42 +319,95 @@ async fn status_and_snapshot_agree_for_callbacks_and_ordinary_inspection() {
                 ),
                 (&frontend, queued),
             ] {
-                let (status, snapshot) = store
+                let state = store
                     .run_concurrent(async |accessor| {
-                        let status = HasSelf::status(
+                        HasSelf::state(
                             accessor,
                             Resource::new_borrow(handle.rep()),
                             Resource::new_borrow(context.rep()),
                         )
                         .await
-                        .unwrap();
-                        let snapshot = HasSelf::snapshot(
-                            accessor,
-                            Resource::new_borrow(handle.rep()),
-                            Resource::new_borrow(context.rep()),
-                        )
-                        .await
-                        .unwrap();
-                        (status, snapshot)
+                        .unwrap()
                     })
                     .await
                     .unwrap();
-                assert_eq!(status.info.id, id);
-                assert_eq!(snapshot.info.id, id);
-                assert_eq!(status.active_request, snapshot.active_request);
-                assert_eq!(status.active_request.as_deref(), Some("executing-request"));
-                for configuration in [status.configuration, snapshot.configuration] {
-                    assert_eq!(configuration.mode, expected);
-                    assert_eq!(configuration.provider, session.queued.provider);
-                    assert_eq!(configuration.model, session.queued.model);
-                    assert_eq!(configuration.reasoning, session.queued.reasoning);
-                }
-                assert_eq!(session.status().await.unwrap().configuration.mode, queued);
+                assert_eq!(state.info.id, id);
+                assert_eq!(state.active_request.as_deref(), Some("executing-request"));
+                assert_eq!(state.configuration.mode, expected);
+                assert_eq!(state.configuration.provider, session.queued.provider);
+                assert_eq!(state.configuration.model, session.queued.model);
+                assert_eq!(state.configuration.reasoning, session.queued.reasoning);
+                assert_eq!(session.state().await.unwrap().configuration.mode, queued);
             }
             store.data_mut().session_handles.remove(&handle.rep());
         }
         store.data_mut().finish_call(tool.rep());
         store.data_mut().finish_call(frontend.rep());
     }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn close_awaits_one_owned_release_and_later_calls_report_closed() {
+    use wit::{HostSession, HostSessionWithStore};
+
+    let plugin = crate::PluginRuntime::new(None).unwrap();
+    let (state, runtime) = super::super::contract_tests::store().await;
+    let mut store = wasmtime::Store::new(&plugin.engine, state);
+    let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let handle = attach(
+        store.data_mut(),
+        Arc::new(InspectionSession {
+            id: "closing".into(),
+            queued: configuration(wit::Mode::Build),
+            release: Some((releases.clone(), finish.clone())),
+        }),
+    )
+    .unwrap();
+    let operation = super::super::contract_tests::operation(store.data());
+    let frontend = store
+        .data_mut()
+        .begin_call(operation, None, None, None, None, None);
+    let (first, second) = store
+        .run_concurrent(async |accessor| {
+            let close = |accessor| {
+                HasSelf::close(
+                    accessor,
+                    Resource::new_borrow(handle.rep()),
+                    Resource::new_borrow(frontend.rep()),
+                )
+            };
+            let first = close(accessor);
+            let second = close(accessor);
+            let release = async {
+                while releases.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    tokio::task::yield_now().await;
+                }
+                finish.notify_one();
+            };
+            let (first, second, ()) = futures::join!(first, second, release);
+            (first, second)
+        })
+        .await
+        .unwrap();
+    for result in [first, second] {
+        assert!(
+            matches!(result, Err(SessionError::Failed(ref message)) if message == "cleanup report"),
+            "every closer receives the one release result: {result:?}"
+        );
+    }
+    assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(matches!(
+        HostSession::skills(store.data_mut(), Resource::new_borrow(handle.rep())),
+        Err(SessionError::Closed)
+    ));
+    HostSession::drop(store.data_mut(), Resource::new_own(handle.rep())).unwrap();
+    assert_eq!(
+        releases.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "dropping a closed handle does not release again"
+    );
+    store.data_mut().finish_call(frontend.rep());
     runtime.shutdown().await;
 }

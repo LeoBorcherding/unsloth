@@ -27,6 +27,7 @@ pub struct RunInput {
     plan_markdown: Option<String>,
     subagent_role_context: Option<String>,
     prompt_command_id: Option<String>,
+    submission_key: Option<String>,
     execution_window: Option<crate::ExecutionWindow>,
 }
 
@@ -141,6 +142,7 @@ impl RunInput {
 
             subagent_role_context: None,
             prompt_command_id: None,
+            submission_key: None,
             execution_window: None,
         }
     }
@@ -264,6 +266,13 @@ impl RunInput {
     #[must_use]
     pub fn with_prompt_command_id(mut self, command_id: impl Into<String>) -> Self {
         self.prompt_command_id = Some(command_id.into());
+        self
+    }
+
+    /// Records the submitter's opaque idempotency key with this request.
+    #[must_use]
+    pub fn with_submission_key(mut self, key: impl Into<String>) -> Self {
+        self.submission_key = Some(key.into());
         self
     }
 
@@ -512,6 +521,12 @@ impl RunInput {
         self.prompt_command_id.as_deref()
     }
 
+    /// Returns the submitter's idempotency key, when one was supplied.
+    #[must_use]
+    pub fn submission_key(&self) -> Option<&str> {
+        self.submission_key.as_deref()
+    }
+
     /// Builds the persisted prompt command lifecycle entry for this input.
     #[must_use]
     pub fn prompt_command(
@@ -539,6 +554,7 @@ impl RunInput {
             images: self.images().iter().map(PromptCommandImage::from).collect(),
             prompt_intent: self.prompt_intent(),
             task_intent: self.task_intent().clone(),
+            submission_key: self.submission_key.clone(),
         }
     }
 

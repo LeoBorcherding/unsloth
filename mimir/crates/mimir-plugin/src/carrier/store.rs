@@ -341,9 +341,16 @@ impl GuestStore {
     }
 }
 
+/// A guest's session attachment. `close` releases it while the guest still
+/// holds the handle; the owned release reports its result to every closer.
+pub(super) enum SessionHandle {
+    Open(Arc<dyn crate::session_control::PluginSession>),
+    Closed(tokio::sync::watch::Receiver<Option<Result<(), String>>>),
+}
+
 pub(crate) struct GuestStore {
     pub(super) next_session_rep: u32,
-    pub(super) session_handles: HashMap<u32, Arc<dyn crate::session_control::PluginSession>>,
+    pub(super) session_handles: HashMap<u32, SessionHandle>,
     pub(super) mcp_attachments: HashMap<u32, Arc<dyn crate::session_control::PluginMcpAttachment>>,
     pub(super) retirements: tokio::task::JoinSet<Result<(), String>>,
     pub(super) cleanup_errors: Vec<String>,

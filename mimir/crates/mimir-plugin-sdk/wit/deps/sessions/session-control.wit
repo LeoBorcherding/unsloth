@@ -1,11 +1,14 @@
 /// Control of persistent conversations through the same session runtime used
-/// by Mimir's frontends. Open/create own a live attachment; current borrows the
-/// exact live incarnation. Releasing the last owner stops its work but never
-/// deletes saved conversation data.
+/// by Mimir's frontends. Open/create own a live attachment and hold the
+/// conversation's execution lease, which excludes every other Mimir process
+/// until the last owner is released. Current borrows the exact live
+/// incarnation. Releasing the last owner stops its work but never deletes
+/// saved conversation data.
 interface session-control {
     use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
-    use mimir:agent/agent-types@4.0.0.{message};
-    use mimir:observations/session-observation@6.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
+    use mimir:agent/agent-types@5.0.0.{message, usage};
+    use mimir:presentation/types@3.0.0.{subagent-run-status, subagent-run-presentation};
+    use mimir:observations/session-observation@7.0.0.{observation, question-option, question, user-request, plan-section, goal-completion};
     use mimir:input/types@1.0.0.{input, delivery};
     use mimir:commands/human-commands@3.0.0.{descriptor};
 
@@ -44,6 +47,8 @@ interface session-control {
         name: string,
         models: list<model-choice>,
     }
+    /// `cwd` is the conversation's normalized folder: the same identity the
+    /// TUI uses to find it. `live` is true while this process runs it.
     record session-info {
         id: string,
         cwd: string,
@@ -72,6 +77,8 @@ interface session-control {
     record request-info {
         id: string,
         status: request-status,
+        /// The submitter's opaque key, when the prompt was submitted with one.
+        submission-key: option<string>,
     }
     enum plan-status { review-pending, saved-stopped, accepted, implementing, completed, abandoned }
     /// Implement continues this conversation; implement-fresh first clears the
@@ -84,6 +91,12 @@ interface session-control {
         markdown: string,
         sections: list<plan-section>,
         stages: list<plan-section>,
+        status: plan-status,
+    }
+    /// A plan's identity and lifecycle without its body; read the body with `plan`.
+    record plan-summary {
+        id: string,
+        name: string,
         status: plan-status,
     }
     enum goal-phase { active, paused, blocked, complete, cleared }
@@ -151,68 +164,255 @@ interface session-control {
         bytes: u64,
     }
 
-    /// A contiguous page of the visible active-branch conversation, including
-    /// messages preceding compaction. Absent start selects max(total - max-messages, 0).
-    /// Bounds are 1..4096 messages and 1..4 MiB. Bytes sum individually
-    /// JSON-encoded WIT messages (SDK Serde encoding), not native or wire bytes.
-    record message-selection { start: option<u64>, max-messages: u32, max-bytes: u32 }
-    record message-page {
-        session-id: string,
-        revision: context-revision,
-        /// Message indexes, with an exclusive end; non-message rows do not count.
-        start: u64,
-        end: u64,
-        total-messages: u64,
+    /// A journal owned by this conversation: its root, or one native child
+    /// under it by handle. Never a filesystem path.
+    variant journal-ref { root, child(string) }
+    /// An immutable cut of one journal's active branch. `leaf` is the journal
+    /// entry at the cut and is absent for an empty journal. Saved entries never
+    /// change, so reads against a cut stay stable while new work proceeds.
+    record journal-cut { journal: journal-ref, leaf: option<string> }
+
+    /// A delegated agent's completion as delivered to its parent. The preview
+    /// is bounded; the child's journal holds its complete history.
+    record subagent-completion {
+        run: subagent-run-presentation,
+        changed-files: list<string>,
+        omitted-changed-files: u64,
+        result-preview: string,
+        result-truncated: bool,
+        usage: usage,
+    }
+    record plan-lifecycle {
+        plan-id: string,
+        name: string,
+        status: plan-status,
+    }
+    enum compaction-trigger { automatic, manual, plan-handoff }
+    /// Whether tokens were measured on the full assembled provider request or
+    /// estimated from projected model messages.
+    enum compaction-basis { assembled-request, projected-messages }
+    record compaction-measurement {
+        basis: compaction-basis,
+        before-tokens: u64,
+        after-tokens: u64,
+    }
+    /// A visible context compaction. `messages` are the exact model messages
+    /// the checkpoint saved; the entries before it remain readable.
+    record compaction {
+        trigger: compaction-trigger,
+        checkpoint-id: string,
         messages: list<message>,
+        measurement: option<compaction-measurement>,
+    }
+    enum snapshot-tone { normal, muted, accent, success, warning, error }
+    enum snapshot-emphasis { plain, bold, dim }
+    record snapshot-span {
+        text: string,
+        tone: snapshot-tone,
+        emphasis: snapshot-emphasis,
+        italic: bool,
+        underline: bool,
+        link: option<string>,
+    }
+    /// Read-only plugin display the user saved into the transcript. It has no
+    /// callbacks; `fallback` is its plain text.
+    record plugin-snapshot {
+        plugin-id: string,
+        title: string,
+        revision: u64,
+        lines: list<list<snapshot-span>>,
+        fallback: string,
+    }
+    variant display-item {
+        message(message),
+        subagent-completions(list<subagent-completion>),
+        plan-lifecycle(plan-lifecycle),
+        compaction(compaction),
+        branch-summary(string),
+        plugin-snapshot(plugin-snapshot),
+    }
+    /// One public transcript entry. `id` is its immutable journal entry.
+    record display-entry { id: string, item: display-item }
+
+    /// Which entries of a cut a page selects.
+    variant entry-anchor {
+        /// The newest entries, ending at the cut.
+        latest,
+        /// Entries before this displayed entry.
+        before(string),
+        /// Entries after this journal entry, which need not be displayed itself:
+        /// pass a previous cut's leaf to read what a later cut added.
+        after(string),
+    }
+    /// Bounds are 1..4096 entries and 1 KiB..4 MiB of JSON-encoded entries
+    /// (the SDK's Serde encoding of `display-entry`). A page's `bytes` never
+    /// exceed `max-bytes`; the minimum leaves room for an oversized header.
+    record entry-selection {
+        cut: journal-cut,
+        anchor: entry-anchor,
+        max-entries: u32,
+        max-bytes: u32,
+    }
+    /// An entry larger than the page's byte budget, never clipped. Read its
+    /// exact JSON encoding with `read-entry-chunk`.
+    record entry-header { id: string, bytes: u64 }
+    variant page-entry { entry(display-entry), oversized(entry-header) }
+    /// Entries in transcript order. `older` and `newer` report entries of the
+    /// same cut outside the page. Oversized entries count only their header.
+    record entry-page {
+        cut: journal-cut,
+        entries: list<page-entry>,
+        bytes: u64,
+        older: bool,
+        newer: bool,
+    }
+    /// At most `max-bytes` (1..4 MiB) of one entry's JSON encoding from `offset`.
+    record chunk-selection {
+        cut: journal-cut,
+        id: string,
+        offset: u64,
+        max-bytes: u32,
+    }
+    record entry-chunk {
+        id: string,
+        offset: u64,
+        total: u64,
+        bytes: list<u8>,
+    }
+
+    /// A native delegated agent owned by this conversation. Children cannot
+    /// ask the user questions or start children of their own.
+    record child-info {
+        handle: string,
+        /// Continuing a child starts a new attempt under the same handle.
+        attempt: u32,
+        profile: string,
+        description: string,
+        model: option<string>,
+        status: subagent-run-status,
+        background: bool,
+        /// Host invocation that admitted this attempt, when this process admitted it.
+        spawned-by: option<string>,
+        /// The parent has not yet received this attempt's terminal result.
+        completion-pending: bool,
+        presentation: subagent-run-presentation,
+        /// The child's saved journal: when read directly, its latest cut; in a
+        /// view, the last cut published before this item, so a later
+        /// checkpoint of this journal always extends it. Absent in a view when
+        /// a restored child's journal could not be read; `children` reports why.
+        cut: option<journal-cut>,
+    }
+    /// A child whose details exceed what a view retains. Its lifecycle and cut
+    /// are exact for this item; read its details with `children`, where a
+    /// newer attempt supersedes this one.
+    record child-header {
+        handle: string,
+        attempt: u32,
+        status: subagent-run-status,
+        completion-pending: bool,
+        cut: option<journal-cut>,
+        /// The JSON-encoded size of the child's `child-info`.
         bytes: u64,
     }
-
-    record snapshot {
-        info: session-info,
-        configuration: configuration,
-        active-request: option<string>,
-        requests: list<request-info>,
-        /// Visible conversation, including messages preceding compaction.
-        messages: list<message>,
-
-        /// Effective session catalog; reading it never loads skill bodies.
-        skills: list<skill-description>,
-        plan: option<plan-artifact>,
-        goal: option<goal-info>,
-        user-request: option<user-request>,
+    variant view-child { child(child-info), oversized(child-header) }
+    /// A terminal attempt's result, read without delivering it to the parent.
+    record child-outcome {
+        handle: string,
+        attempt: u32,
+        status: subagent-run-status,
+        %result: option<string>,
+        error: option<string>,
+        changed-files: list<string>,
+        usage: usage,
     }
-    /// Session state without messages, skills, or plan bodies. Prefer it to
-    /// `snapshot` when polling or reconciling request status.
-    record session-status {
-        info: session-info,
-        configuration: configuration,
-        active-request: option<string>,
-        requests: list<request-info>,
-        goal: option<goal-info>,
-        user-request: option<user-request>,
+    /// Acceptance is not proof of delivery or cleanup: the view reports the
+    /// attempt's settled status.
+    variant child-control {
+        /// Guidance is queued for the next model boundary, or stopping began.
+        accepted,
+        /// The child moved on to this newer attempt; nothing changed.
+        attempt-changed(u32),
+        /// The attempt has already ended.
+        terminal,
+        /// The attempt is finalizing and accepts no more guidance.
+        finalizing,
     }
+
     record completion {
         request-id: string,
         stop-reason: string,
         error: option<string>,
     }
-    variant event {
-        observation(observation),
+    /// Host-confirmed conversation state, delivered whole when it changes.
+    /// Requests, plan and goal come from the journal branch of the reader's
+    /// root cut; they may include saved changes that a later checkpoint makes
+    /// readable, never another branch's.
+    record view-state {
+        info: session-info,
+        configuration: configuration,
+        active-request: option<string>,
+        requests: list<request-info>,
+        plan: option<plan-summary>,
+        goal: option<goal-info>,
+        /// A pending question or tool approval; reply with `answer`.
+        user-request: option<user-request>,
+    }
+    /// Entries through `cut` are saved and readable. Replace provisional
+    /// content of its journal received before this point, except the rows of
+    /// `live-invocations`: tool invocations admitted before the cut and still
+    /// running, whose start entries are saved but whose results are not.
+    record view-checkpoint {
+        cut: journal-cut,
+        live-invocations: list<string>,
+    }
+    /// State, root cut, children and cursor captured together: a start or a
+    /// restart after lag when the item is delivered, a branch reset when the
+    /// branch changed.
+    record view-start {
+        state: view-state,
+        /// Each child as of `root`; later items advance them in order.
+        children: list<view-child>,
+        /// Root history saved before the next view item.
+        root: view-checkpoint,
+        /// The live suffix after the root cut was not retained. Observations
+        /// and displays are withheld until the next root checkpoint, except
+        /// pending questions, approvals and run errors; state, children and
+        /// completions continue.
+        recovering: bool,
+    }
+    record view-observation {
+        /// The admitted request that root activity belongs to.
+        request-id: option<string>,
+        /// The attempt of a native child's activity, identified by the
+        /// observation's agent ID.
+        child-attempt: option<u32>,
+        observation: observation,
+    }
+    variant view-item {
+        /// The first item of every view.
+        start(view-start),
+        /// Discard the projection and rebuild from this state. The reader fell
+        /// behind the host's bounded suffix, or the active branch changed.
+        reset(view-start),
+        /// Live activity, provisional until a checkpoint for its journal. A
+        /// child's activity can begin mid-response when a view opens; its next
+        /// checkpoint replaces it.
+        observation(view-observation),
+        checkpoint(view-checkpoint),
+        state(view-state),
+        child(view-child),
+        /// Transient command output; a saved form arrives at a checkpoint.
         display(string),
         completed(completion),
-        configured(configuration),
-        /// A slow consumer missed events; retrieve a fresh snapshot.
-        resync,
     }
-    /// `lifecycle` delivers `completed`, `configured`, `resync`, and these
-    /// observations: input-accepted, turn-started, turn-completed, tool-started,
-    /// tool-completion-status, user-request-ready, tool-approval-requested,
-    /// tool-approval-settled, status, model-request-started (per-request token
-    /// estimate and context breakdown, no messages), token-warning,
-    /// model-retry-scheduled, and run-error. Streaming deltas, tool output,
-    /// context projections, display text, and run payloads are filtered by the
-    /// host before reaching the plugin.
-    enum event-detail { full, lifecycle }
+    /// `position` increases with every item; it is not a journal or observation sequence.
+    record view-event { position: u64, item: view-item }
+    /// `lifecycle` withholds streaming deltas, tool output and progress, context
+    /// projections and run payloads. It keeps input-accepted, turn-started,
+    /// turn-completed, tool-started, tool-completion-status, user-request-ready,
+    /// tool approvals, status, model-request-started, token-warning,
+    /// model-retry-scheduled and run-error observations, and every other item.
+    enum view-detail { full, lifecycle }
 
     /// Plugin status for the session's model, delivered as hidden context at
     /// the next model boundary together with subagent completions. It is
@@ -248,9 +448,10 @@ interface session-control {
         closed,
         /// The session is still starting; retry after activation completes.
         not-ready,
-        /// No session, request, plan or command has that identity.
+        /// No session, request, plan, command, child or entry has that identity.
         not-found(string),
-        /// Work in the session is in the way: a run is active or none can take this.
+        /// Work in the session is in the way: a run is active, none can take
+        /// this, or another Mimir process owns the conversation.
         busy(string),
         /// The input or change is not acceptable as given.
         invalid(string),
@@ -261,7 +462,7 @@ interface session-control {
     }
 
     /// Owns transient servers and retains the session independently of Session.
-    /// Nothing is persisted or included in snapshots. Drop starts cleanup;
+    /// Nothing is persisted or included in views. Drop starts cleanup;
     /// close awaits it and is idempotent. Other owners' servers are untouched.
     resource mcp-attachment {
         close: async func() -> result<_, session-error>;
@@ -270,8 +471,9 @@ interface session-control {
 
     resource session {
         /// Effective session registry, including resolved names and availability.
+        /// Commands that need the native terminal UI are omitted.
         commands: func() -> result<list<descriptor>, session-error>;
-        /// Unknown commands and unavailable native UI actions are errors, never
+        /// Unknown commands and native terminal UI actions are errors, never
         /// model prompts. Acceptance pins the contribution generation.
         command: async func(context: borrow<call-context>, name: string, tail: string) -> result<command-result, session-error>;
         /// Connect all declarations before publishing any. Names must be unique
@@ -279,24 +481,38 @@ interface session-control {
         /// Failure leaves existing capabilities unchanged. Changes refresh tools
         /// at the next prompt boundary; an in-flight request may be cancelled on release.
         attach-mcp: async func(context: borrow<call-context>, servers: list<mcp-server>) -> result<mcp-attachment, session-error>;
-        snapshot: async func(context: borrow<call-context>) -> result<snapshot, session-error>;
-        /// Read without mutation or model work. Start beyond total, invalid bounds,
-        /// or a first message larger than max-bytes is invalid. Later messages that
-        /// would exceed the budget end the page; messages are never truncated.
-        read-messages: async func(context: borrow<call-context>, selection: message-selection) -> result<message-page, session-error>;
-        /// Bounded committed model conversation. Zero selects no messages;
-        /// limits may not exceed 4096 messages or 4 MiB.
+        /// Capture state, the saved root cut and the live cursor together
+        /// when the first item is read. The stream starts with `start`, then
+        /// delivers every later change in one order. The host retains a bounded suffix; a reader that falls behind
+        /// receives `reset` instead of silently missing items. Reading never
+        /// mutates the conversation or claims child completions. The stream
+        /// ends when the session closes or its state cannot be read; open
+        /// another view to recover.
+        open-view: func(detail: view-detail) -> result<stream<view-event>, session-error>;
+        /// The current state that views deliver, read once. A tool reading its
+        /// own session sees the mode its request executes in, not queued settings.
+        state: async func(context: borrow<call-context>) -> result<view-state, session-error>;
+        /// Read a bounded page of a cut without mutation or model work. A cut
+        /// or anchor that is not on its journal is not-found.
+        read-entries: async func(context: borrow<call-context>, selection: entry-selection) -> result<entry-page, session-error>;
+        /// Read part of one entry's exact JSON encoding, for oversized entries.
+        read-entry-chunk: async func(context: borrow<call-context>, selection: chunk-selection) -> result<entry-chunk, session-error>;
+        /// Bounded committed model conversation, distinct from the public
+        /// transcript. Zero selects no messages; limits may not exceed 4096
+        /// messages or 4 MiB.
         context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, session-error>;
-        /// Equivalent to `subscribe-detail(full)`.
-        subscribe: func() -> result<stream<event>, session-error>;
-        subscribe-detail: func(detail: event-detail) -> result<stream<event>, session-error>;
-        /// Session info, configuration, and request state without messages.
-        status: async func(context: borrow<call-context>) -> result<session-status, session-error>;
+        /// Effective session skill catalog; reading it never loads skill bodies.
+        skills: func() -> result<list<skill-description>, session-error>;
+        /// The current plan with its Markdown, if any.
+        plan: async func(context: borrow<call-context>) -> result<option<plan-artifact>, session-error>;
         /// Queue a notice from this plugin for this session's model.
         notify: func(notice: notice) -> result<_, session-error>;
-        /// Returns after acceptance. Completion arrives in the event stream.
-        /// start rejects a busy session; follow-up queues behind its active work.
-        prompt: async func(context: borrow<call-context>, input: input, delivery: delivery) -> result<string, session-error>;
+        /// Returns after acceptance; completion arrives in views. Start rejects
+        /// a busy session; follow-up queues behind its active work. A
+        /// submission key is an opaque idempotency key scoped to this
+        /// conversation: repeating a saved key returns the original request ID
+        /// without admitting new work, including after a restart.
+        prompt: async func(context: borrow<call-context>, input: input, delivery: delivery, submission-key: option<string>) -> result<string, session-error>;
         /// Guidance reaches the next model boundary without cancelling work.
         steer: func(text: string) -> result<_, session-error>;
         /// Changes made while running apply to the next prompt.
@@ -306,7 +522,8 @@ interface session-control {
         /// returns none. All select Build.
         decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, session-error>;
         /// Start, edit, pause, resume or clear the session's goal, as `/goal`
-        /// does. Start and resume return the accepted request id.
+        /// does. Start and resume return the accepted request id. Views report
+        /// every resulting goal change in their state.
         change-goal: async func(context: borrow<call-context>, change: goal-change) -> result<option<string>, session-error>;
         /// Only the named pending request can be answered.
         answer: func(request-id: string, answers: list<answer>) -> result<_, session-error>;
@@ -314,15 +531,38 @@ interface session-control {
         /// Completion is published after persistence and active child drain.
         cancel-request: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;
         cancel-all: func();
+        /// This conversation's native children, current attempt first by start
+        /// order. Reading never claims a completion.
+        children: async func(context: borrow<call-context>) -> result<list<child-info>, session-error>;
+        /// Exactly this attempt's outcome once it is terminal. A terminal
+        /// attempt never changes, so continuing the child does not replace an
+        /// earlier attempt's outcome. Absent while the attempt runs; not-found
+        /// for an attempt the child never had. The parent still receives its
+        /// normal completion.
+        child-outcome: func(handle: string, attempt: u32) -> result<option<child-outcome>, session-error>;
+        /// Queue guidance for exactly this attempt of a child.
+        steer-child: func(handle: string, attempt: u32, text: string) -> result<child-control, session-error>;
+        /// Stop exactly this attempt of a child, never the parent, a sibling or
+        /// a newer attempt.
+        stop-child: func(handle: string, attempt: u32) -> result<child-control, session-error>;
+        /// Release this attachment and await the cleanup it starts. Closing the
+        /// last owner stops the session's work and releases its execution
+        /// lease before returning, so another process can open it. Other
+        /// owners keep the session. Later calls on this handle report closed;
+        /// closing again succeeds.
+        close: async func(context: borrow<call-context>) -> result<_, session-error>;
     }
 
     /// Non-owning access to this callback's live session. Never restores or
     /// retargets a reopened ID; initial activation returns a not-ready error.
     current: func(context: borrow<call-context>) -> result<option<session>, session-error>;
 
-    catalog: func() -> list<provider-choice>;
+    /// Selectable providers and models under a folder's effective settings,
+    /// including its trusted project settings.
+    catalog: async func(context: borrow<call-context>, cwd: string) -> result<list<provider-choice>, session-error>;
     %list: async func(context: borrow<call-context>, cwd: option<string>, cursor: option<string>) -> result<session-page, session-error>;
     create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change) -> result<session, session-error>;
-    /// Reuses the live owner when the session is already open.
+    /// Reuses the live owner when the session is already open in this process.
+    /// Busy when another Mimir process owns it.
     open: async func(context: borrow<call-context>, id: string) -> result<session, session-error>;
 }

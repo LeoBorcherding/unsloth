@@ -129,7 +129,7 @@ fn session_commands() -> Vec<NativeCommand> {
     reason = "the TUI command table is declarative data"
 )]
 pub(crate) fn tui_commands() -> Vec<NativeCommand> {
-    vec![
+    [
         native_command(
             "model",
             "Select model",
@@ -243,6 +243,9 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             |_| Ok(TuiCommand::Quit),
         ),
     ]
+    .into_iter()
+    .map(|(descriptor, parse)| (descriptor.terminal_only(), parse))
+    .collect()
 }
 
 pub(crate) fn register_session_commands(

@@ -373,7 +373,7 @@ optional_exports! {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
-    provider: model_provider::provider_handler = "mimir:model-provider/provider-handler@3.0.0" {
+    provider: model_provider::provider_handler = "mimir:model-provider/provider-handler@4.0.0" {
         "get-provider": () => (ProviderCallback,),
         "infer": (ProviderCallback, CallContext, provider_handler::Invocation, agent_types::ModelRequest) => (Result<provider_handler::Response, String>,),
     },
@@ -381,30 +381,30 @@ optional_exports! {
         "get-handler": () => (SkillCallback,),
         "load-skill": (SkillCallback, CallContext, prompt_context_handler::Request) => (Result<String, String>,),
     },
-    turn_input(TurnInput): agent::turn_input_handler = "mimir:agent/turn-input-handler@4.0.0" {
+    turn_input(TurnInput): agent::turn_input_handler = "mimir:agent/turn-input-handler@5.0.0" {
         "intercept-turn-input": (AgentCallback, CallContext, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
     },
-    model_request(ModelRequest): agent::model_request_handler = "mimir:agent/model-request-handler@4.0.0" {
+    model_request(ModelRequest): agent::model_request_handler = "mimir:agent/model-request-handler@5.0.0" {
         "intercept-model-request": (AgentCallback, CallContext, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
     },
-    model_response_stream(ModelResponseStream): agent::model_response_stream_handler = "mimir:agent/model-response-stream-handler@4.0.0" {
+    model_response_stream(ModelResponseStream): agent::model_response_stream_handler = "mimir:agent/model-response-stream-handler@5.0.0" {
         "intercept-model-response-stream": (AgentCallback, CallContext) => (Result<agent_types::ModelResponseStream, String>,),
     },
-    tool_pre_execution(ToolPreExecution): agent::tool_pre_execution_handler = "mimir:agent/tool-pre-execution-handler@4.0.0" {
+    tool_pre_execution(ToolPreExecution): agent::tool_pre_execution_handler = "mimir:agent/tool-pre-execution-handler@5.0.0" {
         "intercept-tool-pre-execution": (AgentCallback, CallContext, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
     },
-    tool_execution(ToolExecution): agent::tool_execution_handler = "mimir:agent/tool-execution-handler@4.0.0" {
+    tool_execution(ToolExecution): agent::tool_execution_handler = "mimir:agent/tool-execution-handler@5.0.0" {
         "intercept-tool-execution": (AgentCallback, CallContext, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
     },
-    tool_post_execution(ToolPostExecution): agent::tool_post_execution_handler = "mimir:agent/tool-post-execution-handler@4.0.0" {
+    tool_post_execution(ToolPostExecution): agent::tool_post_execution_handler = "mimir:agent/tool-post-execution-handler@5.0.0" {
         "intercept-tool-post-execution": (AgentCallback, CallContext, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
     },
-    turn_stopping(TurnStopping): agent::turn_stopping_handler = "mimir:agent/turn-stopping-handler@4.0.0" {
+    turn_stopping(TurnStopping): agent::turn_stopping_handler = "mimir:agent/turn-stopping-handler@5.0.0" {
         "intercept-turn-stopping": (AgentCallback, CallContext, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
 }
 const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@3.0.0";
-const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@6.0.0";
+const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@7.0.0";
 const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@8.0.0";
 const COMPLETION_EXPORT: &str = "mimir:tui/completion-handler@8.0.0";
 const BUS_PROVIDER_EXPORT: &str = "mimir:bus/bus-provider@1.0.0";

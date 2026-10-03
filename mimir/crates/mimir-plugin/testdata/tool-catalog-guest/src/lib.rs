@@ -6,9 +6,9 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin/component@5.0.0;
-            export mimir:agent/turn-input-handler@4.0.0;
-            export mimir:agent/tool-execution-handler@4.0.0;
+            include mimir:plugin/component@6.0.0;
+            export mimir:agent/turn-input-handler@5.0.0;
+            export mimir:agent/tool-execution-handler@5.0.0;
         }
     "#,
     world: "fixture",
@@ -97,12 +97,16 @@ fn descriptor(name: &str) -> tool_catalog::Descriptor {
     );
     let presentation = agent_types::ToolPresentation {
         title: format!("Guest {name}"),
+        running_title: None,
         display_kind: mimir::presentation::types::ToolDisplayKind::Generic,
         summary: None,
         locations: vec![],
         result_state: mimir::presentation::types::ToolResultState::Normal,
         preview: mimir::presentation::types::ToolPreviewPolicy::Full,
         subagent: None,
+        semantic_content: None,
+        quiet: false,
+        group: None,
     };
     tool_catalog::Descriptor {
         name: name.into(),

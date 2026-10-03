@@ -21,6 +21,7 @@ async fn append_started_run(
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::Fresh,
         task_intent: mimir_types::TaskIntent::AutoRoute,
+        submission_key: None,
     };
     let run = mimir_memory::SessionRunLifecycle {
         run_id: format!("run-{command_id}"),
@@ -765,4 +766,94 @@ async fn sessions_reload_replaces_the_owned_query_and_keeps_the_search() {
     assert_eq!(sessions.filter.text(), "fix");
     app.drain_sessions_tasks().await;
     assert!(app.sessions_tasks.is_empty());
+}
+
+#[tokio::test]
+async fn resuming_a_conversation_owned_by_another_process_waits_for_its_release() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = std::env::current_dir().expect("current directory should be available");
+    let mut session_config = SessionConfig::with_id(cwd.clone(), "fresh-session");
+    session_config.agent_dir = tempdir.path().join("agent");
+    session_config.dir = tempdir.path().to_path_buf();
+    session_config.trace = crate::observability::AgentTraceSettings::disabled();
+    let content = [
+        json!({
+            "type": "session",
+            "version": 10,
+            "id": "session-a",
+            "timestamp": "2026-06-08T10:00:00Z",
+            "cwd": cwd
+        }),
+        json!({
+            "type": "message",
+            "id": "root",
+            "parentId": null,
+            "timestamp": "2026-06-08T10:01:00Z",
+            "payload": Message::user("saved elsewhere")
+        }),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    let journal = tempdir.path().join("session-a.jsonl");
+    std::fs::write(&journal, format!("{content}\n")).expect("session file should be written");
+    // Another Mimir process, such as an external frontend, owns the conversation.
+    let other_process = mimir_memory::SessionLease::try_acquire(tempdir.path(), "session-a")
+        .unwrap()
+        .expect("the lease is free");
+
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let resume = |app: &mut App| {
+        let now = chrono::Utc::now();
+        app.resume_session(crate::session::SessionListItem {
+            id: "session-a".to_string(),
+            path: None,
+            cwd: None,
+            created_at: now,
+            last_request_tokens: None,
+            updated_at: now,
+            title: "saved elsewhere".to_string(),
+            message_count: 1,
+            model: None,
+        });
+    };
+    resume(&mut app);
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("resume event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+    assert_eq!(app.session.config.id, "fresh-session");
+    let shown = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .map(crate::state::Turn::text_content)
+        .collect::<String>();
+    assert!(
+        shown.contains("open in another Mimir process"),
+        "the TUI explains the conflict instead of opening: {shown}"
+    );
+
+    drop(other_process);
+    resume(&mut app);
+    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
+        .await
+        .expect("resume event should arrive")
+        .expect("event channel should stay open");
+    app.handle_event(event).await.unwrap();
+    assert_eq!(app.session.config.id, "session-a");
+    assert!(
+        mimir_memory::SessionLease::try_acquire(tempdir.path(), "session-a")
+            .unwrap()
+            .is_none(),
+        "the TUI now holds the conversation's lease"
+    );
+    assert!(
+        std::fs::read_to_string(&journal)
+            .unwrap()
+            .contains("saved elsewhere")
+    );
 }

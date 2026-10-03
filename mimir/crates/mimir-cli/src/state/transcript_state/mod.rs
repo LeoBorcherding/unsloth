@@ -87,7 +87,7 @@ pub struct TranscriptState {
     progressing: ProgressingTranscript,
 
     model_attempt_checkpoint: Option<ModelAttemptCheckpoint>,
-    optimistic_user_turns: Vec<OptimisticUserTurn>,
+    pending_inputs: Vec<PendingInput>,
     active_requests: ActiveRequests,
     pub(crate) transcript_scroll: TranscriptScroll,
     latest_transcript_scroll: TranscriptScroll,
@@ -102,24 +102,21 @@ pub struct TranscriptState {
     next_turn_render_version: u64,
 }
 
+/// Input the session accepted but has not yet delivered; it joins `turns` on delivery.
 #[derive(Debug, Clone)]
-pub struct OptimisticUserTurn {
+pub struct PendingInput {
     command_id: String,
-    turn: Turn,
+    text: TextPart,
 }
 
-impl OptimisticUserTurn {
+impl PendingInput {
+    #[cfg(test)]
     pub fn command_id(&self) -> &str {
         &self.command_id
     }
 
-    pub fn turn(&self) -> &Turn {
-        &self.turn
-    }
-
-    #[cfg(test)]
-    pub fn text_content(&self) -> String {
-        self.turn.text_content()
+    pub fn text(&self) -> &str {
+        self.text.content()
     }
 }
 
@@ -182,9 +179,7 @@ impl TranscriptState {
     }
 
     pub fn has_live_parts(&self) -> bool {
-        self.has_progressing_parts()
-            || !self.optimistic_user_turns.is_empty()
-            || !self.active_requests.is_empty()
+        self.has_progressing_parts() || !self.active_requests.is_empty()
     }
 
     pub fn progressing_parts(&self) -> &[TurnPart] {
@@ -222,8 +217,8 @@ impl TranscriptState {
         self.mark_progressing_changed();
     }
 
-    pub fn optimistic_user_turns(&self) -> &[OptimisticUserTurn] {
-        &self.optimistic_user_turns
+    pub fn pending_inputs(&self) -> &[PendingInput] {
+        &self.pending_inputs
     }
 
     pub fn active_requests(&self) -> &[ActiveRequest] {
@@ -423,40 +418,31 @@ impl TranscriptState {
         true
     }
 
-    pub(crate) fn push_optimistic_user(
+    pub(crate) fn push_pending_input(
         &mut self,
         command_id: impl Into<String>,
         content: impl Into<TextPart>,
     ) {
-        self.optimistic_user_turns.push(OptimisticUserTurn {
+        self.pending_inputs.push(PendingInput {
             command_id: command_id.into(),
-            turn: Turn {
-                role: TurnRole::User,
-                parts: vec![TurnPart::Text(content.into())],
-            },
+            text: content.into(),
         });
-        self.mark_progressing_changed();
     }
 
-    pub(crate) fn promote_optimistic_user(&mut self, command_id: &str) -> bool {
-        let Some(index) = self.optimistic_user_index(command_id) else {
+    pub(crate) fn promote_pending_input(&mut self, command_id: &str) -> bool {
+        let Some(index) = self.pending_input_index(command_id) else {
             return false;
         };
-        let optimistic = self.optimistic_user_turns.remove(index);
-        self.turns.push(optimistic.turn);
-
-        self.push_turn_render_version();
-        self.mark_transcript_changed();
-        self.mark_progressing_changed();
+        let pending = self.pending_inputs.remove(index);
+        self.push_turn(TurnRole::User, vec![TurnPart::Text(pending.text)]);
         true
     }
 
-    pub(crate) fn discard_optimistic_user(&mut self, command_id: &str) -> bool {
-        let Some(index) = self.optimistic_user_index(command_id) else {
+    pub(crate) fn discard_pending_input(&mut self, command_id: &str) -> bool {
+        let Some(index) = self.pending_input_index(command_id) else {
             return false;
         };
-        self.optimistic_user_turns.remove(index);
-        self.mark_progressing_changed();
+        self.pending_inputs.remove(index);
         true
     }
 
@@ -1282,9 +1268,9 @@ impl TranscriptState {
     }
 
     pub(crate) fn rewind_unpersisted_user_turn(&mut self, prompt: &str) {
-        let live_changed = self.has_live_parts();
+        let live_changed = self.has_live_parts() || !self.pending_inputs.is_empty();
         self.progressing.clear();
-        self.optimistic_user_turns.clear();
+        self.pending_inputs.clear();
         self.active_requests.clear();
 
         let removed_user = self
@@ -1315,7 +1301,7 @@ impl TranscriptState {
         self.details = false;
         self.progressing.clear();
         self.model_attempt_checkpoint = None;
-        self.optimistic_user_turns.clear();
+        self.pending_inputs.clear();
         self.active_requests.clear();
         self.reset_turn_render_versions();
 
@@ -1425,8 +1411,8 @@ impl TranscriptState {
         version
     }
 
-    fn optimistic_user_index(&self, command_id: &str) -> Option<usize> {
-        self.optimistic_user_turns
+    fn pending_input_index(&self, command_id: &str) -> Option<usize> {
+        self.pending_inputs
             .iter()
             .position(|turn| turn.command_id == command_id)
     }
@@ -1456,7 +1442,7 @@ impl Default for TranscriptState {
             progressing: ProgressingTranscript::default(),
 
             model_attempt_checkpoint: None,
-            optimistic_user_turns: Vec::new(),
+            pending_inputs: Vec::new(),
             active_requests: ActiveRequests::default(),
             transcript_scroll: TranscriptScroll::new(),
             latest_transcript_scroll: TranscriptScroll::new(),

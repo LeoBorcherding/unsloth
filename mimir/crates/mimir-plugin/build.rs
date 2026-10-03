@@ -1,4 +1,5 @@
-//! Give host Message values the SDK's JSON encoding without a second DTO schema.
+//! Give host Message, display-entry and retained view values the SDK's JSON
+//! encoding without a second DTO schema.
 use std::{collections::BTreeSet, env, fmt::Write as _, fs, path::PathBuf};
 
 use heck::ToUpperCamelCase;
@@ -31,7 +32,7 @@ fn visit(resolve: &Resolve, ty: Type, seen: &mut BTreeSet<TypeId>) {
             visit(resolve, *ty, seen);
         }
         TypeDefKind::Enum(_) => {}
-        _ => panic!("Message must contain only serializable WIT data"),
+        _ => panic!("serialized roots must contain only serializable WIT data"),
     }
 }
 
@@ -40,14 +41,23 @@ fn main() {
     println!("cargo:rerun-if-changed={wit}");
     let mut resolve = Resolve::default();
     resolve.push_dir(wit).expect("shared WIT parses");
-    let interface = resolve
-        .interfaces
-        .iter()
-        .find(|(_, interface)| interface.name.as_deref() == Some("agent-types"))
-        .expect("agent-types interface exists")
-        .1;
     let mut seen = BTreeSet::new();
-    visit(&resolve, Type::Id(interface.types["message"]), &mut seen);
+    // Messages, public transcript entries and retained view values are sized
+    // and chunked in the encoding SDK readers deserialize.
+    for (interface, root) in [
+        ("agent-types", "message"),
+        ("session-control", "display-entry"),
+        ("session-control", "view-child"),
+        ("session-control", "view-state"),
+    ] {
+        let interface = resolve
+            .interfaces
+            .iter()
+            .find(|(_, candidate)| candidate.name.as_deref() == Some(interface))
+            .unwrap_or_else(|| panic!("{interface} interface exists"))
+            .1;
+        visit(&resolve, Type::Id(interface.types[root]), &mut seen);
+    }
     let mut output = String::new();
     for id in seen {
         let ty = &resolve.types[id];

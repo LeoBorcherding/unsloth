@@ -1,4 +1,5 @@
 //! Transfer a host operation's bounded event channel into a component stream.
+use futures::future::BoxFuture;
 use mimir_types::metrics::Counter;
 use std::{
     pin::Pin,
@@ -9,6 +10,9 @@ use wasmtime::{
     AsContextMut, StoreContextMut,
     component::{Destination, StreamProducer, StreamResult},
 };
+
+use super::bindings::mimir::sessions::session_control::ViewEvent;
+use crate::session_control::SessionView;
 
 /// Events from a host channel, each counted as the guest takes it.
 pub(super) struct Events<T>(pub(super) mpsc::Receiver<T>, pub(super) &'static Counter);
@@ -34,6 +38,68 @@ impl<T: Send + Sync + Unpin + 'static, D> StreamProducer<D> for Events<T> {
                 Poll::Ready(Ok(StreamResult::Completed))
             }
             Poll::Ready(None) => Poll::Ready(Ok(StreamResult::Dropped)),
+            Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+type ViewNext = BoxFuture<'static, (Box<dyn SessionView>, Option<ViewEvent>)>;
+
+/// A session view read only as the guest takes items, so the host's bounded
+/// suffix is the only buffer. A read interrupted by `finish` keeps its pending
+/// item for the next read.
+pub(super) struct Views {
+    view: Option<Box<dyn SessionView>>,
+    pending: Option<ViewNext>,
+}
+
+impl Views {
+    pub(super) fn new(view: Box<dyn SessionView>) -> Self {
+        Self {
+            view: Some(view),
+            pending: None,
+        }
+    }
+}
+
+impl<D> StreamProducer<D> for Views {
+    type Item = ViewEvent;
+    type Buffer = Option<ViewEvent>;
+
+    fn poll_produce<'a>(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        mut store: StoreContextMut<'a, D>,
+        mut destination: Destination<'a, ViewEvent, Option<ViewEvent>>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        if destination.remaining(store.as_context_mut()) == Some(0) {
+            return Poll::Ready(Ok(StreamResult::Completed));
+        }
+        let this = &mut *self;
+        if this.pending.is_none() {
+            let Some(mut view) = this.view.take() else {
+                return Poll::Ready(Ok(StreamResult::Dropped));
+            };
+            this.pending = Some(Box::pin(async move {
+                let item = view.next().await;
+                (view, item)
+            }));
+        }
+        let pending = this.pending.as_mut().expect("a view read is pending");
+        match pending.as_mut().poll(cx) {
+            Poll::Ready((view, Some(item))) => {
+                this.pending = None;
+                this.view = Some(view);
+                mimir_types::metrics::PLUGIN_SESSION_EVENTS.increment();
+                destination.set_buffer(Some(item));
+                Poll::Ready(Ok(StreamResult::Completed))
+            }
+            Poll::Ready((_, None)) => {
+                this.pending = None;
+                Poll::Ready(Ok(StreamResult::Dropped))
+            }
             Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
             Poll::Pending => Poll::Pending,
         }

@@ -288,14 +288,10 @@ async fn plugin_goal_control_matches_the_goal_command() {
         .unwrap()
         .unwrap();
 
-    let goal = session.status().await.unwrap().goal.expect("goal info");
+    let goal = session.state().await.unwrap().goal.expect("goal info");
     assert_eq!(goal.objective, "new objective");
     assert_eq!(goal.phase, api::GoalPhase::Paused);
     assert_eq!(goal.cause, api::GoalCause::UserPaused);
     assert!(goal.completion.is_none());
-    assert_eq!(
-        session.snapshot().await.unwrap().goal.map(|goal| goal.id),
-        Some(goal.id)
-    );
     controller.shutdown().await.unwrap();
 }

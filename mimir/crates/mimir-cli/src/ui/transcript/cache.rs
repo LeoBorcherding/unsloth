@@ -26,8 +26,8 @@ use super::{
     cell::ThinkingState,
     tool::ToolOutputMode,
     turn::{
-        PartsRenderCache, parts_output_mode, render_active_thinking_segment,
-        render_live_parts_segments_with_cache, render_turn, render_turn_segments,
+        PartsRenderCache, render_active_thinking_segment, render_live_parts_segments_with_cache,
+        render_turn_segments,
     },
 };
 
@@ -36,7 +36,9 @@ pub(crate) struct TranscriptRenderCache {
     epoch: Option<TranscriptCacheEpoch>,
     progressing: Option<CachedTranscriptSegments>,
     current_layout: Option<CachedTranscriptLayout>,
+    // Normal history survives expansion; the full-session copy lives only while expanded.
     committed: Option<CachedTranscriptPart>,
+    full_session: Option<CachedTranscriptPart>,
     segments: HashMap<TranscriptSegmentKey, RenderedSegment>,
     // A turn owns either its whole part range or its current inline-delimited slices.
     turns: HashMap<(usize, usize, usize), (u64, PartsRenderCache)>,
@@ -197,14 +199,6 @@ enum TranscriptSegmentKey {
     },
     NoResponse {
         width: u16,
-        theme_revision: u64,
-    },
-
-    OptimisticTurn {
-        session_scope: u64,
-        command_id: String,
-        width: u16,
-        output_mode: Option<ToolOutputMode>,
         theme_revision: u64,
     },
 }
@@ -400,17 +394,18 @@ impl TranscriptRenderCache {
         let has_inline = !app.tui_broker().prepared_inline_surfaces().is_empty();
         let inline_active =
             has_inline && app.state.transcript_expansion() != TranscriptExpansion::LatestAssistant;
-        if inline_active || self.inline_active {
+        if inline_active || (self.inline_active && !has_inline) {
             // Inline layouts are rebuilt from current surface geometry, but share body slices.
             self.current_layout = None;
             self.committed = None;
+            self.full_session = None;
             if !inline_active {
                 self.turns.retain(|&(index, start, end), _| {
                     start == 0 && end == app.state.transcript.turns[index].parts.len()
                 });
             }
         }
-        self.inline_active = inline_active;
+        self.inline_active = has_inline;
         match app.state.transcript_expansion() {
             TranscriptExpansion::None if has_inline => {
                 self.inline_layout(app, width, ToolOutputMode::Preview, false)
@@ -450,26 +445,8 @@ impl TranscriptRenderCache {
         } else if current.transcript_generation != next.transcript_generation {
             self.retain_current_transcript_segments(app, next);
         }
-        if current.view != next.view {
-            self.current_layout = None;
-            self.committed = None;
-            self.progressing = None;
-            let mode = if next.view == TranscriptExpansion::None {
-                ToolOutputMode::Preview
-            } else {
-                ToolOutputMode::Full
-            };
-            // Turn bodies stay as shared part segments, never a flattened copy.
-            // Preparing the new mode discards tool/notice blocks but keeps text.
-            for (&(_, start, end), (_, parts)) in &mut self.turns {
-                parts.prepare(width, mode, app.state.transcript.details(), end - start);
-            }
-            self.segments.retain(|key, _| match key {
-                TranscriptSegmentKey::OptimisticTurn { output_mode, .. } => {
-                    output_mode.is_none_or(|cached| cached == mode)
-                }
-                _ => false,
-            });
+        if current.view != next.view && next.view == TranscriptExpansion::None {
+            self.release_expanded();
         }
         if current.progressing_generation != next.progressing_generation {
             self.progressing = None;
@@ -477,10 +454,26 @@ impl TranscriptRenderCache {
         self.epoch = Some(next);
     }
 
+    /// Closing expansion keeps normal layout and text, but drops full-mode renders.
+    fn release_expanded(&mut self) {
+        self.full_session = None;
+        for (_, parts) in self.turns.values_mut() {
+            parts.release(ToolOutputMode::Full);
+        }
+        self.live.release(ToolOutputMode::Full);
+        self.segments.retain(|key, _| {
+            !matches!(
+                key,
+                TranscriptSegmentKey::Header { .. } | TranscriptSegmentKey::NoResponse { .. }
+            )
+        });
+    }
+
     fn clear_rendered_entries(&mut self) {
         self.progressing = None;
         self.current_layout = None;
         self.committed = None;
+        self.full_session = None;
         self.segments.clear();
         self.turns.clear();
         self.live = PartsRenderCache::default();
@@ -488,26 +481,11 @@ impl TranscriptRenderCache {
 
     fn retain_current_transcript_segments(&mut self, app: &App, epoch: TranscriptCacheEpoch) {
         let turns = &app.state.transcript.turns;
-        let optimistic = app.state.transcript.optimistic_user_turns();
         self.turns.retain(|&(index, _, _), (version, _)| {
             turns.get(index).is_some()
                 && *version == app.state.transcript.turn_render_version(index)
         });
         self.segments.retain(|key, _| match key {
-            TranscriptSegmentKey::OptimisticTurn {
-                session_scope,
-                command_id,
-                width,
-                theme_revision,
-                ..
-            } => {
-                *session_scope == epoch.session_scope
-                    && *width == epoch.width
-                    && *theme_revision == epoch.theme_revision
-                    && optimistic
-                        .iter()
-                        .any(|turn| turn.command_id() == command_id)
-            }
             TranscriptSegmentKey::StartupSplash {
                 width,
                 theme_revision,
@@ -526,6 +504,7 @@ impl TranscriptRenderCache {
         });
         self.current_layout = None;
         self.committed = None;
+        self.full_session = None;
     }
 
     fn standard_layout(
@@ -546,11 +525,15 @@ impl TranscriptRenderCache {
             TranscriptLayoutView::LatestAssistant => unreachable!("latest view has distinct body"),
         };
         let committed_key = committed_layout_key(key);
-        if self
-            .committed
-            .as_ref()
-            .is_none_or(|cached| cached.key != committed_key)
+        let cached = match view {
+            TranscriptLayoutView::Normal => &self.committed,
+            _ => &self.full_session,
+        };
+        let committed = if let Some(cached) = cached
+            && cached.key == committed_key
         {
+            cached.clone()
+        } else {
             #[cfg(test)]
             self.note_committed_render_key(app, width, output_mode);
             let content = self.committed_turn_segments(app, width, output_mode);
@@ -571,13 +554,17 @@ impl TranscriptRenderCache {
                 segments.push(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
             }
             segments.extend(content);
-            self.committed = Some(CachedTranscriptPart {
+            let committed = CachedTranscriptPart {
                 key: committed_key,
                 layout: Arc::new(TranscriptLayout::from_line_segments(segments)),
                 content_present,
-            });
-        }
-        let committed = self.committed.as_ref().expect("committed layout").clone();
+            };
+            match view {
+                TranscriptLayoutView::Normal => self.committed = Some(committed.clone()),
+                _ => self.full_session = Some(committed.clone()),
+            }
+            committed
+        };
         let mut tail = Vec::new();
         let mut active_thinking_segment = self.append_live_tail_segments(
             &mut tail,
@@ -818,9 +805,6 @@ impl TranscriptRenderCache {
                 &self.blank_segment(1),
             );
         }
-        for segment in self.optimistic_segments(app, width, output_mode) {
-            assembly.append([segment], &self.blank_segment(1));
-        }
 
         if !full_session && assembly.content_present {
             assembly.insert_after_first(self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
@@ -862,69 +846,21 @@ impl TranscriptRenderCache {
         committed_has_lines: bool,
     ) -> Option<usize> {
         let progressing = self.progressing_segments(app, width, output_mode);
-        let optimistic = self.optimistic_segments(app, width, output_mode);
-
-        let has_progressing = progressing
+        if progressing
             .segments
             .iter()
-            .any(|segment| !segment.lines.is_empty());
-        if !has_progressing && optimistic.is_empty() {
+            .all(|segment| segment.lines.is_empty())
+        {
             return None;
         }
-
         if committed_has_lines {
             segments.push(self.blank_segment(1));
         }
         let progressing_start = segments.len();
-        if has_progressing {
-            segments.extend(progressing.segments);
-        }
-        let active_thinking_segment = progressing
+        segments.extend(progressing.segments);
+        progressing
             .active_thinking_segment
-            .map(|index| progressing_start.saturating_add(index));
-        if has_progressing && !optimistic.is_empty() {
-            segments.push(self.blank_segment(1));
-        }
-        segments.extend(optimistic);
-        active_thinking_segment
-    }
-
-    fn optimistic_segments(
-        &mut self,
-        app: &App,
-        width: u16,
-        output_mode: ToolOutputMode,
-    ) -> Vec<RenderedSegment> {
-        let turns = app.state.transcript.optimistic_user_turns();
-        let mut segments = Vec::new();
-        for (index, optimistic) in turns.iter().enumerate() {
-            let key = TranscriptSegmentKey::OptimisticTurn {
-                session_scope: transcript_session_scope(app),
-                command_id: optimistic.command_id().to_string(),
-                width,
-                output_mode: parts_output_mode(&optimistic.turn().parts, output_mode),
-
-                theme_revision: theme::theme_revision(),
-            };
-            let lines = self.cached_segment(key, || {
-                render_turn(
-                    optimistic.turn(),
-                    width,
-                    output_mode,
-                    app.state.transcript.details(),
-                )
-            });
-            if !lines.lines.is_empty() {
-                segments.push(lines);
-                segments.push(
-                    vec![Line::from(Span::styled("  ↳ queued", theme::muted_style()))].into(),
-                );
-            }
-            if index + 1 < turns.len() {
-                segments.push(self.blank_segment(1));
-            }
-        }
-        segments
+            .map(|index| progressing_start.saturating_add(index))
     }
 
     fn startup_splash_segment(&mut self, app: &App, width: u16) -> RenderedSegment {
@@ -1076,6 +1012,15 @@ impl TranscriptRenderCache {
     #[cfg(test)]
     pub(super) fn segment_count(&self) -> usize {
         self.segments.len() + self.turns.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn mode_block_count(&self, mode: ToolOutputMode) -> usize {
+        self.turns
+            .values()
+            .map(|(_, parts)| parts.mode_block_count(mode))
+            .sum::<usize>()
+            + self.live.mode_block_count(mode)
     }
 
     #[cfg(test)]

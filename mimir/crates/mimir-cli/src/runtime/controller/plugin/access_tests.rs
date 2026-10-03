@@ -14,7 +14,7 @@ fn controller(
 }
 
 #[tokio::test]
-async fn ambient_handles_subscriptions_and_tools_do_not_own_the_session() {
+async fn ambient_handles_views_and_tools_do_not_own_the_session() {
     let temp = tempfile::tempdir().unwrap();
     let mut config = crate::session::SessionConfig::with_id(temp.path(), "ambient-access");
     config.dir = temp.path().join("sessions");
@@ -32,7 +32,7 @@ async fn ambient_handles_subscriptions_and_tools_do_not_own_the_session() {
     let owner = opening.attach(first_controller.clone());
     let another_owner = runtime.open(config.id.clone()).await.unwrap();
     let ambient = runtime.current(&config.id).unwrap();
-    let subscription = ambient.subscribe(api::EventDetail::Full).unwrap();
+    let view = ambient.open_view(api::ViewDetail::Full).unwrap();
     let tools = ambient
         .clone()
         .tools(mimir_plugin::ToolCallContext {
@@ -51,13 +51,13 @@ async fn ambient_handles_subscriptions_and_tools_do_not_own_the_session() {
     );
     owner.release().await.unwrap();
     assert!(
-        ambient.subscribe(api::EventDetail::Full).is_ok(),
+        ambient.open_view(api::ViewDetail::Full).is_ok(),
         "the remaining explicit owner keeps it live"
     );
     another_owner.release().await.unwrap();
     assert!(first_controller.host.lock().await.is_none());
-    assert!(ambient.subscribe(api::EventDetail::Full).is_err());
-    assert!(ambient.snapshot().await.is_err());
+    assert!(ambient.open_view(api::ViewDetail::Full).is_err());
+    assert!(ambient.state().await.is_err());
     assert!(runtime.current(&config.id).is_err());
 
     // Keep the old controller allocated to prove incarnation pinning, not merely
@@ -69,17 +69,17 @@ async fn ambient_handles_subscriptions_and_tools_do_not_own_the_session() {
         .unwrap()
         .attach(replacement.clone());
     let fresh = runtime.current(&config.id).unwrap();
-    assert!(fresh.subscribe(api::EventDetail::Full).is_ok());
-    assert!(ambient.subscribe(api::EventDetail::Full).is_err());
+    assert!(fresh.open_view(api::ViewDetail::Full).is_ok());
+    assert!(ambient.open_view(api::ViewDetail::Full).is_err());
     assert!(ambient.cancel_request("unknown").await.is_err());
     ambient.cancel_all();
     assert!(!replacement.prompt_cancel.lock().unwrap().is_cancelled());
     drop(tools);
-    drop(subscription);
+    drop(view);
     ambient.release().await.unwrap();
-    assert!(fresh.subscribe(api::EventDetail::Full).is_ok());
+    assert!(fresh.open_view(api::ViewDetail::Full).is_ok());
     owner.release().await.unwrap();
-    assert!(fresh.subscribe(api::EventDetail::Full).is_err());
+    assert!(fresh.open_view(api::ViewDetail::Full).is_err());
     runtime.shutdown().await.unwrap();
 }
 
@@ -147,12 +147,12 @@ fn live_session(temp: &tempfile::TempDir, id: &str) -> LiveSession {
 }
 
 async fn receive_completion(
-    events: &mut tokio::sync::mpsc::Receiver<api::Event>,
+    view: &mut Box<dyn mimir_plugin::session_control::SessionView>,
 ) -> api::Completion {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            if let api::Event::Completed(completion) =
-                events.recv().await.expect("subscription remains live")
+            if let api::ViewItem::Completed(completion) =
+                view.next().await.expect("the view remains live").item
             {
                 break completion;
             }
@@ -163,7 +163,7 @@ async fn receive_completion(
 }
 
 #[tokio::test]
-async fn compression_submission_survives_lost_completion_in_status_and_snapshot() {
+async fn a_lagging_view_resets_with_the_completion_it_missed() {
     let temp = tempfile::tempdir().unwrap();
     let session = live_session(&temp, "compression-status");
     session.live.attach_test_agent(Arc::new(
@@ -174,24 +174,14 @@ async fn compression_submission_survives_lost_completion_in_status_and_snapshot(
             .build()
             .unwrap(),
     ));
-    // Fill one subscriber's frontend queue so its completion stays in the
-    // bounded broadcast queue and can genuinely be lost, not merely ignored.
-    let mut lagged = session.access.subscribe(api::EventDetail::Full).unwrap();
-    for _ in 0..65 {
-        session
-            .live
-            .api_updates
-            .send(api::Event::Display("fill".into()))
-            .unwrap();
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while lagged.len() < 64 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let mut events = session.access.subscribe(api::EventDetail::Full).unwrap();
+    let mut lagged = session.access.open_view(api::ViewDetail::Full).unwrap();
+    let api::ViewItem::Start(_) = lagged.next().await.unwrap().item else {
+        panic!("views begin with their capture");
+    };
+    let mut events = session
+        .access
+        .open_view(api::ViewDetail::Lifecycle)
+        .unwrap();
     let api::CommandResult::Submitted(id) = session
         .access
         .command("compress".into(), String::new(), CancellationToken::new())
@@ -202,44 +192,33 @@ async fn compression_submission_survives_lost_completion_in_status_and_snapshot(
     };
     let completion = receive_completion(&mut events).await;
     drop(events);
-    // Evict the terminal event while the slow subscriber is still blocked.
-    for _ in 0..512 {
-        session
-            .live
-            .api_updates
-            .send(api::Event::Display("overflow".into()))
-            .unwrap();
+    // Evict the terminal event while the slow reader has not read it.
+    for _ in 0..=4096 {
+        session.live.display("overflow");
     }
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    let reset = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            match lagged.recv().await.expect("subscription remains live") {
-                api::Event::Resync => break,
-                api::Event::Completed(_) => panic!("completion should have been lost"),
+            match lagged.next().await.expect("the view remains live").item {
+                api::ViewItem::Reset(start) => break start,
+                api::ViewItem::Completed(_) => panic!("completion should have been evicted"),
                 _ => {}
             }
         }
     })
     .await
     .unwrap();
-    drop(lagged);
-    // Resync must recover the missed terminal event from authoritative state.
-    let status = session.access.status().await.unwrap();
-    let snapshot = session.access.snapshot().await.unwrap();
+    // The reset recovers the missed terminal state from saved requests.
+    let state = session.access.state().await.unwrap();
     session.shutdown().await;
     assert_eq!(completion.request_id, id);
     assert_eq!(completion.stop_reason, "end_turn");
     assert!(completion.error.is_none());
-    assert!(status.active_request.is_none());
-    assert!(snapshot.active_request.is_none());
-    for requests in [&status.requests, &snapshot.requests] {
-        assert_eq!(requests.len(), 1);
-        let request = requests.iter().find(|request| request.id == id);
-        assert!(
-            request.is_some(),
-            "submitted compression missing from request status"
-        );
+    for state in [&reset.state, &state] {
+        assert!(state.active_request.is_none());
+        assert_eq!(state.requests.len(), 1);
+        assert_eq!(state.requests[0].id, id);
         assert!(matches!(
-            request.unwrap().status,
+            state.requests[0].status,
             api::RequestStatus::Completed
         ));
     }
@@ -263,7 +242,7 @@ async fn compression_submission_survives_lost_completion_in_status_and_snapshot(
 }
 
 #[tokio::test]
-async fn compression_cancellation_and_failure_survive_lost_completion() {
+async fn compression_cancellation_and_failure_reach_views_and_state() {
     for cancelled in [true, false] {
         let temp = tempfile::tempdir().unwrap();
         let session_id = if cancelled {
@@ -284,7 +263,10 @@ async fn compression_cancellation_and_failure_survive_lost_completion() {
         session
             .live
             .attach_test_agent(Arc::new(builder.build().unwrap()));
-        let mut events = session.access.subscribe(api::EventDetail::Full).unwrap();
+        let mut events = session
+            .access
+            .open_view(api::ViewDetail::Lifecycle)
+            .unwrap();
         let api::CommandResult::Submitted(id) = session
             .access
             .command("compress".into(), String::new(), CancellationToken::new())
@@ -308,14 +290,13 @@ async fn compression_cancellation_and_failure_survive_lost_completion() {
             assert_eq!(
                 session
                     .access
-                    .status()
+                    .state()
                     .await
                     .unwrap()
                     .active_request
                     .as_deref(),
                 Some(id.as_str())
             );
-            assert!(events.try_recv().is_err(), "cancellation is not completion");
             drop(host);
         }
         let completion = receive_completion(&mut events).await;
@@ -334,19 +315,15 @@ async fn compression_cancellation_and_failure_survive_lost_completion() {
                     .contains("History compression requires an ordered session store")
             );
         }
-        let status = session.access.status().await.unwrap();
-        let snapshot = session.access.snapshot().await.unwrap();
-        assert!(status.active_request.is_none());
-        assert!(snapshot.active_request.is_none());
+        let state = session.access.state().await.unwrap();
+        assert!(state.active_request.is_none());
         assert!(!session.access.cancel_request(&id).await.unwrap());
-        for requests in [&status.requests, &snapshot.requests] {
-            assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].id, id);
-            assert!(matches!(
-                (&requests[0].status, cancelled),
-                (api::RequestStatus::Cancelled, true) | (api::RequestStatus::Failed, false)
-            ));
-        }
+        assert_eq!(state.requests.len(), 1);
+        assert_eq!(state.requests[0].id, id);
+        assert!(matches!(
+            (&state.requests[0].status, cancelled),
+            (api::RequestStatus::Cancelled, true) | (api::RequestStatus::Failed, false)
+        ));
         session.shutdown().await;
         let reopened =
             mimir_memory::JsonlSessionStore::with_cwd(temp.path().join("sessions"), temp.path());
@@ -370,148 +347,311 @@ async fn compression_cancellation_and_failure_survive_lost_completion() {
 }
 
 #[tokio::test]
-async fn status_matches_snapshot_requests_without_messages() {
+async fn state_reports_requests_their_submission_keys_and_the_plan() {
     let temp = tempfile::tempdir().unwrap();
-    let session = live_session(&temp, "status-access");
+    let session = live_session(&temp, "state-access");
     let (live, access) = (&session.live, &session.access);
     live.persist_request(
-        &mimir_agent::RunInput::new("inspect").with_prompt_command_id("request-1"),
+        &mimir_agent::RunInput::new("inspect")
+            .with_prompt_command_id("request-1")
+            .with_submission_key("client-7"),
         mimir_memory::PromptCommandStatus::Completed,
     )
     .await
     .unwrap();
-
-    let status = access.status().await.unwrap();
-    let snapshot = access.snapshot().await.unwrap();
-    assert_eq!(status.requests.len(), 1);
-    assert_eq!(status.requests[0].id, "request-1");
+    live.memory
+        .append_entries(
+            &live.session_id,
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::PlanLifecycle(
+                mimir_memory::SessionPlanLifecycle {
+                    artifact: mimir_types::PlanArtifactIdentity::new(
+                        "plan-1", "ship-it", "Ship it",
+                    ),
+                    status: mimir_memory::PlanLifecycleStatus::ReviewPending,
+                    fingerprint: "0".repeat(64),
+                },
+            )],
+        )
+        .await
+        .unwrap();
+    let state = access.state().await.unwrap();
+    assert_eq!(state.info.id, "state-access");
+    assert_eq!(state.requests.len(), 1);
+    assert_eq!(state.requests[0].id, "request-1");
     assert_eq!(
-        format!(
-            "{:?}",
-            (
-                &status.info,
-                &status.configuration,
-                &status.active_request,
-                &status.requests,
-                &status.user_request,
-            )
-        ),
-        format!(
-            "{:?}",
-            (
-                &snapshot.info,
-                &snapshot.configuration,
-                &snapshot.active_request,
-                &snapshot.requests,
-                &snapshot.user_request,
-            )
-        ),
+        state.requests[0].submission_key.as_deref(),
+        Some("client-7")
     );
+    let plan = state.plan.unwrap();
+    assert_eq!(
+        (plan.id.as_str(), plan.name.as_str()),
+        ("plan-1", "Ship it")
+    );
+    assert_eq!(plan.status, api::PlanStatus::ReviewPending);
+    assert!(state.goal.is_none() && state.user_request.is_none());
     session.shutdown().await;
 }
 
 #[tokio::test]
-async fn lifecycle_subscription_skips_deltas_and_display_text() {
-    use mimir_plugin::session_observation as observed;
+async fn a_repeated_submission_key_returns_the_original_request_after_reopening() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "keyed-admission");
+    let started = Arc::new(tokio::sync::Notify::new());
+    session.live.attach_test_agent(Arc::new(
+        mimir_agent::Agent::builder()
+            .provider(
+                mimir_test_support::PendingProvider::signalling(Arc::clone(&started))
+                    .with_context_window(32_768),
+            )
+            .session_id(&session.live.session_id)
+            .shared_memory(Arc::new(session.live.memory.clone()))
+            .build()
+            .unwrap(),
+    ));
+    let input = || api::Input {
+        text: "build the parser".into(),
+        images: Vec::new(),
+        skills: Vec::new(),
+    };
+    let first = session
+        .access
+        .prompt(input(), api::Delivery::Start, Some("client-1".into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    // The reply was lost: the client resubmits with the same key while it runs.
+    let repeated = session
+        .access
+        .prompt(input(), api::Delivery::Start, Some("client-1".into()))
+        .await
+        .unwrap();
+    assert_eq!(repeated, first, "a known key never admits new work");
+    assert!(matches!(
+        session
+            .access
+            .prompt(input(), api::Delivery::Start, Some("client-2".into()))
+            .await,
+        Err(SessionError::Busy(_))
+    ));
+    for key in [String::new(), "k".repeat(257)] {
+        assert!(matches!(
+            session
+                .access
+                .prompt(input(), api::Delivery::FollowUp, Some(key))
+                .await,
+            Err(SessionError::Invalid(_))
+        ));
+    }
+    let state = session.access.state().await.unwrap();
+    assert_eq!(state.requests.len(), 1);
+    assert_eq!(
+        state.requests[0].submission_key.as_deref(),
+        Some("client-1")
+    );
+    session.shutdown().await;
+
+    // A new process reads the saved key and still does not run it again.
+    let reopened = live_session(&temp, "keyed-admission");
+    let after_restart = reopened
+        .access
+        .prompt(input(), api::Delivery::Start, Some("client-1".into()))
+        .await
+        .unwrap();
+    assert_eq!(after_restart, first);
+    let state = reopened.access.state().await.unwrap();
+    assert_eq!(state.requests.len(), 1);
+    assert!(matches!(
+        state.requests[0].status,
+        api::RequestStatus::Interrupted | api::RequestStatus::Cancelled
+    ));
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn terminal_only_commands_are_neither_listed_nor_invoked_externally() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "terminal-commands");
+    // The test host registers the native terminal command table, as the TUI does.
+    assert!(
+        session
+            .live
+            .command_snapshot()
+            .unwrap()
+            .descriptors()
+            .any(|command| command.name == "model" && command.terminal_only)
+    );
+    let listed = session.access.commands().unwrap();
+    assert!(
+        listed.iter().all(|command| command.name != "model"),
+        "terminal-only commands must not look invocable"
+    );
+    assert!(listed.iter().any(|command| command.name == "compress"));
+    let error = session
+        .access
+        .command("model".into(), String::new(), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.message(), "command requires the native TUI");
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn child_controls_are_parent_scoped_and_fenced_to_one_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "child-controls");
+    session
+        .live
+        .subagents()
+        .restore(vec![crate::subagents::test_support::delegation_record(
+            "agent-done",
+            mimir_types::SubagentRunStatus::Completed,
+        )]);
+    let children = session.access.children().await.unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].handle, "agent-done");
+    assert_eq!(children[0].profile, "general-purpose");
+    assert!(!children[0].completion_pending);
+    let outcome = session
+        .access
+        .child_outcome("agent-done", 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.attempt, 1);
+    assert_eq!(outcome.result.as_deref(), Some("agent-done result"));
+    assert!(matches!(
+        session.access.child_outcome("agent-done", 2),
+        Err(SessionError::NotFound(_))
+    ));
+    assert!(matches!(
+        session.access.child_outcome("agent-done", 0),
+        Err(SessionError::Invalid(_))
+    ));
+    assert!(matches!(
+        session.access.stop_child("agent-done", 1),
+        Ok(api::ChildControl::Terminal)
+    ));
+    assert!(matches!(
+        session.access.stop_child("agent-done", 2),
+        Ok(api::ChildControl::AttemptChanged(1))
+    ));
+    assert!(matches!(
+        session.access.steer_child("agent-done", 1, "more".into()),
+        Ok(api::ChildControl::Terminal)
+    ));
+    assert!(matches!(
+        session.access.steer_child("agent-done", 1, " ".into()),
+        Err(SessionError::Invalid(_))
+    ));
+    assert!(matches!(
+        session.access.stop_child("agent-done", 0),
+        Err(SessionError::Invalid(_))
+    ));
+    for result in [
+        session.access.stop_child("agent-missing", 1),
+        session
+            .access
+            .steer_child("agent-missing", 1, "text".into()),
+    ] {
+        assert!(matches!(result, Err(SessionError::NotFound(_))));
+    }
+    assert!(matches!(
+        session.access.child_outcome("agent-missing", 1),
+        Err(SessionError::NotFound(_))
+    ));
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn lifecycle_views_skip_deltas_and_display_text() {
     let temp = tempfile::tempdir().unwrap();
     let session = live_session(&temp, "lifecycle-access");
     let (live, access) = (&session.live, &session.access);
-    let mut full = access.subscribe(api::EventDetail::Full).unwrap();
-    let mut lifecycle = access.subscribe(api::EventDetail::Lifecycle).unwrap();
-    let observation = |event| {
-        api::Event::Observation(mimir_plugin::GuestObservation {
-            sequence: 1,
-            source: mimir_plugin::GuestObservationSource {
-                session_id: "lifecycle-access".into(),
-                run_id: "run".into(),
-                agent_id: "agent".into(),
-                parent_agent_id: None,
-                turn: None,
-                model_attempt: None,
-                tool_call_id: None,
-            },
-            event,
-        })
+    let mut full = access.open_view(api::ViewDetail::Full).unwrap();
+    let mut lifecycle = access.open_view(api::ViewDetail::Lifecycle).unwrap();
+    for view in [&mut full, &mut lifecycle] {
+        assert!(matches!(
+            view.next().await.unwrap().item,
+            api::ViewItem::Start(_)
+        ));
+    }
+    let source = mimir_agent::SessionObservationSource {
+        session_id: "lifecycle-access".into(),
+        run_id: "run".into(),
+        agent_id: "lifecycle-access".into(),
+        parent_agent_id: None,
+        command_invocation: None,
+        turn: None,
+        model_attempt: None,
+        tool_call_id: None,
     };
     live.display("progress text");
     for event in [
-        observation(observed::Event::TextDelta(observed::IndexedValue {
+        mimir_agent::events::SessionEvent::Stream(mimir_agent::events::StreamEvent::TextDelta {
             index: 0,
-            value: "partial".into(),
-        })),
-        observation(observed::Event::ToolApprovalSettled("call-1".into())),
-        // Context pressure per model request, without messages.
-        observation(observed::Event::ModelRequestStarted(
-            observed::ModelRequestStarted {
-                turn: 1,
-                message_count: 12,
-                token_estimate: 90_000,
-                system_prompt_tokens: 4_000,
-                tool_definitions_tokens: 6_000,
-                conversation_history_tokens: 70_000,
-                tool_results_tokens: 10_000,
-                attachments_tokens: 0,
-                request_local_guidance: Vec::new(),
-                acceptance_pack_ids: Vec::new(),
-                workspace_revision: 0,
-                current_validation_count: 0,
-                stale_validation_count: 0,
-                stable_instructions_hash: String::new(),
-                tool_schema_hash: String::new(),
-                prompt_cache_key_hash: None,
-                provider_session_id_hash: None,
-            },
-        )),
-        observation(observed::Event::TokenWarning(observed::TokenWarning {
-            pct_used: 91.5,
-            state: "warning".into(),
-        })),
-        api::Event::Resync,
+            text: "partial".into(),
+        }),
+        mimir_agent::events::SessionEvent::Tool(mimir_agent::events::ToolEvent::ApprovalSettled {
+            id: "call-1".into(),
+        }),
+        mimir_agent::events::SessionEvent::Run(mimir_agent::RunEvent::Status("working".into())),
     ] {
-        live.api_updates.send(event).unwrap();
+        live.updates.observe(
+            &mimir_agent::SessionObservation {
+                sequence: 1,
+                source: source.clone(),
+                event,
+            },
+            "lifecycle-access",
+        );
     }
-
-    let kind = |event: api::Event| match event {
-        api::Event::Display(_) => "display",
-        api::Event::Observation(observation) => match observation.event {
-            observed::Event::TextDelta(_) => "text-delta",
-            observed::Event::ToolApprovalSettled(_) => "approval-settled",
-            observed::Event::ModelRequestStarted(_) => "model-request-started",
-            observed::Event::TokenWarning(_) => "token-warning",
-            _ => "other",
+    live.display("final marker");
+    let kind = |item: api::ViewItem| match item {
+        api::ViewItem::Display(text) => format!("display {text}"),
+        api::ViewItem::Observation(observed) => match observed.observation.event {
+            mimir_plugin::session_observation::Event::TextDelta(_) => "text-delta".into(),
+            mimir_plugin::session_observation::Event::ToolApprovalSettled(_) => {
+                "approval-settled".into()
+            }
+            mimir_plugin::session_observation::Event::Status(_) => "status".into(),
+            _ => "other".into(),
         },
-        api::Event::Resync => "resync",
-        _ => "other",
+        api::ViewItem::State(_) => "state".into(),
+        _ => "other".into(),
     };
     let mut full_kinds = Vec::new();
     for _ in 0..6 {
-        full_kinds.push(kind(full.recv().await.unwrap()));
+        full_kinds.push(kind(full.next().await.unwrap().item));
     }
     assert_eq!(
         full_kinds,
         [
-            "display",
+            "display progress text",
             "text-delta",
             "approval-settled",
-            "model-request-started",
-            "token-warning",
-            "resync"
-        ]
+            "state",
+            "status",
+            "display final marker"
+        ],
+        "a settled approval is followed by the state it changed"
     );
     let mut lifecycle_kinds = Vec::new();
-    for _ in 0..4 {
-        lifecycle_kinds.push(kind(lifecycle.recv().await.unwrap()));
+    for _ in 0..5 {
+        lifecycle_kinds.push(kind(lifecycle.next().await.unwrap().item));
     }
     assert_eq!(
         lifecycle_kinds,
         [
+            "display progress text",
             "approval-settled",
-            "model-request-started",
-            "token-warning",
-            "resync"
-        ]
+            "state",
+            "status",
+            "display final marker"
+        ],
+        "lifecycle views withhold streamed deltas but keep every other item"
     );
-    assert!(lifecycle.try_recv().is_err(), "nothing else was queued");
     session.shutdown().await;
 }
 

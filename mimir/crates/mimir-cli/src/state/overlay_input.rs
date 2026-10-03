@@ -51,7 +51,10 @@ pub(crate) enum OverlayEffect {
         settings: crate::config::SubagentSettings,
         changed: crate::state::SubagentSetting,
     },
-    StopSubagent(String),
+    StopSubagent {
+        run_id: String,
+        attempt: u32,
+    },
     SteerSubagent {
         run_id: String,
         attempt: u32,
@@ -367,7 +370,7 @@ fn handle_agents_key(agents: &mut AgentsOverlay, action: OverlayInputAction) -> 
 fn agents_effect(action: AgentsAction) -> OverlayEffect {
     match action {
         AgentsAction::None => OverlayEffect::None,
-        AgentsAction::Stop(run_id) => OverlayEffect::StopSubagent(run_id),
+        AgentsAction::Stop { run_id, attempt } => OverlayEffect::StopSubagent { run_id, attempt },
         AgentsAction::Steer {
             run_id,
             attempt,

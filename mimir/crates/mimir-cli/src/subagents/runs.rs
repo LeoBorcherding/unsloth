@@ -17,7 +17,8 @@ use mimir_agent::{
 use mimir_agent::profiles::AgentMcpScope;
 pub(crate) use mimir_types::SubagentRunStatus;
 use mimir_types::{
-    DelegationAttemptRecord, ModeCandidates, StopReason, SubagentRunPresentation, TaskIntent,
+    DelegationAttemptRecord, DelegationAttemptRef, ModeCandidates, StopReason,
+    SubagentRunPresentation, TaskIntent,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -185,18 +186,29 @@ pub(crate) struct SubagentBuildRequest {
     pub launch: SubagentLaunch,
 }
 
+/// Why an attempt-bound control did nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GuidanceNotDeliveredReason {
+pub(crate) enum AttemptRefusal {
     AttemptChanged,
     Terminal,
     Finalizing,
 }
 
+/// The current attempt after an attempt-bound control, and why it was refused.
 #[derive(Debug)]
-pub(crate) struct GuidanceDelivery {
+pub(crate) struct AttemptDelivery {
     pub snapshot: SubagentSnapshot,
-    pub not_delivered: Option<GuidanceNotDeliveredReason>,
+    pub refused: Option<AttemptRefusal>,
 }
+
+/// One child's current attempt, read without claiming its completion.
+#[derive(Debug, Clone)]
+pub(crate) struct ChildView {
+    pub snapshot: SubagentSnapshot,
+    pub completion_pending: bool,
+}
+
+type ChangeObserver = Arc<dyn Fn(&SubagentRuns, &str) + Send + Sync>;
 
 /// Immutable state used by tools and the TUI.
 #[derive(Debug, Clone, PartialEq)]
@@ -270,6 +282,7 @@ pub(crate) struct SubagentOutcome {
 struct Admission {
     completions: Vec<SubagentCompletion>,
     terminalized: Vec<String>,
+    started: Vec<(String, u32)>,
 }
 
 /// Completion signal delivered to the parent application.
@@ -366,6 +379,7 @@ struct SubagentRunsInner {
     profiles: mimir_agent::profiles::AgentProfileCatalog,
     completion_sink: Arc<CompletionSink>,
     journal: RwLock<Option<mimir_memory::DelegationStore>>,
+    observer: RwLock<Option<ChangeObserver>>,
 }
 
 #[derive(Clone)]
@@ -561,6 +575,7 @@ impl SubagentRuns {
 
                 profiles,
                 journal: RwLock::new(None),
+                observer: RwLock::new(None),
 
                 completion_sink: Arc::new(completion_sink),
             }),
@@ -664,6 +679,9 @@ impl SubagentRuns {
             .expect("subagent state lock poisoned")
             .assignments
             .durable(run_id);
+        if record.is_some() {
+            self.notify_change(run_id);
+        }
         let journal = self
             .inner
             .journal
@@ -1406,6 +1424,35 @@ impl SubagentRuns {
         }))
     }
 
+    /// Exactly `attempt`'s record once it is terminal. A terminal attempt is
+    /// never changed again, so a continuation cannot replace what this
+    /// returns, and reading never claims the completion the parent is owed.
+    pub(crate) fn attempt_outcome(
+        &self,
+        run_id: &str,
+        attempt: u32,
+    ) -> Result<Option<DelegationAttemptRecord>, String> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let record = state
+            .assignments
+            .attempt_by_reference(&DelegationAttemptRef {
+                worker_id: run_id.to_string(),
+                attempt,
+            })
+            .ok_or_else(|| format!("Subagent '{run_id}' has no attempt {attempt}"))?;
+        Ok(record
+            .status
+            .is_terminal()
+            .then(|| DelegationAttemptRecord {
+                changed_files: outcome_files(record),
+                ..record.clone()
+            }))
+    }
+
     pub(crate) fn snapshot(&self, run_id: &str) -> Option<SubagentSnapshot> {
         self.inner
             .state
@@ -1429,7 +1476,7 @@ impl SubagentRuns {
         run_id: &str,
         attempt: u32,
         message: impl Into<String>,
-    ) -> Result<GuidanceDelivery, String> {
+    ) -> Result<AttemptDelivery, String> {
         let message = message.into();
         if message.trim().is_empty() {
             return Err("Subagent guidance must not be empty".to_string());
@@ -1447,10 +1494,10 @@ impl SubagentRuns {
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
         // Attempt comparison and enqueue share the admission lock. A delayed
         // call can never send guidance into a subsequently continued attempt.
-        let not_delivered = if current.attempt != attempt {
-            Some(GuidanceNotDeliveredReason::AttemptChanged)
+        let refused = if current.attempt != attempt {
+            Some(AttemptRefusal::AttemptChanged)
         } else if current.status.is_terminal() {
-            Some(GuidanceNotDeliveredReason::Terminal)
+            Some(AttemptRefusal::Terminal)
         } else if record
             .snapshot
             .execution_window
@@ -1464,31 +1511,107 @@ impl SubagentRuns {
                 })
                 .is_err()
         {
-            Some(GuidanceNotDeliveredReason::Finalizing)
+            Some(AttemptRefusal::Finalizing)
         } else {
             record.snapshot.activity = "guidance queued".to_string();
             None
         };
-        Ok(GuidanceDelivery {
+        Ok(AttemptDelivery {
             snapshot: record.snapshot.snapshot(current),
-            not_delivered,
+            refused,
         })
     }
 
-    pub(crate) fn stop(&self, run_id: &str) -> Result<(), String> {
+    /// Requests cancellation of exactly `attempt`. Continuation replaces the
+    /// cancellation token under this lock, so a delayed stop for an earlier
+    /// attempt can never cancel a newer one. Settlement is published later.
+    pub(crate) fn stop(&self, run_id: &str, attempt: u32) -> Result<AttemptDelivery, String> {
+        if attempt == 0 {
+            return Err("Subagent attempt must be positive".to_string());
+        }
         let state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        let (record, attempt) = state
+        let (record, current) = state
             .record(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
-        if attempt.status.is_terminal() {
-            return Ok(());
+        let refused = if current.attempt != attempt {
+            Some(AttemptRefusal::AttemptChanged)
+        } else if current.status.is_terminal() {
+            Some(AttemptRefusal::Terminal)
+        } else {
+            record.cancel.cancel();
+            None
+        };
+        Ok(AttemptDelivery {
+            snapshot: record.snapshot.snapshot(current),
+            refused,
+        })
+    }
+
+    /// Every child's current attempt in start order. Reading never claims a
+    /// pending completion.
+    pub(crate) fn children(&self) -> Vec<ChildView> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let mut children = state
+            .records
+            .iter()
+            .filter_map(|(run_id, record)| {
+                let attempt = state.assignments.current_attempt(run_id)?;
+                Some((
+                    record.snapshot.ordinal,
+                    ChildView {
+                        snapshot: record.snapshot.snapshot(attempt),
+                        completion_pending: state.pending_completions.contains(run_id),
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        children.sort_by_key(|(ordinal, _)| *ordinal);
+        children.into_iter().map(|(_, child)| child).collect()
+    }
+
+    pub(crate) fn child(&self, run_id: &str) -> Option<ChildView> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let (record, attempt) = state.record(run_id)?;
+        Some(ChildView {
+            snapshot: record.snapshot.snapshot(attempt),
+            completion_pending: state.pending_completions.contains(run_id),
+        })
+    }
+
+    /// Reports each child lifecycle change (admission, start, settlement,
+    /// continuation and completion claims) after the state lock is released.
+    /// The observer reads the child itself, so it always sees the change it is
+    /// told of or a later one. One observer per session.
+    pub(crate) fn observe_changes(&self, observer: impl Fn(&Self, &str) + Send + Sync + 'static) {
+        *self
+            .inner
+            .observer
+            .write()
+            .expect("subagent observer lock poisoned") = Some(Arc::new(observer));
+    }
+
+    fn notify_change(&self, run_id: &str) {
+        let observer = self
+            .inner
+            .observer
+            .read()
+            .expect("subagent observer lock poisoned")
+            .clone();
+        if let Some(observer) = observer {
+            observer(self, run_id);
         }
-        record.cancel.cancel();
-        Ok(())
     }
 
     /// Stops every queued or running child while retaining its lifecycle record.
@@ -1535,7 +1658,7 @@ impl SubagentRuns {
     /// Withdraws one goal's children and awaits retirement of its cached agents.
     /// Active drivers retain responsibility for agents that are still being built.
     pub(crate) async fn settle_goal(&self, goal_id: &mimir_types::GoalId) -> Result<usize, String> {
-        let stopped = {
+        let (stopped, withdrawn) = {
             let mut state = self
                 .inner
                 .state
@@ -1566,11 +1689,15 @@ impl SubagentRuns {
             for run_id in &owned {
                 state.retire_agent(run_id);
             }
-            for run_id in owned {
-                state.pending_completions.remove(&run_id);
-            }
-            stopped
+            let withdrawn = owned
+                .into_iter()
+                .filter(|run_id| state.pending_completions.remove(run_id))
+                .collect::<Vec<_>>();
+            (stopped, withdrawn)
         };
+        for run_id in &withdrawn {
+            self.notify_change(run_id);
+        }
         // A completed child's driver may have exited before withdrawal. Drain here,
         // outside the state lock, rather than relying on a later launch or shutdown.
         self.settle_retired_agents().await?;
@@ -1725,6 +1852,7 @@ impl SubagentRuns {
             .cloned()
             .collect::<Vec<_>>();
         let mut completions = Vec::new();
+        let mut claimed = Vec::new();
         for id in ids {
             if let Some(outcome) = state.outcome(&id)
                 && let Some(completion) = completion_context(&outcome, COMPLETION_PREVIEW_CHARS)
@@ -1732,7 +1860,12 @@ impl SubagentRuns {
                 state.pending_completions.remove(&id);
                 state.log_completion_taken(&id, "model_boundary");
                 completions.push(completion);
+                claimed.push(id);
             }
+        }
+        drop(state);
+        for id in &claimed {
+            self.notify_change(id);
         }
         completions
     }
@@ -1755,6 +1888,8 @@ impl SubagentRuns {
         let completion = completion_context(&state.outcome(run_id)?, COMPLETION_PREVIEW_CHARS)?;
         state.pending_completions.remove(run_id);
         state.log_completion_taken(run_id, "idle_follow_up");
+        drop(state);
+        self.notify_change(run_id);
         Some(completion)
     }
 
@@ -1768,6 +1903,8 @@ impl SubagentRuns {
         let claimed = state.pending_completions.remove(run_id);
         if claimed {
             state.log_completion_taken(run_id, "result_tool");
+            drop(state);
+            self.notify_change(run_id);
         }
         claimed
     }
@@ -2669,6 +2806,9 @@ impl SubagentRuns {
     }
 
     fn complete_admission(&self, admission: Admission) {
+        for (run_id, _) in admission.started {
+            self.notify_change(&run_id);
+        }
         for run_id in admission.terminalized {
             self.persist_attempt(&run_id);
         }
@@ -2909,6 +3049,7 @@ impl RunsState {
             };
             record.dependency_results = dependency_results;
             attempt.status = SubagentRunStatus::Running;
+            admission.started.push((run_id.clone(), attempt.attempt));
             let admitted_at = Instant::now();
             record.snapshot.started_at = Some(admitted_at);
             record.snapshot.activity = "starting".to_string();
@@ -3052,17 +3193,21 @@ pub(crate) fn completion_context(
     Some(completion)
 }
 
+fn outcome_files(attempt: &DelegationAttemptRecord) -> Vec<String> {
+    let mut changed_files = attempt.changed_files.clone();
+    changed_files.sort();
+    changed_files.dedup();
+    changed_files
+}
+
 impl RunRecord {
     fn outcome(&self, attempt: &DelegationAttemptRecord) -> SubagentOutcome {
-        let mut changed_files = attempt.changed_files.clone();
-        changed_files.sort();
-        changed_files.dedup();
         SubagentOutcome {
             snapshot: self.snapshot.snapshot(attempt),
             usage: attempt.usage.clone(),
             result: attempt.result.clone(),
             error: attempt.error.clone(),
-            changed_files,
+            changed_files: outcome_files(attempt),
         }
     }
 }

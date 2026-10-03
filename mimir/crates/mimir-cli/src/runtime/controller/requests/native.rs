@@ -137,10 +137,44 @@ impl super::SessionController {
             .map_err(|error| error.to_string())
     }
 
+    /// Navigation is what moves the active branch. Public views hold their
+    /// state reads from before the journal can move until the move is
+    /// published, and a navigation that moved it without reporting success
+    /// still restores and publishes the branch it left behind.
     async fn run_navigation(
         &self,
         request: mimir_agent::TreeNavigationRequest,
         token: &CancellationToken,
+    ) -> Result<PromptOutcome, PromptError> {
+        let before = self
+            .memory
+            .active_leaf_target(&self.session_id)
+            .await
+            .map_err(|error| format!("failed to read active branch: {error}"))?;
+        let mut change = Some(self.updates.change_branch());
+        let result = self.drive_navigation(request, token, &mut change).await;
+        if let Some(change) = change {
+            match self.memory.resume_session(&self.session_id).await {
+                Ok(projection) if projection.active_leaf != before => {
+                    if let Err(error) = self.restore_branch(&projection, change).await {
+                        tracing::warn!(%error, "moved branch could not be restored");
+                    }
+                }
+                Ok(_) => drop(change),
+                Err(error) => {
+                    tracing::warn!(%error, "branch after navigation is unreadable");
+                    drop(change);
+                }
+            }
+        }
+        result
+    }
+
+    async fn drive_navigation(
+        &self,
+        request: mimir_agent::TreeNavigationRequest,
+        token: &CancellationToken,
+        change: &mut Option<crate::runtime::controller::delivery::BranchChange>,
     ) -> Result<PromptOutcome, PromptError> {
         let mut locked = self.host.lock().await;
         let host = locked.as_mut().ok_or("session is closed".to_string())?;
@@ -184,7 +218,8 @@ impl super::SessionController {
             )) = &event
             {
                 drop(locked);
-                self.restore_branch(projection).await
+                let change = change.take().expect("navigation finishes once");
+                self.restore_branch(projection, change).await
             } else {
                 if host.session().active_stream_kind().is_none() {
                     self.publish_presentation(host);

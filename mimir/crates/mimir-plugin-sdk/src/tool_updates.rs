@@ -2,7 +2,7 @@
 
 use crate::{CallContext, raw::tool_invocation};
 
-pub use tool_invocation::{RowGroup, RowStyle};
+pub use crate::raw::presentation::{ToolRowGroup, ToolRowStyle};
 
 /// Reports transient progress for the current host-assigned tool call.
 ///
@@ -39,6 +39,6 @@ pub fn stderr(context: &CallContext, bytes: impl Into<Vec<u8>>) -> Result<(), St
 /// Returns an error if a text is blank, multi-line or over its limit, the
 /// context is invalid or not an admitted tool execution, the call is cancelled
 /// or its deadline has expired.
-pub fn style_row(context: &CallContext, style: &RowStyle) -> Result<(), String> {
+pub fn style_row(context: &CallContext, style: &ToolRowStyle) -> Result<(), String> {
     tool_invocation::style_row(context, style)
 }

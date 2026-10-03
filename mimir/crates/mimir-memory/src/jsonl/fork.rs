@@ -97,6 +97,7 @@ impl JsonlSessionStore {
                 })?;
             return Err(source);
         }
+        self.publish_summary_index(target_session_id, None);
         Ok(())
     }
 

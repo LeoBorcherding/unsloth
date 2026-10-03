@@ -255,8 +255,12 @@ impl crate::session_control::SessionControl for InheritedToolsOnly {
     {
         unreachable!("inherited tool callback")
     }
-    fn catalog(&self) -> Vec<crate::session_control::ProviderChoice> {
-        Vec::new()
+    async fn catalog(
+        &self,
+        _: String,
+    ) -> Result<Vec<crate::session_control::ProviderChoice>, crate::session_control::SessionError>
+    {
+        Ok(Vec::new())
     }
     async fn list(
         &self,
@@ -484,7 +488,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         let version = match package {
             "commands" => "3.0.0",
             "tui" => "8.0.0",
-            "agent" => "4.0.0",
+            "agent" => "5.0.0",
             _ => "2.0.0",
         };
         let interface = format!("mimir:{package}/{interface}@{version}");
@@ -498,7 +502,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@6.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@7.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {

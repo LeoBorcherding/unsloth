@@ -161,6 +161,7 @@ impl JsonlSessionStore {
             .persist_checkpoint(session_id, &plan, messages, file_contexts)
             .await?;
         self.apply_checkpoint_to_cache(session_id, persisted.header, persisted.entries);
+        self.publish_summary_index(session_id, None);
         Ok(persisted.outcome)
     }
 

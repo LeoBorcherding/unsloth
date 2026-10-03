@@ -916,6 +916,7 @@ async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::RealtimeFollowUp,
         task_intent: mimir_types::TaskIntent::AutoRoute,
+        submission_key: None,
     };
     memory
         .append_entries(

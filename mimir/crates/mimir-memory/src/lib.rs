@@ -10,6 +10,7 @@ pub mod contained_fs;
 mod delegation;
 pub mod instructions;
 mod jsonl;
+mod lease;
 mod paths;
 mod session_tree;
 mod usage_journal;
@@ -28,9 +29,11 @@ pub use jsonl::{
     SessionFileDiagnostic, SessionListRequest, SessionListing,
 };
 #[doc(inline)]
+pub use lease::SessionLease;
+#[doc(inline)]
 pub use paths::{
     AGENT_DIR_ENV, agent_dir, is_valid_session_id, new_session_id, sanitize_session_cwd,
-    session_dir_for_cwd, sessions_root, validate_session_id,
+    session_cwd, session_dir_for_cwd, sessions_root, validate_session_id,
 };
 #[doc(inline)]
 pub use session_tree::{
@@ -40,9 +43,9 @@ pub use session_tree::{
     ProjectedMessage, ProjectedSessionEntry, PromptCommandImage, PromptCommandStatus,
     RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction,
     SessionCompactionDisplay, SessionCompactionMeasurement, SessionCompactionMeasurementBasis,
-    SessionCompactionRef, SessionCompactionTrigger, SessionDisplayEntry, SessionDisplayItem,
-    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin,
-    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
+    SessionCompactionRef, SessionCompactionTrigger, SessionDisplayCut, SessionDisplayEntry,
+    SessionDisplayItem, SessionEntry, SessionFileContextRecord, SessionFileContextSource,
+    SessionForkOrigin, SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
     SessionProjectionSnapshot, SessionPromptCommand, SessionRevision, SessionRevisionLeaf,
     SessionRunLifecycle, SessionSelection, SessionTranscript, SessionTranscriptCounts,
     SessionTreeRow, SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot,

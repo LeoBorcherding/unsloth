@@ -99,7 +99,7 @@ impl App {
                 self.active_agent_turn_interruption = super::AgentTurnInterruption::None;
                 let promoted = input
                     .prompt_command_id()
-                    .is_some_and(|id| self.state.promote_optimistic_user(id));
+                    .is_some_and(|id| self.state.promote_pending_input(id));
                 let automatic = input.has_boundary_updates();
                 self.state.transcript.set_subagent_waiting(0);
                 for completion in input.subagent_completions() {

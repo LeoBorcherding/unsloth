@@ -270,7 +270,7 @@ impl MimirAgentBuilder {
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(JsonlSessionStore::with_cwd(
-                self.session.dir.join("subagents").join(&self.session.id),
+                self.session.subagent_journal_dir(),
                 &self.session.cwd,
             )),
             subagents: None,

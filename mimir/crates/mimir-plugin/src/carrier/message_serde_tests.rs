@@ -1,4 +1,5 @@
-//! Host and SDK generators must agree on Message JSON, including nested variants.
+//! Host and SDK generators must agree on Message and display-entry JSON,
+//! including nested variants.
 use super::mimir::{
     agent::agent_types as wit, json::types as json, presentation::types as display,
 };
@@ -35,6 +36,7 @@ fn image() -> display::ImageSource {
 fn presentation() -> display::ToolPresentation {
     display::ToolPresentation {
         title: "Read".into(),
+        running_title: Some("Reading".into()),
         display_kind: display::ToolDisplayKind::FileContentSearch,
         summary: Some("summary".into()),
         locations: vec![display::ToolLocation {
@@ -61,6 +63,13 @@ fn presentation() -> display::ToolPresentation {
             context_percent: Some(50),
             compactions: 0,
             elapsed_ms: 60,
+        }),
+        semantic_content: Some(display::ToolSemanticContent::ReportMarkdown),
+        quiet: true,
+        group: Some(display::ToolRowGroup {
+            key: "reads".into(),
+            label: "Read files".into(),
+            item: "lib.rs".into(),
         }),
     }
 }
@@ -184,5 +193,94 @@ fn host_message_json_matches_sdk_serde_exactly() {
                 .unwrap()
                 .len()
         );
+    }
+}
+
+#[test]
+fn host_display_entry_json_matches_sdk_serde_exactly() {
+    use super::mimir::sessions::session_control as session;
+    let run = display::SubagentRunPresentation {
+        attempt: Some(2),
+        agent_id: "agent-1".into(),
+        agent: "reviewer".into(),
+        model: None,
+        description: "Review".into(),
+        status: display::SubagentRunStatus::Completed,
+        continued: true,
+        background: true,
+        turns: 1,
+        timeout_ms: None,
+        remaining_ms: None,
+        phase: "done".into(),
+        tool_uses: 0,
+        tokens: 0,
+        context_percent: None,
+        compactions: 0,
+        elapsed_ms: 5,
+    };
+    let usage = wit::Usage {
+        input_tokens: 1,
+        output_tokens: 2,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 3,
+        provider_usage: arbitrary_json(),
+    };
+    let items = [
+        session::DisplayItem::Message(wit::Message::User(wit::UserMessage {
+            content: wit::MessageContent::Text("é🦀\n".into()),
+            details: arbitrary_json(),
+        })),
+        session::DisplayItem::SubagentCompletions(vec![session::SubagentCompletion {
+            run,
+            changed_files: vec!["src/lib.rs".into()],
+            omitted_changed_files: 3,
+            result_preview: "done".into(),
+            result_truncated: false,
+            usage,
+        }]),
+        session::DisplayItem::PlanLifecycle(session::PlanLifecycle {
+            plan_id: "plan".into(),
+            name: "Plan".into(),
+            status: session::PlanStatus::ReviewPending,
+        }),
+        session::DisplayItem::Compaction(session::Compaction {
+            trigger: session::CompactionTrigger::PlanHandoff,
+            checkpoint_id: "checkpoint".into(),
+            messages: vec![wit::Message::System(wit::SystemMessage {
+                content: wit::MessageContent::Text("summary".into()),
+            })],
+            measurement: Some(session::CompactionMeasurement {
+                basis: session::CompactionBasis::AssembledRequest,
+                before_tokens: 10,
+                after_tokens: 4,
+            }),
+        }),
+        session::DisplayItem::BranchSummary("left a branch".into()),
+        session::DisplayItem::PluginSnapshot(session::PluginSnapshot {
+            plugin_id: "example".into(),
+            title: "Status".into(),
+            revision: 1,
+            lines: vec![vec![session::SnapshotSpan {
+                text: "ok".into(),
+                tone: session::SnapshotTone::Success,
+                emphasis: session::SnapshotEmphasis::Bold,
+                italic: false,
+                underline: true,
+                link: None,
+            }]],
+            fallback: "ok".into(),
+        }),
+    ];
+    for item in items {
+        let entry = session::DisplayEntry {
+            id: "entry".into(),
+            item,
+        };
+        let host = serde_json::to_vec(&entry).unwrap();
+        let sdk: mimir_plugin_sdk::raw::session_control::DisplayEntry =
+            serde_json::from_slice(&host).unwrap();
+        assert_eq!(host, serde_json::to_vec(&sdk).unwrap());
     }
 }

@@ -3,7 +3,6 @@
 use super::{
     ContainedDir, HashMap, JsonlSessionStore, MimirError, Path, PathBuf, Result,
     SessionFileDiagnostic, SessionInfo, SessionListing, is_valid_session_id,
-    session_info_from_jsonl_file, system_time_to_utc,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -192,6 +191,7 @@ async fn scan_cwd_root(
         }
     };
     names.sort();
+    let store = JsonlSessionStore::new(root.display_path());
     for name in names {
         let relative = PathBuf::from(&name);
         if relative.extension().and_then(|value| value.to_str()) != Some("jsonl") {
@@ -205,7 +205,7 @@ async fn scan_cwd_root(
             continue;
         }
         let path = root.display_path().join(&name);
-        let result = read_discovered_session(root, &name, id, &path, root_name).await;
+        let result = read_discovered_session(&store, id, root_name).await;
         match result {
             Ok(session) if cwd_filter.is_none_or(|cwd| session.cwd.as_deref() == Some(cwd)) => {
                 listing.sessions.push(session);
@@ -220,24 +220,15 @@ async fn scan_cwd_root(
 }
 
 async fn read_discovered_session(
-    root: &ContainedDir,
-    name: &OsString,
+    store: &JsonlSessionStore,
     id: &str,
-    path: &Path,
     root_name: &OsString,
 ) -> Result<SessionInfo> {
-    let file = root.open_read(name)?;
-    let metadata = file.metadata()?;
-    let created_at = metadata.created().ok().and_then(system_time_to_utc);
-    let updated_at = metadata.modified().ok().and_then(system_time_to_utc);
-    let session = session_info_from_jsonl_file(
-        id,
-        path,
-        tokio::fs::File::from_std(file),
-        created_at,
-        updated_at,
-    )
-    .await?;
+    let session = store
+        .indexed_session(id, &tokio_util::sync::CancellationToken::new())
+        .await?
+        .ok_or_else(|| MimirError::Config(format!("Session '{id}' disappeared during discovery")))?
+        .info;
     let cwd = session
         .cwd
         .as_deref()

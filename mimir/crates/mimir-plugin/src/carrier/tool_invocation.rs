@@ -106,7 +106,9 @@ fn row_text(field: &str, text: String, limit: usize) -> Result<String, String> {
     Ok(text)
 }
 
-fn row_style(style: wit::RowStyle) -> Result<mimir_tools::ToolRowStyle, String> {
+fn row_style(
+    style: super::bindings::mimir::presentation::types::ToolRowStyle,
+) -> Result<mimir_tools::ToolRowStyle, String> {
     Ok(mimir_tools::ToolRowStyle {
         title: style
             .title
@@ -144,7 +146,11 @@ impl wit::Host for GuestStore {
         Ok(())
     }
 
-    fn style_row(&mut self, context: CallContext, style: wit::RowStyle) -> Result<(), String> {
+    fn style_row(
+        &mut self,
+        context: CallContext,
+        style: super::bindings::mimir::presentation::types::ToolRowStyle,
+    ) -> Result<(), String> {
         let tool_context = self.updatable_tool_call(&context)?;
         tool_context.report(mimir_tools::ToolUpdate::Style(row_style(style)?));
         Ok(())
@@ -195,12 +201,9 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
                 .flatten();
             let target = target
                 .as_ref()
-                .map(|target| {
-                    store
-                        .session_handles
-                        .get(&target.rep())
-                        .cloned()
-                        .ok_or("session attachment has been released")
+                .map(|target| match store.session_handles.get(&target.rep()) {
+                    Some(super::store::SessionHandle::Open(session)) => Ok(session.clone()),
+                    _ => Err("session attachment has been released"),
                 })
                 .transpose()?;
             Ok::<_, String>((

@@ -79,8 +79,8 @@ async fn exercise() {
         .create(cwd.display().to_string(), change())
         .await
         .unwrap();
-    let first_id = first.snapshot().await.unwrap().info.id;
-    let second_id = second.snapshot().await.unwrap().info.id;
+    let first_id = first.state().await.unwrap().info.id;
+    let second_id = second.state().await.unwrap().info.id;
     let first_controller = runtime.sessions.get(&first_id).unwrap().controller.clone();
     let second_controller = runtime.sessions.get(&second_id).unwrap().controller.clone();
     let reopened = runtime.open(first_id.clone()).await.unwrap();
@@ -220,7 +220,7 @@ async fn assert_rejected_admissions(
         .message();
     assert_redacted(&error, &unavailable_url);
     assert_names(&first_controller.mcp, &["configured", "alpha", "beta"]);
-    let snapshot = format!("{:?}", first.snapshot().await.unwrap());
+    let snapshot = format!("{:?}", first.state().await.unwrap());
     assert_redacted(&snapshot, &fixture.url);
     assert_redacted(
         &format!("{:?}", first_controller.mcp.status()),

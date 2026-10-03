@@ -296,7 +296,7 @@ impl AssignmentLedger {
             .ok_or_else(|| format!("Missing attempt state for {relation} subagent '{worker}'"))
     }
 
-    fn attempt_by_reference(
+    pub(crate) fn attempt_by_reference(
         &self,
         reference: &DelegationAttemptRef,
     ) -> Option<&DelegationAttemptRecord> {

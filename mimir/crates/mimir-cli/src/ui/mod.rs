@@ -45,7 +45,7 @@ use self::overlays::{command_menu_height, render_inline_command_menu};
 use self::plan_view::{PreparedPlanView, prepare_plan_view, render_plan_view};
 use self::prompt::{
     PromptRenderCache, prompt_area_height_cached, prompt_area_uses_full_width, prompt_area_width,
-    render_composer_help, render_prompt_area_cached, warnings_notice_area,
+    render_composer_help, render_pending_inputs, render_prompt_area_cached, warnings_notice_area,
 };
 use self::status::{render_composer_status, render_header};
 use self::theme::{app_bg, text_color, text_selection_style};
@@ -90,6 +90,7 @@ struct AppAreas {
     messages: Rect,
 
     inline_menu: Option<Rect>,
+    pending_inputs: Option<Rect>,
     #[cfg(test)]
     above_composer: Option<Rect>,
     composer_panel: Option<Rect>,
@@ -426,6 +427,9 @@ fn render_composer(
     if let Some(area) = areas.composer_status {
         render_composer_status(app, area, buf);
     }
+    if let Some(area) = areas.pending_inputs {
+        render_pending_inputs(app.state.transcript.pending_inputs(), area, buf);
+    }
     render_prompt_area_cached(app, areas.input, prompt_cache, buf);
     if let Some(help) = areas.composer_help {
         render_composer_help(app, help, buf);
@@ -458,11 +462,23 @@ fn app_areas(root: Rect, scene: &mimir_plugin::PreparedScene, full_width: bool) 
     } else {
         inset(frame.input)
     };
+    // Pending input uses the gap row, so it never resizes the transcript viewport.
+    let gap_end = frame
+        .above_composer
+        .y
+        .saturating_sub(scene.host_slots.below_transcript);
+    let gap_start = frame.messages.y.saturating_add(frame.messages.height);
+    let pending_inputs = mimir_plugin::SceneRect {
+        y: gap_end.saturating_sub(1).max(gap_start),
+        height: u16::from(gap_end > gap_start),
+        ..frame.messages
+    };
     AppAreas {
         root,
         header: inset(frame.header),
         messages: inset(frame.messages),
         inline_menu: optional(frame.inline_menu),
+        pending_inputs: optional(pending_inputs),
         #[cfg(test)]
         above_composer: optional(frame.above_composer),
         composer_panel: (!full_width && !composer_hidden).then(|| {
@@ -1343,6 +1359,89 @@ mod tests {
             .collect::<String>();
         assert!(!menu_text.contains("no model"), "{menu_text:?}");
         assert!(!menu_text.trim().is_empty(), "{menu_text:?}");
+    }
+
+    #[tokio::test]
+    async fn pending_input_row_keeps_transcript_docks_and_composer_geometry() {
+        let mut app = App::new();
+        app.state
+            .set_status_items(vec![mimir_tools::status_update::StatusItem {
+                step: "Map repository".to_string(),
+                active_form: "Map repository".to_string(),
+                status: mimir_tools::status_update::StatusItemStatus::InProgress,
+                blocked_by: vec![],
+            }]);
+        insert_running_subagent(&app, "Find auth files");
+        app.state.begin_parent_agent_execution();
+        for _ in 0..40 {
+            app.state.push_system("earlier transcript row");
+        }
+        let geometry = |areas: &AppAreas| {
+            (
+                areas.messages,
+                areas.above_composer,
+                areas.composer_status,
+                areas.input,
+                areas.pending_inputs,
+            )
+        };
+        for (width, height, has_gap) in [
+            (80, 24, true),
+            (40, 12, true),
+            (20, 6, false),
+            (8, 4, false),
+        ] {
+            let area = Rect::new(0, 0, width, height);
+            let mut transcript_cache = TranscriptRenderCache::default();
+            let mut prompt_cache = PromptRenderCache::default();
+            let idle = prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+            app.state
+                .push_pending_input("steer-1", "first pending input");
+            app.state
+                .push_pending_input("steer-2", "second\npending   input");
+            let pending =
+                prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
+            let mut buffer = Buffer::empty(area);
+            render_app(&app, &pending, &mut prompt_cache, &mut buffer);
+
+            assert_eq!(geometry(&pending.areas), geometry(&idle.areas), "{area:?}");
+            assert_eq!(pending.areas.pending_inputs.is_some(), has_gap, "{area:?}");
+            if let Some(row) = pending.areas.pending_inputs {
+                assert_eq!(row.y, pending.areas.messages.bottom(), "{area:?}");
+                assert!(
+                    pending
+                        .areas
+                        .above_composer
+                        .is_none_or(|docks| docks.y == row.bottom()),
+                    "{area:?}"
+                );
+                let text = row_text(&buffer, area, row.y);
+                assert!(text.starts_with(" ↳ 2 queued · second"), "{text:?}");
+            }
+            let PreparedContent::Transcript(transcript) = &pending.content else {
+                panic!("transcript content");
+            };
+            assert!(
+                transcript
+                    .visible_lines
+                    .iter()
+                    .all(|line| !line.to_string().contains("pending")),
+                "{area:?}"
+            );
+            assert!(app.state.discard_pending_input("steer-1"));
+            assert!(app.state.discard_pending_input("steer-2"));
+        }
+        let wide = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(wide);
+        app.state
+            .push_pending_input("steer-3", "only pending input");
+        render_app_for_test(
+            &mut app,
+            wide,
+            &mut buffer,
+            &mut TranscriptRenderCache::default(),
+        );
+        assert!(buffer_text(&buffer).contains("↳ queued · only pending input"));
     }
 
     #[tokio::test]

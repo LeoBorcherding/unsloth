@@ -12,6 +12,9 @@ mod provider;
 #[path = "tui_cli/sessions.rs"]
 mod sessions;
 
+#[path = "tui_cli/steering.rs"]
+mod steering;
+
 #[cfg(unix)]
 #[path = "tui_cli/shell.rs"]
 mod shell;

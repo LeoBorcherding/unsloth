@@ -41,6 +41,7 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
         images: Vec::new(),
         prompt_intent: PromptIntent::Fresh,
         task_intent: TaskIntent::AutoRoute,
+        submission_key: None,
     };
     let started_run = SessionRunLifecycle {
         run_id: "run-selection".to_string(),
@@ -584,6 +585,7 @@ async fn queued_prompt_command_selection_restores_the_command_text() {
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::RealtimeFollowUp,
         task_intent: mimir_types::TaskIntent::AutoRoute,
+        submission_key: None,
     };
     let command_entry = first_test_entry_id(
         memory
@@ -634,6 +636,7 @@ async fn cancelled_prompt_user_selection_rewinds_before_the_command_marker() {
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::Fresh,
         task_intent: mimir_types::TaskIntent::AutoRoute,
+        submission_key: None,
     };
     let command_entry = first_test_entry_id(
         memory
@@ -691,6 +694,7 @@ async fn queued_follow_up_user_selection_rewinds_before_the_queue_marker() {
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::RealtimeFollowUp,
         task_intent: mimir_types::TaskIntent::AutoRoute,
+        submission_key: None,
     };
     let queued = first_test_entry_id(
         memory

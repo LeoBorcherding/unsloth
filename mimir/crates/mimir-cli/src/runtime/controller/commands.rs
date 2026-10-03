@@ -248,6 +248,9 @@ impl SessionController {
                 .accept(&format!("/{name} {tail}"))
                 .ok_or_else(|| format!("unknown command: {name}"))?
                 .map_err(|error| error.to_string())?;
+            if accepted.is_terminal_only() {
+                return Err("command requires the native TUI".into());
+            }
             if !accepted.is_native() || accepted.is_goal_control() || accepted.is_host_control() {
                 return self
                     .execute_human_command(accepted, &token, None)

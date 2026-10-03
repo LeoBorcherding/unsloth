@@ -234,7 +234,7 @@ async fn cancelled_child_settles_before_continuing_with_tools() {
         .await
         .unwrap()
         .unwrap();
-    runs.stop(&handle).unwrap();
+    runs.stop(&handle, 1).unwrap();
     let stopped = wait_outcome(&runs, &handle).await;
     assert_eq!(stopped.snapshot.status, SubagentRunStatus::Stopped);
     assert!(

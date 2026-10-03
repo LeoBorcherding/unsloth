@@ -97,25 +97,25 @@ impl AppState {
         changed
     }
 
-    pub fn push_optimistic_user(
+    pub fn push_pending_input(
         &mut self,
         command_id: impl Into<String>,
         content: impl Into<TextPart>,
     ) {
-        self.transcript.push_optimistic_user(command_id, content);
+        self.transcript.push_pending_input(command_id, content);
         self.view.dirty = true;
     }
 
-    pub fn promote_optimistic_user(&mut self, command_id: &str) -> bool {
-        let changed = self.transcript.promote_optimistic_user(command_id);
+    pub fn promote_pending_input(&mut self, command_id: &str) -> bool {
+        let changed = self.transcript.promote_pending_input(command_id);
         if changed {
             self.view.dirty = true;
         }
         changed
     }
 
-    pub fn discard_optimistic_user(&mut self, command_id: &str) -> bool {
-        let changed = self.transcript.discard_optimistic_user(command_id);
+    pub fn discard_pending_input(&mut self, command_id: &str) -> bool {
+        let changed = self.transcript.discard_pending_input(command_id);
         if changed {
             self.view.dirty = true;
         }

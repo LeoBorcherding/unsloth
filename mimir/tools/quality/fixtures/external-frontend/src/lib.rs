@@ -39,10 +39,17 @@ enum Action {
         cwd: Option<String>,
         cursor: Option<String>,
     },
-    Snapshot {
+    Catalog {
+        cwd: String,
+    },
+    /// Public history at the latest saved cut, oversized entries rebuilt from chunks.
+    History {
         handle: String,
     },
-    Status {
+    State {
+        handle: String,
+    },
+    Children {
         handle: String,
     },
     Commands {
@@ -53,7 +60,7 @@ enum Action {
         name: String,
         tail: String,
     },
-    Subscribe {
+    View {
         handle: String,
     },
     Configure {
@@ -64,6 +71,8 @@ enum Action {
         handle: String,
         input: api::Input,
         delivery: api::Delivery,
+        #[serde(default)]
+        key: Option<String>,
     },
     Cancel {
         handle: String,
@@ -83,6 +92,10 @@ enum Action {
         handle: String,
         servers: Vec<api::McpServer>,
     },
+    /// Awaited release of the attachment and any session cleanup it starts.
+    Close {
+        handle: String,
+    },
     Release {
         handle: String,
     },
@@ -90,7 +103,7 @@ enum Action {
     Finish,
 }
 
-type Subscription = LocalBoxStream<'static, (u64, api::Event)>;
+type Subscription = LocalBoxStream<'static, (u64, api::ViewEvent)>;
 
 impl Fixture {
     fn session(&self, handle: &str) -> Result<Rc<api::Session>, String> {
@@ -107,9 +120,58 @@ impl Fixture {
         handle: String,
         session: api::Session,
     ) -> Result<Value, String> {
-        let status = session.status(context).await?;
+        let state = session.state(context).await?;
         self.0.borrow_mut().insert(handle, Rc::new(session));
-        Ok(json!(status))
+        Ok(json!(state))
+    }
+
+    async fn history(&self, context: &CallContext, handle: &str) -> Result<Value, String> {
+        let session = self.session(handle)?;
+        let mut view = session.open_view(api::ViewDetail::Lifecycle)?;
+        let Some(api::ViewEvent {
+            item: api::ViewItem::Start(start),
+            ..
+        }) = view.next().await
+        else {
+            return Err("a view starts with its capture".into());
+        };
+        let cut = start.root.cut;
+        let page = session
+            .read_entries(
+                context,
+                api::EntrySelection {
+                    cut: cut.clone(),
+                    anchor: api::EntryAnchor::Latest,
+                    max_entries: 4096,
+                    max_bytes: 1024 * 1024,
+                },
+            )
+            .await?;
+        let mut entries = Vec::new();
+        for entry in page.entries {
+            entries.push(match entry {
+                api::PageEntry::Entry(entry) => entry,
+                api::PageEntry::Oversized(header) => {
+                    let mut bytes = Vec::new();
+                    while (bytes.len() as u64) < header.bytes {
+                        let chunk = session
+                            .read_entry_chunk(
+                                context,
+                                api::ChunkSelection {
+                                    cut: cut.clone(),
+                                    id: header.id.clone(),
+                                    offset: bytes.len() as u64,
+                                    max_bytes: 256 * 1024,
+                                },
+                            )
+                            .await?;
+                        bytes.extend(chunk.bytes);
+                    }
+                    serde_json::from_slice(&bytes).map_err(|error| error.to_string())?
+                }
+            });
+        }
+        Ok(json!({"cut": cut, "older": page.older, "entries": entries}))
     }
 
     async fn request(
@@ -137,16 +199,18 @@ impl Fixture {
                         .await?
                 }
                 Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
-                Action::Snapshot { handle } => {
-                    json!(self.session(&handle)?.snapshot(context).await?)
+                Action::Catalog { cwd } => json!(api::catalog(context, cwd).await?),
+                Action::History { handle } => self.history(context, &handle).await?,
+                Action::State { handle } => json!(self.session(&handle)?.state(context).await?),
+                Action::Children { handle } => {
+                    json!(self.session(&handle)?.children(context).await?)
                 }
-                Action::Status { handle } => json!(self.session(&handle)?.status(context).await?),
                 Action::Commands { handle } => json!(self.session(&handle)?.commands()?),
                 Action::Command { handle, name, tail } => {
                     json!(self.session(&handle)?.command(context, name, tail).await?)
                 }
-                Action::Subscribe { handle } => {
-                    let reader = self.session(&handle)?.subscribe()?;
+                Action::View { handle } => {
+                    let reader = self.session(&handle)?.open_view(api::ViewDetail::Full)?;
                     subscription = Some(
                         futures::stream::unfold(reader, move |mut reader| async move {
                             reader
@@ -156,7 +220,7 @@ impl Fixture {
                         })
                         .boxed_local(),
                     );
-                    json!("subscribed")
+                    json!("viewing")
                 }
                 Action::Configure {
                     handle,
@@ -170,9 +234,10 @@ impl Fixture {
                     handle,
                     input,
                     delivery,
+                    key,
                 } => json!(
                     self.session(&handle)?
-                        .prompt(context, input, delivery)
+                        .prompt(context, input, delivery, key)
                         .await?
                 ),
                 Action::Cancel { handle, request } => json!(
@@ -202,6 +267,11 @@ impl Fixture {
                     // awaits release; no claim that dropping a session awaits cleanup.
                     let attachment = self.session(&handle)?.attach_mcp(context, servers).await?;
                     attachment.close().await?;
+                    json!("closed")
+                }
+                Action::Close { handle } => {
+                    self.session(&handle)?.close(context).await?;
+                    self.0.borrow_mut().remove(&handle);
                     json!("closed")
                 }
                 Action::Release { handle } => {
@@ -258,7 +328,7 @@ impl Frontend for Fixture {
                     if let Some(subscription) = subscription { events.push(subscription); }
                     frame
                 },
-                event = events.select_next_some() => json!({"subscription":event.0, "event":event.1}),
+                event = events.select_next_some() => json!({"subscription":event.0, "position":event.1.position, "event":event.1.item}),
             };
             let mut bytes = serde_json::to_vec(&frame).map_err(|error| error.to_string())?;
             bytes.push(b'\n');

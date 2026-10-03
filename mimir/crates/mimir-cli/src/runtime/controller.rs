@@ -14,6 +14,7 @@ pub(crate) use requests::InputDelivery;
 mod compression;
 pub(crate) mod delivery;
 mod presentation;
+pub(crate) mod view;
 pub(crate) use presentation::SessionPresentation;
 
 #[cfg(test)]
@@ -184,6 +185,7 @@ pub(crate) struct SessionController {
     idle: tokio::sync::Notify,
     host_operation: Mutex<()>,
     cancelled_flush: Mutex<()>,
+    keyed_admission: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
     parent_preempt: StdMutex<CancellationToken>,
     command_lifetime: StdMutex<CancellationToken>,
@@ -192,8 +194,12 @@ pub(crate) struct SessionController {
     config_pending: StdMutex<Option<crate::runtime::config::SessionConfiguration>>,
     capabilities_dirty: std::sync::atomic::AtomicBool,
     memory: mimir_memory::JsonlSessionStore,
+    entry_cache: plugin::EntryCache,
     session_id: String,
     cwd: std::path::PathBuf,
+    child_journal_dir: std::path::PathBuf,
+    /// This session's tool output artifacts, for restoring public tool output.
+    tool_output_artifact_dir: Option<std::path::PathBuf>,
     supports_images: std::sync::atomic::AtomicBool,
     context_window: std::sync::atomic::AtomicU64,
     presentation: StdMutex<Arc<SessionPresentation>>,
@@ -213,12 +219,12 @@ pub(crate) struct SessionController {
     >,
 
     updates: delivery::SessionDelivery,
-    api_updates: tokio::sync::broadcast::Sender<mimir_plugin::session_control::Event>,
-    _api_observations: mimir_agent::ObservationRegistration,
     _native_delivery: mimir_agent::NativeDeliveryRegistration,
 
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
     plugin_watch: StdMutex<Option<notify::RecommendedWatcher>>,
+    /// Cross-process execution ownership, released only after cleanup settles.
+    lease: StdMutex<Option<mimir_memory::SessionLease>>,
     /// A `/plugins reload` refused by running work waits for the session to idle.
     reload_deferred: std::sync::atomic::AtomicBool,
 }
@@ -293,6 +299,8 @@ impl SessionController {
         let memory = host.memory().clone();
         let session_id = host.config().id.clone();
         let cwd = host.config().cwd.clone();
+        let child_journal_dir = host.config().subagent_journal_dir();
+        let tool_output_artifact_dir = host.config().tool_output_artifact_dir().ok();
         let supports_images = std::sync::atomic::AtomicBool::new(
             host.connected_provider
                 .as_ref()
@@ -318,9 +326,9 @@ impl SessionController {
         presentation.mode = config.selected.mode;
         let presentation = StdMutex::new(Arc::new(presentation));
         let updates = host.updates.clone();
-        let (api_updates, _) = tokio::sync::broadcast::channel(256);
-        let api_observations = Self::forward_observations(&host, &api_updates);
         let native_delivery = updates.attach_native(&host.observation_broker(), &session_id);
+        let children = updates.clone();
+        subagents.observe_changes(move |runs, handle| children.child_changed(runs, handle));
         Self {
             runtime,
             tool_runtime: host.tool_runtime.clone(),
@@ -332,6 +340,7 @@ impl SessionController {
             idle: tokio::sync::Notify::new(),
             host_operation: Mutex::new(()),
             cancelled_flush: Mutex::new(()),
+            keyed_admission: Mutex::new(()),
             prompt_cancel,
             parent_preempt: StdMutex::new(CancellationToken::new()),
             command_lifetime: StdMutex::new(CancellationToken::new()),
@@ -340,8 +349,11 @@ impl SessionController {
             capabilities_dirty: std::sync::atomic::AtomicBool::new(false),
             config: StdMutex::new(config),
             memory,
+            entry_cache: plugin::EntryCache::default(),
             session_id,
             cwd,
+            child_journal_dir,
+            tool_output_artifact_dir,
             supports_images,
             context_window,
             presentation,
@@ -355,60 +367,46 @@ impl SessionController {
             completion_rx,
 
             updates,
-            api_updates,
-            _api_observations: api_observations,
             _native_delivery: native_delivery,
             subagents: StdMutex::new(subagents),
             plugin_watch: StdMutex::new(None),
+            lease: StdMutex::new(None),
             reload_deferred: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    /// Forwards independent tool activity to the frontend stream and every
-    /// observation to plugin session subscribers.
-    fn forward_observations(
-        host: &SessionHost,
-        api_updates: &tokio::sync::broadcast::Sender<mimir_plugin::session_control::Event>,
-    ) -> mimir_agent::ObservationRegistration {
-        let updates = api_updates.clone();
-        host.observation_broker().observe(
-            mimir_agent::ObservationOwner::native("session-control"),
-            move |observation| {
-                if updates.receiver_count() != 0 {
-                    match crate::runtime::host::observation::guest_observation(&observation) {
-                        Ok(Some(guest)) => {
-                            let _ = updates
-                                .send(mimir_plugin::session_control::Event::Observation(guest));
-                        }
-                        Ok(None) => {}
-                        Err(error) => return std::future::ready(Err(error)),
-                    }
-                }
-                std::future::ready(Ok(()))
-            },
-        )
-    }
-
+    /// Follow a moved active branch, then end its view barrier with a reset
+    /// carrying the state restored for it. Views rebuild from the branch even
+    /// when its saved configuration cannot be applied.
     async fn restore_branch(
         &self,
         projection: &mimir_memory::SessionProjectionSnapshot,
+        change: delivery::BranchChange,
     ) -> Result<(), String> {
         let _boundary = self.host_operation.lock().await;
-        {
-            let mut locked = self.host.lock().await;
-            let host = locked.as_mut().ok_or("session is closed")?;
-            host.session_mut()
-                .restore_goal_projection(projection.goal.clone());
-            self.publish_presentation(host);
+        let restored = async {
+            {
+                let mut locked = self.host.lock().await;
+                let host = locked.as_mut().ok_or("session is closed")?;
+                host.session_mut()
+                    .restore_goal_projection(projection.goal.clone());
+                self.publish_presentation(host);
+            }
+            let mut selected = self
+                .config
+                .lock()
+                .expect("session config mutex poisoned")
+                .clone();
+            selected.restore_projection(projection)?;
+            self.update_host(&selected, false, None, false).await?;
+            Ok::<_, String>(())
         }
-        let mut selected = self
-            .config
-            .lock()
-            .expect("session config mutex poisoned")
-            .clone();
-        selected.restore_projection(projection)?;
-        self.update_host(&selected, false, None, false).await?;
-        Ok(())
+        .await;
+        change.reset(
+            &projection.active_leaf,
+            plugin::view_state(self, projection),
+        );
+        restored
     }
 
     pub(crate) fn configuration(&self) -> SessionConfiguration {
@@ -441,11 +439,16 @@ impl SessionController {
         id: &str,
         response: mimir_tools::ask_user::AskUserResponse,
     ) -> bool {
-        self.user_requests
+        let answered = self
+            .user_requests
             .lock()
             .expect("session question state mutex poisoned")
             .as_ref()
-            .is_some_and(|state| state.answer_ask_user(id, response))
+            .is_some_and(|state| state.answer_ask_user(id, response));
+        if answered {
+            self.publish_update(SessionUpdate::State);
+        }
+        answered
     }
 
     #[cfg(test)]
@@ -497,13 +500,7 @@ impl SessionController {
     }
 
     pub(crate) fn display(&self, message: impl Into<String>) {
-        let message = message.into();
-        let _ = self
-            .api_updates
-            .send(mimir_plugin::session_control::Event::Display(
-                message.clone(),
-            ));
-        self.publish_update(SessionUpdate::Display(message));
+        self.publish_update(SessionUpdate::Display(message.into()));
     }
 
     pub(crate) async fn reconcile_plugins(&self) -> Result<super::host::ReconcileOutcome, String> {
@@ -562,9 +559,6 @@ impl SessionController {
         );
         let _commit = self.observation_broker.projection_commit().await;
         let target = self.persist_display(&message).await?;
-        let _ = self
-            .api_updates
-            .send(mimir_plugin::session_control::Event::Display(message));
         self.publish_update(SessionUpdate::Goal(record));
         self.updates.checkpoint(target);
         Ok(())
@@ -652,11 +646,6 @@ impl SessionController {
                 .lock()
                 .expect("session presentation mutex poisoned") = presentation.clone();
             self.publish_update(SessionUpdate::State);
-            let _ = self
-                .api_updates
-                .send(mimir_plugin::session_control::Event::Configured(
-                    plugin::configuration(&next),
-                ));
             return Ok(next);
         }
         self.update_host(&next, true, None, false).await?;
@@ -664,11 +653,7 @@ impl SessionController {
             .config_pending
             .lock()
             .expect("Session pending config mutex poisoned") = None;
-        let _ = self
-            .api_updates
-            .send(mimir_plugin::session_control::Event::Configured(
-                plugin::configuration(&next),
-            ));
+        self.publish_update(SessionUpdate::State);
         Ok(next)
     }
 
@@ -833,6 +818,8 @@ impl SessionController {
         drop(host_boundary);
         let execution_window = input.execution_window().cloned();
         let mut use_outer_window = true;
+        // Lowering a command replaces the input, not the request it answers.
+        let submission_key = input.submission_key().map(str::to_owned);
         let mut input = input;
         let mut command_mode = None;
 
@@ -1032,9 +1019,13 @@ impl SessionController {
             if host.session().agent().is_none() {
                 return Err(PromptError::NoModel);
             }
+            let mut input = input.with_prompt_command_id(request_id);
+            if let Some(key) = submission_key {
+                input = input.with_submission_key(key);
+            }
             let stream = host
                 .start(
-                    input.with_prompt_command_id(request_id),
+                    input,
                     use_outer_window
                         .then_some(execution_window.as_ref())
                         .flatten(),
@@ -1249,11 +1240,17 @@ impl SessionController {
             .map_err(|error| format!("failed to persist goal command: {error}"))
     }
 
+    pub(crate) fn hold_lease(&self, lease: mimir_memory::SessionLease) {
+        *self.lease.lock().expect("session lease mutex poisoned") = Some(lease);
+    }
+
     pub(crate) fn retire(&self) {
         self.lifecycle
             .lock()
             .expect("Session lifecycle mutex poisoned")
             .retire();
+        self.entry_cache.clear();
+        self.updates.close_view();
         self.cancel();
     }
 
@@ -1332,6 +1329,12 @@ impl SessionController {
         if !active_completed {
             return Err(String::from("session cleanup did not settle"));
         }
+        // Another process may execute this conversation only now that this
+        // one, its children and its tools have settled.
+        self.lease
+            .lock()
+            .expect("session lease mutex poisoned")
+            .take();
         Ok(())
     }
 }

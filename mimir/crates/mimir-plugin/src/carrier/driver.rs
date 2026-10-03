@@ -131,7 +131,9 @@ impl Driver {
                 .spawn(async move { attachment.close().await.map_err(|error| error.message()) });
         }
         for (_, session) in store.session_handles.drain() {
-            sessions.spawn(session.release());
+            if let super::store::SessionHandle::Open(session) = session {
+                sessions.spawn(session.release());
+            }
         }
         let mut errors = std::mem::take(&mut store.cleanup_errors);
         for process in &processes {

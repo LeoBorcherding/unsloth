@@ -1,7 +1,7 @@
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
-    use mimir:agent/agent-types@4.0.0.{message, usage, thinking-kind};
-    use mimir:presentation/types@2.0.0.{tool-presentation, display-content};
+    use mimir:agent/agent-types@5.0.0.{message, usage, thinking-kind};
+    use mimir:presentation/types@3.0.0.{tool-presentation, tool-row-style, display-content};
 
     record question-option {
         label: string,
@@ -112,6 +112,8 @@ interface session-observation {
     record tool-status { id: string, is-error: bool }
     record tool-output { tool-call-id: string, output-stream: string, bytes: list<u8> }
     record tool-progress { id: string, text: string }
+    /// The running call's owner restyled its row; `id` is the tool call ID.
+    record tool-styled { id: string, style: tool-row-style }
     record tool-compaction {
         stage: string,
         reduction-kind: string,
@@ -279,6 +281,7 @@ interface session-observation {
         tool-completion-status(tool-status),
         tool-output-delta(tool-output),
         tool-progress(tool-progress),
+        tool-styled(tool-styled),
         tool-result-compacted(tool-compaction),
         plan-proposed(plan),
         mode-selected(mode-selected),

@@ -2,14 +2,17 @@ wasmtime::component::bindgen!({
     path: "../mimir-plugin-sdk/wit",
     world: "component-full",
     imports: {
+        "mimir:sessions/session-control.catalog": store,
         "mimir:sessions/session-control.list": store,
         "mimir:sessions/session-control.create": store,
         "mimir:sessions/session-control.open": store,
-        "mimir:sessions/session-control.[method]session.snapshot": store,
-        "mimir:sessions/session-control.[method]session.read-messages": store,
-        "mimir:sessions/session-control.[method]session.subscribe": store,
-        "mimir:sessions/session-control.[method]session.subscribe-detail": store,
-        "mimir:sessions/session-control.[method]session.status": store,
+        "mimir:sessions/session-control.[method]session.open-view": store,
+        "mimir:sessions/session-control.[method]session.state": store,
+        "mimir:sessions/session-control.[method]session.read-entries": store,
+        "mimir:sessions/session-control.[method]session.read-entry-chunk": store,
+        "mimir:sessions/session-control.[method]session.plan": store,
+        "mimir:sessions/session-control.[method]session.children": store,
+        "mimir:sessions/session-control.[method]session.close": store,
         "mimir:sessions/session-control.[method]session.prompt": store,
         "mimir:sessions/session-control.[method]session.command": store,
         "mimir:sessions/session-control.[method]session.configure": store,
@@ -61,8 +64,9 @@ wasmtime::component::bindgen!({
     exports: { default: async | store },
 });
 
-// Only Message's data graph is serializable. Generated from the same WIT as the
-// SDK, including its snake-case names; resources retain their ownership semantics.
+// Only the data graphs of Message, display-entry, view-child and view-state are
+// serializable. Generated from the same WIT as the SDK, including its
+// snake-case names; resources retain their ownership semantics.
 include!(concat!(env!("OUT_DIR"), "/message-serde.rs"));
 
 #[cfg(test)]

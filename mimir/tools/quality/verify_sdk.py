@@ -105,13 +105,15 @@ def frontend_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
             if result != {"display": expected}:
                 raise RuntimeError(f"counter returned {result!r}, expected {expected!r}")
         call("command", handle="one", name="not-a-command", tail="", allow_error=True)
-        snapshot = call("snapshot", handle="one")
-        if snapshot["messages"] or snapshot["requests"]:
-            raise RuntimeError(f"transient commands created model history/work: {snapshot}")
+        history = call("history", handle="one")
+        state = call("state", handle="one")
+        if history["entries"] or state["requests"]:
+            raise RuntimeError(f"transient commands created model history/work: {history} {state}")
         call("open", handle="two", session=session["info"]["id"])
-        call("release", handle="one")
+        if call("close", handle="one") != "closed":
+            raise RuntimeError("closing one owner did not report release")
         if call("command", handle="two", name="counter", tail="") != {"display": "Count: 3"}:
-            raise RuntimeError("dropping one owner retired a shared session")
+            raise RuntimeError("closing one owner retired a shared session")
         call("create", handle="fresh", cwd=str(cwd), configuration={})
         if call("command", handle="fresh", name="counter", tail="") != {"display": "Count: 1"}:
             raise RuntimeError("counter state leaked between sessions")

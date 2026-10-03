@@ -571,7 +571,7 @@ impl Tool for AgentTool {
         }
 
         let mut cancellation_guard =
-            ForegroundCancellationGuard::new(self.runs.clone(), run_id.clone());
+            ForegroundCancellationGuard::new(self.runs.clone(), run_id.clone(), admitted.attempt);
         let outcome = tokio::select! {
             result = self.runs.wait(&run_id) => result,
             () = invocation_deadline(ctx.invocation_deadline) => {
@@ -899,24 +899,24 @@ impl Tool for SendSubagentMessageTool {
             .steer(&agent_id, input.attempt.get(), input.message)
         {
             Ok(delivery) => {
-                use super::runs::GuidanceNotDeliveredReason;
-                let (status, reason, action) = match delivery.not_delivered {
+                use super::runs::AttemptRefusal;
+                let (status, reason, action) = match delivery.refused {
                     None => (
                         "queued",
                         None,
                         "Guidance is queued for the next safe boundary; this does not confirm it has been read.",
                     ),
-                    Some(GuidanceNotDeliveredReason::AttemptChanged) => (
+                    Some(AttemptRefusal::AttemptChanged) => (
                         "not_delivered",
                         Some("attempt_changed"),
                         "Reassess the current attempt and whether this guidance still applies. Do not blindly resend using a newer attempt.",
                     ),
-                    Some(GuidanceNotDeliveredReason::Terminal) => (
+                    Some(AttemptRefusal::Terminal) => (
                         "not_delivered",
                         Some("terminal"),
                         "Retrieve and integrate the result if needed. Use agent operation=continue with a new brief only for a necessary related follow-up.",
                     ),
-                    Some(GuidanceNotDeliveredReason::Finalizing) => (
+                    Some(AttemptRefusal::Finalizing) => (
                         "not_delivered",
                         Some("finalizing"),
                         "Wait for its completion with wait_for_updates, then integrate the result. Do not retry steering this attempt.",
@@ -937,7 +937,7 @@ impl Tool for SendSubagentMessageTool {
                 .with_presentation(
                     Self::message_presentation()
                         .with_subagent(delivery.snapshot.presentation())
-                        .with_title(if delivery.not_delivered.is_some() {
+                        .with_title(if delivery.refused.is_some() {
                             "Agent guidance not delivered"
                         } else {
                             "Agent guidance queued"
@@ -1018,14 +1018,16 @@ fn contract_error(message: impl Into<String>) -> ToolResult {
 struct ForegroundCancellationGuard {
     runs: SubagentRuns,
     run_id: String,
+    attempt: u32,
     armed: bool,
 }
 
 impl ForegroundCancellationGuard {
-    fn new(runs: SubagentRuns, run_id: String) -> Self {
+    fn new(runs: SubagentRuns, run_id: String, attempt: u32) -> Self {
         Self {
             runs,
             run_id,
+            attempt,
             armed: true,
         }
     }
@@ -1038,7 +1040,7 @@ impl ForegroundCancellationGuard {
 impl Drop for ForegroundCancellationGuard {
     fn drop(&mut self) {
         if self.armed {
-            let _ = self.runs.stop(&self.run_id);
+            let _ = self.runs.stop(&self.run_id, self.attempt);
         }
     }
 }

@@ -1,4 +1,4 @@
-package mimir:plugin@5.0.0;
+package mimir:plugin@6.0.0;
 
 world tui-callback {
     export mimir:tui/tui-input-handler@8.0.0;
@@ -18,16 +18,16 @@ world component {
     import mimir:commands/human-commands@3.0.0;
     import mimir:prompt/skill-handlers@2.0.0;
     import mimir:prompt/prompt-context@2.0.0;
-    import mimir:agent/agent-handlers@4.0.0;
-    import mimir:agent/agent-interception@4.0.0;
+    import mimir:agent/agent-handlers@5.0.0;
+    import mimir:agent/agent-interception@5.0.0;
     import mimir:agents/agent-runtime@2.0.0;
-    import mimir:tool-catalog/tool-catalog@5.0.0;
-    import mimir:tools/tool-invocation@5.0.0;
-    import mimir:sessions/session-control@7.1.0;
-    import mimir:observations/session-observation@6.0.0;
-    import mimir:model/model-runtime@4.0.0;
-    import mimir:model-provider/provider-handlers@3.0.0;
-    import mimir:model-provider/provider-catalog@3.0.0;
+    import mimir:tool-catalog/tool-catalog@6.0.0;
+    import mimir:tools/tool-invocation@6.0.0;
+    import mimir:sessions/session-control@8.0.0;
+    import mimir:observations/session-observation@7.0.0;
+    import mimir:model/model-runtime@5.0.0;
+    import mimir:model-provider/provider-handlers@4.0.0;
+    import mimir:model-provider/provider-catalog@4.0.0;
     import mimir:mcp/mcp-runtime@2.0.0;
     import mimir:host/process@2.0.0;
     import mimir:host/host-paths@2.0.0;
@@ -39,13 +39,13 @@ world component {
     import mimir:bus/bus@1.0.0;
     import mimir:json/types@1.0.0;
     import mimir:input/types@1.0.0;
-    import mimir:presentation/types@2.0.0;
+    import mimir:presentation/types@3.0.0;
     export mimir:plugin-core/lifecycle@3.0.0;
 }
 
 world component-observer {
     include component;
-    export mimir:observations/session-observer@6.0.0;
+    export mimir:observations/session-observer@7.0.0;
 }
 
 /// The composed SDK authoring world. Selective exports still share one Activation.
@@ -57,15 +57,15 @@ world component-full {
     export mimir:tui/tui-input-handler@8.0.0;
 
     export mimir:tui/completion-handler@8.0.0;
-    export mimir:observations/session-observer@6.0.0;
+    export mimir:observations/session-observer@7.0.0;
     export mimir:commands/human-command-handler@3.0.0;
     export mimir:prompt/lazy-skill-handler@2.0.0;
-    export mimir:agent/turn-input-handler@4.0.0;
-    export mimir:agent/model-request-handler@4.0.0;
-    export mimir:agent/model-response-stream-handler@4.0.0;
-    export mimir:agent/tool-pre-execution-handler@4.0.0;
-    export mimir:agent/tool-execution-handler@4.0.0;
-    export mimir:agent/tool-post-execution-handler@4.0.0;
-    export mimir:agent/turn-stopping-handler@4.0.0;
-    export mimir:model-provider/provider-handler@3.0.0;
+    export mimir:agent/turn-input-handler@5.0.0;
+    export mimir:agent/model-request-handler@5.0.0;
+    export mimir:agent/model-response-stream-handler@5.0.0;
+    export mimir:agent/tool-pre-execution-handler@5.0.0;
+    export mimir:agent/tool-execution-handler@5.0.0;
+    export mimir:agent/tool-post-execution-handler@5.0.0;
+    export mimir:agent/turn-stopping-handler@5.0.0;
+    export mimir:model-provider/provider-handler@4.0.0;
 }

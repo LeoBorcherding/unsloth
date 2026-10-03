@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mimir_agent::RunInput;
-use mimir_plugin::session_control::{Event, PlanDecision};
+use mimir_plugin::session_control::PlanDecision;
 use mimir_types::TaskIntent;
 
 use super::SessionController;
@@ -94,7 +94,6 @@ impl SessionController {
             lease.spawn(input, None, None);
             Ok(Some(id))
         } else {
-            let _ = self.api_updates.send(Event::Resync);
             Ok(None)
         }
     }

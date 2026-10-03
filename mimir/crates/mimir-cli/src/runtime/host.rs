@@ -1609,12 +1609,12 @@ impl SessionHost {
                     SubagentRunStatus::Queued | SubagentRunStatus::Running
                 )
             })
-            .map(|snapshot| snapshot.id)
+            .map(|snapshot| (snapshot.id, snapshot.attempt))
             .collect::<Vec<_>>();
-        for id in &active {
-            let _ = self.subagents.stop(id);
+        for (id, attempt) in &active {
+            let _ = self.subagents.stop(id, *attempt);
         }
-        active
+        active.into_iter().map(|(id, _)| id).collect()
     }
 }
 /// Background completions queue parent delivery, refresh worker views, and wake

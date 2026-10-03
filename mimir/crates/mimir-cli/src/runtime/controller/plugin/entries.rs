@@ -1,0 +1,468 @@
+//! Bounded reads of immutable journal cuts: the public transcript, never model context.
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use mimir_agent::{RestoredToolDisplaySource, ToolDisplayAvailability, ToolOutputProjection};
+use mimir_memory::{SessionDisplayCut, SessionDisplayEntry, SessionDisplayItem, SessionLeafTarget};
+use mimir_types::{DisplayContent, Message};
+
+use super::{super::SessionController, SessionError, api};
+
+#[cfg(test)]
+#[path = "entries_tests.rs"]
+mod tests;
+
+const MAX_ENTRIES: u32 = 4096;
+const MAX_BYTES: u32 = 4 * 1024 * 1024;
+/// Room for any oversized-entry header, so every page can make progress.
+const MIN_PAGE_BYTES: u32 = 1024;
+/// Largest encoded entry a controller retains for chunk reads; larger ones re-encode per chunk.
+const MAX_CACHED_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+/// Follows a bounded model projection shown because the exact output is gone.
+const ARTIFACT_UNAVAILABLE: &str = "Full output unavailable: its saved artifact is missing or unreadable. Showing the bounded model projection.";
+
+/// The encoded bytes of the last entry chunked on one immutable cut. A cut's path and
+/// entries never change, so consecutive chunks of it share one encoding.
+#[derive(Default)]
+pub(in super::super) struct EntryCache(Mutex<Option<(EntryKey, Arc<Vec<u8>>)>>);
+
+#[derive(PartialEq, Eq)]
+struct EntryKey {
+    child: Option<String>,
+    leaf: Option<String>,
+    id: String,
+}
+
+impl EntryKey {
+    fn new(selection: &api::ChunkSelection) -> Self {
+        Self {
+            child: match &selection.cut.journal {
+                api::JournalRef::Root => None,
+                api::JournalRef::Child(handle) => Some(handle.clone()),
+            },
+            leaf: selection.cut.leaf.clone(),
+            id: selection.id.clone(),
+        }
+    }
+}
+
+impl EntryCache {
+    fn get(&self, key: &EntryKey) -> Option<Arc<Vec<u8>>> {
+        let cached = self.0.lock().expect("entry cache mutex poisoned");
+        cached
+            .as_ref()
+            .filter(|(cached, _)| cached == key)
+            .map(|(_, bytes)| Arc::clone(bytes))
+    }
+
+    fn store(&self, key: EntryKey, bytes: Arc<Vec<u8>>) {
+        *self.0.lock().expect("entry cache mutex poisoned") = Some((key, bytes));
+    }
+
+    pub(in super::super) fn clear(&self) {
+        *self.0.lock().expect("entry cache mutex poisoned") = None;
+    }
+}
+
+pub(super) async fn read(
+    controller: &SessionController,
+    selection: api::EntrySelection,
+) -> Result<api::EntryPage, SessionError> {
+    if !(1..=MAX_ENTRIES).contains(&selection.max_entries)
+        || !(MIN_PAGE_BYTES..=MAX_BYTES).contains(&selection.max_bytes)
+    {
+        return Err(SessionError::Invalid(
+            "entry selection requires 1..4096 entries and 1 KiB..4 MiB".into(),
+        ));
+    }
+    let cut = display_cut(controller, &selection.cut).await?;
+    let artifacts = artifact_root(controller, &selection.cut.journal);
+    let entries = &cut.entries;
+    // Pages fill away from their anchor: newest-first before it, oldest-first after it.
+    let (range, forward) = match &selection.anchor {
+        api::EntryAnchor::Latest => (0..entries.len(), false),
+        api::EntryAnchor::Before(id) => {
+            let index = entries
+                .iter()
+                .position(|entry| entry.entry_id == *id)
+                .ok_or_else(|| {
+                    SessionError::NotFound("entry is not displayed on this cut".into())
+                })?;
+            (0..index, false)
+        }
+        api::EntryAnchor::After(id) => {
+            let positions = cut
+                .path
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (id.as_str(), index))
+                .collect::<HashMap<_, _>>();
+            let anchor = *positions
+                .get(id.as_str())
+                .ok_or_else(|| SessionError::NotFound("entry is not on this cut".into()))?;
+            let first = entries
+                .iter()
+                .position(|entry| positions[entry.entry_id.as_str()] > anchor)
+                .unwrap_or(entries.len());
+            (first..entries.len(), true)
+        }
+    };
+    let indexes: Box<dyn Iterator<Item = usize>> = if forward {
+        Box::new(range.clone())
+    } else {
+        Box::new(range.clone().rev())
+    };
+    let mut selected = Vec::new();
+    let mut bytes = 0;
+    for index in indexes {
+        if selected.len() == selection.max_entries as usize {
+            break;
+        }
+        let entry = display_entry(&entries[index], artifacts.as_deref())?;
+        let size = json_size(&entry)?;
+        let (entry, size) = if size > u64::from(selection.max_bytes) {
+            let header_size = json_size(&serde_json::json!({ "id": entry.id, "bytes": size }))?;
+            let header = api::EntryHeader {
+                id: entry.id,
+                bytes: size,
+            };
+            (api::PageEntry::Oversized(header), header_size)
+        } else {
+            (api::PageEntry::Entry(entry), size)
+        };
+        if bytes + size > u64::from(selection.max_bytes) {
+            // Only an oversized header can lead a page and not fit; host
+            // entry IDs keep it far below the minimum budget.
+            if selected.is_empty() {
+                return Err(SessionError::Failed(
+                    "an entry header exceeds the page budget".into(),
+                ));
+            }
+            break;
+        }
+        bytes += size;
+        selected.push((index, entry));
+    }
+    if !forward {
+        selected.reverse();
+    }
+    let (low, high) = match (selected.first(), selected.last()) {
+        (Some((first, _)), Some((last, _))) => (*first, last + 1),
+        _ if forward => (range.start, range.start),
+        _ => (range.end, range.end),
+    };
+    Ok(api::EntryPage {
+        cut: selection.cut,
+        entries: selected.into_iter().map(|(_, entry)| entry).collect(),
+        bytes,
+        older: low > 0,
+        newer: high < entries.len(),
+    })
+}
+
+pub(super) async fn chunk(
+    controller: &SessionController,
+    selection: api::ChunkSelection,
+) -> Result<api::EntryChunk, SessionError> {
+    if !(1..=MAX_BYTES).contains(&selection.max_bytes) {
+        return Err(SessionError::Invalid(
+            "chunk selection requires 1..4 MiB".into(),
+        ));
+    }
+    let key = EntryKey::new(&selection);
+    ensure_readable(controller, &selection.cut.journal)?;
+    let encoded = if let Some(encoded) = controller.entry_cache.get(&key) {
+        encoded
+    } else {
+        let cut = display_cut(controller, &selection.cut).await?;
+        let entry = cut
+            .entries
+            .iter()
+            .find(|entry| entry.entry_id == selection.id)
+            .ok_or_else(|| SessionError::NotFound("entry is not displayed on this cut".into()))?;
+        let artifacts = artifact_root(controller, &selection.cut.journal);
+        let encoded = Arc::new(
+            serde_json::to_vec(&display_entry(entry, artifacts.as_deref())?).map_err(|error| {
+                SessionError::Failed(format!("failed to encode entry: {error}"))
+            })?,
+        );
+        retain(controller, key, &encoded);
+        encoded
+    };
+    let total = u64::try_from(encoded.len()).expect("an entry's size fits u64");
+    if selection.offset > total {
+        return Err(SessionError::Invalid(format!(
+            "chunk offset {} exceeds entry size {total}",
+            selection.offset
+        )));
+    }
+    let start = usize::try_from(selection.offset).expect("offset is within the entry");
+    let end = encoded.len().min(start + selection.max_bytes as usize);
+    Ok(api::EntryChunk {
+        id: selection.id,
+        offset: selection.offset,
+        total,
+        bytes: encoded[start..end].to_vec(),
+    })
+}
+
+/// Holding the lifecycle lock orders a store against the clear in `retire`, so a retired
+/// controller never keeps an entry.
+fn retain(controller: &SessionController, key: EntryKey, encoded: &Arc<Vec<u8>>) {
+    if encoded.len() > MAX_CACHED_ENTRY_BYTES {
+        return;
+    }
+    let lifecycle = controller
+        .lifecycle
+        .lock()
+        .expect("session lifecycle mutex poisoned");
+    if lifecycle.ensure_active().is_ok() {
+        controller.entry_cache.store(key, Arc::clone(encoded));
+    }
+}
+
+/// Checks the session is open and, for a child journal, that this session owns the child.
+fn ensure_readable(
+    controller: &SessionController,
+    journal: &api::JournalRef,
+) -> Result<(), SessionError> {
+    ensure_active(controller)?;
+    if let api::JournalRef::Child(handle) = journal
+        && controller.subagents().child(handle).is_none()
+    {
+        return Err(SessionError::NotFound(format!(
+            "this session has no child '{handle}'"
+        )));
+    }
+    Ok(())
+}
+
+/// Reads a cut of this session's own journals: its root, or a child it owns.
+async fn display_cut(
+    controller: &SessionController,
+    cut: &api::JournalCut,
+) -> Result<SessionDisplayCut, SessionError> {
+    ensure_readable(controller, &cut.journal)?;
+    let target = SessionLeafTarget::from_entry_id(cut.leaf.clone());
+    let read = match &cut.journal {
+        api::JournalRef::Root => {
+            controller
+                .memory
+                .display_cut(&controller.session_id, target)
+                .await
+        }
+        api::JournalRef::Child(handle) => {
+            controller
+                .child_journals()
+                .display_cut(handle, target)
+                .await
+        }
+    };
+    let cut = read
+        .map_err(|error| SessionError::Failed(format!("failed to read journal: {error}")))?
+        .ok_or_else(|| SessionError::NotFound("cut is not an entry of this journal".into()))?;
+    ensure_active(controller)?;
+    Ok(cut)
+}
+
+/// Where tool results saved on `journal` keep their raw output artifacts.
+fn artifact_root(controller: &SessionController, journal: &api::JournalRef) -> Option<PathBuf> {
+    let root = controller.tool_output_artifact_dir.as_deref()?;
+    match journal {
+        api::JournalRef::Root => Some(root.to_path_buf()),
+        api::JournalRef::Child(handle) => {
+            crate::session::subagent_tool_output_artifact_dir(root, handle).ok()
+        }
+    }
+}
+
+/// A tool result with no public display list shows its output as the host
+/// restores it for its own transcript: the verified raw artifact, else the
+/// persisted display, else the bounded model projection followed by an
+/// explicit notice. A nonempty display list is already public and stays as
+/// it is; when the content is itself the display, nothing changes. Saved
+/// messages are never modified.
+fn public_message<'a>(message: &'a Message, artifacts: Option<&Path>) -> Cow<'a, Message> {
+    let Message::ToolResult(result) = message else {
+        return Cow::Borrowed(message);
+    };
+    if !result.display_content.is_empty() {
+        return Cow::Borrowed(message);
+    }
+    let Some(projection) =
+        ToolOutputProjection::from_details(&result.details, result.display_content_text())
+    else {
+        return Cow::Borrowed(message);
+    };
+    let restored = projection.restored_display_text(artifacts);
+    let display = match restored.source {
+        RestoredToolDisplaySource::RawArtifact | RestoredToolDisplaySource::PersistedDisplay => {
+            vec![DisplayContent::text(restored.text)]
+        }
+        RestoredToolDisplaySource::ModelProjection
+            if projection.display.availability == ToolDisplayAvailability::RawArtifactPreferred =>
+        {
+            vec![
+                DisplayContent::text(restored.text),
+                DisplayContent::text(ARTIFACT_UNAVAILABLE),
+            ]
+        }
+        RestoredToolDisplaySource::ModelProjection => return Cow::Borrowed(message),
+    };
+    let mut result = result.clone();
+    result.display_content = display;
+    Cow::Owned(Message::ToolResult(result))
+}
+
+fn ensure_active(controller: &SessionController) -> Result<(), SessionError> {
+    controller
+        .lifecycle
+        .lock()
+        .expect("session lifecycle mutex poisoned")
+        .ensure_active()
+        .map_err(|_| SessionError::Closed)
+}
+
+/// One public entry. Tool results resolve their output against `artifacts`,
+/// the artifact directory of the journal they were saved on.
+pub(super) fn display_entry(
+    entry: &SessionDisplayEntry,
+    artifacts: Option<&Path>,
+) -> Result<api::DisplayEntry, SessionError> {
+    use crate::agent::{
+        guest_interception_codec::{message_to_wit, usage_to_wit},
+        guest_presentation_codec::subagent_to_wit,
+    };
+    let item = match &entry.item {
+        SessionDisplayItem::Message(message) => api::DisplayItem::Message(
+            message_to_wit(&public_message(message, artifacts)).map_err(SessionError::Failed)?,
+        ),
+        SessionDisplayItem::SubagentCompletions(completions) => {
+            api::DisplayItem::SubagentCompletions(
+                completions
+                    .iter()
+                    .map(|completion| {
+                        Ok(api::SubagentCompletion {
+                            run: subagent_to_wit(&completion.run),
+                            changed_files: completion.changed_files.clone(),
+                            omitted_changed_files: completion.omitted_changed_files as u64,
+                            result_preview: completion.result_preview.clone(),
+                            result_truncated: completion.result_truncated,
+                            usage: usage_to_wit(&completion.usage).map_err(SessionError::Failed)?,
+                        })
+                    })
+                    .collect::<Result<_, SessionError>>()?,
+            )
+        }
+        SessionDisplayItem::PlanLifecycle(lifecycle) => {
+            api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
+                plan_id: lifecycle.artifact.plan_id.clone(),
+                name: lifecycle.artifact.display_name.clone(),
+                status: super::plan_status(lifecycle.status),
+            })
+        }
+        SessionDisplayItem::Compaction(compaction) => {
+            use mimir_memory::{
+                SessionCompactionMeasurementBasis as Basis, SessionCompactionTrigger as Trigger,
+            };
+            api::DisplayItem::Compaction(api::Compaction {
+                trigger: match compaction.trigger {
+                    Trigger::Automatic => api::CompactionTrigger::Automatic,
+                    Trigger::Manual => api::CompactionTrigger::Manual,
+                    Trigger::PlanHandoff => api::CompactionTrigger::PlanHandoff,
+                },
+                checkpoint_id: compaction.checkpoint_id.clone(),
+                messages: compaction
+                    .messages
+                    .iter()
+                    .map(|message| message_to_wit(&public_message(message, artifacts)))
+                    .collect::<Result<_, _>>()
+                    .map_err(SessionError::Failed)?,
+                measurement: compaction.measurement.as_ref().map(|measurement| {
+                    api::CompactionMeasurement {
+                        basis: match measurement.basis {
+                            Basis::AssembledRequest => api::CompactionBasis::AssembledRequest,
+                            Basis::ProjectedMessages => api::CompactionBasis::ProjectedMessages,
+                        },
+                        before_tokens: measurement.before_tokens,
+                        after_tokens: measurement.after_tokens,
+                    }
+                }),
+            })
+        }
+        SessionDisplayItem::BranchSummary(summary) => {
+            api::DisplayItem::BranchSummary(summary.clone())
+        }
+        SessionDisplayItem::PluginSnapshot(snapshot) => {
+            api::DisplayItem::PluginSnapshot(plugin_snapshot(snapshot))
+        }
+    };
+    Ok(api::DisplayEntry {
+        id: entry.entry_id.clone(),
+        item,
+    })
+}
+
+fn plugin_snapshot(snapshot: &mimir_memory::PluginDisplaySnapshot) -> api::PluginSnapshot {
+    use mimir_memory::{PluginSnapshotEmphasis as Emphasis, PluginSnapshotTone as Tone};
+    api::PluginSnapshot {
+        plugin_id: snapshot.plugin_id.clone(),
+        title: snapshot.title.clone(),
+        revision: snapshot.revision,
+        lines: snapshot
+            .lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| api::SnapshotSpan {
+                        text: span.text.clone(),
+                        tone: match span.tone {
+                            Tone::Normal => api::SnapshotTone::Normal,
+                            Tone::Muted => api::SnapshotTone::Muted,
+                            Tone::Accent => api::SnapshotTone::Accent,
+                            Tone::Success => api::SnapshotTone::Success,
+                            Tone::Warning => api::SnapshotTone::Warning,
+                            Tone::Error => api::SnapshotTone::Error,
+                        },
+                        emphasis: match span.emphasis {
+                            Emphasis::Plain => api::SnapshotEmphasis::Plain,
+                            Emphasis::Bold => api::SnapshotEmphasis::Bold,
+                            Emphasis::Dim => api::SnapshotEmphasis::Dim,
+                        },
+                        italic: span.italic,
+                        underline: span.underline,
+                        link: span.link.clone(),
+                    })
+                    .collect()
+            })
+            .collect(),
+        fallback: snapshot.fallback.clone(),
+    }
+}
+
+fn json_size(value: &impl serde::Serialize) -> Result<u64, SessionError> {
+    let mut size = JsonSize::default();
+    serde_json::to_writer(&mut size, value)
+        .map_err(|error| SessionError::Failed(format!("failed to size entry: {error}")))?;
+    Ok(size.0)
+}
+
+#[derive(Default)]
+struct JsonSize(u64);
+
+impl Write for JsonSize {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0 += u64::try_from(buffer.len()).map_err(io::Error::other)?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

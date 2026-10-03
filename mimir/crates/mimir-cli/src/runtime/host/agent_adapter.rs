@@ -129,9 +129,9 @@ pub(super) fn guest_agent_outcome(
 }
 
 fn guest_guidance_delivery(
-    delivery: &crate::subagents::runs::GuidanceDelivery,
+    delivery: &crate::subagents::runs::AttemptDelivery,
 ) -> Result<(), String> {
-    match delivery.not_delivered {
+    match delivery.refused {
         None => Ok(()),
         Some(reason) => Err(format!(
             "Guidance not delivered ({reason:?}); current attempt {} is {}. Reassess before sending further guidance.",
@@ -256,7 +256,11 @@ pub(super) fn guest_agent_run_service(
                 let delivery = steer_runs.steer(&steer_id, attempt, message)?;
                 guest_guidance_delivery(&delivery)
             },
-            move || cancel_runs.stop(&cancel_id),
+            // A plugin's run handle stops whichever attempt it last admitted.
+            move || {
+                let run = cancel_runs.snapshot(&cancel_id).ok_or("unknown run")?;
+                cancel_runs.stop(&cancel_id, run.attempt).map(|_| ())
+            },
             move || {
                 collect_runs
                     .outcome(&collect_id)

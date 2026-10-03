@@ -793,6 +793,17 @@ fn assert_committed_inline_reuse(mut app: App) {
         renders,
         "anchored committed text rendered again"
     );
+    app.state.transcript.open_latest_assistant();
+    cache.viewport(&app, 80, 0, 100);
+    let expanded_renders = super::turn::text_render_count();
+    app.state.close_transcript_expansion();
+    let closed = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(closed, first);
+    assert_eq!(
+        super::turn::text_render_count(),
+        expanded_renders,
+        "closing latest response re-rendered anchored history slices"
+    );
     for (width, theme_name) in [(24, "github-light"), (80, theme::DEFAULT_THEME_NAME)] {
         theme::set_active_theme(theme_name).unwrap();
         let actual = cache.viewport(&app, width, 0, 100);
@@ -1443,8 +1454,8 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(rendered_text(&latest).contains("first reply"));
     assert_eq!(
         cache.segment_count(),
-        4,
-        "latest view reuses text turns and replaces the preview chrome"
+        6,
+        "latest view reuses text turns and keeps normal chrome for Esc"
     );
 
     app.state.show_full_session_transcript();
@@ -1452,8 +1463,8 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     assert!(rendered_text(&full).contains("stable prompt"));
     assert_eq!(
         cache.segment_count(),
-        4,
-        "full view reuses text turns without retaining old chrome or copies"
+        7,
+        "full view adds only its header to the shared turns"
     );
 
     app.state.replace_history(&[
@@ -2726,100 +2737,42 @@ async fn progressing_segments_preserve_tool_call_location() {
 }
 
 #[tokio::test]
-async fn optimistic_user_turn_renders_after_live_progress() {
+async fn pending_input_never_enters_transcript_views_and_promotes_once() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
-
     app.state.push_user("make a plan");
-    stream_text(&mut app, 0, "before");
-    app.state.start_tool(started(
-        "tool-1",
-        "shell",
-        &serde_json::json!({ "command": "echo ok" }),
-        mimir_tools::shell::ShellTool.presentation(&serde_json::json!({"command": "echo ok"})),
-    ));
-    app.state.finish_tool(&finished(
-        "tool-1",
-        "shell",
-        "ok",
-        false,
-        mimir_tools::shell::ShellTool.presentation(&serde_json::json!({"command": "echo ok"})),
-    ));
+    stream_text(&mut app, 0, "before guidance");
+    let live = prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX);
+
     app.state
-        .push_optimistic_user("prompt-1", "steer with DRY and Rust idioms");
+        .push_pending_input("steer-1", "steer with DRY and Rust idioms");
+    app.state.push_pending_input("follow-1", "queued follow-up");
+    for view in 0..3 {
+        match view {
+            0 => app.state.close_transcript_expansion(),
+            1 => app.state.open_latest_assistant_transcript(),
+            _ => app.state.show_full_session_transcript(),
+        }
+        let text = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+        assert!(text.contains("before guidance"), "view {view}");
+        assert!(
+            !text.contains("steer with DRY") && !text.contains("queued"),
+            "view {view} rendered pending input: {text}"
+        );
+    }
+    app.state.close_transcript_expansion();
+    let pending = prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX);
+    assert_eq!(pending.visible_lines, live.visible_lines);
+    assert_eq!(pending.total_height, live.total_height);
 
-    let rendered = all_viewport_lines(&app, 80, &mut cache)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let before = rendered
-        .iter()
-        .position(|line| line.contains("before"))
-        .expect("live assistant text should render");
-    let tool = rendered
-        .iter()
-        .position(|line| line.contains("echo ok"))
-        .expect("live tool should render");
-    let steering = rendered
-        .iter()
-        .position(|line| line.contains("steer with DRY and Rust idioms"))
-        .expect("optimistic steering prompt should render");
-
-    assert!(before < tool);
-    assert!(tool < steering);
-    assert_eq!(rendered[steering - 1], "");
-    assert!(rendered.iter().any(|line| line.contains("↳ queued")));
+    assert!(app.state.discard_pending_input("follow-1"));
     app.state.transcript.commit_assistant();
-    app.state.promote_optimistic_user("prompt-1");
-    let rendered = all_viewport_lines(&app, 80, &mut cache);
-    assert!(
-        !rendered
-            .iter()
-            .any(|line| line_text(line).contains("↳ queued"))
-    );
-}
-
-#[tokio::test]
-async fn latest_assistant_transcript_includes_optimistic_user_without_live_assistant_text() {
-    let mut app = App::new();
-    let mut cache = TranscriptRenderCache::default();
-
-    app.state.push_optimistic_user("prompt-1", "queued steer");
-    app.state.open_latest_assistant_transcript();
-
-    let rendered = all_viewport_lines(&app, 80, &mut cache)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert!(rendered.iter().any(|line| line.contains("queued steer")));
-}
-
-#[tokio::test]
-async fn full_session_transcript_includes_optimistic_user_without_live_assistant_text() {
-    let mut app = App::new();
-    let mut cache = TranscriptRenderCache::default();
-
-    app.state.push_user("committed prompt");
-    app.state.push_optimistic_user("prompt-1", "queued steer");
-    app.state.open_latest_assistant_transcript();
-    app.state.show_full_session_transcript();
-
-    let rendered = all_viewport_lines(&app, 80, &mut cache)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    let committed = rendered
-        .iter()
-        .position(|line| line.contains("committed prompt"))
-        .expect("committed prompt should render");
-    let queued = rendered
-        .iter()
-        .position(|line| line.contains("queued steer"))
-        .expect("optimistic prompt should render");
-
-    assert!(committed < queued);
+    assert!(app.state.promote_pending_input("steer-1"));
+    assert!(!app.state.promote_pending_input("steer-1"));
+    let text = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert_eq!(text.matches("steer with DRY and Rust idioms").count(), 1);
+    assert!(!text.contains("queued follow-up"));
+    assert!(app.state.transcript.pending_inputs().is_empty());
 }
 
 #[tokio::test]
@@ -3301,7 +3254,7 @@ async fn shell_streaming_profile() {
 }
 
 #[tokio::test]
-async fn expansion_keeps_only_current_view_and_preserves_rendering() {
+async fn expansion_preserves_rendering_and_releases_expanded_renders_on_close() {
     let mut app = App::new();
     app.state.transcript.turns = vec![Turn {
         role: TurnRole::Assistant,
@@ -3316,6 +3269,7 @@ async fn expansion_keeps_only_current_view_and_preserves_rendering() {
         ],
     }];
     let mut cache = TranscriptRenderCache::default();
+    let mut normal_footprint = None;
     for _ in 0..3 {
         for view in 0..4 {
             match view {
@@ -3335,11 +3289,19 @@ async fn expansion_keeps_only_current_view_and_preserves_rendering() {
                 assert_eq!(actual.annotations, expected.annotations);
             }
             assert_eq!(viewport.total_height, expected.total_height);
-            assert_eq!(
-                cache.segment_count(),
-                fresh.segment_count(),
-                "old view segments survived"
-            );
+            if view == 3 {
+                let footprint = *normal_footprint.get_or_insert(cache.segment_count());
+                assert_eq!(
+                    cache.segment_count(),
+                    footprint,
+                    "expansion cycles grew the normal cache"
+                );
+                assert_eq!(
+                    cache.mode_block_count(ToolOutputMode::Full),
+                    0,
+                    "expanded tool renders survived close"
+                );
+            }
             assert_eq!(
                 app.state.transcript.turns.len(),
                 1,
@@ -3347,6 +3309,83 @@ async fn expansion_keeps_only_current_view_and_preserves_rendering() {
             );
         }
     }
+}
+
+fn push_mixed_tool_history(app: &mut App, turns: usize) {
+    for index in 0..turns {
+        stream_text(
+            app,
+            0,
+            &format!("Answer {index}\n\n```rust\nfn turn_{index}() {{}}\n```"),
+        );
+        let id = format!("shell-{index}");
+        let input = serde_json::json!({"command": format!("ls {index}")});
+        let presentation = mimir_tools::shell::ShellTool.presentation(&input);
+        app.state
+            .start_tool(started(&id, "shell", &input, presentation.clone()));
+        app.state.finish_tool(&finished(
+            &id,
+            "shell",
+            &format!("output {index}\n").repeat(40),
+            false,
+            presentation,
+        ));
+        app.state.commit_assistant();
+    }
+}
+
+#[tokio::test]
+async fn ctrl_t_then_esc_reuses_normal_layout_without_revisiting_history() {
+    let mut app = App::new();
+    push_mixed_tool_history(&mut app, 200);
+    let mut cache = TranscriptRenderCache::default();
+    let normal = prepare_transcript_viewport(&app, 80, &mut cache, 0, 40);
+    let visits = cache.committed_segment_visits();
+    assert_eq!(visits, 200);
+
+    for _ in 0..3 {
+        app.state.open_latest_assistant_transcript();
+        let latest = all_viewport_lines(&app, 80, &mut cache);
+        assert!(rendered_text(&latest).contains("output 199"));
+        let renders = super::turn::mode_block_render_count();
+        app.state.close_transcript_expansion();
+        let restored = prepare_transcript_viewport(&app, 80, &mut cache, 0, 40);
+        assert_eq!(restored.visible_lines, normal.visible_lines);
+        assert_eq!(restored.total_height, normal.total_height);
+        assert_eq!(
+            cache.committed_segment_visits(),
+            visits,
+            "Esc traversed unchanged history"
+        );
+        assert_eq!(super::turn::mode_block_render_count(), renders);
+        assert_eq!(cache.mode_block_count(ToolOutputMode::Full), 0);
+    }
+}
+
+#[tokio::test]
+async fn history_change_while_expanded_rebuilds_normal_view_from_cached_tool_blocks() {
+    let mut app = App::new();
+    push_mixed_tool_history(&mut app, 50);
+    let mut cache = TranscriptRenderCache::default();
+    drop(prepare_transcript_viewport(&app, 80, &mut cache, 0, 40));
+    app.state.open_latest_assistant_transcript();
+    app.state.show_full_session_transcript();
+    drop(prepare_transcript_viewport(&app, 80, &mut cache, 0, 40));
+    app.state.push_system("arrived while expanded");
+    drop(prepare_transcript_viewport(&app, 80, &mut cache, 0, 40));
+
+    let renders = super::turn::mode_block_render_count();
+    app.state.close_transcript_expansion();
+    let restored = all_viewport_lines(&app, 80, &mut cache);
+    assert_eq!(
+        super::turn::mode_block_render_count(),
+        renders,
+        "normal tool blocks were rendered again"
+    );
+    let expected = all_viewport_lines(&app, 80, &mut TranscriptRenderCache::default());
+    assert_eq!(restored, expected);
+    assert!(rendered_text(&restored).contains("arrived while expanded"));
+    assert_eq!(cache.mode_block_count(ToolOutputMode::Full), 0);
 }
 
 #[tokio::test]

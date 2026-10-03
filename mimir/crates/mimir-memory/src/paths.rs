@@ -85,6 +85,44 @@ pub fn sanitize_session_cwd(cwd: &Path) -> String {
     }
 }
 
+/// The one folder identity used for session storage, headers, listings and
+/// lookups from every frontend: the canonical path, without a Windows verbatim
+/// prefix. A folder that no longer exists keeps its absolute path so sessions
+/// saved there stay listable.
+#[must_use]
+pub fn session_cwd(cwd: &Path) -> PathBuf {
+    let absolute = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    std::fs::canonicalize(&absolute).map_or(absolute, without_verbatim_prefix)
+}
+
+/// `canonicalize` returns `\\?\C:\...` on Windows while the process working
+/// directory is `C:\...`; both must name the same session folder.
+#[cfg(windows)]
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let mut components = path.components();
+    let prefix = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(drive) => format!("{}:", char::from(drive)),
+            Prefix::VerbatimUNC(server, share) => format!(
+                r"\\{}\{}",
+                server.to_string_lossy(),
+                share.to_string_lossy()
+            ),
+            _ => return path,
+        },
+        _ => return path,
+    };
+    let mut plain = PathBuf::from(prefix);
+    plain.extend(components);
+    plain
+}
+
+#[cfg(not(windows))]
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    path
+}
+
 /// Relocates the agent directory, including its sessions, when set.
 pub const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 
@@ -147,6 +185,55 @@ fn home_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_checkout_shares_its_targets_session_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        assert_eq!(session_cwd(&link), canonical);
+        assert_eq!(session_cwd(&real.join(".")), canonical);
+        assert_eq!(
+            sanitize_session_cwd(&session_cwd(&link)),
+            sanitize_session_cwd(&canonical)
+        );
+        let removed = canonical.join("removed");
+        assert_eq!(
+            session_cwd(&removed),
+            removed,
+            "a removed folder keeps its absolute path"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_canonical_path_names_the_plain_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let plain = session_cwd(temp.path());
+        assert!(
+            !plain.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            plain.display()
+        );
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\dev\repo")),
+            PathBuf::from(r"C:\Users\dev\repo")
+        );
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\server\share\repo")
+        );
+        assert_eq!(
+            sanitize_session_cwd(&without_verbatim_prefix(PathBuf::from(
+                r"\\?\C:\Users\dev\repo"
+            ))),
+            sanitize_session_cwd(Path::new(r"C:\Users\dev\repo"))
+        );
+    }
 
     #[test]
     fn agent_dir_and_sessions_follow_the_configured_agent_dir() {

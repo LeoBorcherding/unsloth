@@ -126,8 +126,11 @@ async fn exercise() {
         )
         .await
         .unwrap();
+    let cwd = root.display().to_string();
     let guest = runtime
-        .catalog()
+        .catalog(cwd.clone())
+        .await
+        .unwrap()
         .into_iter()
         .find(|provider| provider.id == "fixture-guest")
         .expect("Session Control catalog must include contributed providers");
@@ -170,7 +173,7 @@ async fn exercise() {
         )
         .await
         .expect("Session Control must create a session with the contributed selection");
-    let configured_snapshot = configured.snapshot().await.unwrap();
+    let configured_snapshot = configured.state().await.unwrap();
     assert_eq!(
         configured_snapshot.configuration.provider.as_deref(),
         Some("fixture-guest")
@@ -198,7 +201,9 @@ async fn exercise() {
     ];
     registration.refresh().await.unwrap();
     let refreshed = runtime
-        .catalog()
+        .catalog(cwd.clone())
+        .await
+        .unwrap()
         .into_iter()
         .find(|provider| provider.id == "fixture-guest")
         .unwrap();
@@ -220,7 +225,9 @@ async fn exercise() {
     registration.retire().await.unwrap();
     assert!(
         runtime
-            .catalog()
+            .catalog(cwd.clone())
+            .await
+            .unwrap()
             .iter()
             .all(|provider| provider.id != "fixture-guest")
     );
@@ -236,7 +243,7 @@ async fn exercise() {
         )
         .await
         .unwrap();
-    let snapshot = session.snapshot().await.unwrap();
+    let snapshot = session.state().await.unwrap();
     assert!(snapshot.configuration.provider.is_none());
     assert!(snapshot.configuration.model.is_none());
     session.release().await.unwrap();
@@ -288,7 +295,7 @@ async fn exercise() {
         .unwrap();
     let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
 
-    assert_catalog(&runtime, &store, &root, &url, &[]);
+    assert_catalog(&runtime, &store, &root, &url, &[]).await;
     store
         .save_provider_api_key("fixture-stored", SECRET)
         .unwrap();
@@ -300,22 +307,61 @@ async fn exercise() {
         &root,
         &url,
         &["fixture-stored", "chatgpt", "perplexity"],
-    );
+    )
+    .await;
     // Catalog calls observe updated stored credentials without restarting the host.
     store.remove_provider_api_key("fixture-stored").unwrap();
     store.remove_provider_api_key("chatgpt").unwrap();
     store.remove_provider_api_key("perplexity").unwrap();
-    assert_catalog(&runtime, &store, &root, &url, &[]);
+    assert_catalog(&runtime, &store, &root, &url, &[]).await;
+
+    // Each checkout's trusted settings shape its own catalog; the process
+    // folder plays no part.
+    std::fs::write(
+        root.join("agent/settings.json"),
+        json!({"defaultProjectTrust": "always"}).to_string(),
+    )
+    .unwrap();
+    let hiding = root.join("checkouts/hiding");
+    let plain = root.join("checkouts/plain");
+    std::fs::create_dir_all(hiding.join(".mimir")).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(
+        hiding.join(".mimir/settings.json"),
+        json!({"hiddenModels": {"fixture-local": ["fixture-model"]}}).to_string(),
+    )
+    .unwrap();
+    let providers = |cwd: std::path::PathBuf| {
+        let runtime = &runtime;
+        async move {
+            runtime
+                .catalog(cwd.display().to_string())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|provider| provider.id)
+                .collect::<BTreeSet<_>>()
+        }
+    };
+    let (hidden, visible) = (providers(hiding).await, providers(plain).await);
+    assert!(!hidden.contains("fixture-local"), "{hidden:?}");
+    assert!(visible.contains("fixture-local"), "{visible:?}");
+    assert!(matches!(
+        runtime
+            .catalog(root.join("missing").display().to_string())
+            .await,
+        Err(mimir_plugin::session_control::SessionError::Invalid(_))
+    ));
 }
 
-fn assert_catalog(
+async fn assert_catalog(
     runtime: &RuntimeHost,
     store: &ConfigStore,
     root: &std::path::Path,
     url: &str,
     extra: &[&str],
 ) {
-    let catalog = runtime.catalog();
+    let catalog = runtime.catalog(root.display().to_string()).await.unwrap();
     let ids = catalog
         .iter()
         .map(|p| p.id.as_str())

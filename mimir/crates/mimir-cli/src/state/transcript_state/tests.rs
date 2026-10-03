@@ -1008,9 +1008,9 @@ fn streamed_tool_blocks_leave_text_indexes_and_thinking_untouched() {
 }
 
 #[test]
-fn unexecuted_tool_stream_creates_no_history_or_lost_optimistic_user_turns() {
+fn unexecuted_tool_stream_creates_no_history_or_lost_pending_inputs() {
     let mut transcript = TranscriptState::default();
-    transcript.push_optimistic_user("follow-up", "keep this queued prompt");
+    transcript.push_pending_input("follow-up", "keep this queued prompt");
 
     assert!(
         !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
@@ -1033,9 +1033,9 @@ fn unexecuted_tool_stream_creates_no_history_or_lost_optimistic_user_turns() {
 
     assert!(transcript.turns.is_empty());
     assert!(transcript.progressing_parts().is_empty());
-    assert_eq!(transcript.optimistic_user_turns().len(), 1);
+    assert_eq!(transcript.pending_inputs().len(), 1);
     assert_eq!(
-        transcript.optimistic_user_turns()[0].text_content(),
+        transcript.pending_inputs()[0].text(),
         "keep this queued prompt"
     );
 }
@@ -1079,25 +1079,19 @@ fn stream_text_and_thinking_blocks_commit_without_empty_placeholders() {
 }
 
 #[test]
-fn optimistic_user_promotion_uses_command_id_for_duplicate_text() {
+fn pending_input_promotion_uses_command_id_for_duplicate_text() {
     let mut transcript = TranscriptState::default();
 
-    transcript.push_optimistic_user("prompt-1", "same text");
-    transcript.push_optimistic_user("prompt-2", "same text");
+    transcript.push_pending_input("prompt-1", "same text");
+    transcript.push_pending_input("prompt-2", "same text");
 
-    assert!(transcript.promote_optimistic_user("prompt-2"));
+    assert!(transcript.promote_pending_input("prompt-2"));
 
     assert_eq!(transcript.turns.len(), 1);
     assert_eq!(transcript.turns[0].text_content(), "same text");
-    assert_eq!(transcript.optimistic_user_turns().len(), 1);
-    assert_eq!(
-        transcript.optimistic_user_turns()[0].command_id(),
-        "prompt-1"
-    );
-    assert_eq!(
-        transcript.optimistic_user_turns()[0].text_content(),
-        "same text"
-    );
+    assert_eq!(transcript.pending_inputs().len(), 1);
+    assert_eq!(transcript.pending_inputs()[0].command_id(), "prompt-1");
+    assert_eq!(transcript.pending_inputs()[0].text(), "same text");
 }
 
 #[test]
