@@ -15,10 +15,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, ExecutionController,
+    Agent, ExecutionController, SessionMode,
     contract::{AgentContractOptions, ContractBlock, RequestGuidance, render_agent_contract},
     events::{AgentControl, SessionEvent},
-    turn_mode::SelectedMode,
 };
 
 #[cfg(test)]
@@ -29,8 +28,6 @@ use super::{
     execution_state,
     tool_invocation::tool_presentation,
 };
-#[cfg(test)]
-use crate::turn_mode::{BuildSubmode, TurnMode};
 
 /// Primary requests share one lane: modes and goals only append runtime context.
 const PRIMARY_CACHE_LANE: &str = "primary";
@@ -106,11 +103,11 @@ pub(super) fn build_completion_request(
     _turn: u32,
     messages: Vec<Message>,
     guidance: &mut GuidanceQueue,
-    selection: SelectedMode,
+    mode: SessionMode,
 ) -> CompletionRequestBundle {
     let request_guidance = merge_request_guidance(agent, guidance.drain());
     let execution = ExecutionController::new(None);
-    build_completion_request_with_guidance(agent, messages, request_guidance, selection, &execution)
+    build_completion_request_with_guidance(agent, messages, request_guidance, mode, &execution)
 }
 
 #[cfg(test)]
@@ -118,14 +115,14 @@ pub(super) fn build_completion_request_with_guidance(
     agent: &Agent,
     messages: Vec<Message>,
     request_guidance: Vec<RequestGuidance>,
-    selection: SelectedMode,
+    mode: SessionMode,
     execution: &ExecutionController,
 ) -> CompletionRequestBundle {
     build_completion_request_with_prompt_context(
         agent,
         messages,
         request_guidance,
-        selection,
+        mode,
         execution,
         agent.prompt_context.snapshot(),
     )
@@ -136,7 +133,7 @@ pub(super) fn build_completion_request_with_prompt_context(
     agent: &Agent,
     messages: Vec<Message>,
     request_guidance: Vec<RequestGuidance>,
-    selection: SelectedMode,
+    mode: SessionMode,
     execution: &ExecutionController,
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> Result<CompletionRequestBundle> {
@@ -154,7 +151,7 @@ pub(super) fn build_completion_request_with_prompt_context(
             agent,
             &messages,
             request_guidance,
-            selection,
+            mode,
             execution,
             prompt_context.clone(),
         ),
@@ -1069,12 +1066,12 @@ fn contract_options_for_turn(
     agent: &Agent,
     messages: &[Message],
     request_guidance: Vec<RequestGuidance>,
-    selection: SelectedMode,
+    mode: SessionMode,
     execution: &ExecutionController,
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> AgentContractOptions {
     AgentContractOptions {
-        mode_selection: selection,
+        mode,
         provider: agent.model_provider_id(&super::resolved_model(agent)).ok(),
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.tools.working_dir.display().to_string()),
@@ -1430,17 +1427,9 @@ mod tests {
 
     fn request_for(agent: &Agent) -> CompletionRequest {
         let mut guidance = GuidanceQueue::new();
-        let turn_mode = match agent.mode() {
-            crate::SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
-            crate::SessionMode::Plan => TurnMode::Plan,
-        };
-        let selection = selection_for(turn_mode);
-        build_completion_request(agent, 0, Vec::new(), &mut guidance, selection).request
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, agent.mode()).request
     }
 
-    fn selection_for(turn_mode: TurnMode) -> SelectedMode {
-        SelectedMode::new(turn_mode, crate::turn_mode::ModeSelectionOrigin::Requested)
-    }
     #[test]
     fn build_contract_preserves_block_and_request_tool_structure() {
         let expected_tools = vec![
@@ -1458,7 +1447,7 @@ mod tests {
             &agent,
             vec![Message::user("inspect the repository")],
             Vec::new(),
-            selection_for(TurnMode::Build(BuildSubmode::Code)),
+            SessionMode::Build,
             &ExecutionController::new(None),
         )
         .request;
@@ -1506,20 +1495,9 @@ mod tests {
         request.tools.iter().any(|tool| tool.name == name)
     }
 
-    fn cache_key_for(agent: &Agent, turn_mode: TurnMode) -> String {
+    fn cache_key_for(agent: &Agent, mode: SessionMode) -> String {
         let mut guidance = GuidanceQueue::new();
-        let selection = selection_for(turn_mode);
-        build_completion_request(agent, 0, Vec::new(), &mut guidance, selection)
-            .request
-            .options
-            .cache_affinity
-            .prompt_cache_key
-            .expect("cache key should be set")
-    }
-
-    fn cache_key_for_selection(agent: &Agent, selection: SelectedMode) -> String {
-        let mut guidance = GuidanceQueue::new();
-        build_completion_request(agent, 0, Vec::new(), &mut guidance, selection)
+        build_completion_request(agent, 0, Vec::new(), &mut guidance, mode)
             .request
             .options
             .cache_affinity
@@ -1561,7 +1539,7 @@ mod tests {
                 0,
                 Vec::new(),
                 &mut GuidanceQueue::new(),
-                selection_for(TurnMode::Build(BuildSubmode::Code)),
+                SessionMode::Build,
             )
             .request
         };
@@ -1668,7 +1646,7 @@ mod tests {
             .prompt_context_registry(registry.clone())
             .build()
             .unwrap();
-        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let selection = SessionMode::Build;
         let execution = ExecutionController::new(None);
         let build_request = || {
             build_completion_request_with_guidance(
@@ -1791,7 +1769,7 @@ mod tests {
     #[test]
     fn effort_changes_preserve_request_prefix_and_cache_identity() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let selection = SessionMode::Build;
         let execution = ExecutionController::new(None);
         let request = |agent: &Agent| {
             build_completion_request_with_guidance(
@@ -1823,7 +1801,7 @@ mod tests {
     #[test]
     fn delegation_catalog_is_a_runtime_section_not_tool_text() {
         let agent = cache_agent("cache-a", "model-a", None, coding_tools());
-        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let selection = SessionMode::Build;
         let execution = ExecutionController::new(None);
         let request = || {
             build_completion_request_with_guidance(
@@ -1861,7 +1839,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn timing_changes_only_the_banded_time_section() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let selection = SessionMode::Build;
         let window = crate::ExecutionWindow::new(
             Duration::from_secs(100),
             crate::ExecutionBudgetSource::ConfiguredRoot,
@@ -1962,12 +1940,12 @@ mod tests {
             .await
             .expect("proposed lifecycle should persist");
 
-        for mode in [TurnMode::Build(BuildSubmode::Code), TurnMode::Plan] {
+        for mode in [SessionMode::Build, SessionMode::Plan] {
             let request = build_completion_request_with_guidance(
                 &agent,
                 vec![Message::user("Where is the plan?")],
                 Vec::new(),
-                selection_for(mode),
+                mode,
                 &ExecutionController::new(None),
             )
             .request;
@@ -2077,7 +2055,7 @@ mod tests {
             &agent,
             vec![Message::user("continue")],
             Vec::new(),
-            selection_for(TurnMode::Build(BuildSubmode::Code)),
+            SessionMode::Build,
             &execution,
         )
         .request;
@@ -2085,7 +2063,7 @@ mod tests {
             &agent,
             vec![Message::user("prepare a plan")],
             Vec::new(),
-            selection_for(TurnMode::Plan),
+            SessionMode::Plan,
             &execution,
         )
         .request;
@@ -2141,7 +2119,7 @@ mod tests {
                 &agent,
                 vec![Message::user("finish the goal")],
                 Vec::new(),
-                selection_for(TurnMode::Build(BuildSubmode::Code)),
+                SessionMode::Build,
                 &ExecutionController::new(None),
             )
             .request
@@ -2188,7 +2166,7 @@ mod tests {
     #[test]
     fn cache_key_is_stable_for_repeated_same_mode_turns() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let mode = TurnMode::Build(BuildSubmode::Code);
+        let mode = SessionMode::Build;
 
         let first = cache_key_for(&agent, mode);
         let second = cache_key_for(&agent, mode);
@@ -2199,7 +2177,7 @@ mod tests {
     #[test]
     fn acceptance_guidance_is_request_local_and_preserves_cache_key() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let selection = SessionMode::Build;
         let execution = ExecutionController::new(None);
         let build = |guidance| {
             build_completion_request_with_guidance(
@@ -2256,12 +2234,12 @@ mod tests {
     #[test]
     fn cache_key_tracks_stable_request_shape_model_and_provider() {
         let base = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let base_key = cache_key_for(&base, TurnMode::Build(BuildSubmode::Code));
+        let base_key = cache_key_for(&base, SessionMode::Build);
 
-        let chat_key = cache_key_for(&base, TurnMode::Build(BuildSubmode::Chat));
+        let plan_key = cache_key_for(&base, SessionMode::Plan);
         let tools_key = cache_key_for(
             &cache_agent("cache-a", "model-a", Some("project rules"), status_tools()),
-            TurnMode::Build(BuildSubmode::Code),
+            SessionMode::Build,
         );
         let prompt_key = cache_key_for(
             &cache_agent(
@@ -2270,18 +2248,18 @@ mod tests {
                 Some("different project rules"),
                 coding_tools(),
             ),
-            TurnMode::Build(BuildSubmode::Code),
+            SessionMode::Build,
         );
         let model_key = cache_key_for(
             &cache_agent("cache-a", "model-b", Some("project rules"), coding_tools()),
-            TurnMode::Build(BuildSubmode::Code),
+            SessionMode::Build,
         );
         let provider_key = cache_key_for(
             &cache_agent("cache-b", "model-a", Some("project rules"), coding_tools()),
-            TurnMode::Build(BuildSubmode::Code),
+            SessionMode::Build,
         );
 
-        assert_eq!(base_key, chat_key);
+        assert_eq!(base_key, plan_key);
         assert_ne!(base_key, tools_key);
         assert_ne!(base_key, prompt_key);
         assert_ne!(base_key, model_key);
@@ -2289,19 +2267,16 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_is_stable_across_selected_build_modes() {
+    fn cache_key_is_stable_across_session_modes() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
-        let code = selection_for(TurnMode::Build(BuildSubmode::Code));
-        let run_verify = selection_for(TurnMode::Build(BuildSubmode::RunVerify));
-
         assert_eq!(
-            cache_key_for_selection(&agent, code),
-            cache_key_for_selection(&agent, run_verify)
+            cache_key_for(&agent, SessionMode::Build),
+            cache_key_for(&agent, SessionMode::Plan)
         );
     }
 
     #[test]
-    fn code_submode_request_allows_source_editing_tools() {
+    fn build_request_allows_source_editing_tools() {
         let agent = coding_agent_with_status();
 
         let request = request_for(&agent);
@@ -2311,44 +2286,24 @@ mod tests {
         assert!(has_tool(&request, mimir_tools::tool_names::UPDATE_STATUS));
         let system = super::super::retained_context::text(&request);
         assert!(system.contains("`update_status` tool"));
-        assert!(system.contains("selected Build workflow is advisory"));
+        assert!(system.contains("You are operating in [BUILD] mode"));
     }
 
     #[test]
-    fn every_build_workflow_exposes_the_same_build_tools() {
+    fn session_modes_expose_the_same_tools() {
         let agent = coding_agent_with_status();
-        for submode in [
-            BuildSubmode::Chat,
-            BuildSubmode::Investigate,
-            BuildSubmode::Brainstorm,
-            BuildSubmode::RunVerify,
-            BuildSubmode::Code,
-        ] {
+        for mode in [SessionMode::Build, SessionMode::Plan] {
             let mut guidance = GuidanceQueue::new();
-            let request = build_completion_request(
-                &agent,
-                0,
-                Vec::new(),
-                &mut guidance,
-                selection_for(TurnMode::Build(submode)),
-            )
-            .request;
+            let request =
+                build_completion_request(&agent, 0, Vec::new(), &mut guidance, mode).request;
             for name in [
                 mimir_tools::tool_names::READ_FILE,
                 mimir_tools::tool_names::EDIT_FILE,
                 mimir_tools::tool_names::SHELL,
                 mimir_tools::tool_names::UPDATE_STATUS,
             ] {
-                assert!(
-                    has_tool(&request, name),
-                    "{name} missing in {}",
-                    submode.as_str()
-                );
+                assert!(has_tool(&request, name), "{name} missing in {mode:?}");
             }
-            assert!(
-                super::super::retained_context::text(&request)
-                    .contains("Tool availability is independent")
-            );
         }
     }
 

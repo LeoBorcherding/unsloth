@@ -106,7 +106,7 @@ async fn compression_exercise(
         .build()?;
 
     let first = agent
-        .run(RunInput::code_task(
+        .run(RunInput::new(
             "Call archive_probe exactly once with record release-note. After it returns, reply with exactly ARCHIVED and nothing else.",
         ))
         .await?;
@@ -193,7 +193,7 @@ async fn resume_exercise(endpoint: &str, record: bool) -> mimir_types::Result<Re
         directory.path(),
     )?;
     let first = initial
-        .run(RunInput::code_task(format!(
+        .run(RunInput::new(format!(
             "Remember the durable session code {RESUME_SENTINEL}. Reply with exactly STORED and nothing else."
         )))
         .await?;

@@ -413,15 +413,8 @@ mod tests {
 
         recorder.record(&SessionEvent::Turn(
             mimir_agent::events::TurnEvent::ModeSelected {
-                selected: mimir_agent::turn_mode::SelectedMode::new(
-                    mimir_agent::turn_mode::TurnMode::Build(
-                        mimir_agent::turn_mode::BuildSubmode::RunVerify,
-                    ),
-                    mimir_agent::turn_mode::ModeSelectionOrigin::Router,
-                ),
-                previous_mode: Some(mimir_agent::turn_mode::TurnMode::Build(
-                    mimir_agent::turn_mode::BuildSubmode::Code,
-                )),
+                mode: mimir_agent::SessionMode::Plan,
+                previous_mode: Some(mimir_agent::SessionMode::Build),
             },
         ));
     }
@@ -606,8 +599,12 @@ mod tests {
         );
 
         assert_eq!(records[9]["event"], "mode_selected");
-        assert_eq!(records[9]["payload"]["previous_mode"], "code");
-        assert_eq!(records[9]["payload"]["mode"], "run_verify");
-        assert_eq!(records[9]["payload"]["workflow_changed"], true);
+        assert_eq!(
+            records[9]["payload"],
+            json!({
+                "mode": "plan",
+                "previous_mode": "build",
+            })
+        );
     }
 }

@@ -13,17 +13,60 @@ use std::path::PathBuf;
 use std::{fs, path::Path};
 
 fn agent_request(provider: &ProviderServer) -> provider::ProviderRequest {
-    loop {
-        let request = provider.request();
-        if request.body["messages"][0]["content"]
+    let request = provider.request();
+    assert!(
+        request.body["messages"][0]["content"]
             .as_str()
-            .is_some_and(|text| text.contains("Mimir's mode router"))
-        {
-            request.text("MODE: [CODE]");
-        } else {
-            return request;
-        }
-    }
+            .is_some_and(|text| text.contains("### PRIMARY OBJECTIVE")),
+        "only a main-agent provider turn is expected: {}",
+        request.body
+    );
+    let mode = active_mode_contract(&request);
+    assert!(
+        mode.contains("You are operating in [BUILD] mode.")
+            || mode.contains("You are operating in [PLAN] mode"),
+        "provider request must use Build or Plan: {mode}"
+    );
+    request
+}
+
+fn active_mode_contract(request: &provider::ProviderRequest) -> &str {
+    request.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .filter_map(|message| message["content"].as_str())
+        .find(|text| text.contains("### ACTIVE MODE"))
+        .expect("retained active mode contract")
+}
+
+fn tool_result<'a>(request: &'a provider::ProviderRequest, id: &str) -> &'a str {
+    let result = request.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool")
+        .expect("expected tool continuation, not an additional provider turn");
+    assert_eq!(result["tool_call_id"], id);
+    result["content"]
+        .as_str()
+        .expect("model-visible tool result")
+}
+
+fn assert_mode_observation(frontend: &mut FrontendProcess, request: &str, expected: &str) {
+    let frame = frontend.matching(|frame| {
+        frame["event"]["observation"]["request_id"] == request
+            && frame["event"]["observation"]["observation"]["event"]["mode_selected"].is_object()
+    });
+    let mode = &frame["event"]["observation"]["observation"]["event"]["mode_selected"];
+    // The session controller applies its configured mode before admitting the run.
+    assert_eq!(
+        mode,
+        &json!({"mode":expected,"previous_mode":expected}),
+        "{frame}"
+    );
 }
 
 fn install(sandbox: &ProcessSandbox) {
@@ -82,22 +125,48 @@ fn installed_frontend_runs_native_tools_and_restores_authoritative_history() {
     let provider = ProviderServer::start();
     let sandbox = ProcessSandbox::offline(provider.base_url());
     install(&sandbox);
+    fs::write(sandbox.project().join("unrelated.txt"), "preserve me\n").unwrap();
     let mut frontend = FrontendProcess::spawn(&sandbox);
     let session = create(&mut frontend, 1, "one", sandbox.project());
     frontend.call(2, "view", json!({"handle":"one"}));
-    let request = frontend.prompt(3, "one", "write evidence then answer", "start");
-    agent_request(&provider).tool(
+    let request = frontend.prompt(
+        3,
+        "one",
+        "Create evidence.txt containing real host tool, verify its contents, and leave unrelated.txt unchanged",
+        "start",
+    );
+    let implementation = agent_request(&provider);
+    assert!(active_mode_contract(&implementation).contains("[BUILD]"));
+    assert!(
+        active_mode_contract(&implementation)
+            .contains("implementation needs scoped changes and verification")
+    );
+    implementation.tool(
         "write-evidence",
         "write_file",
         &json!({"path":"evidence.txt","content":"real host tool\n"}),
     );
+    let verification = agent_request(&provider);
+    assert!(tool_result(&verification, "write-evidence").contains("evidence.txt"));
+    verification.tool(
+        "verify-evidence",
+        "read_file",
+        &json!({"paths":["evidence.txt"]}),
+    );
     let continuation = agent_request(&provider);
+    assert!(tool_result(&continuation, "verify-evidence").contains("real host tool"));
     assert_eq!(
         fs::read_to_string(sandbox.project().join("evidence.txt")).unwrap(),
         "real host tool\n"
     );
+    assert_eq!(
+        fs::read_to_string(sandbox.project().join("unrelated.txt")).unwrap(),
+        "preserve me\n"
+    );
     continuation.text("same answer");
     assert!(frontend.completed(&request)["event"]["completed"]["error"].is_null());
+    assert_mode_observation(&mut frontend, &request, "build");
+    provider.assert_no_request();
     let second = frontend.prompt(4, "one", "answer again", "start");
     agent_request(&provider).text("same answer");
     frontend.completed(&second);
@@ -130,6 +199,147 @@ fn installed_frontend_runs_native_tools_and_restores_authoritative_history() {
     );
     provider.assert_no_request();
     reopened.finish();
+}
+
+#[test]
+fn build_explanation_reads_evidence_and_answers_without_unsolicited_writes() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    install(&sandbox);
+    let source = "pub const RETRY_LIMIT: usize = 3;\n";
+    fs::write(sandbox.project().join("retry.rs"), source).unwrap();
+    let mut frontend = FrontendProcess::spawn(&sandbox);
+    create(&mut frontend, 1, "one", sandbox.project());
+    frontend.call(2, "view", json!({"handle":"one"}));
+    let request = frontend.prompt(
+        3,
+        "one",
+        "Explain the configured retry limit in retry.rs; do not change files",
+        "start",
+    );
+    let investigation = agent_request(&provider);
+    assert!(active_mode_contract(&investigation).contains("[BUILD]"));
+    assert!(
+        active_mode_contract(&investigation)
+            .contains("questions need evidence and an answer, not unsolicited edits")
+    );
+    investigation.tool("read-retry", "read_file", &json!({"paths":["retry.rs"]}));
+    let answer = agent_request(&provider);
+    assert!(tool_result(&answer, "read-retry").contains("RETRY_LIMIT: usize = 3"));
+    answer.text("retry.rs sets RETRY_LIMIT to 3. No files were changed.");
+    assert!(frontend.completed(&request)["event"]["completed"]["error"].is_null());
+    assert_mode_observation(&mut frontend, &request, "build");
+    provider.assert_no_request();
+    let history = frontend.call(4, "history", json!({"handle":"one"}));
+    assert!(
+        history["entries"]
+            .to_string()
+            .contains("retry.rs sets RETRY_LIMIT to 3")
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.project().join("retry.rs")).unwrap(),
+        source
+    );
+    assert_eq!(fs::read_dir(sandbox.project()).unwrap().count(), 1);
+    frontend.finish();
+}
+
+#[test]
+fn build_run_only_reports_command_results_without_unrelated_edits() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    install(&sandbox);
+    fs::write(sandbox.project().join("unrelated.txt"), "preserve me\n").unwrap();
+    let mut frontend = FrontendProcess::spawn(&sandbox);
+    create(&mut frontend, 1, "one", sandbox.project());
+    frontend.call(2, "view", json!({"handle":"one"}));
+    let request = frontend.prompt(
+        3,
+        "one",
+        "Run echo RUN_ONLY_EVIDENCE and report its output and exit status; do not edit files",
+        "start",
+    );
+    let run = agent_request(&provider);
+    assert!(active_mode_contract(&run).contains("[BUILD]"));
+    assert!(
+        active_mode_contract(&run)
+            .contains("run-only requests need results without unrelated changes")
+    );
+    run.tool(
+        "run-only",
+        "shell",
+        &json!({"command":"echo RUN_ONLY_EVIDENCE","timeout_seconds":30,"yield_time_ms":10000}),
+    );
+    let answer = agent_request(&provider);
+    let result = tool_result(&answer, "run-only");
+    assert!(result.contains("RUN_ONLY_EVIDENCE"), "{result}");
+    assert!(
+        result.contains("Process completed, exit code 0"),
+        "{result}"
+    );
+    answer.text(
+        "echo RUN_ONLY_EVIDENCE exited 0 and printed RUN_ONLY_EVIDENCE. No files were changed.",
+    );
+    assert!(frontend.completed(&request)["event"]["completed"]["error"].is_null());
+    assert_mode_observation(&mut frontend, &request, "build");
+    provider.assert_no_request();
+    let history = frontend.call(4, "history", json!({"handle":"one"}));
+    assert!(
+        history["entries"]
+            .to_string()
+            .contains("exited 0 and printed RUN_ONLY_EVIDENCE")
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.project().join("unrelated.txt")).unwrap(),
+        "preserve me\n"
+    );
+    assert_eq!(fs::read_dir(sandbox.project()).unwrap().count(), 1);
+    frontend.finish();
+}
+
+#[test]
+fn plan_mode_keeps_write_tools_visible_but_refuses_their_execution() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    install(&sandbox);
+    let mut frontend = FrontendProcess::spawn(&sandbox);
+    create(&mut frontend, 1, "one", sandbox.project());
+    let state = frontend.call(2, "state", json!({"handle":"one"}));
+    assert_eq!(state["configuration"]["mode"], "build");
+    let configured = frontend.call(
+        3,
+        "configure",
+        json!({"handle":"one","configuration":{"mode":"plan"}}),
+    );
+    assert_eq!(configured["mode"], "plan");
+    provider.assert_no_request();
+    frontend.call(4, "view", json!({"handle":"one"}));
+    let request = frontend.prompt(5, "one", "Plan creating planned.txt", "start");
+    let plan = agent_request(&provider);
+    assert!(active_mode_contract(&plan).contains("[PLAN]"));
+    plan.tool(
+        "denied-write",
+        "write_file",
+        &json!({"path":"planned.txt","content":"must not be written"}),
+    );
+    let answer = agent_request(&provider);
+    assert!(tool_result(&answer, "denied-write").contains("Plan mode is read-only"));
+    assert!(!sandbox.project().join("planned.txt").exists());
+    answer.text("Writes are refused in Plan mode. No implementation was performed.");
+    assert!(frontend.completed(&request)["event"]["completed"]["error"].is_null());
+    assert_mode_observation(&mut frontend, &request, "plan");
+    let history = frontend.call(6, "history", json!({"handle":"one"}));
+    let result = history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|entry| entry["item"]["message"].get("tool_result"))
+        .expect("durable refused tool result");
+    assert_eq!(result["tool_name"], "write_file");
+    assert_eq!(result["is_error"], true);
+    assert!(!sandbox.project().join("planned.txt").exists());
+    provider.assert_no_request();
+    frontend.finish();
 }
 
 #[test]
@@ -249,6 +459,7 @@ fn exact_cancellation_preserves_queued_and_cross_session_work() {
             .to_string()
             .contains("other session completed")
     );
+    provider.assert_no_request();
     frontend.finish();
 }
 
@@ -340,6 +551,7 @@ fn sdk_commands_control_shared_sessions_and_native_tools_without_model_admission
     assert_eq!(result["is_error"], false);
     let state = frontend.call(14, "state", json!({"handle":"parent"}));
     assert!(state["requests"].as_array().unwrap().is_empty());
+    provider.assert_no_request();
     frontend.finish();
 }
 

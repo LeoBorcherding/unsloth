@@ -1495,7 +1495,7 @@ enum SessionSummaryEntryKind {
     FileContext,
     BranchState,
 
-    SelectedMode,
+    Mode,
     PromptCommand,
     RunLifecycle,
     PlanLifecycle,
@@ -1737,12 +1737,9 @@ impl SessionSummaryParser {
                 timestamp,
                 SessionSummaryEntryKind::FileContext,
             ),
-            SessionEntryPayload::SelectedMode(_) => self.push_non_projected(
-                id,
-                parent_id,
-                timestamp,
-                SessionSummaryEntryKind::SelectedMode,
-            ),
+            SessionEntryPayload::Mode(_) => {
+                self.push_non_projected(id, parent_id, timestamp, SessionSummaryEntryKind::Mode);
+            }
             SessionEntryPayload::ToolStarted(_) | SessionEntryPayload::ToolFinished(_) => self
                 .push_non_projected(
                     id,

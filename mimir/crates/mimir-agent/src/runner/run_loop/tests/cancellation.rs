@@ -18,7 +18,6 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &graceful_cancel,
         &ExecutionController::new(None),
         "test graceful cancellation",
-
         false,
     )
     .await
@@ -35,7 +34,6 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         &no_graceful_cancel,
         &ExecutionController::new(None),
         "test hard cancellation",
-
         false,
     )
     .await;
@@ -262,37 +260,33 @@ async fn cancellation_after_tool_result_preserves_completed_tool_history() {
 }
 
 #[tokio::test]
-async fn stream_cancel_during_mode_router_preserves_observed_usage_once() {
+async fn stream_cancel_during_main_model_preserves_observed_usage_once() {
     let temp = tempfile::tempdir().expect("usage journal tempdir");
     let journal = Arc::new(mimir_memory::UsageJournal::new(
         temp.path().join("usage.jsonl"),
     ));
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    let router_provider = UsageThenPendingProvider::default();
+    let provider = UsageThenPendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
-            .provider(CapturingProvider::new([StopReason::EndTurn]))
-            .mode_router(
-                Arc::new(router_provider.clone()),
-                "router-model",
-                mimir_provider::ProviderOptions::default(),
-            )
+            .provider(provider.clone())
+            .model("main-model")
             .memory(memory.clone())
             .shared_usage_journal(Arc::clone(&journal))
             .root_session_id("root-session")
-            .session_id("stream-cancel-router")
+            .session_id("stream-cancel-main")
             .build()
             .expect("agent should build"),
     );
-    let mut stream = agent.run_stream(RunInput::new("cancel while routing"));
+    let mut stream = agent.run_stream(RunInput::new("cancel during inference"));
 
     for _ in 0..20 {
-        if router_provider.calls() > 0 {
+        if provider.calls() > 0 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(router_provider.calls(), 1);
+    assert_eq!(provider.calls(), 1);
     tokio::task::yield_now().await;
     stream.control().cancel();
 
@@ -305,18 +299,19 @@ async fn stream_cancel_during_mode_router_preserves_observed_usage_once() {
         total_tokens: 20,
         ..Usage::default()
     };
-    assert_eq!(agent.auxiliary_usage(), expected);
+    assert_eq!(agent.auxiliary_usage(), Usage::default());
     assert_eq!(agent.usage(), expected);
     let stored = memory
-        .load("stream-cancel-router")
+        .load("stream-cancel-main")
         .await
         .expect("history should load after cancel");
-    assert_eq!(stored.len(), 2);
-    assert_eq!(stored[0].display_text(), "cancel while routing");
-    assert_cancelled_assistant(&stored[1], "");
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[0].display_text(), "cancel during inference");
+    assert!(matches!(stored[1], Message::System(_)));
+    assert_cancelled_assistant(&stored[2], "");
     let projection = memory
         .project_session(
-            "stream-cancel-router",
+            "stream-cancel-main",
             mimir_memory::SessionLeafTarget::Default,
         )
         .await
@@ -324,9 +319,9 @@ async fn stream_cancel_during_mode_router_preserves_observed_usage_once() {
     assert_eq!(projection.usage, expected);
     let records = journal.load().await.expect("usage journal should load");
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].source, mimir_memory::UsageSource::Classifier);
+    assert_eq!(records[0].source, mimir_memory::UsageSource::Main);
     assert_eq!(records[0].provider, "usage-then-pending");
-    assert_eq!(records[0].model, "router-model");
+    assert_eq!(records[0].model, "main-model");
     assert_eq!(records[0].usage, expected);
 }
 
@@ -600,9 +595,7 @@ async fn boundary_source_does_not_claim_after_cancellation() {
             matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
         })
         .await;
-        *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([
-            completed_subagent(),
-        ], []));
+        *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([completed_subagent()], []));
         if hard_cancel {
             agent.cancel();
         } else {
@@ -636,9 +629,10 @@ async fn boundary_source_does_not_claim_after_cancellation() {
 async fn boundary_source_continues_an_otherwise_finished_run() {
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
     let source_provider = provider.clone();
-    let pending = Arc::new(Mutex::new(Some(RunInput::boundary_follow_up([
-        completed_subagent(),
-    ], []))));
+    let pending = Arc::new(Mutex::new(Some(RunInput::boundary_follow_up(
+        [completed_subagent()],
+        [],
+    ))));
     let source_pending = pending.clone();
     let agent = Arc::new(
         Agent::builder()
@@ -698,9 +692,7 @@ async fn boundary_input_waits_for_the_goal_review_and_joins_the_report_request()
     tokio::time::timeout(Duration::from_secs(5), reached.notified())
         .await
         .expect("the review should start");
-    *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([
-        completed_subagent(),
-    ], []));
+    *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([completed_subagent()], []));
     release.notify_one();
     let output = wait_for_stream_completion(&mut stream, "reviewed completion").await;
 
@@ -711,8 +703,18 @@ async fn boundary_input_waits_for_the_goal_review_and_joins_the_report_request()
     );
     let requests = provider.requests();
     assert_eq!(requests.len(), 3);
-    assert!(!requests[1].messages.iter().any(|message| message.model_text().contains("<subagent_completion>")));
-    assert!(requests[2].messages.iter().any(|message| message.model_text().contains("<subagent_completion>")));
+    assert!(
+        !requests[1]
+            .messages
+            .iter()
+            .any(|message| message.model_text().contains("<subagent_completion>"))
+    );
+    assert!(
+        requests[2]
+            .messages
+            .iter()
+            .any(|message| message.model_text().contains("<subagent_completion>"))
+    );
     assert!(pending.lock().unwrap().is_none());
 }
 
@@ -787,9 +789,7 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
         assert!(!updates[0].1.model_text().contains("<real_time_follow_up>"));
     }
     assert_eq!(agent.auxiliary_usage().input_tokens, 17);
-    *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([
-        completed_subagent(),
-    ], []));
+    *pending.lock().unwrap() = Some(RunInput::boundary_follow_up([completed_subagent()], []));
     assert!(stream.next().await.is_none());
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
     assert!(
@@ -859,6 +859,9 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
         .load("stream-steering-boundary")
         .await
         .expect("history should load after steering");
+    let expected_model_text = RunInput::new(guidance)
+        .realtime_follow_up()
+        .model_text(false);
     for messages in [&requests[1].messages, &stored] {
         let steering = messages
             .iter()
@@ -874,10 +877,7 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
                 .iter()
                 .any(|block| matches!(block, mimir_types::ContentBlock::Image { .. }))
         );
-        assert_eq!(
-            steering.model_text(),
-            RunInput::new(guidance).realtime_follow_up().model_text(false)
-        );
+        assert_eq!(steering.model_text(), expected_model_text);
     }
     assert!(stored.iter().any(|message| {
         message.as_tool_result().is_some_and(|result| {

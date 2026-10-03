@@ -20,10 +20,7 @@ use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use crate::subagents::runs::{SubagentBuildRequest, SubagentRuns};
 
-use mimir_agent::{
-    profiles::{AgentMcpScope, AgentToolFilter},
-    turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
-};
+use mimir_agent::profiles::{AgentMcpScope, AgentToolFilter};
 use mimir_memory::{JsonlSessionStore, UsageJournal};
 use std::{path::Path, sync::Arc};
 
@@ -226,7 +223,6 @@ impl MimirAgentBuilder {
     ) -> color_eyre::Result<mimir_agent::Agent> {
         self.build(AgentBuild {
             connection: request.connection,
-            classifier_connection: request.classifier_connection,
             trace_recorder: request.trace_recorder,
             interactive: request.interactive,
             session_memory: request.session_memory,
@@ -262,11 +258,10 @@ impl MimirAgentBuilder {
         let role_prompt = subagent_role_prompt(
             &launch.role_prompt,
             launch.role.is_some(),
-            &launch.mode_selection,
+            launch.plan_eligible,
         );
         self.build(AgentBuild {
             connection: &launch.connection,
-            classifier_connection: None,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(JsonlSessionStore::with_cwd(
@@ -308,7 +303,6 @@ impl MimirAgentBuilder {
 
 pub(crate) struct ParentAgentBuild<'a> {
     pub(crate) connection: &'a Connection,
-    pub(crate) classifier_connection: Option<&'a Connection>,
     pub(crate) trace_recorder: Option<AgentTraceRecorder>,
     pub(crate) interactive: bool,
     pub(crate) session_memory: Arc<JsonlSessionStore>,
@@ -317,7 +311,6 @@ pub(crate) struct ParentAgentBuild<'a> {
 
 struct AgentBuild<'a> {
     connection: &'a Connection,
-    classifier_connection: Option<&'a Connection>,
     trace_recorder: Option<AgentTraceRecorder>,
     interactive: bool,
     session_memory: Arc<JsonlSessionStore>,
@@ -344,7 +337,6 @@ impl MimirAgentBuilder {
     fn build(&self, request: AgentBuild<'_>) -> color_eyre::Result<mimir_agent::Agent> {
         let AgentBuild {
             connection,
-            classifier_connection,
             trace_recorder,
             interactive,
             session_memory,
@@ -377,16 +369,6 @@ impl MimirAgentBuilder {
             }),
         );
 
-        let classifier_router = classifier_connection.map(|connection| {
-            let options = reasoning_options_for_connection(
-                connection,
-                session
-                    .classifier
-                    .as_ref()
-                    .and_then(|settings| settings.thinking_effort),
-            );
-            (connection, options)
-        });
         let capabilities = connection.capabilities();
         let has_subagents = subagents.is_some();
         let delegation = subagents.clone().map(|runs| {
@@ -415,7 +397,6 @@ impl MimirAgentBuilder {
         );
         let installed_tool_names = catalog_installed_tool_names(&tool_view);
         let available_tools = catalog_available_tool_names(&tool_view);
-        let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
         let mut builder = mimir_agent::Agent::builder()
             .model_catalog(session.model_catalog.0.clone())
@@ -431,7 +412,6 @@ impl MimirAgentBuilder {
             .shared_memory(session_memory)
             .shared_usage_journal(Arc::clone(&self.usage_journal))
             .root_session_id(session.id.clone())
-            .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)
             .cache_scope_id(cache_scope_id)
             .session_id(session_id.clone())
@@ -486,14 +466,6 @@ impl MimirAgentBuilder {
             builder = builder.max_tokens(tokens);
         }
 
-        if let Some((classifier_connection, classifier_options)) = classifier_router {
-            builder = builder.mode_router_catalog(
-                session.model_catalog.0.clone(),
-                classifier_connection.display_label(),
-                classifier_options,
-            );
-        }
-
         builder = with_reasoning_limits(builder, session, connection, thinking_effort);
 
         builder = with_trace(
@@ -531,11 +503,11 @@ pub(crate) fn boundary_follow_up(
     })
 }
 
-fn subagent_role_prompt(instructions: &str, built_in: bool, selection: &ModeCandidates) -> String {
+fn subagent_role_prompt(instructions: &str, built_in: bool, read_only: bool) -> String {
     if built_in {
         return instructions.trim().to_string();
     }
-    let outcome = if selection.single_mode() == Some(TurnMode::Build(BuildSubmode::Investigate)) {
+    let outcome = if read_only {
         "Return concise findings with concrete evidence and any remaining concerns. Do not modify files."
     } else {
         "Return a concise result that names changed files, verification performed, and any remaining concerns."

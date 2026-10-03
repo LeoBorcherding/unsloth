@@ -89,12 +89,7 @@ async fn hides_creation_only_sessions_without_hiding_rewound_conversations() {
         .append_entries(
             "creation-only",
             SessionAppendParent::Active,
-            &[SessionAppendItem::SelectedMode(
-                mimir_types::SelectedMode::new(
-                    mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-                    mimir_types::ModeSelectionOrigin::Requested,
-                ),
-            )],
+            &[SessionAppendItem::Mode(mimir_types::SessionMode::Build)],
         )
         .await
         .unwrap();

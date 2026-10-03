@@ -43,7 +43,7 @@ fn facts(
         has_history: summary.entries.iter().any(|entry| {
             !matches!(
                 entry.kind,
-                SessionSummaryEntryKind::BranchState | SessionSummaryEntryKind::SelectedMode
+                SessionSummaryEntryKind::BranchState | SessionSummaryEntryKind::Mode
             )
         }),
     })

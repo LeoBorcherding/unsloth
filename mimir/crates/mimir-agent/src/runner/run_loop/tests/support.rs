@@ -19,29 +19,13 @@ use mimir_types::{
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
 
-use mimir_test_support::{
-    CapturingProvider, PendingProvider, streaming_text_response_with_input,
-};
+use mimir_test_support::{CapturingProvider, PendingProvider, streaming_text_response_with_input};
 
 use super::super::context_events;
 use super::*;
 
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
 const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
-
-fn selected_mode(
-    mode: crate::turn_mode::TurnMode,
-    origin: crate::turn_mode::ModeSelectionOrigin,
-) -> crate::turn_mode::SelectedMode {
-    crate::turn_mode::SelectedMode::new(mode, origin)
-}
-
-fn active_code_selection() -> crate::turn_mode::SelectedMode {
-    selected_mode(
-        crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-        crate::turn_mode::ModeSelectionOrigin::Default,
-    )
-}
 
 pub(super) fn capture_observations(
     agent: &Agent,
@@ -78,16 +62,16 @@ fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
 async fn persist_test_mode(
     memory: &mimir_memory::JsonlSessionStore,
     session_id: &str,
-    selection: crate::turn_mode::SelectedMode,
+    mode: SessionMode,
 ) {
     memory
         .append_entries(
             session_id,
             mimir_memory::SessionAppendParent::Active,
-            &[mimir_memory::SessionAppendItem::SelectedMode(selection)],
+            &[mimir_memory::SessionAppendItem::Mode(mode)],
         )
         .await
-        .expect("selection should persist");
+        .expect("mode should persist");
 }
 
 fn test_run_lifecycle(
@@ -163,8 +147,6 @@ async fn wait_for_stream_completion(stream: &mut crate::AgentStream, context: &s
         }
     }
 }
-
-
 
 #[derive(Clone, Default)]
 struct UsageThenPendingProvider {
@@ -347,8 +329,6 @@ impl CatalogStreamingProvider {
             .clone()
     }
 }
-
-
 
 impl UsageThenPendingProvider {
     fn calls(&self) -> usize {
@@ -549,7 +529,6 @@ impl mimir_tools::Tool for ControlledTool {
         mimir_tools::ToolResult::success("controlled tool complete")
     }
 }
-
 
 #[async_trait]
 impl Provider for OpenPendingStreamProvider {
@@ -796,7 +775,6 @@ impl Provider for ControlledToolThenCaptureProvider {
     }
 }
 
-
 #[async_trait]
 impl Provider for UsageThenPendingProvider {
     fn name(&self) -> &'static str {
@@ -818,11 +796,11 @@ impl Provider for UsageThenPendingProvider {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel(4);
         tx.send(StreamEvent::MessageStart {
-            id: "classifier-message".to_string(),
-            model: "router-model".to_string(),
+            id: "pending-message".to_string(),
+            model: "main-model".to_string(),
         })
         .await
-        .expect("classifier stream should remain open");
+        .expect("model stream should remain open");
         tx.send(StreamEvent::MessageDelta {
             stop_reason: None,
             usage: Some(Usage {
@@ -833,10 +811,10 @@ impl Provider for UsageThenPendingProvider {
             }),
         })
         .await
-        .expect("classifier stream should remain open");
+        .expect("model stream should remain open");
         self.open_streams
             .lock()
-            .expect("open classifier stream mutex should not be poisoned")
+            .expect("open model stream mutex should not be poisoned")
             .push(tx);
         Ok(CompletionStream::new(rx))
     }
@@ -1276,7 +1254,6 @@ impl Provider for ContextOverflowCheckpointProvider {
 fn streaming_text_response(stop_reason: StopReason) -> CompletionStream {
     streaming_text_response_with_input(stop_reason, 10)
 }
-
 
 fn streaming_text_content_response(text: &str, stop_reason: StopReason) -> CompletionStream {
     streaming_text_content_response_with_input(text, stop_reason, 10)
@@ -1742,7 +1719,7 @@ async fn run_stream_context_overflow(
         1,
         &mut GuidanceQueue::new(),
         &mut ToolExecutionState::new(&agent, run_cancel.clone()),
-        &active_code_selection(),
+        &SessionMode::Build,
         &ExecutionController::new(None),
         &graceful_cancel,
     )

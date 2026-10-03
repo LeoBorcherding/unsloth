@@ -1,8 +1,8 @@
-//! Request mode selection types.
+//! Build and Plan execution modes.
 
 use serde::{Deserialize, Serialize};
 
-/// Agent session access mode.
+/// Agent session execution and access mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionMode {
@@ -22,288 +22,30 @@ impl SessionMode {
             Self::Plan => "plan",
         }
     }
-}
 
-/// Request-local build submode selected for a user run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BuildSubmode {
-    Chat,
-    Investigate,
-    Brainstorm,
-    RunVerify,
-    Code,
-}
-
-impl BuildSubmode {
-    /// Returns the stable snake-case label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Chat => "chat",
-            Self::Investigate => "investigate",
-            Self::Brainstorm => "brainstorm",
-            Self::RunVerify => "run_verify",
-            Self::Code => "code",
-        }
-    }
-
-    /// Returns the stable model-facing mode identifier.
+    /// Returns the model-facing mode identifier.
     #[must_use]
     pub const fn mode_id(self) -> &'static str {
         match self {
-            Self::Chat => "CHAT",
-            Self::Investigate => "INVESTIGATE",
-            Self::Brainstorm => "BRAINSTORM",
-            Self::RunVerify => "RUN_VERIFY",
-            Self::Code => "CODE",
-        }
-    }
-
-    /// Parses a build mode identifier.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match normalize_mode_token(value).as_str() {
-            "CHAT" => Some(Self::Chat),
-            "INVESTIGATE" => Some(Self::Investigate),
-            "BRAINSTORM" => Some(Self::Brainstorm),
-            "RUN_VERIFY" => Some(Self::RunVerify),
-            "CODE" => Some(Self::Code),
-            _ => None,
-        }
-    }
-}
-
-/// Request-local mode selected for one agent run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnMode {
-    Plan,
-    Build(BuildSubmode),
-}
-
-impl TurnMode {
-    /// Returns the stable label used in traces and JSON output.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Plan => "plan",
-            Self::Build(submode) => submode.as_str(),
-        }
-    }
-
-    /// Returns the stable model-facing mode identifier.
-    #[must_use]
-    pub const fn mode_id(self) -> &'static str {
-        match self {
+            Self::Build => "BUILD",
             Self::Plan => "PLAN",
-            Self::Build(submode) => submode.mode_id(),
-        }
-    }
-
-    /// Parses a mode identifier.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        let token = normalize_mode_token(value);
-        if token == "PLAN" {
-            return Some(Self::Plan);
-        }
-        BuildSubmode::parse(&token).map(Self::Build)
-    }
-
-    /// Returns the persisted coarse session mode.
-    #[must_use]
-    pub const fn session_mode(self) -> SessionMode {
-        match self {
-            Self::Plan => SessionMode::Plan,
-            Self::Build(_) => SessionMode::Build,
-        }
-    }
-
-    /// Returns the build submode, if this is a build turn.
-    #[must_use]
-    pub const fn build_submode(self) -> Option<BuildSubmode> {
-        match self {
-            Self::Plan => None,
-            Self::Build(submode) => Some(submode),
         }
     }
 }
 
-/// Where the selected mode came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModeSelectionOrigin {
-    Requested,
-    Default,
-    Router,
-    Persisted,
-}
+#[cfg(test)]
+mod tests {
+    use super::SessionMode;
 
-impl ModeSelectionOrigin {
-    /// Returns the stable snake-case label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Requested => "requested",
-            Self::Default => "default",
-            Self::Router => "router",
-            Self::Persisted => "persisted",
+    #[test]
+    fn build_is_default_and_modes_round_trip_as_coarse_labels() {
+        assert_eq!(SessionMode::default(), SessionMode::Build);
+        for mode in [SessionMode::Build, SessionMode::Plan] {
+            let value = serde_json::to_value(mode).unwrap();
+            assert_eq!(value, mode.as_str());
+            assert_eq!(serde_json::from_value::<SessionMode>(value).unwrap(), mode);
         }
+        assert_eq!(SessionMode::Build.mode_id(), "BUILD");
+        assert_eq!(SessionMode::Plan.mode_id(), "PLAN");
     }
-}
-
-/// Candidate modes supplied to request routing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModeCandidates {
-    modes: Vec<TurnMode>,
-}
-
-impl ModeCandidates {
-    /// Creates a candidate set.
-    ///
-    /// # Panics
-    /// Panics when the mode set is empty, duplicated, or crosses session modes.
-    #[must_use]
-    pub fn new(modes: Vec<TurnMode>) -> Self {
-        Self::try_new(modes).expect("invalid mode selection")
-    }
-
-    /// Creates a candidate set and reports validation errors.
-    ///
-    /// # Errors
-    /// Returns an error when the mode set violates selection invariants.
-    pub fn try_new(modes: Vec<TurnMode>) -> std::result::Result<Self, String> {
-        let selection = Self { modes };
-        selection.validate()?;
-        Ok(selection)
-    }
-
-    /// Returns the candidate modes.
-    #[must_use]
-    pub fn modes(&self) -> &[TurnMode] {
-        &self.modes
-    }
-
-    /// Returns the only candidate when the set is single-mode.
-    #[must_use]
-    pub fn single_mode(&self) -> Option<TurnMode> {
-        match self.modes.as_slice() {
-            [mode] => Some(*mode),
-            _ => None,
-        }
-    }
-
-    /// Resolves a single candidate with the supplied origin.
-    #[must_use]
-    pub fn resolve(&self, origin: ModeSelectionOrigin) -> Option<SelectedMode> {
-        self.single_mode()
-            .map(|mode| SelectedMode::new(mode, origin))
-    }
-
-    /// Returns the common coarse session mode.
-    #[must_use]
-    pub fn session_mode(&self) -> SessionMode {
-        self.modes[0].session_mode()
-    }
-
-    /// Returns whether this selection contains a mode.
-    #[must_use]
-    pub fn contains(&self, mode: TurnMode) -> bool {
-        self.modes.contains(&mode)
-    }
-
-    /// Validates mode-set consistency.
-    ///
-    /// # Errors
-    /// Returns an error when the mode set is invalid.
-    pub fn validate(&self) -> std::result::Result<(), String> {
-        if self.modes.is_empty() {
-            return Err("modes must not be empty".to_string());
-        }
-        let expected_session = self.modes[0].session_mode();
-        for (index, mode) in self.modes.iter().enumerate() {
-            if mode.session_mode() != expected_session {
-                return Err("modes must not cross session modes".to_string());
-            }
-            if self.modes[..index].contains(mode) {
-                return Err(format!("duplicate mode '{}'", mode.as_str()));
-            }
-        }
-        Ok(())
-    }
-
-    /// Creates a single candidate.
-    #[must_use]
-    pub fn single(mode: TurnMode) -> Self {
-        Self::new(vec![mode])
-    }
-
-    /// Returns whether the selection can be reused in this session mode.
-    #[must_use]
-    pub fn compatible_with_session_mode(&self, mode: SessionMode) -> bool {
-        self.modes
-            .iter()
-            .all(|selected| selected.session_mode() == mode)
-    }
-
-    /// Returns modes as stable labels.
-    #[must_use]
-    pub fn mode_labels(&self) -> Vec<&'static str> {
-        self.modes.iter().map(|mode| mode.as_str()).collect()
-    }
-}
-
-/// One resolved mode and its selection origin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SelectedMode {
-    mode: TurnMode,
-    origin: ModeSelectionOrigin,
-}
-
-impl SelectedMode {
-    /// Creates a resolved mode.
-    #[must_use]
-    pub const fn new(mode: TurnMode, origin: ModeSelectionOrigin) -> Self {
-        Self { mode, origin }
-    }
-
-    /// Returns the resolved request mode.
-    #[must_use]
-    pub const fn mode(self) -> TurnMode {
-        self.mode
-    }
-
-    /// Returns where the mode selection originated.
-    #[must_use]
-    pub const fn origin(self) -> ModeSelectionOrigin {
-        self.origin
-    }
-
-    /// Returns the coarse session mode.
-    #[must_use]
-    pub const fn session_mode(self) -> SessionMode {
-        self.mode.session_mode()
-    }
-
-    /// Returns the selected mode's stable label.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        self.mode.as_str()
-    }
-
-    /// Returns whether this mode belongs to the requested session mode.
-    #[must_use]
-    pub fn compatible_with_session_mode(self, mode: SessionMode) -> bool {
-        self.session_mode() == mode
-    }
-}
-
-fn normalize_mode_token(value: &str) -> String {
-    value
-        .trim()
-        .trim_matches(|ch: char| ch == '"' || ch == '\'' || ch == '`' || ch == '[' || ch == ']')
-        .replace('-', "_")
-        .to_ascii_uppercase()
 }

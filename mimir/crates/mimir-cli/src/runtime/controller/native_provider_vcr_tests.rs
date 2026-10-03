@@ -10,7 +10,7 @@ use mimir_test_support::{
     native_vcr::{self, DEEPSEEK, GLM, LUNA, ScenarioModel},
 };
 use mimir_tools::{Extensions, Tool, ToolContext, ToolRuntimeState};
-use mimir_types::{BuildSubmode, StopReason, TaskIntent};
+use mimir_types::{StopReason, TaskIntent};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -116,7 +116,6 @@ async fn exercise_delegation(
         builder
             .build_parent(ParentAgentBuild {
                 connection: &connection,
-                classifier_connection: None,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
@@ -135,13 +134,12 @@ async fn exercise_delegation(
         current_request: "Delegate a deterministic child response.".to_string(),
         references: Vec::new(),
         skills: Vec::new(),
-        task_intent: TaskIntent::CodeTask,
+        task_intent: TaskIntent::Task,
 
         plan_markdown: None,
         issue_updates: Vec::new(),
         plan_artifact: None,
-        parent_session_mode: SessionMode::Build,
-        parent_turn_mode: mimir_types::TurnMode::Build(BuildSubmode::Code),
+        parent_mode: SessionMode::Build,
     });
     let context = ToolContext {
         working_dir: temp.path().to_path_buf(),
@@ -281,7 +279,6 @@ async fn session_controller(
         builder
             .build_parent(ParentAgentBuild {
                 connection: &connection,
-                classifier_connection: None,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::clone(&host.memory),

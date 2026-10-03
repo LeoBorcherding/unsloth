@@ -255,18 +255,12 @@ fn command_palette_remains_usable_while_the_provider_is_waiting() {
     let mut tui = start(&sandbox, 30, 100);
     tui.type_text("Hold a response while I inspect commands.");
     tui.send(ENTER);
-    let routing = provider.request_showing(|| tui.screen());
-    assert!(
-        routing.body["messages"]
-            .to_string()
-            .contains("Mimir's mode router")
-    );
-    routing.text("MODE: [CODE]");
     let request = provider.request_showing(|| tui.screen());
+    assert!(request.body["messages"].to_string().contains("[BUILD]"));
     assert!(
-        !request.body["messages"]
-            .to_string()
-            .contains("Mimir's mode router")
+        request.body["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty())
     );
     tui.send(CTRL_K);
     tui.wait_for_screen("Commands");
@@ -284,6 +278,7 @@ fn command_palette_remains_usable_while_the_provider_is_waiting() {
     request.text("PROVIDER_CONTINUED_AFTER_PALETTE");
     tui.wait_for_screen("PROVIDER_CONTINUED_AFTER_PALETTE");
     quit(tui);
+    provider.assert_no_request();
 }
 #[test]
 fn custom_provider_edit_and_useful_model_details_stay_inline() {

@@ -7,6 +7,7 @@ use crate::runner::{
         process_active_checkpoint, request_input_tokens, request_needs_checkpoint,
         stream_model_turn,
     },
+    request,
     retry::{RetryRequest, retry_plan, retry_refusal_reason},
     run_lifecycle::{
         prompt_command_terminal_status, reconcile_interrupted_run, record_cancelled_turn_if_needed,
@@ -18,7 +19,7 @@ use mimir_memory::PromptCommandStatus;
 include!("lifecycle.rs");
 include!("status.rs");
 include!("history.rs");
-include!("routing.rs");
+include!("modes.rs");
 include!("model_turn.rs");
 include!("retained_context.rs");
 include!("cancellation.rs");

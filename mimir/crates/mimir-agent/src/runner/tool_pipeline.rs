@@ -1,10 +1,6 @@
 use std::time::Duration;
 
-use crate::{
-    Agent, ExecutionController, FinishedTool,
-    events::SessionEvent,
-    turn_mode::{ModeSelectionOrigin, SelectedMode},
-};
+use crate::{Agent, ExecutionController, FinishedTool, SessionMode, events::SessionEvent};
 use mimir_tools::{
     ToolDisplayKind, ToolOutputProfile, ToolPresentation,
     goal::{GoalReviewError, GoalReviewPort, GoalReviewRequest},
@@ -21,7 +17,7 @@ use super::{
 
 pub(super) struct ToolExecutionRunContext<'a> {
     pub(super) turn: u32,
-    pub(super) mode_selection: SelectedMode,
+    pub(super) mode: SessionMode,
     pub(super) execution: &'a ExecutionController,
 }
 
@@ -34,7 +30,7 @@ pub(super) async fn execute_tool_calls(
     run_context: ToolExecutionRunContext<'_>,
 ) -> Result<()> {
     event_tx.attach(&state.tool_ctx);
-    state.tool_ctx.session_mode = run_context.mode_selection.session_mode();
+    state.tool_ctx.session_mode = run_context.mode;
     let tool_use_blocks = tool_use_blocks(response_message);
 
     let msg_count = agent.conversation.messages.lock().len();
@@ -59,7 +55,7 @@ pub(super) async fn execute_tool_calls(
             turn: run_context.turn,
             message_count: msg_count,
             origin: ToolInvocationOrigin::Model,
-            mode_selection: run_context.mode_selection,
+            mode: run_context.mode,
 
             invocation_deadline,
         },
@@ -155,10 +151,7 @@ pub(super) async fn execute_tool_once(
             turn: 0,
             message_count,
             origin: ToolInvocationOrigin::User,
-            mode_selection: SelectedMode::new(
-                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-                ModeSelectionOrigin::Default,
-            ),
+            mode: SessionMode::Build,
 
             invocation_deadline: None,
         },

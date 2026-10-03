@@ -634,7 +634,7 @@ mod tests {
             plugin_notices: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
-            task_intent: TaskIntent::AutoRoute,
+            task_intent: TaskIntent::Task,
             submission_key: None,
         }
     }

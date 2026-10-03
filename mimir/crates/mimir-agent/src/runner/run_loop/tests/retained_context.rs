@@ -118,7 +118,10 @@ async fn retained_context_interception_persists_effective_value_not_candidate() 
             let [mimir_types::ContentBlock::ModelContext { text }] = blocks.as_mut_slice() else {
                 panic!("context is one model-only block")
             };
-            *text = text.replace("<section name=\"mode\">", "<section name=\"intercepted_mode\">");
+            *text = text.replace(
+                "<section name=\"mode\">",
+                "<section name=\"intercepted_mode\">",
+            );
             Ok(crate::ModelRequestOutcome::Continue(request))
         },
     );
@@ -202,7 +205,6 @@ async fn retained_context_actual_compaction_and_reopen_require_a_fresh_baseline(
         &CancellationToken::new(),
         &ExecutionController::new(None),
         "retained context regression",
-
         false,
     )
     .await
@@ -227,11 +229,15 @@ async fn retained_context_actual_compaction_and_reopen_require_a_fresh_baseline(
         &reopened,
         reopened.messages(),
         Vec::new(),
-        active_code_selection(),
+        SessionMode::Build,
         &ExecutionController::new(None),
     );
     let update = bundle.request.messages.last().unwrap();
-    assert!(update.model_text().starts_with("<runtime_context reset=\"true\">"));
+    assert!(
+        update
+            .model_text()
+            .starts_with("<runtime_context reset=\"true\">")
+    );
     assert!(update.model_text().contains("<section name=\"mode\">"));
     assert!(!update.model_text().contains("old_state"));
 }
@@ -263,7 +269,7 @@ async fn retained_context_persistence_failure_prevents_provider_open() {
         1,
         &mut GuidanceQueue::new(),
         &mut ToolExecutionState::new(&agent, run_cancel.clone()),
-        &active_code_selection(),
+        &SessionMode::Build,
         &ExecutionController::new(None),
         &CancellationToken::new(),
     )
@@ -304,7 +310,7 @@ async fn retained_context_cancellation_during_interception_does_not_publish() {
         1,
         &mut GuidanceQueue::new(),
         &mut ToolExecutionState::new(&agent, run_cancel.clone()),
-        &active_code_selection(),
+        &SessionMode::Build,
         &ExecutionController::new(None),
         &CancellationToken::new(),
     )

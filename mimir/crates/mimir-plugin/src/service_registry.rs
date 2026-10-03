@@ -106,12 +106,12 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@8.0.0",
+        "mimir:sessions/session-control@9.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@7.0.0",
+        interface: "mimir:observations/session-observation@8.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -126,7 +126,7 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@6.0.0",
+        "mimir:tools/tool-invocation@7.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
@@ -516,7 +516,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@8.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@9.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -616,7 +616,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@8.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@9.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -655,7 +655,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@6.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@7.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -702,6 +702,37 @@ mod tests {
             linker
                 .instantiate_pre(&component)
                 .unwrap_or_else(|error| panic!("tui-broker@{version}: {error}"));
+        }
+    }
+
+    #[test]
+    fn superseded_mode_contract_majors_are_rejected_even_for_value_only_imports() {
+        let engine = Engine::default();
+        for (retired, current) in [
+            (
+                "mimir:observations/session-observation@7.0.0",
+                "mimir:observations/session-observation@8.0.0",
+            ),
+            (
+                "mimir:sessions/session-control@8.0.0",
+                "mimir:sessions/session-control@9.0.0",
+            ),
+            (
+                "mimir:tools/tool-invocation@6.0.0",
+                "mimir:tools/tool-invocation@7.0.0",
+            ),
+        ] {
+            let bytes = wat::parse_str(format!(
+                "(component (type $service (instance)) (import {retired:?} (instance (type $service))))"
+            ))
+            .unwrap();
+            let component = component::Component::new(&engine, bytes).unwrap();
+            let error = inspect_imports(&engine, &component).unwrap_err();
+            assert!(error.contains(retired), "{error}");
+            assert!(
+                error.contains(&format!("supported compatible line: {current}")),
+                "{error}"
+            );
         }
     }
 

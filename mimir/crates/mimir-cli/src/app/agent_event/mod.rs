@@ -117,8 +117,8 @@ impl App {
             EventOutcome::PlanProposed(plan) => {
                 self.handle_plan_proposal(plan.session_id, document);
             }
-            EventOutcome::ModeSelected { selected, .. } => {
-                self.sync_input_mode_to_session_mode(selected.session_mode());
+            EventOutcome::ModeSelected { mode, .. } => {
+                self.sync_input_mode_to_session_mode(mode);
             }
 
             EventOutcome::InputAccepted { visible_text } => {

@@ -2,7 +2,7 @@ use mimir_plugin_sdk::{
     CallContext, Observations, Plugin,
     raw::{
         plugin_runtime,
-        session_observation::{Event, Observation},
+        session_observation::{Event, Mode, Observation},
     },
 };
 use std::cell::Cell;
@@ -31,6 +31,29 @@ impl Observations for Observer {
         }
         assert!(observation.sequence > self.sequence.replace(observation.sequence));
         assert!(!observation.source.session_id.is_empty());
+        if plugin_runtime::configuration() == "coarse-mode" {
+            let Event::ModeSelected(selected) = observation.event else {
+                panic!("expected typed mode selection");
+            };
+            assert_eq!(
+                selected.mode,
+                if self.count.get() < 3 {
+                    Mode::Build
+                } else {
+                    Mode::Plan
+                }
+            );
+            assert_eq!(
+                selected.previous_mode,
+                match self.count.get() % 3 {
+                    0 => None,
+                    1 => Some(Mode::Build),
+                    _ => Some(Mode::Plan),
+                }
+            );
+            self.count.set(self.count.get() + 1);
+            return;
+        }
         match self.count.get() {
             0 => {
                 assert_eq!(observation.source.agent_id, "parent");

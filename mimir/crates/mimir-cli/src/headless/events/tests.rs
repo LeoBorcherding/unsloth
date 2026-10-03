@@ -589,10 +589,7 @@ async fn run_summary_uses_recorded_final_mode() {
     apply_event(
         &mut state,
         &SessionEvent::Turn(TurnEvent::ModeSelected {
-            selected: mimir_agent::turn_mode::SelectedMode::new(
-                mimir_agent::turn_mode::TurnMode::Plan,
-                mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
-            ),
+            mode: SessionMode::Plan,
             previous_mode: None,
         }),
         &session,
@@ -686,30 +683,29 @@ fn event_records_include_context_breakdown_fields() {
 }
 
 #[test]
-fn event_records_include_mode_selection() {
+fn event_records_include_only_coarse_mode_and_previous_mode() {
     let state = RunState::new();
-    let selected = event_record(
-        &SessionEvent::Turn(TurnEvent::ModeSelected {
-            selected: mimir_agent::turn_mode::SelectedMode::new(
-                mimir_agent::turn_mode::TurnMode::Build(
-                    mimir_agent::turn_mode::BuildSubmode::RunVerify,
-                ),
-                mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
-            ),
-            previous_mode: Some(mimir_agent::turn_mode::TurnMode::Build(
-                mimir_agent::turn_mode::BuildSubmode::Investigate,
-            )),
-        }),
-        &state,
-    );
-
-    assert_eq!(selected["event"], "mode_selected");
-    assert_eq!(selected["session_mode"], "build");
-    assert_eq!(selected["mode"], "run_verify");
-    assert_eq!(selected["origin"], "requested");
-
-    assert_eq!(selected["previous_mode"], "investigate");
-    assert_eq!(selected["workflow_changed"], true);
+    for (mode, previous_mode) in [
+        (SessionMode::Build, None),
+        (SessionMode::Plan, Some(SessionMode::Build)),
+        (SessionMode::Build, Some(SessionMode::Plan)),
+    ] {
+        let selected = event_record(
+            &SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode,
+                previous_mode,
+            }),
+            &state,
+        );
+        assert_eq!(
+            selected,
+            json!({
+                "event": "mode_selected",
+                "mode": mode.as_str(),
+                "previous_mode": previous_mode.map(SessionMode::as_str),
+            })
+        );
+    }
 }
 
 #[test]

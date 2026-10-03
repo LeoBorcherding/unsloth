@@ -55,15 +55,9 @@ pub(super) fn guest_agent_parent_context(
     brief: &mimir_types::SubagentBrief,
     mode: SessionMode,
 ) -> mimir_agent::DelegationContextSnapshot {
-    let (task_intent, parent_turn_mode) = match mode {
-        SessionMode::Build => (
-            mimir_types::TaskIntent::CodeTask,
-            mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-        ),
-        SessionMode::Plan => (
-            mimir_types::TaskIntent::PlanDraft,
-            mimir_types::TurnMode::Plan,
-        ),
+    let task_intent = match mode {
+        SessionMode::Build => mimir_types::TaskIntent::Task,
+        SessionMode::Plan => mimir_types::TaskIntent::Mode { mode },
     };
     mimir_agent::DelegationContextSnapshot {
         current_request: brief.objective.clone(),
@@ -73,8 +67,7 @@ pub(super) fn guest_agent_parent_context(
         plan_markdown: None,
         plan_artifact: None,
         issue_updates: Vec::new(),
-        parent_session_mode: mode,
-        parent_turn_mode,
+        parent_mode: mode,
     }
 }
 
@@ -293,16 +286,16 @@ mod agent_runtime_adapter_tests {
     #[test]
     fn guest_child_context_preserves_host_session_admission_mode() {
         let plan = guest_agent_parent_context(&brief(), SessionMode::Plan);
-        assert_eq!(plan.parent_session_mode, SessionMode::Plan);
-        assert_eq!(plan.parent_turn_mode, mimir_types::TurnMode::Plan);
-        assert_eq!(plan.task_intent, mimir_types::TaskIntent::PlanDraft);
+        assert_eq!(plan.parent_mode, SessionMode::Plan);
+        assert_eq!(
+            plan.task_intent,
+            mimir_types::TaskIntent::Mode {
+                mode: SessionMode::Plan,
+            }
+        );
 
         let build = guest_agent_parent_context(&brief(), SessionMode::Build);
-        assert_eq!(build.parent_session_mode, SessionMode::Build);
-        assert_eq!(
-            build.parent_turn_mode,
-            mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code)
-        );
-        assert_eq!(build.task_intent, mimir_types::TaskIntent::CodeTask);
+        assert_eq!(build.parent_mode, SessionMode::Build);
+        assert_eq!(build.task_intent, mimir_types::TaskIntent::Task);
     }
 }

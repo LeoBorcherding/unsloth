@@ -176,21 +176,6 @@ impl PluginSession for SessionAccess {
             .expect("session config mutex poisoned")
             .selected
             .mode;
-        let selected = controller
-            .tool_runtime
-            .selected_mode()
-            .filter(|selected| selected.session_mode() == mode)
-            .unwrap_or_else(|| {
-                mimir_agent::turn_mode::SelectedMode::new(
-                    match mode {
-                        SessionMode::Build => mimir_agent::turn_mode::TurnMode::Build(
-                            mimir_agent::turn_mode::BuildSubmode::Code,
-                        ),
-                        SessionMode::Plan => mimir_agent::turn_mode::TurnMode::Plan,
-                    },
-                    mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
-                )
-            });
         let command_invocation = call.command_invocation.or_else(|| {
             call.parent
                 .as_ref()
@@ -228,7 +213,7 @@ impl PluginSession for SessionAccess {
             controller.tool_catalog.view(),
             controller.tool_interception.clone(),
             controller.tool_runtime.clone(),
-            selected,
+            mode,
         );
         context.extensions.insert(broker);
         mimir_agent::SessionEventEmitter::activity(

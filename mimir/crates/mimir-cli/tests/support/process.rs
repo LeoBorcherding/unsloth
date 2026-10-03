@@ -77,7 +77,6 @@ impl ProcessSandbox {
             json!({
                 "defaultProvider": provider,
                 "defaultModel": model,
-                "classifier": null,
                 "model": {"thinkingEffort": effort}
             })
             .to_string(),

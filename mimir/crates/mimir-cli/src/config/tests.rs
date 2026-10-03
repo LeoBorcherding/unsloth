@@ -250,46 +250,44 @@ fn saved_web_search_provider_applies_to_session_config() {
 }
 
 #[test]
-fn settings_load_brainstorm_mode_gate() {
+fn unknown_settings_do_not_change_effective_configuration() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
-
-    fs::write(
-        ConfigStore::from_env().settings_path(),
-        r#"{"brainstormModeEnabled":false}"#,
-    )
-    .expect("settings should be written");
-
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
-    let session = crate::session::SessionConfig::for_cwd(&cwd);
-
+    let store = ConfigStore::from_env();
+    let base = serde_json::json!({
+        "defaultProvider": "openai",
+        "defaultModel": "main-model",
+        "model": {"thinkingEffort": "low"},
+        "summaryModel": {"provider": "openai", "model": "summary-model", "thinkingEffort": "medium"}
+    });
+    fs::write(store.settings_path(), base.to_string()).unwrap();
+    let (expected, warnings) = load_trusted_settings_for_test(&cwd);
     assert!(warnings.is_empty());
-    assert!(!settings.brainstorm_mode_enabled);
-    assert!(!session.brainstorm_mode_enabled);
-}
-#[test]
-fn non_boolean_brainstorm_mode_opt_in_keeps_exact_default() {
-    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cwd = tempdir.path().join("repo");
-    fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
 
-    fs::write(
-        ConfigStore::from_env().settings_path(),
-        r#"{"brainstormModeEnabled":"true"}"#,
-    )
-    .expect("settings should be written");
-
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
-    let session = crate::session::SessionConfig::for_cwd(&cwd);
-
-    assert_eq!(warnings, Vec::<String>::new());
-    assert!(settings.brainstorm_mode_enabled);
-    assert!(session.brainstorm_mode_enabled);
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!(false),
+        serde_json::json!("text"),
+        serde_json::json!({"nested": [null, 7, true]}),
+        serde_json::json!([1, 2, 3]),
+    ] {
+        let mut document = base.clone();
+        document["arbitraryUnknownSetting"] = value;
+        let encoded = document.to_string();
+        fs::write(store.settings_path(), &encoded).unwrap();
+        let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+        assert_eq!(settings, expected, "unknown setting changed configuration");
+        assert!(warnings.is_empty(), "unknown setting produced {warnings:?}");
+        let session = crate::session::SessionConfig::for_cwd(&cwd);
+        assert_eq!(session.default_provider, expected.default_provider);
+        assert_eq!(session.default_model, expected.default_model);
+        assert_eq!(session.thinking_effort, expected.thinking_effort);
+        assert_eq!(session.summary_model, expected.summary_model);
+        assert_eq!(fs::read_to_string(store.settings_path()).unwrap(), encoded);
+    }
 }
 
 #[test]
@@ -332,29 +330,43 @@ fn summary_model_settings_parse_and_survive_unrelated_save() {
 }
 
 #[test]
-fn classifier_thinking_effort_loads_from_settings() {
+fn unknown_settings_survive_unrelated_save() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
-    fs::write(
-        ConfigStore::from_env().settings_path(),
-        r#"{"classifier":{"provider":"chatgpt","model":"gpt-5.6-luna","thinkingEffort":"medium"}}"#,
-    )
-    .expect("settings should be written");
-
+    let store = ConfigStore::from_env();
+    let document = serde_json::json!({
+        "arbitraryUnknownSetting": {"kept": true},
+        "futureSetting": false,
+        "optionalSetting": null
+    });
+    fs::write(store.settings_path(), document.to_string()).unwrap();
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
-
+    assert_eq!(settings, MimirSettings::default());
     assert!(warnings.is_empty());
-    let classifier = settings.classifier.expect("classifier should parse");
-    assert_eq!(classifier.provider.as_deref(), Some("chatgpt"));
-    assert_eq!(classifier.model, "gpt-5.6-luna");
-    assert_eq!(classifier.thinking_effort, Some(ThinkingEffort::Medium));
+
+    store
+        .save_global_thinking_effort(ThinkingEffort::Low)
+        .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(store.settings_path()).unwrap()).unwrap();
+    for key in [
+        "arbitraryUnknownSetting",
+        "futureSetting",
+        "optionalSetting",
+    ] {
+        assert_eq!(
+            saved[key], document[key],
+            "save changed unknown setting {key}"
+        );
+    }
+    assert_eq!(saved["model"]["thinkingEffort"], "low");
 }
 
 #[test]
-fn null_role_clears_and_malformed_role_preserves_inherited_settings() {
+fn malformed_summary_override_preserves_inherited_settings_and_null_clears_it() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
@@ -364,18 +376,17 @@ fn null_role_clears_and_malformed_role_preserves_inherited_settings() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
     fs::write(
         ConfigStore::from_env().settings_path(),
-        r#"{"classifier":{"model":"global-classifier","thinkingEffort":"low"},"summaryModel":{"provider":"openai","model":"global-summary","thinkingEffort":"high"}}"#,
+        r#"{"summaryModel":{"provider":"openai","model":"global-summary","thinkingEffort":"high"}}"#,
     )
     .expect("global settings should be written");
     fs::write(
         project_settings_path(&cwd),
-        r#"{"classifier":null,"summaryModel":{"provider":"openai"}}"#,
+        r#"{"summaryModel":{"provider":"openai"}}"#,
     )
     .expect("project settings should be written");
 
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
 
-    assert!(settings.classifier.is_none());
     let summary = settings
         .summary_model
         .expect("malformed project override should preserve global summary settings");
@@ -383,6 +394,11 @@ fn null_role_clears_and_malformed_role_preserves_inherited_settings() {
     assert_eq!(summary.thinking_effort, Some(ThinkingEffort::High));
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("summaryModel.model is required"));
+
+    fs::write(project_settings_path(&cwd), r#"{"summaryModel":null}"#).unwrap();
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    assert!(settings.summary_model.is_none());
+    assert!(warnings.is_empty());
 }
 
 #[test]

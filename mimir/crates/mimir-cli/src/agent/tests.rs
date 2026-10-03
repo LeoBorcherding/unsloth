@@ -5,7 +5,6 @@ use std::{
 
 use async_trait::async_trait;
 use mimir_agent::events::{RunEvent, SessionEvent};
-use mimir_agent::turn_mode::{BuildSubmode, ModeCandidates, TurnMode};
 use mimir_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
 };
@@ -334,7 +333,6 @@ async fn rebuilt_agent_trace_follows_queued_session_observations() {
     let _replacement = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
-            classifier_connection: None,
             trace_recorder: Some(trace_recorder),
             interactive: false,
             session_memory: std::sync::Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -462,7 +460,6 @@ fn build_summary_parent_and_child(
     let parent = builder
         .build_parent(ParentAgentBuild {
             connection: parent_connection,
-            classifier_connection: None,
             trace_recorder: None,
             interactive: false,
             session_memory: std::sync::Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -492,14 +489,11 @@ fn build_summary_parent_and_child(
                         current_request: "Inspect summary selection".to_string(),
                         references: Vec::new(),
                         skills: Vec::new(),
-                        task_intent: mimir_types::TaskIntent::CodeTask,
+                        task_intent: mimir_types::TaskIntent::Task,
                         plan_markdown: None,
                         plan_artifact: None,
                         issue_updates: Vec::new(),
-                        parent_session_mode: mimir_types::SessionMode::Build,
-                        parent_turn_mode: mimir_types::TurnMode::Build(
-                            mimir_types::BuildSubmode::Code,
-                        ),
+                        parent_mode: mimir_types::SessionMode::Build,
                     },
                     description: "summary selection".to_string(),
 
@@ -517,7 +511,8 @@ fn build_summary_parent_and_child(
                 role_context: None,
                 working_dir: session.cwd.clone(),
                 role_prompt: "Inspect only.".to_string(),
-                mode_selection: mimir_agent::turn_mode::code_task_selection(),
+                mode: mimir_types::SessionMode::Build,
+                plan_eligible: false,
                 connection: child_connection,
                 effective_tools: Vec::new(),
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
@@ -907,19 +902,12 @@ fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
 
 #[test]
 fn built_in_role_prompt_is_exact_and_custom_prompts_keep_runtime_guidance() {
-    let built_in = super::subagent_role_prompt(
-        crate::subagents::definition::REVIEW_PROMPT,
-        true,
-        &ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate)),
-    );
+    let built_in =
+        super::subagent_role_prompt(crate::subagents::definition::REVIEW_PROMPT, true, true);
     assert_eq!(built_in, crate::subagents::definition::REVIEW_PROMPT);
     assert!(!built_in.contains("Return concise findings"));
 
-    let custom = super::subagent_role_prompt(
-        "Investigate authentication.",
-        false,
-        &ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate)),
-    );
+    let custom = super::subagent_role_prompt("Investigate authentication.", false, true);
     assert!(custom.contains("findings with concrete evidence"));
     assert!(custom.contains("Do not modify files"));
 }

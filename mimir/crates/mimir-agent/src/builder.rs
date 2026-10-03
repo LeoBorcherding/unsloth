@@ -9,7 +9,6 @@ use mimir_tools::Tool;
 use crate::{
     Agent, AgentIntegrations, ConversationState, Message, MimirError, ModelSettings,
     PromptSettings, RuntimeSettings, Usage, observations::ObservationPublisher,
-    turn_mode::router::ModeRouter,
 };
 
 pub struct AgentBuilder {
@@ -22,7 +21,6 @@ pub struct AgentBuilder {
     summary_max_output_tokens: Option<u32>,
     summary_options: mimir_provider::ProviderOptions,
     execution_provider_id: Option<String>,
-    router: Option<ModeRouter>,
     tools: mimir_tools::ToolCatalogView,
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     model: ModelSettings,
@@ -43,7 +41,6 @@ struct BuilderRuntimeSettings {
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
-    build_brainstorm_enabled: bool,
     boundary_input_source: Option<Arc<dyn Fn() -> Option<crate::RunInput> + Send + Sync>>,
 
     tool_extensions: mimir_tools::Extensions,
@@ -75,7 +72,6 @@ impl Default for AgentBuilder {
             summary_max_output_tokens: None,
             summary_options: mimir_provider::ProviderOptions::default(),
             execution_provider_id: None,
-            router: None,
             tools: mimir_tools::ToolCatalog::new().view(),
 
             prompt_context: mimir_tools::prompt_context::PromptContextRegistry::new(),
@@ -93,7 +89,6 @@ impl Default for AgentBuilder {
                 working_dir: None,
                 tool_output_artifact_dir: None,
                 cancel_token: None,
-                build_brainstorm_enabled: false,
                 boundary_input_source: None,
 
                 tool_extensions: mimir_tools::Extensions::default(),
@@ -182,36 +177,6 @@ impl AgentBuilder {
     #[must_use]
     pub fn execution_provider_id(mut self, provider_id: impl Into<String>) -> Self {
         self.execution_provider_id = Some(provider_id.into());
-        self
-    }
-
-    /// Attaches a provider, model, and options for lightweight mode routing.
-    #[must_use]
-    pub fn mode_router(
-        mut self,
-        provider: Arc<dyn Provider>,
-        model: impl Into<String>,
-        options: mimir_provider::ProviderOptions,
-    ) -> Self {
-        self.router = Some(ModeRouter::new(provider, model, options));
-        self
-    }
-
-    /// Selects the mode-router model from the same session catalog.
-    ///
-    /// # Panics
-    /// Panics if the configured classifier model is not visible in the catalog.
-    #[must_use]
-    pub fn mode_router_catalog(
-        mut self,
-        catalog: mimir_provider::catalog::ModelProviderCatalog,
-        model: impl Into<String>,
-        options: mimir_provider::ProviderOptions,
-    ) -> Self {
-        self.router = Some(
-            ModeRouter::new_catalog(catalog, model, options)
-                .expect("configured classifier model must be catalog-visible"),
-        );
         self
     }
 
@@ -413,13 +378,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Enable or disable router access to brainstorm mode.
-    #[must_use]
-    pub fn brainstorm_mode_enabled(mut self, enabled: bool) -> Self {
-        self.runtime.build_brainstorm_enabled = enabled;
-        self
-    }
-
     /// Pre-populate conversation history (for provider switching mid-session).
     #[must_use]
     pub fn with_messages(mut self, msgs: Vec<Message>) -> Self {
@@ -558,9 +516,6 @@ impl AgentBuilder {
             }
             .with_usage_recorder(usage_recorder),
         );
-        let router = self
-            .router
-            .map(|router| router.with_cache_identity(cache_scope_id.clone(), session_id.clone()));
         let tools = if let Some(tools) = self.runtime.tools {
             tools
         } else {
@@ -590,7 +545,6 @@ impl AgentBuilder {
         Ok(Agent {
             model_runtime: crate::model_runtime::ModelRuntime::new(model_catalog),
             _model_registrations: model_registrations,
-            router,
             tools: self.tools,
             interception: self.interception,
 
@@ -609,7 +563,6 @@ impl AgentBuilder {
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
                 active_run_idle: tokio::sync::Notify::new(),
                 active_run_tasks: parking_lot::Mutex::new(Vec::new()),
-                build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
                 boundary_input_source: self.runtime.boundary_input_source,
             }),

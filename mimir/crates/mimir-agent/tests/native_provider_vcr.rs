@@ -75,7 +75,7 @@ async fn exercise(
     } else {
         "Reply with exactly VCR_READY and nothing else. Do not use tools."
     };
-    let output = agent.run(RunInput::code_task(prompt)).await?;
+    let output = agent.run(RunInput::new(prompt)).await?;
     Ok((output, calls.load(Ordering::SeqCst)))
 }
 
@@ -190,7 +190,7 @@ async fn image_exercise(endpoint: &str, record: bool) -> mimir_types::Result<Vec
             "View {name} with view_image. Then reply with only the colors of every image you have viewed in this conversation, in viewing order, as lowercase words separated by single spaces."
         );
         let input = if index == 0 {
-            RunInput::code_task(prompt)
+            RunInput::new(prompt)
         } else {
             RunInput::continue_task(prompt)
         };

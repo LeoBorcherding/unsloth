@@ -8,10 +8,6 @@ use crate::{
     Agent, AgentOutput, ExecutionController, ExecutionTerminalCause, FinishedTool, RunInput,
     SessionMode,
     events::{AgentControl, RunEvent, SessionEvent},
-    turn_mode::{
-        ModeCandidates, ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode,
-        spec::{candidate_fallback, default_build_selection},
-    },
 };
 use mimir_types::{PromptIntent, TaskIntent};
 
@@ -25,7 +21,7 @@ use super::{
     history,
     model_turn::stream_model_turn,
     output::finalize_output,
-    reference_context, request,
+    reference_context,
     run_lifecycle::{
         RunLifecycleScope, complete_cancelled_before_turn, prepare_plan_input_for_run,
         reconcile_interrupted_run, record_cancelled_turn_if_needed, run_lifecycle_status,
@@ -113,9 +109,10 @@ pub async fn run_agent_streaming(
         graceful: graceful_cancel,
         by_owner,
     } = cancellation;
-    let requested_mode = agent.mode();
+    let selected_mode = agent.recorded_mode();
 
     history::load_session_history(agent, &event_tx).await?;
+    let requested_mode = selected_mode.unwrap_or_else(|| agent.mode());
     let input = prepare_plan_input_for_run(agent, input, requested_mode).await?;
     let input = effective_input_for_run(agent, input);
     let turn_input_deadline = input
@@ -138,6 +135,7 @@ pub async fn run_agent_streaming(
         } => return Err(MimirError::Cancelled),
     };
     let input = input.with_visible_text(effective_turn_input.visible_text().to_string());
+    let mode = mode_for_input(&input, requested_mode);
 
     emit_agent_event(
         agent,
@@ -161,28 +159,22 @@ pub async fn run_agent_streaming(
     )
     .await;
 
-    let prepared = match prepare_streaming_run(
-        agent,
-        &event_tx,
-        input,
-        requested_mode,
-        &graceful_cancel,
-        &execution,
-    )
-    .await
-    {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            let error = pause_goal_after_failure(agent, error).await;
-            emit_execution_error(agent, &event_tx, &execution, &error).await;
-            return Err(error);
-        }
-    };
+    let prepared =
+        match prepare_streaming_run(agent, &event_tx, input, mode, &graceful_cancel, &execution)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let error = pause_goal_after_failure(agent, error).await;
+                emit_execution_error(agent, &event_tx, &execution, &error).await;
+                return Err(error);
+            }
+        };
     let PreparedStreamingRun {
         _active_run,
         run_cancel,
         tool_cancel,
-        requested_mode,
+        mode,
         input,
 
         prompt_context,
@@ -198,7 +190,7 @@ pub async fn run_agent_streaming(
         &run_cancel,
         &graceful_cancel,
         tool_cancel,
-        requested_mode,
+        mode,
         &input,
         prompt_context,
         status_boundary,
@@ -217,7 +209,7 @@ struct PreparedStreamingRun<'a> {
     _active_run: ActiveRunGuard<'a>,
     run_cancel: CancellationToken,
     tool_cancel: CancellationToken,
-    requested_mode: SessionMode,
+    mode: SessionMode,
     input: RunInput,
 
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
@@ -229,7 +221,7 @@ async fn prepare_streaming_run<'a>(
     agent: &'a Agent,
     event_tx: &crate::SessionEventEmitter,
     input: RunInput,
-    requested_mode: SessionMode,
+    mode: SessionMode,
 
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
@@ -255,6 +247,7 @@ async fn prepare_streaming_run<'a>(
         agent,
         event_tx,
         input,
+        mode,
         &run_cancel,
         graceful_cancel,
         execution,
@@ -269,7 +262,7 @@ async fn prepare_streaming_run<'a>(
         _active_run: active_run,
         run_cancel,
         tool_cancel,
-        requested_mode,
+        mode,
         input,
 
         prompt_context,
@@ -290,7 +283,7 @@ async fn run_streaming_turns(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     tool_cancel: CancellationToken,
-    requested_mode: SessionMode,
+    mode: SessionMode,
     input: &RunInput,
 
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
@@ -304,30 +297,11 @@ async fn run_streaming_turns(
         return complete_cancelled_before_turn(agent, event_tx, execution).await;
     }
 
-    let selection = select_mode_for_run(
-        agent,
-        event_tx,
-        input,
-        requested_mode,
-        execution,
-        run_cancel,
-        graceful_cancel,
-    )
-    .await;
-    let selection = match selection {
-        Err(MimirError::Cancelled)
-            if graceful_cancel.is_cancelled()
-                && !agent.runtime.cancel_token.is_cancelled()
-                && !run_cancel.is_cancelled() =>
-        {
-            return complete_cancelled_before_turn(agent, event_tx, execution).await;
-        }
-        result => result?,
-    };
+    activate_mode_for_run(agent, event_tx, input, mode).await?;
     if status_boundary {
         agent.runtime.tools.tool_runtime.clear_status_update();
     }
-    let state = StreamingRunState::new(agent, input, tool_cancel, selection, prompt_context);
+    let state = StreamingRunState::new(agent, input, tool_cancel, mode, prompt_context);
     run_turn_loop(
         agent,
         event_tx,
@@ -363,7 +337,7 @@ async fn run_turn_loop(
             run_cancel,
             graceful_cancel,
             execution,
-            state.selection.session_mode(),
+            state.mode,
         )
         .await?
         {
@@ -391,7 +365,7 @@ async fn run_turn_loop(
             turn,
             &mut state.guidance,
             &mut state.tool_state,
-            &state.selection,
+            &state.mode,
             execution,
             graceful_cancel,
         )
@@ -400,7 +374,7 @@ async fn run_turn_loop(
         record_model_turn(agent, event_tx, turn, &response).await?;
         if response.stop_reason == StopReason::ToolUse {
             state.plan_answer.reset();
-        } else if state.selection.session_mode() == SessionMode::Plan {
+        } else if state.mode == SessionMode::Plan {
             let id = format!("{}:{turn}", execution.provider_turn_id());
             state
                 .plan_answer
@@ -418,7 +392,7 @@ async fn run_turn_loop(
                     run_cancel,
                     graceful_cancel,
                     execution,
-                    state.selection.session_mode(),
+                    state.mode,
                 )
                 .await?
             {
@@ -687,7 +661,7 @@ struct StreamingRunState {
     /// `tool_calls` length when the current goal round began.
     goal_round_first_tool_call: usize,
     turn: u32,
-    selection: SelectedMode,
+    mode: SessionMode,
     plan_answer: super::plan_proposal::PlanAnswer,
 }
 
@@ -696,25 +670,25 @@ impl StreamingRunState {
         agent: &Agent,
         input: &RunInput,
         tool_cancel: CancellationToken,
-        selection: SelectedMode,
+        mode: SessionMode,
         prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
     ) -> Self {
         let mut guidance = GuidanceQueue::new();
         guidance.push_plan_intent(input, &agent.runtime.tools.working_dir);
 
-        if selection.session_mode() == SessionMode::Build {
-            guidance.push_acceptance_packs(input, &router_history_messages(agent, input));
+        if mode == SessionMode::Build {
+            guidance.push_acceptance_packs(input, &request_history_messages(agent, input));
         }
 
         let mut tool_state = ToolExecutionState::new(agent, tool_cancel);
 
         tool_state.pin_first_request_prompt_context(prompt_context);
-        let history = router_history_messages(agent, input);
+        let history = request_history_messages(agent, input);
         tool_state
             .tool_ctx
             .extensions
-            .insert(input.delegation_context(selection.session_mode(), selection.mode(), &history));
-        tool_state.tool_ctx.session_mode = selection.session_mode();
+            .insert(input.delegation_context(mode, &history));
+        tool_state.tool_ctx.session_mode = mode;
         Self {
             guidance,
             status_reminder: StatusReminderCadence::default(),
@@ -726,7 +700,7 @@ impl StreamingRunState {
             goal_idle_rounds: 0,
             goal_round_first_tool_call: 0,
             turn: 0,
-            selection,
+            mode,
             plan_answer: super::plan_proposal::PlanAnswer::default(),
         }
     }
@@ -794,7 +768,7 @@ fn status_snapshot_kind(agent: &Agent) -> StatusSnapshotKind {
     }
 }
 
-fn status_boundary_for_run(agent: &Agent, input: &RunInput) -> bool {
+fn status_boundary_for_run(agent: &Agent, input: &RunInput, mode: SessionMode) -> bool {
     if let Some(goal) = input.goal_context() {
         return matches!(
             input.prompt_intent(),
@@ -805,12 +779,12 @@ fn status_boundary_for_run(agent: &Agent, input: &RunInput) -> bool {
             .is_some_and(|record| record.cause == mimir_types::GoalCause::Started);
     }
     !input.visible_text().trim().is_empty()
-        && !input.targets_plan(agent.mode())
+        && mode == SessionMode::Build
         && status_snapshot_kind(agent) == StatusSnapshotKind::Terminal
 }
 
-fn status_tool_available(agent: &Agent, selection: SelectedMode) -> bool {
-    selection.session_mode() == SessionMode::Build
+fn status_tool_available(agent: &Agent, mode: SessionMode) -> bool {
+    mode == SessionMode::Build
         && agent
             .tools
             .snapshot_where(|tool| {
@@ -833,212 +807,7 @@ enum TurnAction {
     Break,
 }
 
-async fn select_mode_for_run(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    input: &RunInput,
-    requested_mode: SessionMode,
-    execution: &ExecutionController,
-    run_cancel: &CancellationToken,
-    graceful_cancel: &CancellationToken,
-) -> Result<SelectedMode> {
-    if input.prompt_intent() == PromptIntent::Continue
-        && input.visible_text().is_empty()
-        && input.has_boundary_updates()
-        && let Some(selected) = agent.selected_mode()
-        && selected.compatible_with_session_mode(requested_mode)
-        && (!matches!(
-            selected.mode(),
-            crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm)
-        ) || agent.build_brainstorm_enabled())
-    {
-        return Ok(selected);
-    }
-
-    if let Some((selection, origin)) = request_local_mode_selection(input, requested_mode) {
-        let selected = resolve_mode_candidates(
-            agent,
-            event_tx,
-            input,
-            selection,
-            origin,
-            execution,
-            run_cancel,
-            graceful_cancel,
-        )
-        .await?;
-        activate_selected_mode(agent, event_tx, selected).await?;
-        return Ok(selected);
-    }
-
-    if requested_mode == SessionMode::Build
-        && let Some(selection) = route_build_request(
-            agent,
-            event_tx,
-            input,
-            execution,
-            run_cancel,
-            graceful_cancel,
-        )
-        .await?
-    {
-        return Ok(selection);
-    }
-
-    let selection = if requested_mode == SessionMode::Build {
-        default_build_selection()
-    } else {
-        default_selection_for_session_mode(requested_mode)
-    };
-    let selected = selection
-        .resolve(ModeSelectionOrigin::Default)
-        .expect("default session candidates contain one mode");
-    activate_selected_mode(agent, event_tx, selected).await?;
-    Ok(selected)
-}
-
-async fn route_build_request(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    input: &RunInput,
-    execution: &ExecutionController,
-    run_cancel: &CancellationToken,
-    graceful_cancel: &CancellationToken,
-) -> Result<Option<SelectedMode>> {
-    let Some(router) = &agent.router else {
-        return Ok(None);
-    };
-    let messages = router_history_messages(agent, input);
-    let active_selection = agent
-        .selected_mode()
-        .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
-    let context = crate::turn_mode::router::RoutingContext::assemble(
-        &agent.runtime.tools.tool_runtime,
-        active_selection.as_ref(),
-    );
-    let selected = match classify_mode(
-        agent,
-        event_tx,
-        router,
-        input,
-        &messages,
-        &context,
-        agent.build_brainstorm_enabled(),
-        execution,
-        run_cancel,
-        graceful_cancel,
-    )
-    .await
-    {
-        Ok(result) => {
-            record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
-            SelectedMode::new(result.mode, ModeSelectionOrigin::Router)
-        }
-        Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
-        Err(error) => {
-            emit_status(
-                agent,
-                event_tx,
-                &format!("Mode router failed; using default mode selection: {error}"),
-            )
-            .await;
-            default_build_selection()
-                .resolve(ModeSelectionOrigin::Default)
-                .expect("default Build candidates contain one mode")
-        }
-    };
-    activate_selected_mode(agent, event_tx, selected).await?;
-    Ok(Some(selected))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mode classification needs routing context, cancellation, and usage delivery"
-)]
-async fn classify_mode(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    router: &crate::turn_mode::router::ModeRouter,
-    input: &RunInput,
-    messages: &[mimir_types::Message],
-    context: &crate::turn_mode::router::RoutingContext,
-    brainstorm_enabled: bool,
-    execution: &ExecutionController,
-    run_cancel: &CancellationToken,
-    graceful_cancel: &CancellationToken,
-) -> Result<crate::turn_mode::router::ModeRoutingResult> {
-    let mut observed_usage = None;
-    let admitted = tokio::select! {
-        biased;
-        () = agent.runtime.cancel_token.cancelled() => None,
-        () = run_cancel.cancelled() => None,
-        () = graceful_cancel.cancelled() => None,
-        admitted = request::admit_provider_call(
-            execution,
-            execution.grant(),
-            router.classify(
-                input,
-                messages,
-                context,
-                brainstorm_enabled,
-                &mut observed_usage,
-            ),
-        ) => Some(admitted),
-    };
-    let Some(admitted) = admitted else {
-        record_preempted_classifier_usage(agent, event_tx, router, observed_usage.as_ref()).await?;
-        return Err(MimirError::Cancelled);
-    };
-    let attempt = match admitted {
-        Ok(attempt) => attempt,
-        Err(boundary) => {
-            record_preempted_classifier_usage(agent, event_tx, router, observed_usage.as_ref())
-                .await?;
-            return Err(MimirError::Provider(format!(
-                "Mode router stopped at execution boundary: {boundary:?}"
-            )));
-        }
-    };
-    if let Err(failure) = &attempt
-        && let Some(usage) = &failure.usage
-    {
-        record_auxiliary_usage_event(agent, event_tx, usage).await;
-    }
-
-    agent
-        .usage_recorder()
-        .finalize(
-            mimir_memory::UsageSource::Classifier,
-            router.provider_name(),
-            router.model(),
-            attempt,
-            |result| &result.usage,
-        )
-        .await
-}
-
-async fn record_preempted_classifier_usage(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    router: &crate::turn_mode::router::ModeRouter,
-    usage: Option<&mimir_types::Usage>,
-) -> Result<()> {
-    let Some(usage) = usage else {
-        return Ok(());
-    };
-    record_auxiliary_usage_event(agent, event_tx, usage).await;
-    agent
-        .usage_recorder()
-        .record(
-            mimir_memory::UsageSource::Classifier,
-            router.provider_name(),
-            router.model(),
-            usage,
-        )
-        .await
-}
-
-fn router_history_messages(agent: &Agent, input: &RunInput) -> Vec<mimir_types::Message> {
+fn request_history_messages(agent: &Agent, input: &RunInput) -> Vec<mimir_types::Message> {
     let mut messages = agent.conversation.messages.lock().clone();
     if messages.last().is_some_and(|message| {
         matches!(message, mimir_types::Message::User(_))
@@ -1049,106 +818,35 @@ fn router_history_messages(agent: &Agent, input: &RunInput) -> Vec<mimir_types::
     messages
 }
 
-fn request_local_mode_selection(
-    input: &RunInput,
-    requested_mode: SessionMode,
-) -> Option<(ModeCandidates, ModeSelectionOrigin)> {
+fn mode_for_input(input: &RunInput, requested_mode: SessionMode) -> SessionMode {
     match input.task_intent() {
-        TaskIntent::PlanDraft => Some((
-            default_selection_for_session_mode(SessionMode::Plan),
-            ModeSelectionOrigin::Requested,
-        )),
-        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask | TaskIntent::Goal { .. } => {
-            Some((
-                crate::turn_mode::code_task_selection(),
-                ModeSelectionOrigin::Requested,
-            ))
-        }
-        TaskIntent::Mode { mode } => Some((
-            ModeCandidates::single(*mode),
-            ModeSelectionOrigin::Requested,
-        )),
-        TaskIntent::AutoRoute if requested_mode == SessionMode::Plan => Some((
-            default_selection_for_session_mode(SessionMode::Plan),
-            ModeSelectionOrigin::Requested,
-        )),
-        TaskIntent::AutoRoute => None,
+        TaskIntent::Task => requested_mode,
+        TaskIntent::Mode { mode } => *mode,
+        TaskIntent::PlanDraft => SessionMode::Plan,
+        TaskIntent::PlanImplement { .. } | TaskIntent::Goal { .. } => SessionMode::Build,
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "candidate routing needs cancellation-aware classifier collection"
-)]
-async fn resolve_mode_candidates(
+async fn activate_mode_for_run(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     input: &RunInput,
-    candidates: ModeCandidates,
-    origin: ModeSelectionOrigin,
-    execution: &ExecutionController,
-    run_cancel: &CancellationToken,
-    graceful_cancel: &CancellationToken,
-) -> Result<SelectedMode> {
-    if candidates.single_mode().is_some() {
-        return Ok(candidates
-            .resolve(origin)
-            .expect("single mode candidate resolves"));
-    }
-
-    if candidates.session_mode() == SessionMode::Build
-        && let Some(router) = &agent.router
+    mode: SessionMode,
+) -> Result<()> {
+    // Hidden boundary updates continue the existing run without recording a
+    // redundant mode change. Visible requests still expose their effective mode.
+    if input.prompt_intent() == PromptIntent::Continue
+        && input.visible_text().is_empty()
+        && input.has_boundary_updates()
+        && agent.recorded_mode() == Some(mode)
     {
-        let messages = router_history_messages(agent, input);
-        let active_selection = agent
-            .selected_mode()
-            .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
-        match classify_mode(
-            agent,
-            event_tx,
-            router,
-            input,
-            &messages,
-            &crate::turn_mode::router::RoutingContext::assemble(
-                &agent.runtime.tools.tool_runtime,
-                active_selection.as_ref(),
-            ),
-            agent.build_brainstorm_enabled(),
-            execution,
-            run_cancel,
-            graceful_cancel,
-        )
-        .await
-        {
-            Ok(result) if candidates.contains(result.mode) => {
-                record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
-                return Ok(SelectedMode::new(result.mode, ModeSelectionOrigin::Router));
-            }
-            Ok(result) => {
-                record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
-                emit_status(
-                    agent,
-                    event_tx,
-                    "Mode router selected a mode outside the allowed candidates; using safe fallback",
-                )
-                .await;
-            }
-            Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
-            Err(error) => {
-                emit_status(
-                    agent,
-                    event_tx,
-                    &format!("Mode router failed; using safe candidate fallback: {error}"),
-                )
-                .await;
-            }
-        }
+        return Ok(());
     }
-
-    Ok(SelectedMode::new(
-        candidate_fallback(&candidates),
-        ModeSelectionOrigin::Default,
-    ))
+    let previous_mode = agent.recorded_mode();
+    agent.remember_mode(mode);
+    persist_mode(agent, mode).await?;
+    emit_mode_selected_event(agent, event_tx, mode, previous_mode).await;
+    Ok(())
 }
 
 const CONTINUE_TASK_FALLBACK: &str = "Continue the previous task.";
@@ -1183,36 +881,24 @@ fn continuation_visible_text(agent: &Agent) -> String {
         )
 }
 
-async fn activate_selected_mode(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    selected: SelectedMode,
-) -> Result<()> {
-    let previous_mode = agent.selected_mode().map(mimir_types::SelectedMode::mode);
-    agent.remember_selected_mode(selected);
-    persist_selected_mode(agent, selected).await?;
-    emit_mode_selected_event(agent, event_tx, selected, previous_mode).await;
-    Ok(())
-}
-
 async fn emit_mode_selected_event(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    selected: SelectedMode,
-    previous_mode: Option<crate::turn_mode::TurnMode>,
+    mode: SessionMode,
+    previous_mode: Option<SessionMode>,
 ) {
     emit_agent_event(
         agent,
         event_tx,
         SessionEvent::Turn(crate::events::TurnEvent::ModeSelected {
-            selected,
+            mode,
             previous_mode,
         }),
     )
     .await;
 }
 
-async fn persist_selected_mode(agent: &Agent, selected: SelectedMode) -> Result<()> {
+async fn persist_mode(agent: &Agent, mode: SessionMode) -> Result<()> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
@@ -1222,7 +908,7 @@ async fn persist_selected_mode(agent: &Agent, selected: SelectedMode) -> Result<
         .append_entries(
             session_id,
             SessionAppendParent::Active,
-            &[SessionAppendItem::SelectedMode(selected)],
+            &[SessionAppendItem::Mode(mode)],
         )
         .await
         .map_err(MimirError::from)?;
@@ -1233,6 +919,7 @@ async fn load_context_for_run(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     input: RunInput,
+    mode: SessionMode,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
@@ -1243,14 +930,14 @@ async fn load_context_for_run(
     mimir_tools::prompt_context::PromptContextSnapshot,
 )> {
     let stage_status = input.plan_stage_status();
-    let status_boundary = stage_status.is_none() && status_boundary_for_run(agent, &input);
+    let status_boundary = stage_status.is_none() && status_boundary_for_run(agent, &input, mode);
     reconcile_interrupted_run(agent).await?;
     let starting_auxiliary_usage = agent.auxiliary_usage();
     let prompt_context = agent.prompt_context.snapshot();
     let mut user_message = reference_context::user_message_for_input_with_prompt_context(
         agent,
         &input,
-        agent.mode(),
+        mode,
         &prompt_context,
         mimir_tools::prompt_context::SkillLoadContext::new(
             run_cancel.clone(),
@@ -1362,7 +1049,7 @@ async fn prepare_next_turn(
 
     let turn = state.next_turn();
     emit_turn_start(agent, event_tx, turn).await;
-    if status_tool_available(agent, state.selection)
+    if status_tool_available(agent, state.mode)
         && state
             .status_reminder
             .should_attach(status_snapshot_kind(agent))
@@ -1503,7 +1190,7 @@ async fn handle_tool_use_stop(
         &mut state.tool_calls,
         tool_pipeline::ToolExecutionRunContext {
             turn,
-            mode_selection: state.selection,
+            mode: state.mode,
             execution,
         },
     )

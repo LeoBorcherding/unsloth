@@ -457,6 +457,35 @@ async fn activation_only_component_needs_no_inert_callback_exports() {
 }
 
 #[test]
+fn superseded_observer_major_is_rejected_before_instantiation() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let base = VALID_COMPONENT.trim().strip_suffix(')').unwrap();
+    let source =
+        format!("{base} (instance (export \"mimir:observations/session-observer@7.0.0\")))");
+    let package = package(
+        temp.path(),
+        "com.example.retired-observer",
+        &component(&source),
+    );
+    let error = runtime.compile(&package).unwrap_err();
+    assert_eq!(error.stage, CarrierStage::Linking, "{error}");
+    assert!(
+        error
+            .message
+            .contains("mimir:observations/session-observer@7.0.0"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("supported compatible line: mimir:observations/session-observer@8.0.0"),
+        "{error}"
+    );
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[test]
 fn malformed_optional_exports_reject_before_trapping_initializers_run() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();
@@ -502,7 +531,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@7.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@8.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {
@@ -907,6 +936,79 @@ async fn nonterminating_activation_deadline_is_sibling_isolated() {
     context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);
 }
+#[tokio::test]
+async fn current_guest_receives_coarse_mode_observations() {
+    use crate::session_observation::{Event, Mode, ModeSelected};
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let package = package(
+        temp.path(),
+        "com.example.coarse-mode-observer",
+        &mimir_test_support::guest("session_observer"),
+    );
+    let captured = Arc::new(Mutex::new(None));
+    let registered = Arc::clone(&captured);
+    let observations = SessionObservationService::new(move |_, _, observer| {
+        *registered.lock().unwrap() = Some(observer);
+        Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
+    });
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "fixture",
+            temp.path(),
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(CombinedAgentRuntimeAttachment(
+            observations,
+            unused_interception_service(),
+        )))
+        .await
+        .unwrap();
+    let guest = runtime
+        .compile(&package)
+        .unwrap()
+        .instantiate_with_configuration("coarse-mode".into())
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+    let observer = captured.lock().unwrap().take().unwrap();
+    let mut sequence = 0;
+    for mode in [Mode::Build, Mode::Plan] {
+        for previous_mode in [None, Some(Mode::Build), Some(Mode::Plan)] {
+            sequence += 1;
+            observer
+                .observe(crate::GuestObservation {
+                    sequence,
+                    source: crate::GuestObservationSource {
+                        session_id: "session".into(),
+                        run_id: "run".into(),
+                        agent_id: "parent".into(),
+                        parent_agent_id: None,
+                        turn: Some(1),
+                        model_attempt: None,
+                        tool_call_id: None,
+                    },
+                    event: Event::ModeSelected(ModeSelected {
+                        mode,
+                        previous_mode,
+                    }),
+                })
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(runtime.delivered_observation_count(), 6);
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
 #[tokio::test]
 async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery() {
     let temp = tempfile::tempdir().unwrap();

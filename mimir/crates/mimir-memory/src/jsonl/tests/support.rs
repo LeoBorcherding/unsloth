@@ -4,7 +4,7 @@ use super::super::*;
 use crate::{
     SessionBranchSummary, SessionCompaction, SessionCompactionTrigger, SessionDisplayItem,
 };
-use mimir_types::SelectedMode;
+use mimir_types::SessionMode;
 use serde_json::json;
 
 pub(super) fn jsonl_lines(lines: impl IntoIterator<Item = serde_json::Value>) -> String {
@@ -191,17 +191,17 @@ pub(super) async fn write_test_branch_summary_entry(
     )
 }
 
-pub(super) async fn write_test_selected_mode_entry(
+pub(super) async fn write_test_mode_entry(
     memory: &JsonlSessionStore,
     session_id: &str,
-    selection: SelectedMode,
+    mode: SessionMode,
 ) -> Result<String> {
     first_test_entry_id(
         memory
             .append_entries(
                 session_id,
                 SessionAppendParent::Active,
-                &[SessionAppendItem::SelectedMode(selection)],
+                &[SessionAppendItem::Mode(mode)],
             )
             .await?,
     )

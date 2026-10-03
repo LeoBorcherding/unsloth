@@ -3666,7 +3666,7 @@ mod tests {
             latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
-            selected_mode: None,
+            mode: None,
 
             branch_state: None,
             plan_lifecycle: None,
@@ -3759,7 +3759,7 @@ mod tests {
             latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
-            selected_mode: None,
+            mode: None,
 
             branch_state: None,
             plan_lifecycle: None,
@@ -5549,7 +5549,7 @@ mod tests {
             latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
-            selected_mode: None,
+            mode: None,
 
             branch_state: None,
             plan_lifecycle: None,
@@ -6157,7 +6157,7 @@ mod tests {
             latest_compaction: None,
             model_messages,
             display_items: Vec::new(),
-            selected_mode: None,
+            mode: None,
 
             branch_state: None,
             plan_lifecycle: None,

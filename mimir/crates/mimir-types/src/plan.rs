@@ -1,6 +1,6 @@
 //! Plan and prompt intent types.
 
-use crate::mode::TurnMode;
+use crate::mode::SessionMode;
 use serde::{Deserialize, Serialize};
 
 use std::path::PathBuf;
@@ -56,11 +56,11 @@ pub enum AcceptedPlanContext {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptIntent {
-    /// Route this as a fresh user turn.
+    /// Start a fresh user turn.
     Fresh,
-    /// Answer in chat modes.
+    /// Answer the user's question in the selected session mode.
     Ask,
-    /// Continue the active task, rerouting from the latest request and runtime context.
+    /// Continue the active task using the latest request and runtime context.
     Continue,
     /// Real-time follow-up submitted while another run was active.
     RealtimeFollowUp,
@@ -423,18 +423,17 @@ const fn is_false(value: &bool) -> bool {
 }
 
 /// Task intent attached to one run.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TaskIntent {
-    /// Let the runtime route the task.
-    AutoRoute,
-    /// Route a coding task through the canonical Build candidates.
-    CodeTask,
+    /// Perform an ordinary task in the selected session mode.
+    #[default]
+    Task,
 
     /// Coordinate an autonomous goal in Build execution.
     Goal { goal: crate::GoalContext },
-    /// Request one exact mode.
-    Mode { mode: TurnMode },
+    /// Request an explicit session mode.
+    Mode { mode: SessionMode },
     /// Draft a plan in Plan Mode.
     PlanDraft,
     /// Implement the accepted saved plan artifact.

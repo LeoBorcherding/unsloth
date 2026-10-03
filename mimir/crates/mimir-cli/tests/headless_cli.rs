@@ -181,7 +181,7 @@ fn headless_surfaces_every_attributed_plugin_diagnostic() {
             fs::create_dir_all(agent_dir).expect("create isolated agent directory");
             fs::write(
                 agent_dir.join("settings.json"),
-                r#"{"defaultProvider":"process-test","defaultModel":"offline","classifier":null}"#,
+                r#"{"defaultProvider":"process-test","defaultModel":"offline"}"#,
             )
             .expect("write isolated settings");
             fs::write(
@@ -224,7 +224,7 @@ fn ctrl_c_stops_runtime_services_without_repolling_the_interrupt() {
     fs::create_dir_all(&package).unwrap();
     fs::write(
         agent_dir.join("settings.json"),
-        r#"{"defaultProvider":"process-test","defaultModel":"offline","classifier":null}"#,
+        r#"{"defaultProvider":"process-test","defaultModel":"offline"}"#,
     )
     .unwrap();
     fs::write(

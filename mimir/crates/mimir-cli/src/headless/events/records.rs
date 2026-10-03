@@ -150,16 +150,12 @@ pub(in crate::headless) fn event_record(
             "plan": state.plan().map(plan_json),
         }),
         EventOutcome::ModeSelected {
-            selected,
+            mode,
             previous_mode,
         } => json!({
             "event": "mode_selected",
-            "session_mode": mode_name(selected.session_mode()),
-            "mode": selected.label(),
-            "origin": selected.origin().as_str(),
-
-            "previous_mode": previous_mode.map(mimir_agent::turn_mode::TurnMode::as_str),
-            "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
+            "mode": mode_name(mode),
+            "previous_mode": previous_mode.map(SessionMode::as_str),
         }),
 
         EventOutcome::InputAccepted { visible_text } => json!({

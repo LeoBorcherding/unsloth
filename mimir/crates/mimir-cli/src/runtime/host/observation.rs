@@ -181,11 +181,11 @@ pub(super) fn guest_observation_event(
         },
         SessionEvent::Turn(event) => match event {
             TurnEvent::ModeSelected {
-                selected,
+                mode,
                 previous_mode,
             } => guest::Event::ModeSelected(guest::ModeSelected {
-                selected: guest_selected_mode(*selected),
-                previous: previous_mode.map(|mode| mode.as_str().to_string()),
+                mode: guest_mode(*mode),
+                previous_mode: previous_mode.map(guest_mode),
             }),
 
             TurnEvent::InputAccepted { visible_text }
@@ -485,12 +485,11 @@ pub(super) fn guest_prompt_usage(
     }
 }
 
-pub(super) fn guest_selected_mode(
-    mode: mimir_types::SelectedMode,
-) -> mimir_plugin::session_observation::SelectedMode {
-    mimir_plugin::session_observation::SelectedMode {
-        mode: mode.label().to_string(),
-        origin: mode.origin().as_str().to_string(),
+fn guest_mode(mode: mimir_types::SessionMode) -> mimir_plugin::session_observation::Mode {
+    use mimir_plugin::session_observation::Mode;
+    match mode {
+        mimir_types::SessionMode::Build => Mode::Build,
+        mimir_types::SessionMode::Plan => Mode::Plan,
     }
 }
 
@@ -508,7 +507,7 @@ pub(super) fn guest_projection_snapshot(
             .map(message_to_wit)
             .collect::<Result<_, _>>()?,
         display_item_count: usize_to_u64(projection.display_items.len()),
-        selected_mode: projection.selected_mode.map(guest_selected_mode),
+        mode: projection.mode.map(guest_mode),
         cumulative_usage: usage_to_wit(&projection.usage)?,
     })
 }
@@ -897,6 +896,53 @@ mod observation_parity_tests {
         }
     }
 
+    #[test]
+    fn guest_mode_selection_exposes_only_coarse_mode_and_previous_mode() {
+        use mimir_plugin::session_observation::{Event, Mode};
+        use mimir_types::SessionMode;
+
+        for (mode, expected) in [
+            (SessionMode::Build, Mode::Build),
+            (SessionMode::Plan, Mode::Plan),
+        ] {
+            for (previous_mode, expected_previous) in [
+                (None, None),
+                (Some(SessionMode::Build), Some(Mode::Build)),
+                (Some(SessionMode::Plan), Some(Mode::Plan)),
+            ] {
+                let event = SessionEvent::Turn(mimir_agent::events::TurnEvent::ModeSelected {
+                    mode,
+                    previous_mode,
+                });
+                let Some(Event::ModeSelected(selected)) = guest_observation_event(&event).unwrap()
+                else {
+                    panic!("mode selection must retain its typed WIT variant");
+                };
+                assert_eq!(selected.mode, expected);
+                assert_eq!(selected.previous_mode, expected_previous);
+            }
+        }
+    }
+
+    #[test]
+    fn guest_projection_preserves_optional_coarse_mode() {
+        use mimir_plugin::session_observation::Mode;
+        use mimir_types::SessionMode;
+
+        let mut projection = semantic_projection_fixture();
+        for (mode, expected) in [
+            (None, None),
+            (Some(SessionMode::Build), Some(Mode::Build)),
+            (Some(SessionMode::Plan), Some(Mode::Plan)),
+        ] {
+            projection.mode = mode;
+            assert_eq!(
+                super::guest_projection_snapshot(&projection).unwrap().mode,
+                expected
+            );
+        }
+    }
+
     fn semantic_projection_fixture() -> mimir_memory::SessionProjectionSnapshot {
         let message = mimir_types::Message::user("projected message");
         let mut projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
@@ -923,10 +969,7 @@ mod observation_parity_tests {
                 item: mimir_memory::SessionDisplayItem::BranchSummary("summary".to_string()),
             },
         ];
-        projection.selected_mode = Some(mimir_types::SelectedMode::new(
-            mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-            mimir_types::ModeSelectionOrigin::Router,
-        ));
+        projection.mode = Some(mimir_types::SessionMode::Build);
         projection.usage = mimir_types::Usage {
             input_tokens: 11,
             output_tokens: 12,
@@ -986,9 +1029,10 @@ mod observation_parity_tests {
         assert_eq!(snapshot.active_leaf, "root");
         assert_eq!(snapshot.projected_entry_count, 1);
         assert_eq!(snapshot.display_item_count, 2);
-        let selected = snapshot.selected_mode.expect("selected mode");
-        assert_eq!(selected.mode, "code");
-        assert_eq!(selected.origin, "router");
+        assert_eq!(
+            snapshot.mode,
+            Some(mimir_plugin::session_observation::Mode::Build)
+        );
         assert_eq!(snapshot.cumulative_usage.input_tokens, 11);
         assert_eq!(snapshot.cumulative_usage.output_tokens, 12);
         assert_eq!(snapshot.cumulative_usage.reasoning_tokens, 13);

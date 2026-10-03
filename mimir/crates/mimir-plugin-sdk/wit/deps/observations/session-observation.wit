@@ -139,8 +139,8 @@ interface session-observation {
         sections: list<plan-section>,
         stages: list<plan-section>,
     }
-    record selected-mode { mode: string, origin: string }
-    record mode-selected { selected: selected-mode, previous: option<string> }
+    enum mode { build, plan }
+    record mode-selected { mode: mode, previous-mode: option<mode> }
 
     record input-accepted { text: string }
     record turn-started { turn: u32 }
@@ -232,7 +232,7 @@ interface session-observation {
         projected-entry-count: u64,
         model-messages: list<message>,
         display-item-count: u64,
-        selected-mode: option<selected-mode>,
+        mode: option<mode>,
         cumulative-usage: usage,
     }
     record context-projection {

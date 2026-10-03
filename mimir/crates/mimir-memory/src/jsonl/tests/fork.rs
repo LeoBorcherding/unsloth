@@ -5,7 +5,7 @@ use crate::{
     SessionPromptCommand, SessionRunLifecycle,
 };
 use mimir_types::{
-    ExecutionBudgetSource, ExecutionTerminalCause, PromptIntent, SelectedMode, TaskIntent,
+    ExecutionBudgetSource, ExecutionTerminalCause, PromptIntent, SessionMode, TaskIntent,
 };
 use serde_json::json;
 
@@ -40,7 +40,7 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: PromptIntent::Fresh,
-        task_intent: TaskIntent::AutoRoute,
+        task_intent: TaskIntent::Task,
         submission_key: None,
     };
     let started_run = SessionRunLifecycle {
@@ -126,16 +126,9 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
     .await
     .expect("lifecycle-shaped branch summary should append");
 
-    let hidden_state_id = write_test_selected_mode_entry(
-        memory,
-        "session-a",
-        SelectedMode::new(
-            mimir_types::TurnMode::Plan,
-            mimir_types::ModeSelectionOrigin::Requested,
-        ),
-    )
-    .await
-    .expect("hidden branch state should append");
+    let hidden_state_id = write_test_mode_entry(memory, "session-a", SessionMode::Plan)
+        .await
+        .expect("hidden branch state should append");
 
     LifecycleSelectionFixture {
         command_text,
@@ -584,7 +577,7 @@ async fn queued_prompt_command_selection_restores_the_command_text() {
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::RealtimeFollowUp,
-        task_intent: mimir_types::TaskIntent::AutoRoute,
+        task_intent: mimir_types::TaskIntent::Task,
         submission_key: None,
     };
     let command_entry = first_test_entry_id(
@@ -635,7 +628,7 @@ async fn cancelled_prompt_user_selection_rewinds_before_the_command_marker() {
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::Fresh,
-        task_intent: mimir_types::TaskIntent::AutoRoute,
+        task_intent: mimir_types::TaskIntent::Task,
         submission_key: None,
     };
     let command_entry = first_test_entry_id(
@@ -693,7 +686,7 @@ async fn queued_follow_up_user_selection_rewinds_before_the_queue_marker() {
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::RealtimeFollowUp,
-        task_intent: mimir_types::TaskIntent::AutoRoute,
+        task_intent: mimir_types::TaskIntent::Task,
         submission_key: None,
     };
     let queued = first_test_entry_id(
@@ -1119,23 +1112,16 @@ async fn active_leaf_selection_advances_to_appended_descendant_on_reload() {
     write_test_message_entry(&memory, "session-a", Message::user("continue"), None)
         .await
         .unwrap();
-    let selection_id = write_test_selected_mode_entry(
-        &memory,
-        "session-a",
-        SelectedMode::new(
-            mimir_types::TurnMode::Plan,
-            mimir_types::ModeSelectionOrigin::Requested,
-        ),
-    )
-    .await
-    .unwrap();
+    let mode_id = write_test_mode_entry(&memory, "session-a", SessionMode::Plan)
+        .await
+        .unwrap();
 
     let reloaded = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
     let messages = reloaded.load("session-a").await.unwrap();
 
     assert_eq!(
         reloaded.active_leaf_target("session-a").await.unwrap(),
-        SessionLeafTarget::Entry(selection_id)
+        SessionLeafTarget::Entry(mode_id)
     );
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[2].display_text(), "continue");

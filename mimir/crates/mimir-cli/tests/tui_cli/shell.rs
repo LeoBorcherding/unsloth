@@ -44,7 +44,8 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
     .unwrap();
     let mut tui = start(&sandbox);
     let _gates = ReleaseGatesOnDrop(&sandbox, &["second", "final"]);
-    prompt(&mut tui, &provider, "Exercise phased shell output.");
+    tui.type_text("Exercise phased shell output.");
+    tui.send(ENTER);
     provider.request_showing(|| tui.screen()).tool(
         "phases",
         "shell",
@@ -135,6 +136,7 @@ fn shell_live_frames_keep_output_style_through_completion_expand_and_resize() {
 
     assert_expansion_roundtrip_after_resize(&mut tui);
     quit(tui);
+    provider.assert_no_request();
     assert_durable_session_invariants(&sandbox);
 }
 
@@ -148,11 +150,8 @@ fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
     )
     .unwrap();
     let mut tui = start(&sandbox);
-    prompt(
-        &mut tui,
-        &provider,
-        "Run a quiet success, then a failing command.",
-    );
+    tui.type_text("Run a quiet success, then a failing command.");
+    tui.send(ENTER);
     provider
         .request_showing(|| tui.screen())
         .tool("quiet", "shell", &json!({"command":"true"}));
@@ -175,6 +174,7 @@ fn shell_success_omits_routine_completion_footer_but_failure_stays_visible() {
     assert_output_style(&frame, "FAILURE_OUTPUT");
     assert_success_preview(&frame, "true");
     quit(tui);
+    provider.assert_no_request();
 }
 
 #[test]
@@ -191,7 +191,8 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     .unwrap();
     let mut tui = start(&sandbox);
     let _gates = ReleaseGatesOnDrop(&sandbox, &["inspect", "finish"]);
-    prompt(&mut tui, &provider, "Start the retained fixture.");
+    tui.type_text("Start the retained fixture.");
+    tui.send(ENTER);
     provider.request_showing(|| tui.screen()).tool(
         "launch",
         "shell",
@@ -209,7 +210,8 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
     tui.wait_for_screen("The background fixture is running.");
     // A finished launch is frozen; the process runs on in the background.
     assert!(tui.screen().contains("Ran sh retained.sh"));
-    prompt(&mut tui, &provider, "Inspect that background fixture.");
+    tui.type_text("Inspect that background fixture.");
+    tui.send(ENTER);
     provider.request_showing(|| tui.screen()).tool(
         "inspect",
         "shell",
@@ -250,6 +252,7 @@ fn shell_pending_inspection_is_id_free_and_resolves_to_original_command() {
             .contains("Waiting for background terminal")
     );
     quit(tui);
+    provider.assert_no_request();
     assert_durable_session_invariants(&sandbox);
 }
 
@@ -336,18 +339,6 @@ fn start(sandbox: &ProcessSandbox) -> PtyProcess {
     let tui = PtyProcess::spawn(sandbox, &["--approve"], ROWS, COLS);
     tui.wait_for_screen("offline");
     tui
-}
-
-fn prompt(tui: &mut PtyProcess, provider: &ProviderServer, text: &str) {
-    tui.type_text(text);
-    tui.send(ENTER);
-    let routing = provider.request_showing(|| tui.screen());
-    assert!(
-        routing.body["messages"]
-            .to_string()
-            .contains("Mimir's mode router")
-    );
-    routing.text("MODE: [CODE]");
 }
 
 fn quit(mut tui: PtyProcess) {

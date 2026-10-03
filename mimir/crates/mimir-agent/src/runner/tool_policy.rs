@@ -1,6 +1,6 @@
 use mimir_tools::{Tool, ToolContext, ToolResult, ToolRetryPolicy};
 
-use crate::turn_mode::{SelectedMode, tool_policy as turn_tool_policy};
+use crate::{SessionMode, turn_mode::tool_policy as turn_tool_policy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolInvocationOrigin {
@@ -12,7 +12,7 @@ pub(super) enum ToolInvocationOrigin {
 
 /// Refuses a call the active mode or the tool's availability forbids.
 pub(super) fn availability_denial(
-    selection: SelectedMode,
+    selection: SessionMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
@@ -40,7 +40,7 @@ fn unavailable(tool: &dyn Tool, prefix: &str) -> ToolResult {
 
 /// Rechecks a call immediately before execution, after approval.
 pub(super) fn model_execution_denial(
-    selection: SelectedMode,
+    selection: SessionMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
@@ -56,7 +56,7 @@ pub(super) fn model_execution_denial(
 }
 
 fn mode_denial(
-    selection: SelectedMode,
+    selection: SessionMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
@@ -69,5 +69,5 @@ fn mode_denial(
         .get::<mimir_types::GoalContext>()
         .and_then(|goal| goal.controller.snapshot())
         .is_some_and(|record| record.phase == mimir_types::GoalPhase::Active);
-    turn_tool_policy::model_denial(selection.session_mode(), goal_running, tool)
+    turn_tool_policy::model_denial(selection, goal_running, tool)
 }

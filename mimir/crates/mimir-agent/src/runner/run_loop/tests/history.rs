@@ -120,10 +120,7 @@ async fn completed_history_stays_uncompressed_for_every_input_kind_below_pressur
             "realtime",
             RunInput::new("steer the current fix").realtime_follow_up(),
         ),
-        (
-            "subagent",
-            RunInput::boundary_follow_up([completion], []),
-        ),
+        ("subagent", RunInput::boundary_follow_up([completion], [])),
     ];
 
     for (kind, input) in inputs {
@@ -224,10 +221,13 @@ async fn stale_prepared_checkpoint_is_rebuilt_without_losing_session_changes() {
             .count(),
         1
     );
-    assert!(agent.messages().iter().any(|message| {
-        message.model_text().contains("external session update")
-    }), "fresh preparation must preserve the intervening session update");
-
+    assert!(
+        agent
+            .messages()
+            .iter()
+            .any(|message| { message.model_text().contains("external session update") }),
+        "fresh preparation must preserve the intervening session update"
+    );
 }
 
 #[tokio::test]
@@ -477,10 +477,7 @@ fn hidden_subagent_completion_does_not_gain_visible_fallback_text() {
         "Found the call graph",
     );
 
-    let input = effective_input_for_run(
-        &agent,
-        RunInput::boundary_follow_up([completion], []),
-    );
+    let input = effective_input_for_run(&agent, RunInput::boundary_follow_up([completion], []));
 
     assert!(input.visible_text().is_empty());
     assert_eq!(input.subagent_completions().len(), 1);
@@ -560,8 +557,7 @@ async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
     });
 
     let events =
-        collect_stream_events_input(agent, RunInput::boundary_follow_up([completion], []))
-            .await;
+        collect_stream_events_input(agent, RunInput::boundary_follow_up([completion], [])).await;
     assert!(
         matches!(
             events.last(),
@@ -596,27 +592,20 @@ async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
 }
 
 #[tokio::test]
-async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
+async fn hidden_subagent_completion_uses_explicit_mode_when_saved_mode_differs() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    persist_test_mode(
-        &memory,
-        "incompatible-completion",
-        selected_mode(
-            crate::turn_mode::TurnMode::Plan,
-            crate::turn_mode::ModeSelectionOrigin::Persisted,
-        ),
-    )
-    .await;
+    persist_test_mode(&memory, "configured-completion", SessionMode::Plan).await;
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
             .memory(memory)
-            .session_id("incompatible-completion")
+            .session_id("configured-completion")
             .build()
             .expect("agent should build"),
     );
+    agent.set_mode(SessionMode::Build);
 
     let events = collect_stream_events_input(
         Arc::clone(&agent),
@@ -626,11 +615,18 @@ async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
 
     assert_eq!(captured.requests().len(), 1);
     assert!(
-        crate::runner::retained_context::text(&captured.requests()[0]).contains("You are operating in [CODE] mode.")
+        crate::runner::retained_context::text(&captured.requests()[0])
+            .contains("You are operating in [BUILD] mode.")
     );
-    assert_eq!(agent.selected_mode(), Some(active_code_selection()));
+    assert_eq!(agent.recorded_mode(), Some(SessionMode::Build));
     assert!(events.iter().any(|event| {
-        matches!(event, SessionEvent::Turn(TurnEvent::ModeSelected { selected, .. }) if *selected == active_code_selection())
+        matches!(
+            event,
+            SessionEvent::Turn(TurnEvent::ModeSelected {
+                mode: SessionMode::Build,
+                ..
+            })
+        )
     }));
 }
 
@@ -701,7 +697,6 @@ async fn active_checkpoint_stops_at_hard_deadline() {
         &graceful_cancel,
         &execution,
         "timeout test",
-
         false,
     )
     .await
@@ -791,7 +786,6 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         &CancellationToken::new(),
         &ExecutionController::new(None),
         "status preservation test",
-
         false,
     )
     .await
@@ -860,7 +854,7 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         1,
         &mut guidance,
         &mut tool_state,
-        &active_code_selection(),
+        &SessionMode::Build,
         &ExecutionController::new(None),
         &graceful_cancel,
     )
@@ -986,7 +980,7 @@ async fn repeated_provider_overflow_does_not_retry_checkpoint_twice() {
         1,
         &mut guidance,
         &mut tool_state,
-        &active_code_selection(),
+        &SessionMode::Build,
         &ExecutionController::new(None),
         &graceful_cancel,
     )
@@ -1041,7 +1035,7 @@ async fn context_overflow_rebuild_is_attributed_as_retry() {
         1,
         &mut guidance,
         &mut tool_state,
-        &active_code_selection(),
+        &SessionMode::Build,
         &ExecutionController::new(None),
         &graceful_cancel,
     )
@@ -1133,7 +1127,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
     let graceful_cancel = CancellationToken::new();
     let mut guidance = GuidanceQueue::new();
     let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
-    let selection = active_code_selection();
+    let selection = SessionMode::Build;
 
     stream_model_turn(
         &agent,
@@ -1210,7 +1204,7 @@ async fn execution_state_uses_repaired_request_frame() {
     let graceful_cancel = CancellationToken::new();
     let mut guidance = GuidanceQueue::new();
     let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
-    let selection = active_code_selection();
+    let selection = SessionMode::Build;
 
     stream_model_turn(
         &agent,
@@ -1408,7 +1402,7 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
             .unwrap();
     // Planning input is not rewritten; the lifecycle reaches the model through
     // the plan_lifecycle runtime section instead.
-    assert_eq!(prepared.task_intent(), &TaskIntent::AutoRoute);
+    assert_eq!(prepared.task_intent(), &TaskIntent::Task);
     assert_eq!(
         warm.latest_plan_lifecycle().unwrap().status,
         PlanLifecycleStatus::SavedStopped
@@ -1421,7 +1415,7 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
         prepare_plan_input_for_run(&cold, RunInput::new("Plan another task"), SessionMode::Plan)
             .await
             .unwrap();
-    assert_eq!(restored.task_intent(), &TaskIntent::AutoRoute);
+    assert_eq!(restored.task_intent(), &TaskIntent::Task);
     assert_eq!(
         cold.latest_plan_lifecycle().unwrap().status,
         PlanLifecycleStatus::SavedStopped
@@ -1520,5 +1514,5 @@ async fn accepted_plan_lifecycle_follows_actual_run_outcomes_without_a_frontend(
         prepare_plan_input_for_run(&cold, RunInput::new("Plan a new task"), SessionMode::Plan)
             .await
             .unwrap();
-    assert!(matches!(fresh.task_intent(), TaskIntent::AutoRoute));
+    assert!(matches!(fresh.task_intent(), TaskIntent::Task));
 }

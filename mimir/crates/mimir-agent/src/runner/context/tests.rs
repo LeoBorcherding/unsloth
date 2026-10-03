@@ -163,11 +163,13 @@ fn request_is_constructed_once_after_context_framing() {
         })
         .build()
         .unwrap();
-    let selection = crate::turn_mode::default_selection_for_session_mode(agent.mode())
-        .resolve(crate::turn_mode::ModeSelectionOrigin::Default)
-        .unwrap();
     ContextManager::new(&agent)
-        .build_request(&[], selection, None, &crate::ExecutionController::new(None))
+        .build_request(
+            &[],
+            agent.mode(),
+            None,
+            &crate::ExecutionController::new(None),
+        )
         .unwrap();
     assert_eq!(cache_policy_calls.load(Ordering::Relaxed), 1);
 }

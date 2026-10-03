@@ -286,7 +286,7 @@ pub(super) async fn prepare_plan_input_for_run(
 ) -> Result<RunInput> {
     let planning = input.targets_plan(requested_mode);
     let continuing_implementation = requested_mode == crate::SessionMode::Build
-        && matches!(input.task_intent(), TaskIntent::AutoRoute);
+        && matches!(input.task_intent(), TaskIntent::Task);
     if !planning && !continuing_implementation {
         return Ok(input);
     }

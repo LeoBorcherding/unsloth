@@ -4,10 +4,10 @@ use mimir_types::{Message, PromptIntent, text::truncate_middle_with_marker};
 
 use crate::RunInput;
 
-use super::router::{
-    ROUTER_MAX_RECENT_MESSAGE_CHARS, ROUTER_MAX_RECENT_MESSAGES, ROUTER_MAX_TASK_CHARS,
-    ROUTER_TRUNCATION_MARKER,
-};
+const MAX_TASK_CHARS: usize = 6_000;
+const MAX_RECENT_MESSAGES: usize = 6;
+const MAX_RECENT_MESSAGE_CHARS: usize = 1_000;
+const TRUNCATION_MARKER: &str = "\n...[middle truncated]...\n";
 
 const MAX_ACCEPTANCE_GUIDANCE_CHARS: usize = 1_400;
 
@@ -25,11 +25,8 @@ pub(crate) struct AcceptanceGuidance {
 
 impl AcceptanceGuidance {
     pub(crate) fn select(input: &RunInput, messages: &[Message]) -> Option<Self> {
-        let current = truncate_middle_with_marker(
-            input.visible_text(),
-            ROUTER_MAX_TASK_CHARS,
-            ROUTER_TRUNCATION_MARKER,
-        );
+        let current =
+            truncate_middle_with_marker(input.visible_text(), MAX_TASK_CHARS, TRUNCATION_MARKER);
         let mut signal = current.clone();
         if uses_recent_context(input.prompt_intent(), &current) {
             for message in bounded_recent_messages(messages) {
@@ -118,14 +115,14 @@ fn bounded_recent_messages(messages: &[Message]) -> Vec<String> {
                 (!content.trim().is_empty()).then(|| {
                     truncate_middle_with_marker(
                         &content,
-                        ROUTER_MAX_RECENT_MESSAGE_CHARS,
-                        ROUTER_TRUNCATION_MARKER,
+                        MAX_RECENT_MESSAGE_CHARS,
+                        TRUNCATION_MARKER,
                     )
                 })
             }
             Message::System(_) | Message::ToolResult(_) => None,
         })
-        .take(ROUTER_MAX_RECENT_MESSAGES)
+        .take(MAX_RECENT_MESSAGES)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()

@@ -13,7 +13,7 @@ use super::{
     tool_interception::{Bounded, run_tool_post_execution, run_tool_pre_execution},
     tool_policy::{self, ToolInvocationOrigin},
 };
-use crate::{Agent, turn_mode::SelectedMode};
+use crate::{Agent, SessionMode};
 
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
 
@@ -68,7 +68,7 @@ impl ToolInvocationBroker {
         catalog: mimir_tools::ToolCatalogView,
         interception: crate::AgentInterception,
         runtime: Arc<crate::ToolExecutionRuntime>,
-        mode_selection: SelectedMode,
+        mode: SessionMode,
     ) -> Self {
         Self {
             catalog,
@@ -78,7 +78,7 @@ impl ToolInvocationBroker {
                 turn: 0,
                 message_count: 0,
                 origin: ToolInvocationOrigin::Plugin,
-                mode_selection,
+                mode,
                 invocation_deadline: None,
             },
             nested_call_count: Arc::new(AtomicUsize::new(0)),
@@ -110,7 +110,7 @@ pub(super) struct ToolBatchMetadata {
     pub(super) turn: u32,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
-    pub(super) mode_selection: SelectedMode,
+    pub(super) mode: SessionMode,
 
     pub(super) invocation_deadline: Option<mimir_tools::InvocationDeadline>,
 }
@@ -134,7 +134,7 @@ fn batch_request(
     let invocation_id = uuid::Uuid::new_v4().to_string();
     tool_ctx.invocation_id = Some(invocation_id.clone());
     tool_ctx.invocation_deadline = metadata.invocation_deadline;
-    tool_ctx.session_mode = metadata.mode_selection.session_mode();
+    tool_ctx.session_mode = metadata.mode;
     if let Some(events) = tool_ctx.extensions.get::<crate::SessionEventEmitter>() {
         events.attach(&tool_ctx);
     }
@@ -152,7 +152,7 @@ fn batch_request(
         turn: metadata.turn,
         message_count: metadata.message_count,
         origin: metadata.origin,
-        mode_selection: metadata.mode_selection,
+        mode: metadata.mode,
     };
     (request, nested_artifacts)
 }
@@ -325,7 +325,7 @@ impl ToolInvocationBroker {
             turn: metadata.turn,
             message_count: metadata.message_count,
             origin: ToolInvocationOrigin::Plugin,
-            mode_selection: metadata.mode_selection,
+            mode: metadata.mode,
         };
         let execution = if request.tool_name == mimir_tools::tool_names::FINISH_GOAL {
             let input = request.tool_input.clone();
@@ -470,7 +470,7 @@ pub(super) struct ToolRunRequest {
     pub(super) turn: u32,
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
-    pub(super) mode_selection: SelectedMode,
+    pub(super) mode: SessionMode,
 }
 
 #[expect(
@@ -536,12 +536,9 @@ async fn run_single_tool(
     executed_input = request.tool_input.clone();
     request.presentation = tool.presentation(&executed_input);
 
-    if let Some(result) = tool_policy::availability_denial(
-        request.mode_selection,
-        tool,
-        request.origin,
-        &request.tool_ctx,
-    ) {
+    if let Some(result) =
+        tool_policy::availability_denial(request.mode, tool, request.origin, &request.tool_ctx)
+    {
         return finish_tool_execution_observed(request, executed_input, result, start).await;
     }
 
@@ -568,7 +565,7 @@ async fn run_single_tool(
         request.tool_name.clone(),
         pre.input,
     );
-    let mode_selection = request.mode_selection;
+    let mode = request.mode;
     let origin = request.origin;
     let executable = pinned.clone();
 
@@ -581,7 +578,7 @@ async fn run_single_tool(
     let guard_context = host_context.clone();
     let execution_guard = Arc::new(move |effective: &crate::ToolExecution| {
         invocation_guard_error(
-            mode_selection,
+            mode,
             origin,
             &guard_tool,
             effective.input(),
@@ -743,7 +740,7 @@ pub(super) fn tool_presentation(
 }
 
 fn invocation_guard_error(
-    mode_selection: SelectedMode,
+    mode: SessionMode,
     origin: ToolInvocationOrigin,
     tool: &mimir_tools::PinnedTool,
     input: &serde_json::Value,
@@ -756,9 +753,7 @@ fn invocation_guard_error(
                 .with_retry_policy(ToolRetryPolicy::ContractRejected),
         );
     }
-    if let Some(result) =
-        tool_policy::model_execution_denial(mode_selection, tool.tool(), origin, context)
-    {
+    if let Some(result) = tool_policy::model_execution_denial(mode, tool.tool(), origin, context) {
         return Some(result);
     }
     if approved_input.is_some_and(|approved| approved != input) {

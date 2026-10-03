@@ -18,9 +18,7 @@ use mimir_tools::{
     Extensions, FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext,
     ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolResult, ToolRuntimeState,
 };
-use mimir_types::{
-    BuildSubmode, ModeCandidates, Role, SessionMode, StopReason, StreamEvent, TurnMode, Usage,
-};
+use mimir_types::{Role, SessionMode, StopReason, StreamEvent, Usage};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use super::*;
@@ -385,11 +383,72 @@ async fn plan_continuation_checks_current_mode_without_consuming_completion() {
         }
         assert!(runs.completion_is_pending(&id));
         let mut attempt = continuation_request(launch("continue in Plan", true, 10));
-        attempt.parent_context.parent_session_mode = SessionMode::Plan;
+        attempt.parent_context.parent_mode = SessionMode::Plan;
         let error = runs.continue_handle(&id, attempt).unwrap_err();
         assert!(error.contains("not Plan-eligible"), "{error}");
         assert!(runs.completion_is_pending(&id));
         assert_eq!(runs.session_worker_presentations()[0].attempt, Some(1));
+    }
+}
+#[tokio::test]
+async fn read_only_continuation_tracks_parent_build_plan_and_build_without_rebuilding() {
+    let runs = SubagentRuns::new("read-only-continuation", 1, |_| {});
+    let provider = RepeatingTextProvider::new("evidence found", StopReason::EndTurn);
+    let observed_provider = provider.clone();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let observed_builds = builds.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        let builds = builds.clone();
+        async move {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Agent::builder()
+                .provider(provider)
+                .model("test-model")
+                .role_prompt(crate::subagents::definition::EXPLORE_PROMPT)
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+    let mut child = launch("inspect read-only flow", false, 10);
+    child.plan_eligible = true;
+    let id = runs.launch(child).unwrap().id;
+    assert_eq!(
+        wait_outcome(&runs, &id).await.snapshot.status,
+        SubagentRunStatus::Completed
+    );
+
+    for mode in [SessionMode::Plan, SessionMode::Build] {
+        let mut attempt = continuation_request(launch("continue inspection", false, 10));
+        attempt.parent_context.parent_mode = mode;
+        runs.continue_handle(&id, attempt).unwrap();
+        assert_eq!(
+            wait_outcome(&runs, &id).await.snapshot.status,
+            SubagentRunStatus::Completed
+        );
+    }
+
+    assert_eq!(observed_builds.load(Ordering::SeqCst), 1);
+    let requests = observed_provider.requests();
+    assert_eq!(requests.len(), 3, "one provider request per attempt");
+    for (request, expected) in requests.iter().zip(["BUILD", "PLAN", "BUILD"]) {
+        let mode = request
+            .messages
+            .iter()
+            .filter_map(|message| mimir_test_support::runtime_context_update(&message.model_text()))
+            .filter_map(|update| update.sections.get("mode").cloned().flatten())
+            .next_back()
+            .expect("each mode switch delivers its effective mode");
+        assert!(mode.contains(&format!("You are operating in [{expected}] mode")));
+        assert!(
+            request
+                .instructions
+                .stable
+                .as_deref()
+                .unwrap()
+                .contains(crate::subagents::definition::EXPLORE_PROMPT)
+        );
     }
 }
 
@@ -942,6 +1001,65 @@ fn production_ownership_fixture(
     crate::subagents::runtime::configure(&runs, &connection, &builder, &HashMap::new(), false);
     (temp, session, connection, runs, builder)
 }
+#[tokio::test]
+async fn read_only_profiles_keep_permissions_and_only_use_plan_for_a_plan_parent() {
+    let (_temp, _session, _connection, runs, _builder) = production_ownership_fixture(
+        "read-only-profile-modes",
+        1,
+        Arc::new(RepeatingTextProvider::new("findings", StopReason::EndTurn)),
+    );
+    let catalog = runs.inner.catalog.read().unwrap().clone();
+    for mode in [SessionMode::Build, SessionMode::Plan] {
+        for role in [
+            mimir_types::SubagentRole::Explore,
+            mimir_types::SubagentRole::Plan,
+            mimir_types::SubagentRole::Review,
+        ] {
+            let mut attempt = continuation_request(launch("inspect profile", false, 10));
+            attempt.operation = DelegationOperation::Launch;
+            attempt.parent_context.parent_mode = mode;
+            let resolved = catalog
+                .resolve(SubagentRequest {
+                    agent: role.as_str().to_string(),
+                    launch_overrides: SubagentLaunchOverrides::default(),
+                    attempt,
+                    plan_mode: mode == SessionMode::Plan,
+                })
+                .unwrap();
+            assert_eq!(resolved.mode, mode);
+            assert!(resolved.plan_eligible);
+            assert_eq!(resolved.role, Some(role));
+            assert_eq!(
+                resolved.role_prompt,
+                crate::subagents::definition::builtins()
+                    .into_iter()
+                    .find(|(_, descriptor)| descriptor.role == Some(role))
+                    .unwrap()
+                    .1
+                    .instructions
+            );
+            for forbidden in [
+                mimir_tools::tool_names::WRITE_FILE,
+                mimir_tools::tool_names::EDIT_FILE,
+            ] {
+                assert!(
+                    !resolved
+                        .effective_tools
+                        .iter()
+                        .any(|name| name == forbidden)
+                );
+            }
+            assert_eq!(
+                resolved
+                    .effective_tools
+                    .iter()
+                    .any(|name| name == mimir_tools::tool_names::SHELL),
+                role == mimir_types::SubagentRole::Review,
+                "only Review retains its read-only Git inspection shell"
+            );
+        }
+    }
+}
 
 async fn wait_for_agent_owner_count(agent: &std::sync::Weak<Agent>, expected_maximum: usize) {
     tokio::time::timeout(TEST_TIMEOUT, async {
@@ -1034,12 +1152,11 @@ pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) 
                 current_request: format!("Complete {description}"),
                 references: Vec::new(),
                 skills: Vec::new(),
-                task_intent: TaskIntent::CodeTask,
+                task_intent: TaskIntent::Task,
                 plan_markdown: None,
                 plan_artifact: None,
                 issue_updates: Vec::new(),
-                parent_session_mode: SessionMode::Build,
-                parent_turn_mode: TurnMode::Build(BuildSubmode::Code),
+                parent_mode: SessionMode::Build,
             },
             description: description.to_string(),
 
@@ -1058,7 +1175,8 @@ pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) 
         role_context: None,
         working_dir: std::env::current_dir().expect("test working directory"),
         role_prompt: "Return the requested test result.".to_string(),
-        mode_selection: mimir_agent::turn_mode::code_task_selection(),
+        mode: SessionMode::Build,
+        plan_eligible: false,
         connection: test_connection(),
         effective_tools: Vec::new(),
         mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
@@ -1310,7 +1428,6 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
-            classifier_connection: None,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
@@ -1409,7 +1526,6 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
-            classifier_connection: None,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
@@ -3042,7 +3158,7 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
 }
 
 #[tokio::test]
-async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
+async fn read_only_launch_uses_build_and_a_separate_role_block() {
     let runs = SubagentRuns::new("read-only-session", 1, |_| {});
     let provider = RepeatingTextProvider::new("evidence found", StopReason::EndTurn);
     let observed_provider = provider.clone();
@@ -3060,7 +3176,7 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
         }
     });
     let mut child = launch("inspect read-only flow", false, 3);
-    child.mode_selection = ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate));
+    child.plan_eligible = true;
 
     let run_id = runs.launch(child).expect("read-only run should launch").id;
     assert_eq!(
@@ -3086,10 +3202,9 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     let context = &updates[0];
     assert!(context.reset);
     let mode = context.sections["mode"].as_deref().unwrap();
-    assert!(mode.contains("You are operating in [INVESTIGATE] mode."));
-    assert!(!mode.contains("[CODE] - Code Mode"));
+    assert!(mode.contains("You are operating in [BUILD] mode."));
     let system = request.instructions.stable.as_deref().unwrap();
-    assert!(!system.contains("You are operating in [INVESTIGATE] mode."));
+    assert!(!system.contains("You are operating in [BUILD] mode."));
     assert!(request.instructions.request_local.is_none());
     let role = system
         .find("### YOUR ROLE\nexplore role marker")

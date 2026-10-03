@@ -175,7 +175,13 @@ const REPORT: &str = "## Outcome\nThe change is delivered.";
 fn request_text(request: &CompletionRequest) -> String {
     let mut text = request.instructions.stable.clone().unwrap_or_default();
     text.push('\n');
-    text.push_str(request.instructions.request_local.as_deref().unwrap_or_default());
+    text.push_str(
+        request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default(),
+    );
     for message in &request.messages {
         text.push('\n');
         text.push_str(&message.model_text());
@@ -294,14 +300,26 @@ async fn goal_accept_requests_the_closing_report_then_ends_the_run() {
         .session_id("goal-accept")
         .build()
         .unwrap();
+    agent.set_mode(SessionMode::Plan);
     let (input, controller) = goal_input();
 
-    let output = run_agent(&agent, input).await.expect("goal should complete");
+    let output = run_agent(&agent, input)
+        .await
+        .expect("goal should complete");
 
     let requests = captured.requests();
     assert_eq!(requests.len(), 3, "work, review, closing report");
+    assert_eq!(agent.recorded_mode(), Some(SessionMode::Build));
+    assert!(
+        crate::runner::retained_context::text(&requests[0])
+            .contains("You are operating in [BUILD] mode.")
+    );
     let review = requests[1].messages[0].display_text();
-    assert!(review.contains("1. Requirement: Deliver the change\n   Evidence: cargo test passed (12 tests)"));
+    assert!(
+        review.contains(
+            "1. Requirement: Deliver the change\n   Evidence: cargo test passed (12 tests)"
+        )
+    );
     assert!(request_text(&requests[2]).contains("Write your closing report to the user now"));
     assert_eq!(output.text(), REPORT);
     assert_eq!(output.stop_reason, StopReason::EndTurn);
@@ -314,6 +332,7 @@ async fn goal_accept_requests_the_closing_report_then_ends_the_run() {
         .project_session("goal-accept", mimir_memory::SessionLeafTarget::Default)
         .await
         .unwrap();
+    assert_eq!(projection.mode, Some(SessionMode::Build));
     let persisted = projection.goal.clone().expect("goal is persisted");
     assert_eq!(persisted.phase, mimir_types::GoalPhase::Complete);
     assert_eq!(persisted.completion, Some(completion));
@@ -331,7 +350,9 @@ async fn goal_natural_stop_continues_with_a_plain_request() {
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    run_agent(&agent, input).await.expect("goal should complete");
+    run_agent(&agent, input)
+        .await
+        .expect("goal should complete");
 
     let record = controller.snapshot().unwrap();
     assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
@@ -356,16 +377,22 @@ async fn goal_gap_keeps_the_goal_active_until_the_gap_is_closed() {
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    run_agent(&agent, input).await.expect("goal should complete");
+    run_agent(&agent, input)
+        .await
+        .expect("goal should complete");
 
     let requests = captured.requests();
     assert_eq!(requests.len(), 6);
     assert!(request_text(&requests[2]).contains("Not complete yet: show the focused regression"));
     let retained = crate::runner::retained_context::text(&requests[2]);
-    assert!(retained.contains(r#""reviewGap":"show the focused regression""#), "{retained}");
-    assert!(request_text(&requests[3]).contains(
-        "The completion review is still waiting on: show the focused regression"
-    ));
+    assert!(
+        retained.contains(r#""reviewGap":"show the focused regression""#),
+        "{retained}"
+    );
+    assert!(
+        request_text(&requests[3])
+            .contains("The completion review is still waiting on: show the focused regression")
+    );
     assert!(
         requests[4].messages[0]
             .display_text()
@@ -396,15 +423,21 @@ async fn goal_review_failure_pauses_and_keeps_the_review_usage() {
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    let output = run_agent(&agent, input).await.expect("failed review should settle");
+    let output = run_agent(&agent, input)
+        .await
+        .expect("failed review should settle");
 
     let record = controller.snapshot().unwrap();
     assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
     assert_eq!(record.cause, mimir_types::GoalCause::ReviewUnavailable);
     assert_eq!(captured.requests().len(), 2, "a paused goal ends the run");
     assert_eq!(output.usage.cache_read_tokens, 31);
-    assert!(output.tool_calls.iter().any(|call| call.is_error
-        && call.result.contains("the goal is paused until the user resumes it")));
+    assert!(output.tool_calls.iter().any(|call| {
+        call.is_error
+            && call
+                .result
+                .contains("the goal is paused until the user resumes it")
+    }));
 }
 
 #[tokio::test]
@@ -520,7 +553,8 @@ async fn goal_edit_during_review_discards_the_stale_verdict() {
         .edit(reviewing.revision, "Deliver the revised change".to_string())
         .unwrap();
     release.notify_one();
-    let output = wait_for_stream_completion(&mut stream, "fresh completion after stale accept").await;
+    let output =
+        wait_for_stream_completion(&mut stream, "fresh completion after stale accept").await;
 
     assert!(request_text(&captured.requests()[2]).contains("The goal changed during the review"));
     assert!(output.goal_completion.is_some());
@@ -568,7 +602,9 @@ async fn goal_steering_waits_for_the_review_and_joins_the_report_request() {
     assert!(requests[2].messages.iter().any(|message| {
         message.role() == Role::User
             && message.model_text().contains("<real_time_follow_up>")
-            && message.display_text().contains("also mention the public API")
+            && message
+                .display_text()
+                .contains("also mention the public API")
     }));
 }
 
@@ -597,7 +633,9 @@ async fn goal_rounds_without_work_pause_the_goal_and_real_tool_use_resets_the_co
         .unwrap();
     let (input, controller) = goal_input();
 
-    run_agent(&agent, input).await.expect("a stalled goal pauses");
+    run_agent(&agent, input)
+        .await
+        .expect("a stalled goal pauses");
 
     let requests = captured.requests();
     assert_eq!(requests.len(), 7);
@@ -638,7 +676,9 @@ async fn resumed_goal_carries_the_open_review_gap() {
         goal: mimir_types::GoalContext::with_controller(record.id, None, controller.clone()),
     });
 
-    let output = run_agent(&agent, input).await.expect("resumed goal should run");
+    let output = run_agent(&agent, input)
+        .await
+        .expect("resumed goal should run");
 
     assert!(output.goal_completion.is_some());
     assert!(

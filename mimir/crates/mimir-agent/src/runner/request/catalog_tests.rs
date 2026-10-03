@@ -32,10 +32,7 @@ async fn build_request_after_configured_provider_withdrawal_returns_error_withou
         &agent,
         vec![Message::user("withdrawn provider")],
         Vec::new(),
-        SelectedMode::new(
-            TurnMode::Build(BuildSubmode::Code),
-            crate::turn_mode::ModeSelectionOrigin::Requested,
-        ),
+        SessionMode::Build,
         &ExecutionController::new(None),
         agent.prompt_context.snapshot(),
     );

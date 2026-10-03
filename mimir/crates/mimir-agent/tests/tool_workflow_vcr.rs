@@ -54,7 +54,7 @@ async fn exercise(
     } else {
         "Find the single notes/*.txt file with search_paths_by_glob (path '.', pattern 'notes/*.txt'). Then read that discovered file using read_file. Use each tool exactly once, in that order. Reply with only the file's exact text, without formatting."
     };
-    let output = agent.run(RunInput::code_task(prompt)).await?;
+    let output = agent.run(RunInput::new(prompt)).await?;
     // Reopen the store from disk rather than trusting the agent's in-memory history.
     drop(agent);
     drop(memory);

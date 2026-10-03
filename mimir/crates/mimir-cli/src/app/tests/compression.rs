@@ -198,10 +198,7 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
             session_id,
             mimir_memory::SessionAppendParent::Active,
             &[
-                mimir_memory::SessionAppendItem::SelectedMode(mimir_types::SelectedMode::new(
-                    mimir_types::TurnMode::Plan,
-                    mimir_types::ModeSelectionOrigin::Requested,
-                )),
+                mimir_memory::SessionAppendItem::Mode(mimir_types::SessionMode::Plan),
                 mimir_memory::SessionAppendItem::PlanLifecycle(lifecycle.clone()),
             ],
         )

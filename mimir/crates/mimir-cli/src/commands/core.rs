@@ -181,7 +181,7 @@ pub fn init_run_input(focus: Option<&str>) -> RunInput {
     } else {
         format!("{}\n\n## User Focus\n{focus}", INIT_PROMPT.trim_end())
     };
-    RunInput::code_task(prompt)
+    RunInput::new(prompt)
 }
 
 #[cfg(test)]
@@ -226,6 +226,6 @@ mod tests {
     fn init_builder_preserves_focus() {
         let input = init_run_input(Some("  api docs  "));
         assert!(input.visible_text().contains("## User Focus\napi docs"));
-        assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::CodeTask);
+        assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::Task);
     }
 }

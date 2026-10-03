@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mimir_types::{
-    Message, PromptCommandSubagentCompletion, Result, SelectedMode, Usage, WorkspaceRuntimeState,
+    Message, PromptCommandSubagentCompletion, Result, SessionMode, Usage, WorkspaceRuntimeState,
 };
 
 use super::{
@@ -13,9 +13,9 @@ use super::{
     projection::project_entries,
     reducers::{
         active_branch_state_from_path, active_file_context_records_from_path,
-        active_plan_lifecycle_from_path, active_selected_mode_from_path,
-        current_run_lifecycle_from_path, latest_plan_lifecycle_from_path,
-        pending_prompt_commands_from_path, prompt_commands_from_path, run_lifecycles_from_path,
+        active_mode_from_path, active_plan_lifecycle_from_path, current_run_lifecycle_from_path,
+        latest_plan_lifecycle_from_path, pending_prompt_commands_from_path,
+        prompt_commands_from_path, run_lifecycles_from_path,
     },
     tree_rows::tree_rows_from_entries,
 };
@@ -39,7 +39,7 @@ pub struct SessionProjectionSnapshot {
     pub latest_compaction: Option<super::ProjectedCompaction>,
     pub model_messages: Vec<Message>,
     pub display_items: Vec<SessionDisplayEntry>,
-    pub selected_mode: Option<SelectedMode>,
+    pub mode: Option<SessionMode>,
     pub branch_state: Option<mimir_types::SessionBranchState>,
     pub plan_lifecycle: Option<SessionPlanLifecycle>,
     pub latest_plan_lifecycle: Option<SessionPlanLifecycle>,
@@ -228,7 +228,7 @@ impl SessionProjectionSnapshot {
             active_path.iter().filter_map(|entry| entry.message()),
         );
         let display_items = display_items_from_path(active_path);
-        let selected_mode = active_selected_mode_from_path(active_path);
+        let mode = active_mode_from_path(active_path);
         let branch_state = active_branch_state_from_path(active_path);
         let plan_lifecycle = active_plan_lifecycle_from_path(active_path);
         let latest_plan_lifecycle = latest_plan_lifecycle_from_path(active_path);
@@ -254,7 +254,7 @@ impl SessionProjectionSnapshot {
             latest_compaction: super::projection::latest_compaction(active_path),
             model_messages,
             display_items,
-            selected_mode,
+            mode,
             branch_state,
             plan_lifecycle,
             latest_plan_lifecycle,

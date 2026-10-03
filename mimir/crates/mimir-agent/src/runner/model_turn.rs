@@ -6,11 +6,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, ExecutionController,
+    Agent, ExecutionController, SessionMode,
     context_analyzer::{CONTEXT_SAFETY_TOKENS, ContextAnalysis},
     contract::RequestGuidance,
     events::{AgentControl, SessionEvent},
-    turn_mode::SelectedMode,
 };
 
 use super::{
@@ -259,7 +258,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     graceful_cancel: &CancellationToken,
     turn: u32,
     tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
     request_guidance: &mut [RequestGuidance],
     guidance_names: &mut [String],
@@ -298,13 +297,8 @@ async fn checkpoint_and_rebuild_after_overflow(
         }
         _ => None,
     };
-    let (mut request_bundle, mut analysis, context_window) = build_request_frame(
-        agent,
-        request_guidance,
-        *selection,
-        prompt_context,
-        execution,
-    )?;
+    let (mut request_bundle, mut analysis, context_window) =
+        build_request_frame(agent, request_guidance, *mode, prompt_context, execution)?;
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
 
     if let Some(projection) = checkpoint_projection {
@@ -342,14 +336,14 @@ async fn checkpoint_and_rebuild_after_overflow(
 fn build_request_frame(
     agent: &Agent,
     request_guidance: &[RequestGuidance],
-    selection: SelectedMode,
+    mode: SessionMode,
     prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
     execution: &ExecutionController,
 ) -> Result<(request::CompletionRequestBundle, ContextAnalysis, u64)> {
     let (request_bundle, analysis) = context_frame::build_analyzed_request(
         agent,
         request_guidance,
-        selection,
+        mode,
         Some(prompt_context),
         execution,
     )?;
@@ -377,14 +371,14 @@ impl ModelTurnState {
     fn rebuild_request(
         &mut self,
         agent: &Agent,
-        selection: SelectedMode,
+        mode: SessionMode,
         execution: &ExecutionController,
     ) -> Result<()> {
         let prompt_context = self.request_bundle.prompt_context.clone();
         (self.request_bundle, self.analysis, self.context_window) = build_request_frame(
             agent,
             &self.request_guidance,
-            selection,
+            mode,
             &prompt_context,
             execution,
         )?;
@@ -503,7 +497,7 @@ fn assembled_overflow_error(input_tokens: u64, context_window: u64, reason: &str
 async fn apply_assembled_checkpoint_outcome(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    selection: SelectedMode,
+    mode: SessionMode,
     execution: &ExecutionController,
     outcome: crate::HistoryCompressionOutcome,
     before_checkpoint_tokens: u64,
@@ -514,7 +508,7 @@ async fn apply_assembled_checkpoint_outcome(
         crate::HistoryCompressionOutcome::TimeUnavailable => None,
         _ => return Ok(()),
     };
-    state.rebuild_request(agent, selection, execution)?;
+    state.rebuild_request(agent, mode, execution)?;
     if let Some(projection) = projection {
         crate::history_compression::HistoryProcessor::record_measurement(
             agent,
@@ -545,18 +539,13 @@ async fn prepare_model_turn(
     turn: u32,
     guidance: &mut GuidanceQueue,
     tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
 ) -> Result<ModelTurnPreparation> {
     let (request_guidance, guidance_names) = prepare_request_guidance(agent, guidance);
     let prompt_context = tool_state.prompt_context_for_request(agent);
-    let (request_bundle, analysis, context_window) = build_request_frame(
-        agent,
-        &request_guidance,
-        *selection,
-        &prompt_context,
-        execution,
-    )?;
+    let (request_bundle, analysis, context_window) =
+        build_request_frame(agent, &request_guidance, *mode, &prompt_context, execution)?;
     if let Some(completion) =
         initial_cancellation(agent, run_cancel, graceful_cancel, &request_bundle.model)?
     {
@@ -597,7 +586,7 @@ async fn prepare_model_turn(
         apply_assembled_checkpoint_outcome(
             agent,
             event_tx,
-            *selection,
+            *mode,
             execution,
             outcome,
             before_checkpoint_tokens,
@@ -657,7 +646,7 @@ pub(super) async fn stream_model_turn(
     turn: u32,
     guidance: &mut GuidanceQueue,
     tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
     graceful_cancel: &CancellationToken,
 ) -> Result<CompletionResponse> {
@@ -669,7 +658,7 @@ pub(super) async fn stream_model_turn(
         turn,
         guidance,
         tool_state,
-        selection,
+        mode,
         execution,
     )
     .await?
@@ -694,7 +683,7 @@ pub(super) async fn stream_model_turn(
             graceful_cancel,
             turn,
             tool_state,
-            selection,
+            mode,
             execution,
             &mut state,
         )
@@ -721,7 +710,7 @@ async fn advance_model_turn(
     graceful_cancel: &CancellationToken,
     turn: u32,
     tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
     state: &mut ModelTurnState,
 ) -> Result<Option<CompletionResponse>> {
@@ -753,7 +742,7 @@ async fn advance_model_turn(
             graceful_cancel,
             turn,
             tool_state,
-            selection,
+            mode,
             execution,
             state,
             error,
@@ -942,7 +931,7 @@ async fn recover_failed_attempt(
     graceful_cancel: &CancellationToken,
     turn: u32,
     tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
     state: &mut ModelTurnState,
     error: MimirError,
@@ -956,7 +945,7 @@ async fn recover_failed_attempt(
             graceful_cancel,
             turn,
             tool_state,
-            selection,
+            mode,
             execution,
             state,
             &error,
@@ -995,7 +984,7 @@ async fn recover_failed_attempt(
         graceful_cancel,
         turn,
         tool_state,
-        selection,
+        mode,
         execution,
         state,
         retry_plan,
@@ -1015,7 +1004,7 @@ async fn recover_context_overflow(
     graceful_cancel: &CancellationToken,
     turn: u32,
     tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
     state: &mut ModelTurnState,
     error: &MimirError,
@@ -1029,7 +1018,7 @@ async fn recover_context_overflow(
         graceful_cancel,
         turn,
         tool_state,
-        selection,
+        mode,
         execution,
         &mut state.request_guidance,
         &mut state.guidance_names,
@@ -1075,7 +1064,7 @@ async fn perform_provider_retry(
     graceful_cancel: &CancellationToken,
     turn: u32,
     tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
     state: &mut ModelTurnState,
     retry_plan: Option<retry::RetryPlan>,
@@ -1107,10 +1096,7 @@ async fn perform_provider_retry(
         Err(error) => return Err(error),
     };
     if matches!(retry_request, RetryRequest::Rebuild) {
-        rebuild_retry_request(
-            agent, event_tx, tool_state, turn, selection, execution, state,
-        )
-        .await?;
+        rebuild_retry_request(agent, event_tx, tool_state, turn, mode, execution, state).await?;
     }
     Ok(AttemptRecovery::Retry)
 }
@@ -1120,11 +1106,11 @@ async fn rebuild_retry_request(
     event_tx: &crate::SessionEventEmitter,
     tool_state: &mut ToolExecutionState,
     turn: u32,
-    selection: &SelectedMode,
+    mode: &SessionMode,
     execution: &ExecutionController,
     state: &mut ModelTurnState,
 ) -> Result<()> {
-    state.rebuild_request(agent, *selection, execution)?;
+    state.rebuild_request(agent, *mode, execution)?;
     let input_tokens = request_input_tokens(&state.request_bundle, &state.analysis);
     fit_request_output_budget_or_error(
         &mut state.request_bundle,

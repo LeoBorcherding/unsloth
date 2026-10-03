@@ -41,7 +41,7 @@ fn status_reminder_excludes_control_only_tools_from_substantive_work() {
 }
 
 #[test]
-fn terminal_status_boundary_preserves_snapshot_until_routing() {
+fn terminal_status_boundary_preserves_snapshot_until_run() {
     use mimir_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
 
     let agent = Agent::builder()
@@ -65,15 +65,18 @@ fn terminal_status_boundary_preserves_snapshot_until_routing() {
         .set_status_update(terminal.clone());
     assert!(!status_boundary_for_run(
         &agent,
-        &RunInput::new("")
+        &RunInput::new(""),
+        SessionMode::Build,
     ));
     assert!(!status_boundary_for_run(
         &agent,
         &RunInput::new("Draft a plan").with_task_intent(TaskIntent::PlanDraft),
+        SessionMode::Plan,
     ));
     assert!(status_boundary_for_run(
         &agent,
-        &RunInput::new("Start the next task")
+        &RunInput::new("Start the next task"),
+        SessionMode::Build,
     ));
     assert_eq!(
         agent.runtime.tools.tool_runtime.get_status_update(),
@@ -191,25 +194,27 @@ fn goal_status_boundary_clears_only_new_goals() {
                 ..Default::default()
             });
         let (input, controller) = goal_input();
-        assert!(status_boundary_for_run(&agent, &input));
+        assert!(status_boundary_for_run(&agent, &input, SessionMode::Build));
         assert!(!status_boundary_for_run(
             &agent,
             &input
                 .clone()
-                .with_prompt_intent(mimir_types::PromptIntent::Continue)
+                .with_prompt_intent(mimir_types::PromptIntent::Continue),
+            SessionMode::Build,
         ));
         assert!(!status_boundary_for_run(
             &agent,
             &input
                 .clone()
-                .with_prompt_intent(mimir_types::PromptIntent::RealtimeFollowUp)
+                .with_prompt_intent(mimir_types::PromptIntent::RealtimeFollowUp),
+            SessionMode::Build,
         ));
         controller.start_round(1).unwrap();
-        assert!(!status_boundary_for_run(&agent, &input));
+        assert!(!status_boundary_for_run(&agent, &input, SessionMode::Build));
         controller
             .pause(2, mimir_types::GoalCause::Manual, Some("pause".into()))
             .unwrap();
         controller.resume(3, None).unwrap();
-        assert!(!status_boundary_for_run(&agent, &input));
+        assert!(!status_boundary_for_run(&agent, &input, SessionMode::Build));
     }
 }

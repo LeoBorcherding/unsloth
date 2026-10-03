@@ -82,22 +82,12 @@ mod tests {
         state: &ToolExecutionState,
         origin: ToolInvocationOrigin,
     ) -> ToolBatchMetadata {
-        let mode_selection = if state.tool_ctx.session_mode == mimir_types::SessionMode::Plan {
-            crate::turn_mode::SelectedMode::new(
-                crate::turn_mode::TurnMode::Plan,
-                crate::turn_mode::ModeSelectionOrigin::Requested,
-            )
-        } else {
-            crate::turn_mode::SelectedMode::new(
-                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
-                crate::turn_mode::ModeSelectionOrigin::Requested,
-            )
-        };
+        let mode = state.tool_ctx.session_mode;
         ToolBatchMetadata {
             turn: 1,
             message_count: 1,
             origin,
-            mode_selection,
+            mode,
             invocation_deadline: None,
         }
     }
@@ -901,7 +891,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_crafted_build_tool_call_is_allowed_in_investigate() {
+    async fn model_crafted_write_tool_call_is_allowed_in_build() {
         let agent = Agent::builder()
             .provider(mimir_test_support::NoopProvider::new())
             .tool(TestWriteTool)
@@ -910,10 +900,7 @@ mod tests {
         let state = tool_state(&agent);
         let calls = vec![("write-call".to_string(), "TestWrite".to_string(), json!({}))];
         let metadata = ToolBatchMetadata {
-            mode_selection: crate::turn_mode::SelectedMode::new(
-                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Investigate),
-                crate::turn_mode::ModeSelectionOrigin::Requested,
-            ),
+            mode: crate::SessionMode::Build,
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
         };
 
@@ -923,21 +910,18 @@ mod tests {
         assert!(results[0].result.content.contains("write executed"));
     }
     #[tokio::test]
-    async fn brainstorm_has_no_runtime_write_guard() {
+    async fn build_allows_source_file_write() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let agent = Agent::builder()
             .provider(mimir_test_support::NoopProvider::new())
             .tool(mimir_tools::file_write::WriteFileTool)
             .working_dir(temp.path())
-            .session_id("brainstorm-session")
+            .session_id("build-session")
             .build()
             .expect("agent should build");
         let state = tool_state(&agent);
         let metadata = ToolBatchMetadata {
-            mode_selection: crate::turn_mode::SelectedMode::new(
-                crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Brainstorm),
-                crate::turn_mode::ModeSelectionOrigin::Requested,
-            ),
+            mode: crate::SessionMode::Build,
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
         };
 
@@ -2564,10 +2548,7 @@ mod tests {
             other_catalog.view(),
             crate::AgentInterception::default(),
             other,
-            crate::SelectedMode::new(
-                crate::TurnMode::Build(crate::BuildSubmode::Code),
-                crate::ModeSelectionOrigin::Requested,
-            ),
+            crate::SessionMode::Build,
         );
         let tool = broker.snapshot().get("TestRead").unwrap().clone();
         assert_eq!(
@@ -2585,10 +2566,7 @@ mod tests {
             agent.tools.clone(),
             agent.interception.clone(),
             agent.runtime.tools.clone(),
-            crate::SelectedMode::new(
-                crate::TurnMode::Build(crate::BuildSubmode::Code),
-                crate::ModeSelectionOrigin::Requested,
-            ),
+            crate::SessionMode::Build,
         )
     }
 
@@ -2829,10 +2807,7 @@ mod tests {
             catalog.view(),
             crate::AgentInterception::default(),
             runtime.clone(),
-            crate::SelectedMode::new(
-                crate::TurnMode::Build(crate::BuildSubmode::Code),
-                crate::ModeSelectionOrigin::Requested,
-            ),
+            crate::SessionMode::Build,
         );
         context.extensions.insert(broker.clone());
         let result = Box::pin(broker.invoke(
@@ -3052,10 +3027,7 @@ mod tests {
             .expect("agent should build");
         let state = tool_state(&agent);
         let metadata = ToolBatchMetadata {
-            mode_selection: crate::turn_mode::SelectedMode::new(
-                crate::turn_mode::TurnMode::Plan,
-                crate::turn_mode::ModeSelectionOrigin::Requested,
-            ),
+            mode: crate::SessionMode::Plan,
             ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
         };
 

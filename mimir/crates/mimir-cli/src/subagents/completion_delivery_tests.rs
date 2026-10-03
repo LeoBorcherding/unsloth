@@ -73,7 +73,6 @@ async fn parent_observes_completion_before_next_request_without_ending_run() {
     let agent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
-            classifier_connection: None,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -84,7 +83,6 @@ async fn parent_observes_completion_before_next_request_without_ending_run() {
         })
         .unwrap();
     let input = RunInput::new("Inspect fixture.txt and integrate the worker result")
-        .with_task_intent(TaskIntent::CodeTask)
         .with_session_workers(runs.session_worker_presentations());
     agent.run(input).await.unwrap();
     let requests = requests.lock().unwrap();
@@ -238,7 +236,6 @@ async fn wait_for_updates_returns_on_steering() {
         builder
             .build_parent(ParentAgentBuild {
                 connection: &connection,
-                classifier_connection: None,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -249,10 +246,7 @@ async fn wait_for_updates_returns_on_steering() {
             })
             .unwrap(),
     );
-    let mut stream = agent.run_stream(
-        RunInput::new("Wait until I tell you which branch to use")
-            .with_task_intent(TaskIntent::CodeTask),
-    );
+    let mut stream = agent.run_stream(RunInput::new("Wait until I tell you which branch to use"));
     loop {
         let event = tokio::time::timeout(TEST_TIMEOUT, stream.next())
             .await
@@ -388,7 +382,6 @@ async fn running_session_receives_notice_at_next_boundary() {
         builder
             .build_parent(ParentAgentBuild {
                 connection: &connection,
-                classifier_connection: None,
                 trace_recorder: None,
                 interactive: false,
                 session_memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -399,8 +392,7 @@ async fn running_session_receives_notice_at_next_boundary() {
             })
             .unwrap(),
     );
-    let mut stream = agent
-        .run_stream(RunInput::new("Inspect fixture.txt").with_task_intent(TaskIntent::CodeTask));
+    let mut stream = agent.run_stream(RunInput::new("Inspect fixture.txt"));
     let mut delivered = Vec::new();
     while let Some(event) = tokio::time::timeout(TEST_TIMEOUT, stream.next())
         .await

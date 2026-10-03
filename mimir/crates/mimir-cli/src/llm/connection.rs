@@ -329,20 +329,6 @@ pub fn saved_default_connection<S: BuildHasher>(
     connection_for_saved_model(provider_id, model, session_config, credentials).map(Some)
 }
 
-pub fn classifier_connection<S: BuildHasher>(
-    main: &Connection,
-    session_config: &crate::session::SessionConfig,
-    credentials: &HashMap<String, ProviderCredential, S>,
-) -> Result<Option<Connection>, String> {
-    let Some(classifier) = &session_config.classifier else {
-        return Ok(Some(main.clone()));
-    };
-    let provider_id = classifier.provider.as_deref().unwrap_or(main.provider_id());
-    connection_for_saved_model(provider_id, &classifier.model, session_config, credentials)
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
-
 pub fn configured_summary_connection<S: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, S>,
@@ -1297,23 +1283,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn classifier_connection_defaults_to_main_connection() {
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
-        config
-            .custom_providers
-            .insert("openai".to_string(), openai_proxy_provider());
-        let auth = HashMap::<String, ProviderCredential>::new();
-        let main = connection_for_saved_model("openai", "custom-default", &config, &auth)
-            .expect("main connection should resolve");
-
-        let classifier = classifier_connection(&main, &config, &auth)
-            .expect("classifier connection should resolve")
-            .expect("classifier should default to the main connection");
-
-        assert_eq!(classifier, main);
-    }
     #[test]
     fn absent_summary_connection_preserves_active_model_fallback() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");

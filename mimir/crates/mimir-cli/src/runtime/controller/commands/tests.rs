@@ -787,6 +787,6 @@ fn native_session_commands_share_one_lowering_contract() {
         panic!("init should start a request");
     };
     assert_eq!(mode, mimir_agent::SessionMode::Build);
-    assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::CodeTask);
+    assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::Task);
     assert!(input.visible_text().ends_with("## User Focus\napi docs"));
 }

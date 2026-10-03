@@ -1529,7 +1529,6 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
     let parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
-            classifier_connection: None,
             trace_recorder: None,
             interactive: false,
             session_memory: Arc::clone(&host.memory),
@@ -1556,14 +1555,11 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                         current_request: "Invoke the installed guest tool".to_string(),
                         references: Vec::new(),
                         skills: Vec::new(),
-                        task_intent: mimir_types::TaskIntent::CodeTask,
+                        task_intent: mimir_types::TaskIntent::Task,
                         plan_markdown: None,
                         plan_artifact: None,
                         issue_updates: Vec::new(),
-                        parent_session_mode: mimir_types::SessionMode::Build,
-                        parent_turn_mode: mimir_types::TurnMode::Build(
-                            mimir_types::BuildSubmode::Code,
-                        ),
+                        parent_mode: mimir_types::SessionMode::Build,
                     },
                     description: "guest tool child".to_string(),
                     operation: crate::subagents::assignment::DelegationOperation::Launch,
@@ -1579,7 +1575,8 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                 role_context: None,
                 working_dir: host.session_config.cwd.clone(),
                 role_prompt: "Invoke the requested tool.".to_string(),
-                mode_selection: mimir_agent::turn_mode::code_task_selection(),
+                mode: mimir_types::SessionMode::Build,
+                plan_eligible: false,
                 connection: connection.clone(),
                 effective_tools: vec!["GuestEcho".to_string()],
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
@@ -2531,10 +2528,7 @@ async fn request_settings_preserve_agent_history_and_prompt_registrations() {
             .as_deref(),
         Some("low")
     );
-    assert_eq!(
-        persisted.selected_mode.unwrap().session_mode(),
-        SessionMode::Plan
-    );
+    assert_eq!(persisted.mode, Some(SessionMode::Plan));
     let revision = persisted.generation;
     assert!(
         host.update_request_configuration(&runtime, &selected, &host.config().clone(), true)

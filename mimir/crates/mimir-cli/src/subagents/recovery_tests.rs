@@ -291,10 +291,7 @@ async fn assert_retirement_closes_shared_child(evict: bool) {
                 catalog.view(),
                 mimir_agent::AgentInterception::default(),
                 tools.clone(),
-                mimir_types::SelectedMode::new(
-                    TurnMode::Build(BuildSubmode::Code),
-                    mimir_types::ModeSelectionOrigin::Requested,
-                ),
+                SessionMode::Build,
             );
             let agent = Arc::new(
                 Agent::builder()

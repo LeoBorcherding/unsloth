@@ -31,14 +31,6 @@ pub(crate) fn subagent_tool_output_artifact_dir(
     Ok(session_artifact_dir.join("subagents").join(run_id))
 }
 
-/// Optional lightweight classifier model settings for mode routing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClassifierSettings {
-    pub provider: Option<String>,
-    pub model: String,
-    pub thinking_effort: Option<ThinkingEffort>,
-}
-
 /// Optional dedicated model settings for automatic history summarization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryModelSettings {
@@ -188,10 +180,7 @@ pub struct SessionConfig {
     pub thinking_effort: ThinkingEffort,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
-    pub classifier: Option<ClassifierSettings>,
-
     pub summary_model: Option<SummaryModelSettings>,
-    pub brainstorm_mode_enabled: bool,
     pub hidden_models: HashMap<String, Vec<String>>,
     pub custom_providers: HashMap<String, ProviderSpec>,
 
@@ -283,10 +272,7 @@ impl SessionConfig {
             thinking_effort: ThinkingEffort::default(),
             default_provider: None,
             default_model: None,
-            classifier: None,
-
             summary_model: None,
-            brainstorm_mode_enabled: true,
             hidden_models: HashMap::new(),
             custom_providers: HashMap::new(),
 
@@ -341,10 +327,7 @@ impl SessionConfig {
         self.thinking_effort = settings.thinking_effort;
         self.default_provider = settings.default_provider;
         self.default_model = settings.default_model;
-        self.classifier = settings.classifier;
-
         self.summary_model = settings.summary_model;
-        self.brainstorm_mode_enabled = settings.brainstorm_mode_enabled;
         self.hidden_models = settings.hidden_models;
         self.custom_providers = settings.custom_providers;
         self.default_project_trust = settings.default_project_trust;

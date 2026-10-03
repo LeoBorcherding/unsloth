@@ -216,17 +216,13 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
 fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
     match event {
         TurnEvent::ModeSelected {
-            selected,
+            mode,
             previous_mode,
         } => (
             "mode_selected",
             json!({
-                "session_mode": selected.session_mode().as_str(),
-                "mode": selected.label(),
-                "origin": selected.origin().as_str(),
-
-                "previous_mode": previous_mode.map(mimir_agent::turn_mode::TurnMode::as_str),
-                "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
+                "mode": mode.as_str(),
+                "previous_mode": previous_mode.map(mimir_agent::SessionMode::as_str),
             }),
         ),
 

@@ -1494,7 +1494,7 @@ async fn realtime_follow_up_defers_plan_binding_until_the_shared_run_boundary() 
     );
     assert!(matches!(
         follow_up.input().task_intent(),
-        mimir_agent::TaskIntent::AutoRoute
+        mimir_agent::TaskIntent::Task
     ));
 }
 

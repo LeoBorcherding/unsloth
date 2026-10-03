@@ -57,7 +57,7 @@ pub(crate) fn lower_session_command(
                 .visible_text()
                 .starts_with("## [INIT] Project Guidelines")
             {
-                input.with_task_intent(mimir_agent::TaskIntent::CodeTask)
+                input.with_task_intent(mimir_agent::TaskIntent::Task)
             } else {
                 expanded
             };

@@ -1050,7 +1050,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
             "{}\n",
             json!({
                 "type": "session",
-                "version": 10,
+                "version": 11,
                 "id": "other-session",
                 "timestamp": "2026-06-08T10:00:00Z",
                 "cwd": "/workspace/app"

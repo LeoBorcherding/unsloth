@@ -77,12 +77,6 @@ pub(crate) struct SessionConfigChange {
 
 impl EffectiveConfig {
     pub(crate) fn persistence_entries(&self) -> Vec<mimir_memory::SessionAppendItem> {
-        let mode = match self.mode {
-            SessionMode::Build => {
-                mimir_agent::turn_mode::TurnMode::Build(mimir_agent::turn_mode::BuildSubmode::Code)
-            }
-            SessionMode::Plan => mimir_agent::turn_mode::TurnMode::Plan,
-        };
         let mut entries = Vec::new();
         if let (Some(provider), Some(model)) = (&self.provider, &self.model) {
             entries.push(mimir_memory::SessionAppendItem::BranchState(
@@ -93,12 +87,7 @@ impl EffectiveConfig {
                 },
             ));
         }
-        entries.push(mimir_memory::SessionAppendItem::SelectedMode(
-            mimir_agent::turn_mode::SelectedMode::new(
-                mode,
-                mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
-            ),
-        ));
+        entries.push(mimir_memory::SessionAppendItem::Mode(self.mode));
         entries
     }
 }
@@ -146,8 +135,8 @@ impl SessionConfiguration {
         projection: &mimir_memory::SessionProjectionSnapshot,
     ) -> Result<(), String> {
         let mut restored = self.clone();
-        if let Some(mode) = projection.selected_mode {
-            restored.selected.mode = mode.session_mode();
+        if let Some(mode) = projection.mode {
+            restored.selected.mode = mode;
         }
         if let Some(branch) = &projection.branch_state {
             restored.select_model(&branch.provider, Some(&branch.model))?;
@@ -362,7 +351,7 @@ mod tests {
         assert_eq!(config.selected.mode, SessionMode::Plan);
         assert!(matches!(
             config.effective().persistence_entries().as_slice(),
-            [mimir_memory::SessionAppendItem::SelectedMode(_)]
+            [mimir_memory::SessionAppendItem::Mode(_)]
         ));
         let runtime = crate::runtime::RuntimeHost::new(
             crate::config::ConfigStore::from_agent_dir(temp.path()),

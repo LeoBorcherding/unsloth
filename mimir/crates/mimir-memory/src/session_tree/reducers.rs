@@ -1,6 +1,6 @@
 //! Active branch reducers for persisted session state.
 
-use mimir_types::{Result, SelectedMode};
+use mimir_types::{Result, SessionMode};
 use std::collections::HashSet;
 
 use super::leaf::SessionLeafTarget;
@@ -13,15 +13,13 @@ use super::transcript::SessionTranscript;
 use super::{SessionEntry, SessionFileContextRecord};
 
 impl SessionTranscript {
-    /// Returns the latest mode selection on the active branch.
+    /// Returns the latest session mode on the active branch.
     ///
     /// # Errors
     ///
     /// Returns an error if the active path is invalid.
-    pub fn active_selected_mode(&self, target: &SessionLeafTarget) -> Result<Option<SelectedMode>> {
-        Ok(active_selected_mode_from_path(
-            &self.active_path_entries(target)?,
-        ))
+    pub fn active_mode(&self, target: &SessionLeafTarget) -> Result<Option<SessionMode>> {
+        Ok(active_mode_from_path(&self.active_path_entries(target)?))
     }
     /// Returns the latest plan lifecycle on the selected branch.
     ///
@@ -59,10 +57,8 @@ pub(crate) fn active_branch_state_from_path(path: &[&SessionEntry]) -> Option<Se
         .cloned()
 }
 
-pub(crate) fn active_selected_mode_from_path(path: &[&SessionEntry]) -> Option<SelectedMode> {
-    path.iter()
-        .rev()
-        .find_map(|entry| entry.selected_mode().copied())
+pub(crate) fn active_mode_from_path(path: &[&SessionEntry]) -> Option<SessionMode> {
+    path.iter().rev().find_map(|entry| entry.mode().copied())
 }
 
 pub(crate) fn latest_plan_lifecycle_from_path(

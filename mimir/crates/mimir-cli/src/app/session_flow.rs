@@ -616,11 +616,7 @@ impl App {
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
 
         if restore_input_mode {
-            let session_mode = projection
-                .selected_mode
-                .map_or(mimir_agent::SessionMode::Build, |selected| {
-                    selected.session_mode()
-                });
+            let session_mode = projection.mode.unwrap_or_default();
             self.sync_input_mode_to_session_mode(session_mode);
         }
     }

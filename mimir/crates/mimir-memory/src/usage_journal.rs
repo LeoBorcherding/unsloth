@@ -72,7 +72,6 @@ impl UsageRecord {
 pub enum UsageSource {
     Main,
     Retry,
-    Classifier,
     /// The goal completion review. The journal outlives sessions, so rows
     /// written under the review's former name still read.
     #[serde(alias = "verifier")]
@@ -127,9 +126,9 @@ pub struct UsageTotals {
     pub sessions: u64,
     pub active_days: u64,
     /// The conversation's own model turns (first attempts and retries). The
-    /// remaining requests are auxiliary calls (compaction, summaries, mode
-    /// classification, goal review), whose one-off prompts rarely hit the
-    /// cache and would otherwise dilute the conversation's cache ratio.
+    /// remaining requests are auxiliary calls (compaction, summaries, goal
+    /// review), whose one-off prompts rarely hit the cache and would otherwise
+    /// dilute the conversation's cache ratio.
     pub conversation: CacheTotals,
 }
 
@@ -942,7 +941,7 @@ mod tests {
                 "agent-1",
                 "chatgpt",
                 "gpt-5.6-sol",
-                UsageSource::Classifier,
+                UsageSource::BranchSummary,
                 Usage {
                     input_tokens: 20,
                     output_tokens: 2,
@@ -1032,7 +1031,7 @@ mod tests {
             (UsageSource::Main, usage(1_000, 990)),
             (UsageSource::Retry, usage(1_000, 980)),
             (UsageSource::Compaction, usage(2_000, 20)),
-            (UsageSource::Classifier, usage(100, 0)),
+            (UsageSource::BranchSummary, usage(100, 0)),
         ]
         .into_iter()
         .enumerate()
@@ -1162,7 +1161,7 @@ mod tests {
                     "child-1",
                     "anthropic",
                     "claude-sonnet",
-                    UsageSource::Classifier,
+                    UsageSource::BranchSummary,
                     Usage {
                         input_tokens: 5,
                         reasoning_tokens: 3,

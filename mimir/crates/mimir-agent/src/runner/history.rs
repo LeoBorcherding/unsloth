@@ -53,7 +53,7 @@ async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String,
         );
     }
     if history.is_empty() {
-        restore_persisted_mode_selection(agent).await?;
+        restore_persisted_mode(agent).await?;
         return Ok(None);
     }
 
@@ -61,7 +61,7 @@ async fn load_persisted_session_history(agent: &Agent) -> Result<Option<(String,
     let count = history.len();
     agent.restore_status_state(&history);
     agent.conversation.messages.lock().extend(history);
-    restore_persisted_mode_selection(agent).await?;
+    restore_persisted_mode(agent).await?;
     Ok(Some((session_id.clone(), count)))
 }
 
@@ -239,7 +239,7 @@ fn emit_committed_messages(
     }
 }
 
-pub(super) async fn restore_persisted_mode_selection(agent: &Agent) -> Result<()> {
+pub(super) async fn restore_persisted_mode(agent: &Agent) -> Result<()> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
@@ -257,11 +257,11 @@ pub(crate) async fn restore_session_projection(
     projection: &SessionProjectionSnapshot,
 ) -> Result<()> {
     *agent.conversation.cumulative_usage.lock() = projection.usage.clone();
-    if let Some(selected) = projection.selected_mode {
-        agent.remember_selected_mode(selected);
+    if let Some(mode) = projection.mode {
+        agent.remember_mode(mode);
     } else {
         agent.set_mode(crate::SessionMode::Build);
-        agent.clear_selected_mode();
+        agent.clear_mode();
     }
     agent.restore_plan_lifecycle(projection);
 
@@ -487,7 +487,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projection_without_mode_selection_resets_runtime_mode() {
+    async fn projection_without_mode_resets_runtime_mode() {
         let memory = JsonlSessionStore::temporary();
         memory
             .checkpoint("session-a", &[Message::user("hello")], &[])
@@ -502,7 +502,7 @@ mod tests {
         agent.set_mode(crate::SessionMode::Plan);
         assert_eq!(agent.mode(), crate::SessionMode::Plan);
 
-        restore_persisted_mode_selection(&agent)
+        restore_persisted_mode(&agent)
             .await
             .expect("projection should restore");
 

@@ -1,5 +1,5 @@
 use mimir_memory::JsonlSessionStore;
-use mimir_types::{BuildSubmode, Message, ModeSelectionOrigin, SelectedMode, TurnMode};
+use mimir_types::Message;
 
 use crate::{Agent, SessionMode};
 
@@ -138,20 +138,16 @@ fn session_mode_facade_is_agent_scoped() {
 }
 
 #[test]
-fn session_mode_facade_preserves_a_compatible_selected_submode() {
+fn session_mode_facade_records_only_coarse_mode() {
     let agent = Agent::builder()
         .provider(mimir_test_support::NoopProvider::new())
         .build()
         .expect("agent should build");
-    let selected = SelectedMode::new(
-        TurnMode::Build(BuildSubmode::Investigate),
-        ModeSelectionOrigin::Router,
-    );
-    agent.remember_selected_mode(selected);
+    agent.remember_mode(SessionMode::Build);
 
     agent.set_mode(SessionMode::Build);
 
-    assert_eq!(agent.selected_mode(), Some(selected));
+    assert_eq!(agent.recorded_mode(), Some(SessionMode::Build));
 }
 
 #[tokio::test]

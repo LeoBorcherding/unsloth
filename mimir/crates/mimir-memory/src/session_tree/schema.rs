@@ -3,7 +3,7 @@
 use mimir_types::{
     ExecutionBudgetSource, ExecutionTerminalCause, GoalChange, Message, PlanArtifactIdentity,
     PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
-    PromptCommandSubagentMention, PromptIntent, Role, SelectedMode, SessionBranchState, TaskIntent,
+    PromptCommandSubagentMention, PromptIntent, Role, SessionBranchState, SessionMode, TaskIntent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +126,7 @@ pub(crate) enum SessionEntryPayload {
     FileContext(SessionFileContextRecord),
     BranchSummary(SessionBranchSummary),
     BranchState(SessionBranchState),
-    SelectedMode(SelectedMode),
+    Mode(SessionMode),
     PromptCommand(SessionPromptCommand),
     RunLifecycle(SessionRunLifecycle),
     PlanLifecycle(SessionPlanLifecycle),
@@ -146,7 +146,7 @@ enum SessionEntryKind {
     FileContext,
     BranchSummary,
     BranchState,
-    SelectedMode,
+    Mode,
     PromptCommand,
     RunLifecycle,
     PlanLifecycle,
@@ -216,7 +216,7 @@ impl<'de> Deserialize<'de> for SessionEntry {
             SessionEntryKind::BranchState => SessionEntryPayload::BranchState(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
-            SessionEntryKind::SelectedMode => SessionEntryPayload::SelectedMode(
+            SessionEntryKind::Mode => SessionEntryPayload::Mode(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
             SessionEntryKind::PromptCommand => SessionEntryPayload::PromptCommand(
@@ -388,19 +388,19 @@ impl SessionEntry {
         }
     }
 
-    /// Creates a mode selection entry.
+    /// Creates a session mode entry.
     #[must_use]
-    pub fn new_selected_mode(
+    pub fn new_mode(
         id: String,
         parent_id: Option<String>,
         timestamp: String,
-        selection: SelectedMode,
+        mode: SessionMode,
     ) -> Self {
         Self {
             id,
             parent_id,
             timestamp,
-            payload: SessionEntryPayload::SelectedMode(selection),
+            payload: SessionEntryPayload::Mode(mode),
         }
     }
     /// Creates a generic provider/model/reasoning branch-state entry.
@@ -595,11 +595,11 @@ impl SessionEntry {
         }
     }
 
-    /// Returns this entry's mode selection when present.
+    /// Returns this entry's session mode when present.
     #[must_use]
-    pub fn selected_mode(&self) -> Option<&SelectedMode> {
+    pub fn mode(&self) -> Option<&SessionMode> {
         match &self.payload {
-            SessionEntryPayload::SelectedMode(selection) => Some(selection),
+            SessionEntryPayload::Mode(mode) => Some(mode),
             _ => None,
         }
     }
@@ -697,7 +697,7 @@ impl SessionEntry {
     }
 }
 
-/// An applied strict-v8 model-projection checkpoint.
+/// An applied model-projection checkpoint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]

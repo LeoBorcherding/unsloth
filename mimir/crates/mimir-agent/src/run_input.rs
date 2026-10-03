@@ -41,8 +41,7 @@ pub struct DelegationContextSnapshot {
     pub plan_markdown: Option<String>,
     pub plan_artifact: Option<PlanArtifactIdentity>,
     pub issue_updates: Vec<String>,
-    pub parent_session_mode: mimir_types::SessionMode,
-    pub parent_turn_mode: mimir_types::TurnMode,
+    pub parent_mode: mimir_types::SessionMode,
 }
 
 /// The launchable subagent definitions and concurrency limit, supplied by the
@@ -137,7 +136,7 @@ impl RunInput {
             omitted_session_workers: 0,
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
-            task_intent: TaskIntent::AutoRoute,
+            task_intent: TaskIntent::Task,
             plan_markdown: None,
 
             subagent_role_context: None,
@@ -276,7 +275,7 @@ impl RunInput {
         self
     }
 
-    /// Creates a request that should answer in chat modes.
+    /// Creates a question in the selected session mode.
     #[must_use]
     pub fn ask_mode(visible_text: impl Into<String>) -> Self {
         Self::new(visible_text).with_prompt_intent(PromptIntent::Ask)
@@ -286,12 +285,6 @@ impl RunInput {
     #[must_use]
     pub fn continue_task(visible_text: impl Into<String>) -> Self {
         Self::new(visible_text).with_prompt_intent(PromptIntent::Continue)
-    }
-
-    /// Creates a request for Mimir's default code-task mode selection.
-    #[must_use]
-    pub fn code_task(visible_text: impl Into<String>) -> Self {
-        Self::new(visible_text).with_task_intent(TaskIntent::CodeTask)
     }
 
     /// Returns goal metadata when this input belongs to a goal.
@@ -448,11 +441,9 @@ impl RunInput {
     pub(crate) fn targets_plan(&self, requested_mode: mimir_types::SessionMode) -> bool {
         match &self.task_intent {
             TaskIntent::PlanDraft => true,
-            TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask | TaskIntent::Goal { .. } => {
-                false
-            }
-            TaskIntent::Mode { mode } => mode.session_mode() == mimir_types::SessionMode::Plan,
-            TaskIntent::AutoRoute => requested_mode == mimir_types::SessionMode::Plan,
+            TaskIntent::PlanImplement { .. } | TaskIntent::Goal { .. } => false,
+            TaskIntent::Mode { mode } => *mode == mimir_types::SessionMode::Plan,
+            TaskIntent::Task => requested_mode == mimir_types::SessionMode::Plan,
         }
     }
 
@@ -480,8 +471,7 @@ impl RunInput {
     #[must_use]
     pub fn delegation_context(
         &self,
-        parent_session_mode: mimir_types::SessionMode,
-        parent_turn_mode: mimir_types::TurnMode,
+        parent_mode: mimir_types::SessionMode,
         history: &[mimir_types::Message],
     ) -> DelegationContextSnapshot {
         let issue_updates = authored_issue_updates(history, Some(&self.visible_text));
@@ -497,8 +487,7 @@ impl RunInput {
             plan_markdown: self.plan_markdown.clone(),
             plan_artifact,
             issue_updates,
-            parent_session_mode,
-            parent_turn_mode,
+            parent_mode,
         }
     }
 
@@ -930,11 +919,7 @@ mod tests {
             mimir_types::Message::assistant("assistant reasoning must stay private"),
             mimir_types::Message::user("<issue_update>Accepted direct replacement</issue_update>"),
         ];
-        let snapshot = input.delegation_context(
-            mimir_types::SessionMode::Build,
-            mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-            &history,
-        );
+        let snapshot = input.delegation_context(mimir_types::SessionMode::Build, &history);
 
         assert_eq!(snapshot.plan_artifact, Some(identity));
         assert_eq!(snapshot.issue_updates.len(), 2);
@@ -957,11 +942,7 @@ mod tests {
             }),
         );
         let history = [history, vec![checkpoint]].concat();
-        let snapshot = input.delegation_context(
-            mimir_types::SessionMode::Build,
-            mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-            &history,
-        );
+        let snapshot = input.delegation_context(mimir_types::SessionMode::Build, &history);
         assert_eq!(snapshot.issue_updates.len(), 2);
         assert!(
             snapshot
@@ -1021,7 +1002,7 @@ mod tests {
             RunInput::new("steer").realtime_follow_up().model_text(true),
             "<issue_update mode=\"plan\">\n<real_time_follow_up>\nsteer\n</real_time_follow_up>\n</issue_update>"
         );
-        assert!(!RunInput::code_task("x").targets_plan(mimir_types::SessionMode::Plan));
+        assert!(RunInput::new("x").targets_plan(mimir_types::SessionMode::Plan));
     }
 
     #[test]
@@ -1033,7 +1014,7 @@ mod tests {
         assert!(input.skills().is_empty());
         assert!(input.subagent_mentions().is_empty());
         assert_eq!(input.prompt_intent(), PromptIntent::Fresh);
-        assert_eq!(input.task_intent(), &TaskIntent::AutoRoute);
+        assert_eq!(input.task_intent(), &TaskIntent::Task);
 
         assert_eq!(
             input.model_text(false),
@@ -1042,11 +1023,11 @@ mod tests {
     }
 
     #[test]
-    fn code_task_input_records_code_task_intent() {
-        let input = RunInput::code_task("initialize the repo");
+    fn ordinary_input_records_default_task_intent() {
+        let input = RunInput::new("initialize the repo");
 
         assert_eq!(input.visible_text(), "initialize the repo");
-        assert_eq!(input.task_intent(), &TaskIntent::CodeTask);
+        assert_eq!(input.task_intent(), &TaskIntent::Task);
     }
 
     #[test]

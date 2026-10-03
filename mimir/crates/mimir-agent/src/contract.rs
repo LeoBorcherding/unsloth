@@ -7,10 +7,7 @@ use mimir_types::{SessionMode, ToolDefinition};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::turn_mode::{
-    BuildSubmode, ModeSelectionOrigin, SelectedMode, TurnMode,
-    prompts::{self as turn_mode_prompts, BuildPromptContext},
-};
+use crate::turn_mode::prompts::{self as turn_mode_prompts, BuildPromptContext};
 
 /// Keeps the available-skill list scannable while still preserving intent.
 const SKILL_DESCRIPTION_PROMPT_LINE_CHARS: usize = 180;
@@ -119,7 +116,7 @@ fn file_context_changed_guidance(paths: &[String]) -> String {
 /// Options for rendering the complete agent contract.
 #[derive(Debug, Clone)]
 pub struct AgentContractOptions {
-    pub mode_selection: SelectedMode,
+    pub mode: SessionMode,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub working_directory: Option<String>,
@@ -135,10 +132,7 @@ pub struct AgentContractOptions {
 impl Default for AgentContractOptions {
     fn default() -> Self {
         Self {
-            mode_selection: SelectedMode::new(
-                TurnMode::Build(BuildSubmode::Code),
-                ModeSelectionOrigin::Default,
-            ),
+            mode: SessionMode::Build,
             provider: None,
             model: None,
             working_directory: None,
@@ -265,23 +259,19 @@ fn build_runtime_sections(
             crate::goal::prompt::GOAL_PROMPT,
         );
     }
-    push_runtime_section(
-        &mut blocks,
-        "mode",
-        &mode_block(opts.mode_selection, build_context),
-    );
+    push_runtime_section(&mut blocks, "mode", &mode_block(opts.mode, build_context));
     blocks.extend(runtime_sections(opts));
     blocks
 }
 
 /// The active mode travels as appended runtime context so switching modes
 /// never changes the stable instructions or tool definitions.
-fn mode_block(selection: SelectedMode, build_context: BuildPromptContext) -> String {
-    match selection.session_mode() {
+fn mode_block(mode: SessionMode, build_context: BuildPromptContext) -> String {
+    match mode {
         SessionMode::Build => format!(
             "{}\n\n### RESPONSE FORMAT\n{}",
-            turn_mode_prompts::build_selection_contract(&selection, build_context),
-            build_response_format_block(selection)
+            turn_mode_prompts::build_mode_contract(build_context),
+            build_response_format_block()
         ),
         SessionMode::Plan => crate::turn_mode::plan::PLAN_MODE_CONTRACT.to_string(),
     }
@@ -473,12 +463,9 @@ fn git_cleanup_block() -> String {
     )
 }
 
-fn build_response_format_block(selection: SelectedMode) -> String {
+fn build_response_format_block() -> String {
     let tool_call_rule = "Use the tool-calling interface for tool calls only, without adding extra text that pretends to be a tool call.";
-    let outcome = selection.mode().build_submode().map_or(
-        "Do not invoke tools.",
-        turn_mode_prompts::build_response_format,
-    );
+    let outcome = turn_mode_prompts::build_response_format();
     format!(
         "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response. Focus final answers on outcomes and key decisions; do not narrate the work chronologically or include internal or tool-by-tool chatter. The final response must stand alone for a reader who has not seen the tool calls.\n{outcome}"
     )
@@ -551,8 +538,6 @@ fn stable_hash(input: &str) -> String {
 mod tests {
     use super::*;
 
-    use crate::turn_mode::spec::BUILD_MODE_SPECS;
-
     fn prompt_skill(
         name: &str,
         description: &str,
@@ -575,10 +560,6 @@ mod tests {
             .unwrap();
         registry.snapshot()
     }
-    fn selected(mode: TurnMode) -> SelectedMode {
-        SelectedMode::new(mode, ModeSelectionOrigin::Requested)
-    }
-
     fn tool(name: &str) -> ToolContract {
         ToolContract {
             name: name.to_string(),
@@ -601,7 +582,7 @@ mod tests {
     fn build_contract_has_one_canonical_effective_request_block() {
         let contract = render_agent_contract(
             &AgentContractOptions {
-                mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+                mode: SessionMode::Build,
                 ..Default::default()
             },
             Vec::new(),
@@ -618,80 +599,73 @@ mod tests {
     }
 
     #[test]
-    fn every_build_mode_renders_the_catalog_contract_in_section_order() {
-        for spec in BUILD_MODE_SPECS {
-            let contract = render_agent_contract(
-                &AgentContractOptions {
-                    mode_selection: selected(TurnMode::Build(spec.mode)),
-                    ..Default::default()
-                },
-                Vec::new(),
+    fn build_renders_one_contract_in_section_order() {
+        let contract = render_agent_contract(&AgentContractOptions::default(), Vec::new());
+        let prompt = contract.combined_instructions();
+        let active = prompt.find("### ACTIVE MODE").expect("active mode");
+        let workflow = prompt.find("### MODE WORKFLOW").expect("mode workflow");
+        let response = prompt.find("### RESPONSE FORMAT").expect("response format");
+
+        assert!(active < workflow && workflow < response);
+        assert!(prompt.contains("You are operating in [BUILD] mode."));
+        assert!(prompt.contains("[BUILD] - Build Mode"));
+        assert!(prompt.contains(turn_mode_prompts::build_response_format()));
+        assert!(prompt.contains("Focus final answers on outcomes and key decisions"));
+        assert!(prompt.contains("do not narrate the work chronologically"));
+        assert!(prompt.contains("internal or tool-by-tool chatter"));
+        assert!(prompt.contains(
+            "The final response must stand alone for a reader who has not seen the tool calls"
+        ));
+    }
+
+    #[test]
+    fn build_contract_stays_within_prompt_budget() {
+        // Equivalent-tool budgets bound both workflow and retained mode guidance.
+        // Mode changes must not expand the model-facing contract.
+        for (update_status_available, subagents_available, workflow_budget, mode_budget) in [
+            (false, false, 4999, 6443),
+            (false, true, 6329, 7773),
+            (true, false, 5970, 7414),
+            (true, true, 7300, 8744),
+        ] {
+            let context = BuildPromptContext {
+                update_status_available,
+                subagents_available,
+            };
+            let build = turn_mode_prompts::build_mode_contract(context);
+            let (_, workflow) = build.split_once("### MODE WORKFLOW\n").unwrap();
+            assert!(
+                workflow.len() <= workflow_budget,
+                "Build workflow exceeded its budget: status={update_status_available}, subagents={subagents_available}"
             );
-            let prompt = &contract.combined_instructions();
-            let active = prompt.find("### ACTIVE MODE").expect("active mode");
-            let workflow = prompt.find("### MODE WORKFLOW").expect("mode workflow");
-            let response = prompt.find("### RESPONSE FORMAT").expect("response format");
-
-            assert!(active < workflow && workflow < response);
-            assert!(prompt.contains(&format!(
-                "You are operating in [{}] mode.",
-                spec.mode.mode_id()
-            )));
-            assert!(prompt.contains("selected Build workflow is advisory"));
-            assert!(prompt.contains(&format!("[{}] - {}", spec.mode.mode_id(), spec.title)));
-            assert!(prompt.contains(spec.router_trigger));
-            assert!(prompt.contains(spec.response_rule));
-
-            assert!(prompt.contains("Focus final answers on outcomes and key decisions"));
-            assert!(prompt.contains("do not narrate the work chronologically"));
-            assert!(prompt.contains("internal or tool-by-tool chatter"));
-            assert!(prompt.contains(
-                "The final response must stand alone for a reader who has not seen the tool calls"
-            ));
+            assert!(
+                mode_block(SessionMode::Build, context).len() <= mode_budget,
+                "Build mode section exceeded its budget: status={update_status_available}, subagents={subagents_available}"
+            );
         }
     }
 
     #[test]
-    fn build_submodes_share_the_exact_stable_prefix_and_tool_schema() {
+    fn build_and_plan_share_the_exact_stable_prefix_and_tool_schema() {
         let tools = vec![tool("read_file"), tool("shell"), tool("update_status")];
-        let baseline = render_agent_contract(
+        let build = render_agent_contract(&AgentContractOptions::default(), tools.clone());
+        let plan = render_agent_contract(
             &AgentContractOptions {
-                mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+                mode: SessionMode::Plan,
                 ..Default::default()
             },
-            tools.clone(),
+            tools,
         );
 
-        for submode in [
-            BuildSubmode::Chat,
-            BuildSubmode::Investigate,
-            BuildSubmode::Brainstorm,
-            BuildSubmode::RunVerify,
-        ] {
-            let contract = render_agent_contract(
-                &AgentContractOptions {
-                    mode_selection: selected(TurnMode::Build(submode)),
-                    ..Default::default()
-                },
-                tools.clone(),
-            );
-            assert_eq!(contract.stable_instructions, baseline.stable_instructions);
-            assert_eq!(contract.tools, baseline.tools);
-            assert_eq!(
-                contract.request_shape.stable_prompt_hash,
-                baseline.request_shape.stable_prompt_hash
-            );
-            assert_eq!(
-                contract.request_shape.tool_schema_hash,
-                baseline.request_shape.tool_schema_hash
-            );
-            assert_ne!(contract.runtime_context, baseline.runtime_context);
-        }
+        assert_eq!(plan.stable_instructions, build.stable_instructions);
+        assert_eq!(plan.tools, build.tools);
+        assert_eq!(plan.request_shape, build.request_shape);
+        assert_ne!(plan.runtime_context, build.runtime_context);
     }
     #[test]
     fn read_edit_contract_reinforces_current_anchors_without_repeating_tool_manuals() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            mode: SessionMode::Build,
             ..Default::default()
         };
 
@@ -748,7 +722,7 @@ mod tests {
     #[test]
     fn write_edit_contract_prefers_anchored_source_edits() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            mode: SessionMode::Build,
             ..Default::default()
         };
 
@@ -773,15 +747,16 @@ mod tests {
     }
 
     #[test]
-    fn chat_contract_omits_tool_docs_and_status_updates_when_no_tools() {
+    fn build_contract_omits_tool_docs_and_status_updates_when_no_tools() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Chat)),
+            mode: SessionMode::Build,
             ..Default::default()
         };
 
         let contract = render_agent_contract(&opts, Vec::new());
 
-        assert!(contract.combined_instructions().contains("[CHAT]"));
+        assert!(contract.combined_instructions().contains("[BUILD]"));
+        assert!(!contract.combined_instructions().contains("update_status"));
         assert!(
             !contract
                 .combined_instructions()
@@ -804,7 +779,7 @@ mod tests {
     #[test]
     fn subagent_guidance_requires_the_visible_launch_and_result_tools() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Investigate)),
+            mode: SessionMode::Build,
             ..Default::default()
         };
         let launch_only = render_agent_contract(&opts, vec![tool("agent")]);
@@ -820,9 +795,9 @@ mod tests {
     }
 
     #[test]
-    fn resolved_mode_contract_does_not_union_workflows() {
+    fn build_contract_keeps_status_tool_guidance_without_plan_workflow() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            mode: SessionMode::Build,
             ..Default::default()
         };
 
@@ -839,22 +814,18 @@ mod tests {
                 .first()
                 .is_some_and(|tool| { tool.description.contains("complete status snapshot") })
         );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("[CHAT] - Chat Mode")
-        );
+        assert!(!contract.combined_instructions().contains("[PLAN]"));
         assert!(
             contract
                 .combined_instructions()
-                .contains("[CODE] - Code Mode")
+                .contains("[BUILD] - Build Mode")
         );
     }
 
     #[test]
     fn status_reminder_is_conditional_and_does_not_request_an_extra_turn() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            mode: SessionMode::Build,
             request_guidance: vec![RequestGuidance::StatusReminder],
             ..Default::default()
         };
@@ -883,7 +854,7 @@ mod tests {
     fn plan_contract_travels_as_the_mode_section() {
         let contract = render_agent_contract(
             &AgentContractOptions {
-                mode_selection: selected(TurnMode::Plan),
+                mode: SessionMode::Plan,
                 ..Default::default()
             },
             vec![tool(mimir_tools::tool_names::READ_FILE)],
@@ -893,6 +864,7 @@ mod tests {
             .iter()
             .find(|block| block.name == "mode")
             .expect("mode section");
+        assert_eq!(mode.content, crate::turn_mode::plan::PLAN_MODE_CONTRACT);
         assert!(mode.content.contains("You are operating in [PLAN] mode"));
         assert!(mode.content.contains("decision-complete"));
         assert!(mode.content.contains("<proposed_plan>\n# <Plan title>"));
@@ -920,33 +892,29 @@ mod tests {
         let render = |mode, goal| {
             render_agent_contract(
                 &AgentContractOptions {
-                    mode_selection: selected(mode),
+                    mode,
                     goal,
                     ..Default::default()
                 },
                 tools.clone(),
             )
         };
-        let baseline = render(TurnMode::Build(BuildSubmode::Code), false);
-        for (mode, goal) in [
-            (TurnMode::Plan, false),
-            (TurnMode::Build(BuildSubmode::Code), true),
-            (TurnMode::Build(BuildSubmode::Chat), false),
-        ] {
+        let baseline = render(SessionMode::Build, false);
+        for (mode, goal) in [(SessionMode::Plan, false), (SessionMode::Build, true)] {
             let contract = render(mode, goal);
             assert_eq!(contract.stable_instructions, baseline.stable_instructions);
             assert_eq!(contract.tools, baseline.tools);
             assert_eq!(contract.request_shape, baseline.request_shape);
             assert_ne!(contract.runtime_context, baseline.runtime_context);
         }
-        let goal = render(TurnMode::Build(BuildSubmode::Code), true);
+        let goal = render(SessionMode::Build, true);
         assert_eq!(goal.runtime_context[0].name, "goal_execution");
     }
 
     #[test]
     fn contract_sorts_tools_for_deterministic_prompt_and_request_order() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            mode: SessionMode::Build,
             ..Default::default()
         };
 
@@ -961,7 +929,7 @@ mod tests {
     #[test]
     fn skills_list_omits_paths_and_rejects_invented_names() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            mode: SessionMode::Build,
             prompt_context: prompt_skill(
                 "find-docs",
                 "Find current documentation for APIs, SDKs, frameworks, CLIs, and cloud services. Use it when the answer depends on current library behavior, setup instructions, configuration, migrations, or debugging details. Prefer official docs and include examples that match the requested version when possible.",
@@ -997,7 +965,7 @@ mod tests {
     #[test]
     fn dynamic_blocks_and_execution_facts_stay_outside_stable_prefix() {
         let opts = AgentContractOptions {
-            mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
+            mode: SessionMode::Build,
             dynamic_context: vec![
                 ContractBlock::new("runtime", "latest runtime fact"),
                 ContractBlock::new("execution_state/time", "Time: between 8m and 9m remaining"),

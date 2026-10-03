@@ -17,7 +17,7 @@ use mimir_agent::{
 use mimir_agent::profiles::AgentMcpScope;
 pub(crate) use mimir_types::SubagentRunStatus;
 use mimir_types::{
-    DelegationAttemptRecord, DelegationAttemptRef, ModeCandidates, StopReason,
+    DelegationAttemptRecord, DelegationAttemptRef, SessionMode, StopReason,
     SubagentRunPresentation, TaskIntent,
 };
 use tokio::{
@@ -169,7 +169,9 @@ pub(crate) struct SubagentLaunch {
     pub role_context: Option<String>,
     pub working_dir: std::path::PathBuf,
     pub role_prompt: String,
-    pub mode_selection: ModeCandidates,
+    pub mode: SessionMode,
+    /// Admission policy pinned with the profile, independent of execution mode.
+    pub plan_eligible: bool,
     pub connection: Connection,
     pub effective_tools: Vec<String>,
     pub mcp_servers: AgentMcpScope,
@@ -1174,8 +1176,7 @@ impl SubagentRuns {
         attempt: SubagentAttemptRequest,
     ) -> Result<SubagentSnapshot, String> {
         let mut attempt = attempt;
-        let plan_mode =
-            attempt.parent_context.parent_session_mode == mimir_agent::SessionMode::Plan;
+        let plan_mode = attempt.parent_context.parent_mode == SessionMode::Plan;
         attempt.operation = DelegationOperation::Continue {
             worker: run_id.to_string(),
         };
@@ -1214,12 +1215,7 @@ impl SubagentRuns {
                     ));
                 }
                 let (launch, agent) = if let Some(retained) = record.retained.as_ref() {
-                    if plan_mode
-                        && retained.launch.mode_selection.single_mode()
-                            != Some(mimir_types::TurnMode::Build(
-                                mimir_types::BuildSubmode::Investigate,
-                            ))
-                    {
+                    if plan_mode && !retained.launch.plan_eligible {
                         return Err(format!(
                             "Subagent '{}' is not Plan-eligible and cannot run in Plan Mode",
                             current.agent
@@ -1254,6 +1250,11 @@ impl SubagentRuns {
                     .inherited_reasoning
                     .map(|effort| effort.as_str().to_string());
             }
+            launch.mode = if plan_mode {
+                SessionMode::Plan
+            } else {
+                SessionMode::Build
+            };
             launch.attempt = attempt.resolve(launch.definition_timeout)?;
             let pending_completion = state.pending_completions.remove(run_id);
 
@@ -2403,10 +2404,7 @@ impl SubagentRuns {
 
         mut pending_steering: VecDeque<RunCommand>,
     ) -> DriveResult {
-        let task_intent = launch
-            .mode_selection
-            .single_mode()
-            .map_or(TaskIntent::CodeTask, |mode| TaskIntent::Mode { mode });
+        let task_intent = TaskIntent::Mode { mode: launch.mode };
         let (dependency_results, prior_attempt, review_target) = self
             .inner
             .state

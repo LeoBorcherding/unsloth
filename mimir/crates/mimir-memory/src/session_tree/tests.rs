@@ -2,7 +2,7 @@ use super::*;
 use crate::session_tree::validate::validate_canonical_transcript;
 use mimir_types::{
     ExecutionBudgetSource, ExecutionTerminalCause, Message, MessageContent, MessageMetadata,
-    PlanArtifactIdentity, PromptCommandSubagentCompletion, PromptIntent, Role, SelectedMode,
+    PlanArtifactIdentity, PromptCommandSubagentCompletion, PromptIntent, Role, SessionMode,
     SubagentRunStatus, TaskIntent, Usage,
 };
 
@@ -76,10 +76,6 @@ fn tool_payload_fixtures() -> Vec<SessionEntryPayload> {
 }
 
 fn branch_payload_fixtures() -> Vec<SessionEntryPayload> {
-    let selection = SelectedMode::new(
-        mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-        mimir_types::ModeSelectionOrigin::Requested,
-    );
     vec![
         SessionEntryPayload::Compaction(SessionCompaction {
             trigger: SessionCompactionTrigger::Manual,
@@ -114,7 +110,7 @@ fn branch_payload_fixtures() -> Vec<SessionEntryPayload> {
             model: "model".into(),
             reasoning: Some("high".into()),
         }),
-        SessionEntryPayload::SelectedMode(selection),
+        SessionEntryPayload::Mode(SessionMode::Build),
     ]
 }
 
@@ -131,7 +127,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
             plugin_notices: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Continue,
-            task_intent: TaskIntent::AutoRoute,
+            task_intent: TaskIntent::Task,
             submission_key: None,
         }),
         SessionEntryPayload::RunLifecycle(run_lifecycle("run-1", RunLifecycleStatus::Completed)),
@@ -188,6 +184,71 @@ fn persisted_payload_fixtures() -> Vec<SessionEntryPayload> {
     payloads.push(SessionEntryPayload::ActiveLeaf(Some("leaf-1".into())));
     assert_eq!(payloads.len(), 15);
     payloads
+}
+
+#[test]
+fn coarse_mode_entry_round_trips_with_exact_wire_shape() {
+    for mode in [SessionMode::Build, SessionMode::Plan] {
+        let entry = SessionEntry::new_mode(
+            "mode-1".into(),
+            Some("root".into()),
+            "2026-06-24T12:00:00.000Z".into(),
+            mode,
+        );
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "id": "mode-1",
+                "parentId": "root",
+                "timestamp": "2026-06-24T12:00:00.000Z",
+                "type": "mode",
+                "payload": mode.as_str(),
+            })
+        );
+        let restored = serde_json::from_value::<SessionEntry>(value).unwrap();
+        assert_eq!(restored.mode(), Some(&mode));
+    }
+}
+
+#[test]
+fn mode_reducers_and_projections_follow_the_selected_branch() {
+    let transcript = transcript(vec![
+        message_entry("root", None, Message::user("request")),
+        SessionEntry::new_mode(
+            "build".into(),
+            Some("root".into()),
+            "now".into(),
+            SessionMode::Build,
+        ),
+        SessionEntry::new_mode(
+            "plan".into(),
+            Some("root".into()),
+            "now".into(),
+            SessionMode::Plan,
+        ),
+        SessionEntry::new_mode(
+            "changed".into(),
+            Some("build".into()),
+            "now".into(),
+            SessionMode::Plan,
+        ),
+    ]);
+    for (leaf, expected) in [
+        ("root", None),
+        ("build", Some(SessionMode::Build)),
+        ("plan", Some(SessionMode::Plan)),
+        ("changed", Some(SessionMode::Plan)),
+    ] {
+        let target = SessionLeafTarget::Entry(leaf.into());
+        assert_eq!(transcript.active_mode(&target).unwrap(), expected);
+        let snapshot =
+            SessionProjectionSnapshot::from_transcript("session-a", 4, &transcript, &target)
+                .unwrap();
+        assert_eq!(snapshot.mode, expected);
+        assert_eq!(snapshot.model_messages.len(), 1);
+        assert_eq!(snapshot.display_items.len(), 1);
+    }
 }
 
 #[test]
@@ -353,7 +414,7 @@ fn run_lifecycle_json_required_field_matrix_is_exhaustive_and_strict() {
     );
 }
 #[test]
-fn run_budget_source_uses_only_the_strict_v8_configured_root_name() {
+fn run_budget_source_uses_only_the_configured_root_name() {
     assert_eq!(
         serde_json::from_str::<ExecutionBudgetSource>("\"configured_root\"")
             .expect("configured root source should deserialize"),
@@ -439,14 +500,14 @@ fn prompt_command_entry(
             plugin_notices: Vec::new(),
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
-            task_intent: TaskIntent::AutoRoute,
+            task_intent: TaskIntent::Task,
             submission_key: None,
         },
     )
 }
 
 #[test]
-fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v8() {
+fn prompt_command_required_field_matrix_is_exhaustive() {
     let value = serde_json::json!({
         "commandId": "prompt-1",
         "status": "queued",
@@ -457,13 +518,13 @@ fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v8() {
         "subagentCompletions": [],
         "images": [],
         "promptIntent": "fresh",
-        "taskIntent": { "type": "auto_route" }
+        "taskIntent": { "type": "task" }
     });
     let complete = serde_json::from_value::<SessionPromptCommand>(value.clone())
-        .expect("complete strict-v8 prompt command must deserialize");
+        .expect("complete current prompt command must deserialize");
     assert_eq!(complete.command_id, "prompt-1");
     assert_eq!(complete.prompt_intent, PromptIntent::Fresh);
-    assert_eq!(complete.task_intent, TaskIntent::AutoRoute);
+    assert_eq!(complete.task_intent, TaskIntent::Task);
 
     for field in [
         "commandId",
@@ -484,7 +545,7 @@ fn prompt_command_required_field_matrix_is_exhaustive_for_strict_v8() {
             .remove(field);
         assert!(
             serde_json::from_value::<SessionPromptCommand>(malformed).is_err(),
-            "missing strict-v8 prompt-command field {field} must be rejected"
+            "missing prompt-command field {field} must be rejected"
         );
     }
 
@@ -529,7 +590,7 @@ fn prompt_command_round_trips_subagent_completion_context() {
         }],
         "images": [],
         "promptIntent": "continue",
-        "taskIntent": { "type": "auto_route" }
+        "taskIntent": { "type": "task" }
     });
 
     let command: SessionPromptCommand =
@@ -579,7 +640,7 @@ fn hidden_goal_continuation_is_valid_but_empty_ordinary_requests_are_not() {
     command.prompt_intent = PromptIntent::Fresh;
     assert!(validate_prompt_command("fresh", &command).is_err());
     command.prompt_intent = PromptIntent::Continue;
-    command.task_intent = TaskIntent::AutoRoute;
+    command.task_intent = TaskIntent::Task;
     assert!(validate_prompt_command("ordinary", &command).is_err());
     command.plugin_notices.push(mimir_types::PluginNotice {
         plugin: "tracker".into(),
@@ -612,7 +673,7 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: PromptIntent::Continue,
-        task_intent: TaskIntent::AutoRoute,
+        task_intent: TaskIntent::Task,
         submission_key: None,
     };
     let transcript = transcript(vec![
@@ -848,17 +909,14 @@ fn tree_rows_hide_model_only_system_context_without_changing_history_or_navigati
 }
 
 #[test]
-fn tree_rows_collapse_hidden_selected_mode_parent() {
+fn tree_rows_collapse_hidden_mode_parent() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),
-        SessionEntry::new_selected_mode(
+        SessionEntry::new_mode(
             "selection-1".to_string(),
             Some("01".to_string()),
             "2026-06-24T12:00:02.000Z".to_string(),
-            SelectedMode::new(
-                mimir_types::TurnMode::Plan,
-                mimir_types::ModeSelectionOrigin::Requested,
-            ),
+            SessionMode::Plan,
         ),
         message_entry(
             "03",
@@ -916,18 +974,15 @@ fn branch_summary_projects_as_user_message_without_compaction_entry() {
 }
 
 #[test]
-fn selected_mode_is_branch_state_without_model_projection() {
-    let selection = mimir_types::SelectedMode::new(
-        mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-        mimir_types::ModeSelectionOrigin::Requested,
-    );
+fn mode_is_branch_state_without_model_projection() {
+    let mode = SessionMode::Build;
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),
-        SessionEntry::new_selected_mode(
+        SessionEntry::new_mode(
             "selection-1".to_string(),
             Some("01".to_string()),
             "2026-06-24T12:01:00.000Z".to_string(),
-            selection,
+            mode,
         ),
         message_entry("02", Some("selection-1"), Message::assistant("root answer")),
     ]);
@@ -940,9 +995,9 @@ fn selected_mode_is_branch_state_without_model_projection() {
     assert!(matches!(projected[1], ProjectedSessionEntry::Message(_)));
     assert_eq!(
         transcript
-            .active_selected_mode(&SessionLeafTarget::Entry("02".to_string()))
+            .active_mode(&SessionLeafTarget::Entry("02".to_string()))
             .unwrap(),
-        Some(selection)
+        Some(mode)
     );
 
     let rows = transcript
@@ -1379,7 +1434,7 @@ fn compaction_projection_payload_grows_linearly() {
 }
 
 #[test]
-fn strict_v8_round_trips_minimal_applied_compaction() {
+fn current_schema_round_trips_minimal_applied_compaction() {
     let entry = SessionEntry::new_compaction(
         "compact-1".to_string(),
         Some("01".to_string()),
@@ -1445,7 +1500,7 @@ fn canonical_transcript_rejects_noncanonical_measurement_checkpoint_ids() {
 }
 
 #[test]
-fn strict_v8_rejects_empty_compaction_observations() {
+fn current_schema_rejects_empty_compaction_observations() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root")),
         SessionEntry::new_compaction(
@@ -1469,10 +1524,7 @@ fn strict_v8_rejects_empty_compaction_observations() {
     reason = "one scenario proves operational state survives compaction end to end"
 )]
 fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
-    let selection = SelectedMode::new(
-        mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-        mimir_types::ModeSelectionOrigin::Requested,
-    );
+    let mode = SessionMode::Build;
     let plan = SessionPlanLifecycle {
         artifact: PlanArtifactIdentity::new("secret-plan-id", "active", "active plan"),
 
@@ -1490,17 +1542,17 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: PromptIntent::Continue,
-        task_intent: TaskIntent::AutoRoute,
+        task_intent: TaskIntent::Task,
         submission_key: None,
     };
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("completed request")),
         message_entry("02", Some("01"), Message::assistant("completed answer")),
-        SessionEntry::new_selected_mode(
+        SessionEntry::new_mode(
             "mode-entry-secret".to_string(),
             Some("02".to_string()),
             "2026-06-24T12:00:03.000Z".to_string(),
-            selection,
+            mode,
         ),
         SessionEntry::new_file_context(
             "file-entry-secret".to_string(),
@@ -1553,7 +1605,7 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
     )
     .expect("compacted state should project");
 
-    assert_eq!(snapshot.selected_mode, Some(selection));
+    assert_eq!(snapshot.mode, Some(mode));
     assert_eq!(snapshot.plan_lifecycle, Some(plan));
     assert_eq!(snapshot.pending_prompt_commands, vec![pending]);
     assert_eq!(snapshot.file_context_records.len(), 1);

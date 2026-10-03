@@ -83,9 +83,7 @@ use mimir_memory::{
     UsageJournal, UsageRecord, UsageSource,
 };
 use mimir_tools::status_update::StatusItem;
-use mimir_types::{
-    BuildSubmode, Message, MimirError, ModeSelectionOrigin, SelectedMode, TurnMode, Usage,
-};
+use mimir_types::{Message, MimirError, Usage};
 use std::collections::HashMap;
 
 use std::future::Future;
@@ -259,7 +257,6 @@ pub struct Agent {
     model_runtime: model_runtime::ModelRuntime,
 
     _model_registrations: Vec<mimir_provider::catalog::ProviderRegistration>,
-    router: Option<turn_mode::router::ModeRouter>,
     tools: mimir_tools::ToolCatalogView,
 
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
@@ -302,7 +299,7 @@ struct ArtifactFilesystem {
 pub struct ToolExecutionRuntime {
     cancellation: tokio_util::sync::CancellationToken,
     calls: Arc<tokio::sync::RwLock<()>>,
-    selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
+    mode: parking_lot::Mutex<Option<SessionMode>>,
     session_id: String,
     memory: Option<Arc<JsonlSessionStore>>,
     working_dir: PathBuf,
@@ -336,7 +333,7 @@ impl ToolExecutionRuntime {
         Ok(Self {
             cancellation: tokio_util::sync::CancellationToken::new(),
             calls: Arc::new(tokio::sync::RwLock::new(())),
-            selected_mode: parking_lot::Mutex::new(None),
+            mode: parking_lot::Mutex::new(None),
             session_id: session_id.to_string(),
             memory,
             is_git_worktree: mimir_tools::tool_primitives::git::is_git_worktree(&working_dir),
@@ -357,10 +354,10 @@ impl ToolExecutionRuntime {
         self.tool_runtime.line_anchors().clone()
     }
 
-    /// The latest selected mode, including routing within an active turn.
+    /// The latest coarse mode recorded by this runtime.
     #[must_use]
-    pub fn selected_mode(&self) -> Option<SelectedMode> {
-        *self.selected_mode.lock()
+    pub fn recorded_mode(&self) -> Option<SessionMode> {
+        *self.mode.lock()
     }
 
     /// Creates a call context using the owning conversation's mutable tool state.
@@ -453,7 +450,6 @@ struct RuntimeSettings {
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
     active_run_idle: tokio::sync::Notify,
     active_run_tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    build_brainstorm_enabled: bool,
     latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
     boundary_input_source: Option<Arc<dyn Fn() -> Option<RunInput> + Send + Sync>>,
@@ -599,8 +595,7 @@ impl Agent {
     /// Return the current session access mode.
     #[must_use]
     pub fn mode(&self) -> SessionMode {
-        self.selected_mode()
-            .map_or(SessionMode::Build, SelectedMode::session_mode)
+        self.recorded_mode().unwrap_or_default()
     }
 
     /// Captures the live prompt and skill generations visible to this agent.
@@ -623,33 +618,19 @@ impl Agent {
 
     /// Set the current session access mode.
     pub fn set_mode(&self, mode: SessionMode) {
-        if self
-            .selected_mode()
-            .is_some_and(|selected| selected.session_mode() == mode)
-        {
-            return;
-        }
-        let turn_mode = match mode {
-            SessionMode::Build => TurnMode::Build(BuildSubmode::Code),
-            SessionMode::Plan => TurnMode::Plan,
-        };
-        self.remember_selected_mode(SelectedMode::new(turn_mode, ModeSelectionOrigin::Requested));
+        self.remember_mode(mode);
     }
 
-    fn selected_mode(&self) -> Option<SelectedMode> {
-        *self.runtime.tools.selected_mode.lock()
+    fn recorded_mode(&self) -> Option<SessionMode> {
+        self.runtime.tools.recorded_mode()
     }
 
-    fn remember_selected_mode(&self, selected: SelectedMode) {
-        *self.runtime.tools.selected_mode.lock() = Some(selected);
+    fn remember_mode(&self, mode: SessionMode) {
+        *self.runtime.tools.mode.lock() = Some(mode);
     }
 
-    fn clear_selected_mode(&self) {
-        *self.runtime.tools.selected_mode.lock() = None;
-    }
-
-    fn build_brainstorm_enabled(&self) -> bool {
-        self.runtime.build_brainstorm_enabled
+    fn clear_mode(&self) {
+        *self.runtime.tools.mode.lock() = None;
     }
 
     /// Return the current `update_status` snapshot for this session.

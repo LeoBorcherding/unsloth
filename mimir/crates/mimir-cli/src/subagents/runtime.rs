@@ -1,15 +1,13 @@
 //! Connects the catalog and model resolver to Mimir's agent builder.
 
-use mimir_agent::{
-    profiles::{
-        AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileCatalog,
-        AgentProfileDescriptor, AgentProfileOwner, AgentProfileRequirements, AgentToolFilter,
-        PinnedAgentProfile,
-    },
-    turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
+use mimir_agent::profiles::{
+    AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileCatalog,
+    AgentProfileDescriptor, AgentProfileOwner, AgentProfileRequirements, AgentToolFilter,
+    PinnedAgentProfile,
 };
 use mimir_provider::registry::ProviderCredential;
 use mimir_tools::PermissionLevel;
+use mimir_types::SessionMode;
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -559,13 +557,7 @@ impl CatalogRuntime {
             &self.session,
             &self.credentials,
         )?;
-        let reasoning_level = reasoning
-            .or(request.launch_overrides.reasoning_level)
-            .map(|effort| effort.as_str().to_string());
         let definition_timeout = descriptor.timeout_seconds;
-        let effective_tools = descriptor
-            .tools
-            .effective(self.policy.installed_tools.iter().map(String::as_str));
         let preloaded_skills = descriptor
             .skills
             .iter()
@@ -586,22 +578,23 @@ impl CatalogRuntime {
             role_context: None,
             working_dir: self.session.cwd.clone(),
             role_prompt: descriptor.instructions.clone(),
-            mode_selection: child_mode_selection(eligible),
+            mode: if request.plan_mode {
+                SessionMode::Plan
+            } else {
+                SessionMode::Build
+            },
+            plan_eligible: eligible,
             connection,
-            effective_tools,
+            effective_tools: descriptor
+                .tools
+                .effective(self.policy.installed_tools.iter().map(String::as_str)),
             mcp_servers: descriptor.mcp_servers.clone(),
             preloaded_skills,
-            reasoning_level,
+            reasoning_level: reasoning
+                .or(request.launch_overrides.reasoning_level)
+                .map(|effort| effort.as_str().to_string()),
             definition_timeout,
         })
-    }
-}
-
-fn child_mode_selection(plan_eligible: bool) -> ModeCandidates {
-    if plan_eligible {
-        ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate))
-    } else {
-        mimir_agent::turn_mode::code_task_selection()
     }
 }
 

@@ -20,7 +20,7 @@ async fn append_started_run(
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::Fresh,
-        task_intent: mimir_types::TaskIntent::AutoRoute,
+        task_intent: mimir_types::TaskIntent::Task,
         submission_key: None,
     };
     let run = mimir_memory::SessionRunLifecycle {
@@ -206,7 +206,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
     let content = [
         json!({
             "type": "session",
-            "version": 10,
+            "version": 11,
             "id": "session-a",
             "timestamp": "2026-06-08T10:00:00Z",
             "cwd": cwd
@@ -779,7 +779,7 @@ async fn resuming_a_conversation_owned_by_another_process_waits_for_its_release(
     let content = [
         json!({
             "type": "session",
-            "version": 10,
+            "version": 11,
             "id": "session-a",
             "timestamp": "2026-06-08T10:00:00Z",
             "cwd": cwd

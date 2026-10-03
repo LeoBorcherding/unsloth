@@ -123,7 +123,6 @@ async fn open_offline_native_controller(
     config.custom_providers = settings.custom_providers;
     config.default_provider = Some("bench".into());
     config.default_model = Some("offline".into());
-    config.classifier = None;
     let connection = crate::llm::connection::connection_for_saved_model(
         "bench",
         "offline",

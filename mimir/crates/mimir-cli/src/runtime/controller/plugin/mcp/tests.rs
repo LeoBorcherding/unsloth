@@ -52,7 +52,11 @@ async fn exercise() {
     let cwd = std::env::current_dir().unwrap();
     let agent_dir = cwd.join("agent");
     std::fs::create_dir_all(&agent_dir).unwrap();
-    std::fs::write(agent_dir.join("settings.json"), r#"{"defaultProvider":"fixture","defaultModel":"offline","classifier":{"provider":"missing","model":"missing"}}"#).unwrap();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        r#"{"defaultProvider":"fixture","defaultModel":"offline"}"#,
+    )
+    .unwrap();
     std::fs::write(agent_dir.join("models.json"), json!({"providers":{"fixture":{
         "name":"Fixture", "baseUrl":"http://127.0.0.1:1/v1", "api":"openai-chat-completions", "auth":"none",
         "models":{"offline":{"name":"Offline","limit":{"context":128_000},"input":["text"]}}

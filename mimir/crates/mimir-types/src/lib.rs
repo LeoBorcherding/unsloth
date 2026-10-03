@@ -65,9 +65,7 @@ pub use message::{
     USER_SELECTED_MENTION_RANGES_KEY, UserMessage,
 };
 #[doc(inline)]
-pub use mode::{
-    BuildSubmode, ModeCandidates, ModeSelectionOrigin, SelectedMode, SessionMode, TurnMode,
-};
+pub use mode::SessionMode;
 #[doc(inline)]
 pub use plan::{
     AcceptedPlanContext, PlanArtifactIdentity, PlanDeliveryStage, PlanProposal, PlanTab,
@@ -360,6 +358,23 @@ mod tests {
         assert_eq!(historical.provider_id, None);
         assert_eq!(historical.model_id, None);
         assert_eq!(historical.local_accounting, None);
+    }
+
+    #[test]
+    fn ordinary_task_is_default_and_explicit_modes_round_trip() {
+        assert_eq!(TaskIntent::default(), TaskIntent::Task);
+        let task = serde_json::to_value(TaskIntent::Task).unwrap();
+        assert_eq!(task, json!({"type": "task"}));
+        assert_eq!(
+            serde_json::from_value::<TaskIntent>(task).unwrap(),
+            TaskIntent::Task
+        );
+        for mode in [SessionMode::Build, SessionMode::Plan] {
+            let intent = TaskIntent::Mode { mode };
+            let value = serde_json::to_value(&intent).unwrap();
+            assert_eq!(value, json!({"type": "mode", "mode": mode.as_str()}));
+            assert_eq!(serde_json::from_value::<TaskIntent>(value).unwrap(), intent);
+        }
     }
 
     #[test]

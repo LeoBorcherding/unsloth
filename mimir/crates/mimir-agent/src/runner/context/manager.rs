@@ -1,8 +1,8 @@
 use mimir_types::{Message, Result};
 
 use crate::{
-    Agent, ExecutionController, context_analyzer::ContextAnalysis, contract::RequestGuidance,
-    turn_mode::SelectedMode,
+    Agent, ExecutionController, SessionMode, context_analyzer::ContextAnalysis,
+    contract::RequestGuidance,
 };
 
 use super::super::{context_events::request_context_analysis, request, tool_output};
@@ -25,7 +25,7 @@ impl<'a> ContextManager<'a> {
     pub(in crate::runner) fn build_request(
         &self,
         request_guidance: &[RequestGuidance],
-        selection: SelectedMode,
+        mode: SessionMode,
 
         prompt_context: Option<&mimir_tools::prompt_context::PromptContextSnapshot>,
         execution: &ExecutionController,
@@ -42,7 +42,7 @@ impl<'a> ContextManager<'a> {
             self.agent,
             messages,
             request_guidance.to_vec(),
-            selection,
+            mode,
             execution,
             prompt_context
                 .cloned()

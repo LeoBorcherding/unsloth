@@ -882,17 +882,6 @@ impl SessionHost {
 
         let mut session = MimirSession::new();
         if let Some(connection) = connection.as_ref() {
-            let classifier_connection = match connection::classifier_connection(
-                connection,
-                &request.session_config,
-                &credentials,
-            ) {
-                Ok(connection) => connection,
-                Err(error) => {
-                    warnings.push(format!("classifier disabled: {error}"));
-                    None
-                }
-            };
             let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
                 request.session_config.clone(),
                 mcp.clone(),
@@ -922,7 +911,6 @@ impl SessionHost {
             );
             let agent = match builder.build_parent(ParentAgentBuild {
                 connection,
-                classifier_connection: classifier_connection.as_ref(),
                 trace_recorder: trace_recorder.clone(),
                 interactive: request.interactive,
                 session_memory: Arc::clone(&memory),
@@ -1345,14 +1333,6 @@ impl SessionHost {
         configured_subagents: &SubagentRuns,
     ) -> Result<(mimir_agent::Agent, Vec<String>)> {
         let mut warnings = Vec::new();
-        let classifier_connection =
-            match connection::classifier_connection(connection, session_config, credentials) {
-                Ok(connection) => connection,
-                Err(error) => {
-                    warnings.push(format!("classifier disabled: {error}"));
-                    None
-                }
-            };
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
             session_config.clone(),
@@ -1379,7 +1359,6 @@ impl SessionHost {
         );
         let agent = builder.build_parent(ParentAgentBuild {
             connection,
-            classifier_connection: classifier_connection.as_ref(),
             trace_recorder,
             interactive: self.interactive,
             session_memory: Arc::clone(&self.memory),

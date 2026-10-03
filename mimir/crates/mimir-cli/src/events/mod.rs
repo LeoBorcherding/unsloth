@@ -6,7 +6,6 @@ use mimir_agent::{
         StreamEvent, ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent,
         UsageEvent,
     },
-    turn_mode::SelectedMode,
 };
 use mimir_tools::ToolPresentation;
 use mimir_types::{StopReason, ThinkingKind, Usage};
@@ -69,9 +68,8 @@ pub(crate) enum EventOutcome<'a> {
     ToolResultCompacted(&'a ToolResultCompaction),
     PlanProposed(ProposedPlan<'a>),
     ModeSelected {
-        selected: &'a SelectedMode,
-
-        previous_mode: Option<mimir_agent::turn_mode::TurnMode>,
+        mode: SessionMode,
+        previous_mode: Option<SessionMode>,
     },
 
     InputAccepted {
@@ -243,10 +241,10 @@ impl<'a> EventOutcome<'a> {
     fn from_turn(event: &'a TurnEvent) -> Self {
         match event {
             TurnEvent::ModeSelected {
-                selected,
+                mode,
                 previous_mode,
             } => Self::ModeSelected {
-                selected,
+                mode: *mode,
                 previous_mode: *previous_mode,
             },
 
@@ -601,8 +599,8 @@ impl EventRunState {
             | EventOutcome::ExecutionStarted(_)
             | EventOutcome::Lifecycle(_)
             | EventOutcome::CacheDecision(_) => {}
-            EventOutcome::ModeSelected { selected, .. } => {
-                self.mode = Some(selected.session_mode());
+            EventOutcome::ModeSelected { mode, .. } => {
+                self.mode = Some(mode);
             }
             EventOutcome::TurnCompleted { usage, .. } => {
                 self.usage.get_or_insert_with(|| usage.clone());

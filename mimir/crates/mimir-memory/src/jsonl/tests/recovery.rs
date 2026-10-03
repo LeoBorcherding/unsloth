@@ -576,31 +576,42 @@ async fn session_listing_has_canonical_schema_and_invariant_parity() {
     }
 }
 #[tokio::test]
-async fn rejects_previous_mimir_version_explicitly() {
-    let temp = tempfile::tempdir().unwrap();
-    let content = jsonl_lines([
-        json!({
-            "type": "session",
-            "version": TREE_SESSION_VERSION - 1,
-            "id": "old",
-            "timestamp": "2026-06-02T08:23:48.917Z",
-            "cwd": "/workspace/app"
-        }),
-        canonical_message("root", None, "old"),
-    ]);
-    tokio::fs::write(temp.path().join("old.jsonl"), content)
-        .await
-        .unwrap();
-
-    let error = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
-        .load_transcript("old")
-        .await
-        .expect_err("previous Mimir version must be rejected");
-
-    let error = error.to_string();
-    let previous = TREE_SESSION_VERSION - 1;
-    assert!(error.contains(&format!("version {previous} is not supported")));
-    assert!(error.contains(&format!("expected Mimir version {TREE_SESSION_VERSION}")));
+async fn rejects_unsupported_mimir_versions_without_rewriting() {
+    assert_eq!(TREE_SESSION_VERSION, 11);
+    for version in [
+        0,
+        TREE_SESSION_VERSION - 1,
+        TREE_SESSION_VERSION + 1,
+        u8::MAX,
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let content = jsonl_lines([
+            json!({
+                "type": "session",
+                "version": version,
+                "id": "session-a",
+                "timestamp": "2026-06-02T08:23:48.917Z",
+                "cwd": "/workspace/app"
+            }),
+            canonical_message("root", None, "old"),
+        ]);
+        let path = temp.path().join("session-a.jsonl");
+        tokio::fs::write(&path, &content).await.unwrap();
+        let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+        let error = memory
+            .load_transcript("session-a")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("version {version} is not supported")));
+        assert!(error.contains("expected Mimir version 11"));
+        let listing = memory.sessions(CancellationToken::new()).await.unwrap();
+        assert!(listing.sessions.is_empty());
+        assert_eq!(listing.diagnostics.len(), 1);
+        assert_eq!(listing.diagnostics[0].message, error);
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), content);
+        append_message_rejects_without_rewriting("unsupported version", content, &error).await;
+    }
 }
 #[tokio::test]
 async fn session_write_lock_releases_and_recovers_across_stores() {

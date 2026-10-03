@@ -9,7 +9,7 @@ use crate::session_tree::{
     validate_branch_state, validate_branch_summary, validate_compaction, validate_file_context,
     validate_plan_lifecycle, validate_prompt_command, validate_run_lifecycle,
 };
-use mimir_types::{GoalChange, Message, MimirError, Result, SelectedMode};
+use mimir_types::{GoalChange, Message, MimirError, Result, SessionMode};
 use std::{
     collections::HashSet,
     fmt::{Display, Formatter},
@@ -45,8 +45,8 @@ pub enum SessionAppendItem {
     BranchSummary(SessionBranchSummary),
     /// Append generic provider/model/reasoning branch state.
     BranchState(SessionBranchState),
-    /// Append a mode selection.
-    SelectedMode(SelectedMode),
+    /// Append the session execution mode.
+    Mode(SessionMode),
     /// Append a prompt command lifecycle record.
     PromptCommand(SessionPromptCommand),
     /// Append a run lifecycle record.
@@ -237,9 +237,7 @@ fn append_item_entry(
         SessionAppendItem::BranchState(state) => {
             SessionEntry::new_branch_state(id, parent_id, timestamp, state.clone())
         }
-        SessionAppendItem::SelectedMode(selection) => {
-            SessionEntry::new_selected_mode(id, parent_id, timestamp, *selection)
-        }
+        SessionAppendItem::Mode(mode) => SessionEntry::new_mode(id, parent_id, timestamp, *mode),
         SessionAppendItem::PromptCommand(command) => {
             SessionEntry::new_prompt_command(id, parent_id, timestamp, command.clone())
         }

@@ -5,7 +5,7 @@ use crate::{
     SessionCompactionTrigger, SessionDisplayItem, SessionRevisionLeaf, new_session_id,
     sanitize_session_cwd,
 };
-use mimir_types::SelectedMode;
+use mimir_types::SessionMode;
 
 fn assert_authored_invocations(
     messages: &[&Message],
@@ -240,35 +240,30 @@ fn creates_timestamped_session_id() {
     assert!(session_id.contains('_'));
 }
 #[tokio::test]
-async fn selected_mode_persists_on_active_branch_without_model_message() {
+async fn mode_persists_on_active_branch_without_model_message() {
     let temp = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
-    let selection = SelectedMode::new(
-        mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
-        mimir_types::ModeSelectionOrigin::Requested,
-    );
+    let mode = SessionMode::Build;
 
     memory
         .checkpoint("session-a", &[Message::user("hello")], &[])
         .await
         .unwrap();
-    let selection_id = write_test_selected_mode_entry(&memory, "session-a", selection)
+    let mode_id = write_test_mode_entry(&memory, "session-a", mode)
         .await
         .unwrap();
 
-    let after_selection = memory.load("session-a").await.unwrap();
-    assert_eq!(after_selection.len(), 1);
-    assert_eq!(after_selection[0].display_text(), "hello");
+    let after_mode = memory.load("session-a").await.unwrap();
+    assert_eq!(after_mode.len(), 1);
+    assert_eq!(after_mode[0].display_text(), "hello");
     let transcript = memory.load_transcript("session-a").await.unwrap();
     assert_eq!(
-        transcript
-            .active_selected_mode(&SessionLeafTarget::Default)
-            .unwrap(),
-        Some(selection)
+        transcript.active_mode(&SessionLeafTarget::Default).unwrap(),
+        Some(mode)
     );
     assert_eq!(
         transcript.default_leaf_id().as_deref(),
-        Some(selection_id.as_str())
+        Some(mode_id.as_str())
     );
 
     write_test_message_entry(&memory, "session-a", Message::assistant("hi"), None)
@@ -285,10 +280,8 @@ async fn selected_mode_persists_on_active_branch_without_model_message() {
     );
     let transcript = memory.load_transcript("session-a").await.unwrap();
     assert_eq!(
-        transcript
-            .active_selected_mode(&SessionLeafTarget::Default)
-            .unwrap(),
-        Some(selection)
+        transcript.active_mode(&SessionLeafTarget::Default).unwrap(),
+        Some(mode)
     );
 }
 #[tokio::test]
@@ -915,7 +908,7 @@ async fn realtime_follow_up_is_one_chronological_tree_row_on_active_branch() {
         plugin_notices: Vec::new(),
         images: Vec::new(),
         prompt_intent: mimir_types::PromptIntent::RealtimeFollowUp,
-        task_intent: mimir_types::TaskIntent::AutoRoute,
+        task_intent: mimir_types::TaskIntent::Task,
         submission_key: None,
     };
     memory

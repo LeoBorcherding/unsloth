@@ -1234,16 +1234,11 @@ async fn branched_controller(
                         SessionAppendItem::Message(mimir_types::Message::user(format!(
                             "branch {branch}"
                         ))),
-                        SessionAppendItem::SelectedMode(mimir_agent::turn_mode::SelectedMode::new(
-                            if branch == "b" {
-                                mimir_agent::turn_mode::TurnMode::Plan
-                            } else {
-                                mimir_agent::turn_mode::TurnMode::Build(
-                                    mimir_agent::turn_mode::BuildSubmode::Code,
-                                )
-                            },
-                            mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
-                        )),
+                        SessionAppendItem::Mode(if branch == "b" {
+                            mimir_agent::SessionMode::Plan
+                        } else {
+                            mimir_agent::SessionMode::Build
+                        }),
                         SessionAppendItem::PlanLifecycle(mimir_memory::SessionPlanLifecycle {
                             artifact: mimir_types::PlanArtifactIdentity::new(
                                 format!("plan-{branch}"),

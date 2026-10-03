@@ -145,9 +145,8 @@ pub(crate) fn assemble(
     let mut parent_runtime = String::new();
     let _ = write!(
         parent_runtime,
-        "- Session mode: {}\n- Turn mode: {}\n- Task intent: {:?}",
-        parent.parent_session_mode.as_str(),
-        parent.parent_turn_mode.mode_id(),
+        "- Session mode: {}\n- Task intent: {:?}",
+        parent.parent_mode.as_str(),
         parent.task_intent,
     );
     push_section(&mut prompt, "parent_runtime", &parent_runtime);
@@ -414,7 +413,7 @@ mod tests {
     use std::path::PathBuf;
 
     use mimir_agent::{RunReferenceKind, RunSkill};
-    use mimir_types::{BuildSubmode, SessionMode, TaskIntent, TurnMode};
+    use mimir_types::{SessionMode, TaskIntent};
 
     use super::*;
 
@@ -443,7 +442,7 @@ mod tests {
                 Some(PathBuf::from("skills/parser/SKILL.md")),
                 None,
             )],
-            task_intent: TaskIntent::CodeTask,
+            task_intent: TaskIntent::Task,
             plan_markdown: Some("# Accepted plan\nReplace the parser".to_string()),
             plan_artifact: Some(mimir_types::PlanArtifactIdentity::new(
                 "plan-1",
@@ -454,8 +453,7 @@ mod tests {
                 "Original parser request".to_string(),
                 "Keep the public format".to_string(),
             ],
-            parent_session_mode: SessionMode::Build,
-            parent_turn_mode: TurnMode::Build(BuildSubmode::Code),
+            parent_mode: SessionMode::Build,
         }
     }
 
@@ -482,7 +480,7 @@ mod tests {
             "Original parser request",
             "# Accepted plan",
             "- Session mode: build",
-            "- Turn mode: CODE",
+            "- Task intent: Task",
         ] {
             assert!(
                 prompt.contains(expected),

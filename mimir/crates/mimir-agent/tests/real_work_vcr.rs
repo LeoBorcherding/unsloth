@@ -115,7 +115,7 @@ async fn exercise(
     project: &Path,
 ) -> mimir_types::Result<AgentOutput> {
     let (agent, _tools) = agent(endpoint, record, model, project, None)?;
-    agent.run(RunInput::code_task(PROMPT)).await
+    agent.run(RunInput::new(PROMPT)).await
 }
 
 /// The fix, then the session is closed, reopened from disk and continued
@@ -129,7 +129,7 @@ async fn exercise_resume(
     let sessions = project.parent().unwrap().join("sessions");
     let store = Arc::new(JsonlSessionStore::with_cwd(&sessions, project));
     let (first, tools) = agent(endpoint, record, model, project, Some(store.clone()))?;
-    let fixed = first.run(RunInput::code_task(PROMPT)).await?;
+    let fixed = first.run(RunInput::new(PROMPT)).await?;
     assert_eq!(fixed.stop_reason, StopReason::EndTurn);
     drop(first);
     drop(tools);
