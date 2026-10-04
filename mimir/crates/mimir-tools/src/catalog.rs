@@ -95,7 +95,7 @@ impl ToolDescriptor {
         Ok(Self {
             validator: Arc::new(validator),
             normalization: if tool.type_id()
-                == std::any::TypeId::of::<crate::anchor_edit::EditFileTool>()
+                == std::any::TypeId::of::<crate::file_edit::EditFileTool>()
             {
                 crate::input_normalization::Policy::Edit
             } else {
@@ -135,7 +135,11 @@ impl ToolDescriptor {
     /// Validates one invocation input against this generation's exact schema.
     pub fn validate_input(&self, input: &serde_json::Value) -> Result<(), String> {
         self.validator.validate(input).map_err(|error| {
-            crate::input_normalization::diagnostics::describe(&error, &self.contract)
+            crate::input_normalization::diagnostics::describe(
+                &error,
+                &self.contract,
+                self.normalization.rejection_hint(input),
+            )
         })
     }
 
@@ -1255,6 +1259,30 @@ mod tests {
                 .validate_input(&serde_json::from_str(example).unwrap())
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn edit_descriptor_repairs_aliases_and_explains_several_edits() {
+        let descriptor = ToolDescriptor::from_tool(&crate::file_edit::EditFileTool).unwrap();
+        let (repaired, repairs) = descriptor
+            .normalize_input(serde_json::json!({"file_path": "a", "oldText": "x", "newText": "y"}));
+        assert_eq!(repairs.len(), 3, "{repairs:?}");
+        descriptor.validate_input(&repaired).unwrap();
+
+        let several = serde_json::json!({"path": "a", "edits": [
+            {"old_string": "x", "new_string": "y"},
+            {"old_string": "z", "new_string": "w"}
+        ]});
+        let (input, repairs) = descriptor.normalize_input(several);
+        assert!(repairs.is_empty());
+        let error = descriptor.validate_input(&input).unwrap_err();
+        assert!(
+            error.contains(
+                "send one edit_file call per replacement; calls in one response apply in order."
+            ),
+            "{error}"
+        );
+        assert!(error.contains("Canonical example:"), "{error}");
     }
 
     struct NamedTool {

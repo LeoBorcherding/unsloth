@@ -927,8 +927,7 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
         "transcript_group_id": "tool-round-12",
         "context_visibility": {
             "state": "hidden",
-            "source_spans": [],
-            "anchors_available": false
+            "source_spans": []
         }
     });
     profile.write_to_details(&mut details);

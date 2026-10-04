@@ -6,9 +6,8 @@ use crate::tool_primitives::search as psearch;
 use crate::{
     FileContextSource, PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext,
     ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolPresentationOverride, ToolResult,
-    ToolResultState, anchored_document,
-    line_anchors::{self, Anchors},
-    path_guidance::workspace_display,
+    ToolResultState, file_access, path_guidance::workspace_display, source_rows,
+    text::split_file_text,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -47,7 +46,7 @@ impl Tool for GrepTool {
         PermissionLevel::ReadOnly
     }
 
-    fn issues_line_anchors(&self) -> bool {
+    fn orders_file_access(&self) -> bool {
         true
     }
 
@@ -75,7 +74,7 @@ impl Tool for GrepTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Search file contents with a regex. Matches return as N:Anchor§line rows grouped by file (context rows use N-); the line's text follows §, and edit_file accepts the token before it. Respects .gitignore, includes hidden files, and skips .git and binary files.",
+            "Search file contents with a regex. Matches return as N:line rows grouped by file, like grep -n (context rows use N-); the number and marker are not file content. A line longer than 2000 characters shows only its length; change such lines with shell. Respects .gitignore, includes hidden files, and skips .git and binary files.",
         )
     }
 
@@ -97,7 +96,7 @@ impl Tool for GrepTool {
         };
         // Searched after earlier calls of the batch finish, and no write lands
         // between the search and its rows.
-        let _files = line_anchors::read_files(ctx).await;
+        let _files = file_access::read_files(ctx).await;
         let requested_path = input.path.as_deref().unwrap_or(".");
         let search_path =
             crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
@@ -311,13 +310,13 @@ struct RenderedMatches {
     shown: Vec<psearch::SearchMatch>,
 }
 
-/// Renders matches as anchored rows grouped by file, within one output budget.
+/// Renders matches as numbered rows grouped by file, within one output budget.
 async fn render_matches(
     matches: &[psearch::SearchMatch],
     ctx: &ToolContext,
     context_lines: usize,
 ) -> RenderedMatches {
-    let mut remaining = anchored_document::MAX_PREVIEW_CHARS;
+    let mut remaining = source_rows::MAX_PREVIEW_CHARS;
     let mut sections = Vec::new();
     let mut shown = Vec::new();
     for group in matches.chunk_by(|a, b| a.file == b.file) {
@@ -326,7 +325,7 @@ async fn render_matches(
         if header.len() + 1 >= remaining {
             break;
         }
-        let source = FileRows::load(file, ctx).await;
+        let source = FileRows::load(file).await;
         let mut rows = vec![header];
         let mut used = rows[0].len() + 1;
         let mut previous_end = 0;
@@ -341,18 +340,10 @@ async fn render_matches(
                 (line + context_lines).min(next.line_number.saturating_sub(1))
             });
             let gap = usize::from(previous_end > 0 && start > previous_end + 1) * 4;
-            let window = |tokens: bool| {
-                (start..=end.max(line))
-                    .filter_map(|number| source.row(number, number == line, search_match, tokens))
-                    .collect::<Vec<_>>()
-            };
-            let cost = |rows: &[String]| rows.iter().map(|row| row.len() + 1).sum::<usize>() + gap;
-            // Costed without tokens first, so a window the budget cuts issues none.
-            if used + cost(&window(false)) > remaining {
-                break;
-            }
-            let window = window(true);
-            let cost = cost(&window);
+            let window = (start..=end.max(line))
+                .filter_map(|number| source.row(number, number == line, search_match))
+                .collect::<Vec<_>>();
+            let cost = window.iter().map(|row| row.len() + 1).sum::<usize>() + gap;
             if used + cost > remaining {
                 break;
             }
@@ -384,62 +375,46 @@ async fn render_matches(
     }
 }
 
-/// Current anchored rows of one matched file.
+/// Current rows of one matched file.
 struct FileRows {
     raw: Option<String>,
     lines: Vec<String>,
-    anchors: Option<Anchors>,
 }
 
 impl FileRows {
-    async fn load(path: &Path, ctx: &ToolContext) -> Self {
+    async fn load(path: &Path) -> Self {
         let Ok(raw) = tokio::fs::read_to_string(path).await else {
             return Self {
                 raw: None,
                 lines: Vec::new(),
-                anchors: None,
             };
         };
-        let lines = line_anchors::split_file_text(&raw).lines;
-        let anchors = ctx.tool_runtime.line_anchors().reconcile(path, &lines).ok();
+        let lines = split_file_text(&raw).lines;
         Self {
             raw: Some(raw),
             lines,
-            anchors,
         }
     }
 
-    /// Renders one numbered row, issuing its token when `token` is set; `:`
-    /// marks a match and `-` marks context.
+    /// Renders one numbered row; `:` marks a match and `-` marks context.
     fn row(
         &self,
         number: usize,
         is_match: bool,
         search_match: &psearch::SearchMatch,
-        token: bool,
     ) -> Option<String> {
-        let marker = if is_match { ':' } else { '-' };
+        let mark = if is_match {
+            source_rows::RowMark::Match
+        } else {
+            source_rows::RowMark::Context
+        };
         let line = match self.lines.get(number - 1) {
             Some(line) => line.as_str(),
             // The file changed or became unreadable since the search; keep the match itself.
             None if is_match => &search_match.line_content,
             None => return None,
         };
-        let anchor = self
-            .anchors
-            .as_ref()
-            .filter(|_| token && number <= self.lines.len())
-            .map(|anchors| anchors.show(number - 1));
-        Some(match anchor {
-            Some(anchor) => format!(
-                "{number}{marker}{}",
-                anchored_document::bounded_row(&anchor, line)
-            ),
-            None if line.len() > anchored_document::MAX_ROW_CHARS => {
-                format!("{number}{marker}[line of {} chars not shown]", line.len())
-            }
-            None => format!("{number}{marker}{line}"),
-        })
+        Some(source_rows::row(number, mark, line))
     }
 }
 
@@ -492,7 +467,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn matches_are_anchored_numbered_rows_with_relative_paths() {
+    async fn matches_are_numbered_rows_with_relative_paths() {
         let (temp, ctx) = fixture(&[("src/lib.rs", "pub struct Usage;\nfn main() {}\n")]);
         let result = grep(&ctx, serde_json::json!({"pattern": "^pub"})).await;
 
@@ -504,16 +479,10 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("1:"))
             .unwrap();
-        assert!(row.ends_with("§pub struct Usage;"), "{row}");
-        assert!(line_anchors::parse_raw_anchor(row).is_some());
+        assert_eq!(row, "1:pub struct Usage;");
         assert_eq!(
             result.details()["output_profile"]["anchors"][0]["read_path"],
             "src/lib.rs"
-        );
-        assert!(
-            ctx.tool_runtime
-                .line_anchors()
-                .has_document(&temp.path().join("src/lib.rs"))
         );
         assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
     }
@@ -532,19 +501,13 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         let rows = result.content.lines().collect::<Vec<_>>();
-        assert!(
-            rows.iter()
-                .any(|row| row.starts_with("1-") && row.ends_with("§before"))
-        );
-        assert!(
-            rows.iter()
-                .any(|row| row.starts_with("3-") && row.ends_with("§after"))
-        );
+        assert!(rows.contains(&"1-before"));
+        assert!(rows.contains(&"3-after"));
         assert!(rows.contains(&"..."));
         let copied = rows.iter().find(|row| row.starts_with("2:")).unwrap();
-        let edited = crate::anchor_edit::EditFileTool
+        let edited = crate::file_edit::EditFileTool
             .execute(
-                serde_json::json!({"path": "a.txt", "edits": [{"anchor": copied, "text": "changed"}]}),
+                serde_json::json!({"path": "a.txt", "old_string": copied, "new_string": "changed"}),
                 &ctx,
             )
             .await;
@@ -654,13 +617,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_rows_keep_their_token_without_content() {
+    async fn oversized_rows_show_their_length_without_content() {
         let (_temp, ctx) = fixture(&[("lib.rs", &format!("needle {}", "x".repeat(20_000)))]);
         let result = grep(&ctx, serde_json::json!({"pattern": "needle"})).await;
         assert!(
-            result
-                .content
-                .contains("chars not shown; the token still names the whole line")
+            result.content.contains("1:[line of 20007 chars not shown]"),
+            "{}",
+            result.content
         );
         assert_eq!(result.details()["output_profile"]["shown"], 1);
     }

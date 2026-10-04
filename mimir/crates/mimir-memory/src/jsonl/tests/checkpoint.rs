@@ -130,11 +130,11 @@ async fn checkpoint_finalize_failure_rolls_back_and_noop_skips_finalize() {
     );
 }
 #[tokio::test]
-async fn large_anchored_read_jsonl_persists_one_canonical_copy_without_artifact() {
+async fn large_read_jsonl_persists_one_canonical_copy_without_artifact() {
     let temp = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
     let raw = (0..3_000)
-        .map(|line| format!("Anchor{line}§let value_{line} = {line};"))
+        .map(|line| format!("{line}\tlet value_{line} = {line};"))
         .collect::<Vec<_>>()
         .join("\n");
     let details = json!({

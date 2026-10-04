@@ -438,9 +438,9 @@ impl MimirAgentBuilder {
             builder = if root {
                 builder.tool_runtime(runtime.clone())
             } else {
-                // Subagents allocate apart from the root agent, so neither's
-                // tokens depend on how their tool calls interleave.
-                builder.line_anchors(runtime.line_anchors().for_subagents())
+                // Subagents share the root agent's file access, so no agent
+                // reads another's write half done.
+                builder.file_access(runtime.file_access())
             };
         }
         let tool_extensions = self.agent_tool_extensions();

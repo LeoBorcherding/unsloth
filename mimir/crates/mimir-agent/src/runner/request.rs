@@ -1375,7 +1375,7 @@ mod tests {
         vec![
             Box::new(mimir_tools::file_read::ReadFileTool),
             Box::new(mimir_tools::file_write::WriteFileTool),
-            Box::new(mimir_tools::anchor_edit::EditFileTool),
+            Box::new(mimir_tools::file_edit::EditFileTool),
             Box::new(mimir_tools::glob_tool::GlobTool),
             Box::new(mimir_tools::grep_tool::GrepTool),
             Box::new(mimir_tools::shell::ShellTool),

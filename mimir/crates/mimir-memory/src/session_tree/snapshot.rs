@@ -53,8 +53,6 @@ pub struct SessionProjectionSnapshot {
     pub run_lifecycle: Option<SessionRunLifecycle>,
     pub file_context_records: Vec<SessionFileContextRecord>,
     pub workspace_runtime_state: WorkspaceRuntimeState,
-    /// Next line-anchor ids recorded anywhere in the transcript.
-    pub line_anchor_high_water: mimir_types::LineAnchorHighWater,
     pub transcript_counts: SessionTranscriptCounts,
     pub usage: Usage,
 }
@@ -215,10 +213,7 @@ impl SessionProjectionSnapshot {
         active_path: &[&SessionEntry],
         totals: SessionTotals,
     ) -> Self {
-        let SessionTotals {
-            usage,
-            line_anchor_high_water,
-        } = totals;
+        let SessionTotals { usage } = totals;
         let projected_entries = project_entries(active_path);
         let model_messages = projected_entries
             .iter()
@@ -268,7 +263,6 @@ impl SessionProjectionSnapshot {
             run_lifecycle,
             file_context_records,
             workspace_runtime_state,
-            line_anchor_high_water,
             transcript_counts,
             usage,
         }
@@ -436,9 +430,6 @@ impl SessionProjectionSnapshot {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SessionTotals {
     pub(crate) usage: Usage,
-    /// Line-anchor ids issued on any branch stay reserved, so returning to a
-    /// branch never finds its tokens naming other lines.
-    pub(crate) line_anchor_high_water: mimir_types::LineAnchorHighWater,
 }
 
 impl SessionTotals {
@@ -465,22 +456,7 @@ impl SessionTotals {
         if let Some(compaction) = entry.compaction() {
             self.usage.merge(compaction.usage);
         }
-        if let Some(high_water) = line_anchor_high_water(entry) {
-            self.line_anchor_high_water = self.line_anchor_high_water.max(high_water);
-        }
     }
-}
-
-/// Tool results, nested plugin tool calls, and user boundaries carrying
-/// subagent reports can all show anchored rows.
-fn line_anchor_high_water(entry: &SessionEntry) -> Option<mimir_types::LineAnchorHighWater> {
-    let details = match entry.message() {
-        Some(Message::ToolResult(result)) => &result.details,
-        Some(Message::User(user)) => &user.details,
-        Some(Message::Assistant(_) | Message::System(_)) => return None,
-        None => &entry.tool_finished()?.details,
-    };
-    mimir_types::LineAnchorHighWater::from_details(details)
 }
 
 impl SessionTranscriptCounts {

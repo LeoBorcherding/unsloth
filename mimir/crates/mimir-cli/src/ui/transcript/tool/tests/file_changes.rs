@@ -145,9 +145,9 @@ fn assert_wide_sign_line_gutters() {
 #[test]
 fn multi_file_change_rows_keep_paths_readable() {
     let mut tool = tool_with_input_kind(
-        "edit_file",
+        "plugin_edit",
         ToolDisplayKind::FileChange,
-        json!({ "files": ["src/main.rs", "src/lib.rs"] }),
+        json!({ "paths": ["src/main.rs", "src/lib.rs"] }),
         Some("Edited files."),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile {
@@ -404,10 +404,10 @@ fn edit_file_profile_renders_file_change() {
     let mut tool = tool_with_input_kind(
         "edit_file",
         ToolDisplayKind::FileChange,
-        json!({
-            "files": [{"path": "README.md", "edits": [{"anchor": "old", "text": "new\\n"}]}]
-        }),
-        Some("Applied 1/1 edit(s) successfully (+1, -1 lines)."),
+        json!({"path": "README.md", "old_string": "old", "new_string": "new"}),
+        Some(
+            "Edited README.md: replaced 1 occurrence at line 1 (+1, -1 lines).\n\n```text\n1\tnew\n```",
+        ),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
         FileChangeFile::from_text_diff(
@@ -425,26 +425,21 @@ fn edit_file_profile_renders_file_change() {
     assert_eq!(rendered[1], "  README.md · +1 -1");
     assert!(rendered.iter().any(|line| line.contains("-1  old")));
     assert!(rendered.iter().any(|line| line.contains("+1  new")));
-    assert!(!rendered.iter().any(|line| line.contains("edits")));
+    assert!(!rendered.iter().any(|line| line.contains("old_string")));
     assert!(
         !rendered
             .iter()
-            .any(|line| line.contains("Applied 1/1 edit"))
+            .any(|line| line.contains("Edited README.md: replaced"))
     );
 }
 
 #[test]
-fn edit_file_lead_is_plural_for_multi_file_change() {
+fn file_change_lead_is_plural_for_multi_file_change() {
     let mut tool = tool_with_input_kind(
-        "edit_file",
+        "plugin_edit",
         ToolDisplayKind::FileChange,
-        json!({
-            "files": [
-                {"path": "README.md", "edits": [{"anchor": "old", "text": "new\\n"}]},
-                {"path": "Cargo.toml", "edits": [{"anchor": "old", "text": "new\\n"}]}
-            ]
-        }),
-        Some("Applied 2/2 edit(s) successfully (+2, -2 lines)."),
+        json!({ "paths": ["README.md", "Cargo.toml"] }),
+        Some("Edited 2 files."),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile {
         files: vec![

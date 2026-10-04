@@ -474,12 +474,12 @@ mod tests {
             "tool-1",
             "edit_file",
             mimir_types::ToolResultContent::Text(
-                "Anchor Beacon§old line no longer matches src/lib.rs.".to_string(),
+                "src/lib.rs: old_string was not found; nothing was changed.".to_string(),
             ),
             true,
             serde_json::json!({
                 mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY:
-                    "Call read_file on `src/lib.rs` to get current anchors.",
+                    "Call read_file on `src/lib.rs` to see its current text.",
             }),
         ));
 
@@ -487,15 +487,15 @@ mod tests {
 
         assert_eq!(
             body["messages"][0]["content"],
-            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` to get current anchors."
+            "src/lib.rs: old_string was not found; nothing was changed.\n\nCall read_file on `src/lib.rs` to see its current text."
         );
         assert_eq!(
             request.messages[0].display_text(),
-            "Anchor Beacon§old line no longer matches src/lib.rs."
+            "src/lib.rs: old_string was not found; nothing was changed."
         );
         assert_eq!(
             request.messages[0].model_text(),
-            "Anchor Beacon§old line no longer matches src/lib.rs.\n\nCall read_file on `src/lib.rs` to get current anchors."
+            "src/lib.rs: old_string was not found; nothing was changed.\n\nCall read_file on `src/lib.rs` to see its current text."
         );
     }
 

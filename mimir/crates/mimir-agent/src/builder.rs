@@ -37,7 +37,7 @@ pub struct AgentBuilder {
 
 struct BuilderRuntimeSettings {
     tools: Option<Arc<crate::ToolExecutionRuntime>>,
-    line_anchors: Option<mimir_tools::line_anchors::LineAnchorStore>,
+    file_access: Option<mimir_tools::file_access::FileAccess>,
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
@@ -85,7 +85,7 @@ impl Default for AgentBuilder {
             prompts: PromptSettings::default(),
             runtime: BuilderRuntimeSettings {
                 tools: None,
-                line_anchors: None,
+                file_access: None,
                 working_dir: None,
                 tool_output_artifact_dir: None,
                 cancel_token: None,
@@ -391,15 +391,12 @@ impl AgentBuilder {
         self
     }
 
-    /// Gives the new tool runtime this anchor store, such as a subagent view
-    /// of the parent's, so every agent of a tree draws from one set of lanes.
-    /// A runtime shared through [`Self::tool_runtime`] keeps its own store.
+    /// Gives the new tool runtime this file access, such as the parent's, so
+    /// every agent of a tree excludes the others' writes from its reads.
+    /// A runtime shared through [`Self::tool_runtime`] keeps its own access.
     #[must_use]
-    pub fn line_anchors(
-        mut self,
-        line_anchors: mimir_tools::line_anchors::LineAnchorStore,
-    ) -> Self {
-        self.runtime.line_anchors = Some(line_anchors);
+    pub fn file_access(mut self, file_access: mimir_tools::file_access::FileAccess) -> Self {
+        self.runtime.file_access = Some(file_access);
         self
     }
 
@@ -525,10 +522,11 @@ impl AgentBuilder {
                 self.runtime.tool_output_artifact_dir,
                 self.integrations.memory.clone(),
             )?;
-            if let Some(line_anchors) = self.runtime.line_anchors {
-                runtime.tool_runtime =
-                    mimir_tools::ToolRuntimeState::with_line_anchors(line_anchors);
+            let mut tool_runtime = mimir_tools::ToolRuntimeState::new();
+            if let Some(file_access) = self.runtime.file_access {
+                tool_runtime = tool_runtime.with_file_access(file_access);
             }
+            runtime.tool_runtime = tool_runtime;
             Arc::new(runtime)
         };
 

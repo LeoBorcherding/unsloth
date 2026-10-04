@@ -1,5 +1,3 @@
-use std::collections::{HashMap, HashSet};
-
 use mimir_tools::{FileChangeProfile, FileReadEntry, FileReadProfile, ToolOutputProfile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,7 +18,6 @@ pub(in crate::runner) enum ContextVisibilityState {
 pub(in crate::runner) struct ContextVisibility {
     pub state: ContextVisibilityState,
     pub source_spans: Vec<VisibleSourceSpan>,
-    pub anchors_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,7 +31,6 @@ pub(in crate::runner) struct VisibleSourceSpan {
     pub start_line: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_line: Option<u64>,
-    pub anchors_available: bool,
     pub content_fingerprint: String,
 }
 
@@ -91,37 +87,37 @@ pub(in crate::runner) fn write_context_visibility_for_result(
     write_context_visibility(details, visibility);
 }
 
+/// An edit result shows numbered rows of the updated file until history
+/// compaction replaces it with a summary.
 fn file_change_context_visibility(
     profile: &FileChangeProfile,
     visible_content: &str,
 ) -> ContextVisibility {
-    let anchor_words_by_path = visible_anchor_words_for_file_change(profile, visible_content);
     let visible_fingerprint = sha256_hex(visible_content.as_bytes());
-    let source_spans = profile
-        .files
-        .iter()
-        .filter(|file| {
-            anchor_words_by_path
-                .get(&file.path)
-                .is_some_and(|words| !words.is_empty())
-        })
-        .map(|file| VisibleSourceSpan {
-            path: file.path.clone(),
-            start_line: None,
-            end_line: None,
-            anchors_available: true,
-            content_fingerprint: visible_fingerprint.clone(),
-        })
-        .collect::<Vec<_>>();
-    let anchors_available = !source_spans.is_empty();
+    let shows_rows = visible_content
+        .lines()
+        .any(|line| mimir_tools::source_rows::split_numbered_row(line).is_some());
+    let source_spans = if shows_rows {
+        profile
+            .files
+            .iter()
+            .map(|file| VisibleSourceSpan {
+                path: file.path.clone(),
+                start_line: None,
+                end_line: None,
+                content_fingerprint: visible_fingerprint.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     ContextVisibility {
-        state: if anchors_available {
-            ContextVisibilityState::Full
-        } else {
+        state: if source_spans.is_empty() {
             ContextVisibilityState::Hidden
+        } else {
+            ContextVisibilityState::Full
         },
         source_spans,
-        anchors_available,
         content_fingerprint: Some(visible_fingerprint.clone()),
         visible_fingerprint: Some(visible_fingerprint),
     }
@@ -131,7 +127,6 @@ fn full_source_visibility(profile: &FileReadProfile, visible_text: &str) -> Cont
     ContextVisibility {
         state: ContextVisibilityState::Full,
         source_spans: profile.files.iter().map(visible_span_from_entry).collect(),
-        anchors_available: profile.includes_anchors(),
         content_fingerprint: Some(profile.content_fingerprint.clone()),
         visible_fingerprint: Some(sha256_hex(visible_text.as_bytes())),
     }
@@ -142,7 +137,6 @@ fn visible_span_from_entry(file: &FileReadEntry) -> VisibleSourceSpan {
         path: file.path.clone(),
         start_line: file.start_line,
         end_line: file.end_line,
-        anchors_available: file.include_anchors,
         content_fingerprint: file.content_fingerprint.clone(),
     }
 }
@@ -151,51 +145,9 @@ fn hidden_context_visibility(visible_content: &str) -> ContextVisibility {
     ContextVisibility {
         state: ContextVisibilityState::Hidden,
         source_spans: Vec::new(),
-        anchors_available: false,
         content_fingerprint: None,
         visible_fingerprint: Some(sha256_hex(visible_content.as_bytes())),
     }
-}
-
-pub(in crate::runner) fn visible_anchor_words_for_file_change(
-    profile: &FileChangeProfile,
-    content: &str,
-) -> HashMap<String, HashSet<String>> {
-    let known_paths = profile
-        .files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect::<HashSet<_>>();
-    let mut anchors = HashMap::<String, HashSet<String>>::new();
-    let mut current_path = None::<String>;
-    let mut in_text_block = false;
-    for line in content.lines() {
-        if known_paths.contains(line) {
-            current_path = Some(line.to_string());
-            in_text_block = false;
-            continue;
-        }
-        if current_path.is_some() && line.trim() == "```text" {
-            in_text_block = true;
-            continue;
-        }
-        if in_text_block && line.trim() == "```" {
-            current_path = None;
-            in_text_block = false;
-            continue;
-        }
-        if !in_text_block {
-            continue;
-        }
-        let Some(path) = current_path.as_ref() else {
-            continue;
-        };
-        let Some(parsed) = mimir_tools::line_anchors::parse_raw_anchor(line) else {
-            continue;
-        };
-        anchors.entry(path.clone()).or_default().insert(parsed.word);
-    }
-    anchors
 }
 
 fn write_detail<T: Serialize>(details: &mut serde_json::Value, key: &str, value: T) {

@@ -31,7 +31,7 @@ pub(crate) fn session_tool_catalog(
 
     add_native(std::sync::Arc::new(mimir_tools::file_read::ReadFileTool));
     add_native(std::sync::Arc::new(mimir_tools::file_write::WriteFileTool));
-    add_native(std::sync::Arc::new(mimir_tools::anchor_edit::EditFileTool));
+    add_native(std::sync::Arc::new(mimir_tools::file_edit::EditFileTool));
     add_native(std::sync::Arc::new(mimir_tools::glob_tool::GlobTool));
     add_native(std::sync::Arc::new(mimir_tools::grep_tool::GrepTool));
     add_native(std::sync::Arc::new(mimir_tools::shell::ShellTool));

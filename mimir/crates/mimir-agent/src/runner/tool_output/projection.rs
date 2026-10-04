@@ -428,7 +428,7 @@ pub(in crate::runner) fn project_largest_file_read_for_pressure(
         return Ok(None);
     }
     let body_budget = target - hint.chars().count() - 2;
-    let excerpt = generic_excerpt(&projection.model_text, body_budget);
+    let excerpt = file_read_excerpt(&projection.model_text, body_budget);
     let replacement = format!("{}\n\n{hint}", excerpt.trim_end());
     let reduction = OutputReduction::new(
         OutputReductionKind::GenericExcerpt,
@@ -535,12 +535,6 @@ fn generic_excerpt(content: &str, target: usize) -> String {
     if target == 0 {
         return String::new();
     }
-    if content
-        .lines()
-        .any(|line| mimir_tools::line_anchors::parse_raw_anchor(line).is_some())
-    {
-        return anchored_excerpt(content, target);
-    }
 
     let total_chars = content.chars().count();
     let maximum_marker = format!("\n\n[... {total_chars} chars omitted ...]\n\n");
@@ -552,9 +546,21 @@ fn generic_excerpt(content: &str, target: usize) -> String {
     let content_budget = target - marker_budget;
     let head_chars = content_budget.saturating_mul(7) / 10;
     let tail_chars = content_budget.saturating_sub(head_chars);
-    let omitted = total_chars.saturating_sub(head_chars.saturating_add(tail_chars));
-    let head_end = byte_index_after_chars(content, head_chars);
-    let tail_start = byte_index_after_chars(content, total_chars.saturating_sub(tail_chars));
+    let mut head_end = byte_index_after_chars(content, head_chars);
+    let mut tail_start = byte_index_after_chars(content, total_chars.saturating_sub(tail_chars));
+    // Cut at line breaks when one is near, so a row such as `12:line` is kept
+    // whole or not at all.
+    if let Some(newline) = content[..head_end].rfind('\n')
+        && newline >= head_end / 2
+    {
+        head_end = newline;
+    }
+    if let Some(newline) = content[tail_start..].find('\n')
+        && newline < (content.len() - tail_start) / 2
+    {
+        tail_start += newline + 1;
+    }
+    let omitted = content[head_end..tail_start].chars().count();
     let excerpt = format!(
         "{}\n\n[... {omitted} chars omitted ...]\n\n{}",
         &content[..head_end],
@@ -564,8 +570,13 @@ fn generic_excerpt(content: &str, target: usize) -> String {
     excerpt
 }
 
-fn anchored_excerpt(content: &str, target: usize) -> String {
-    const NOTICE: &str = "[Remaining output rows omitted. Read the needed source range for more anchors; an output artifact is not a fresh source read.]";
+/// Keeps the leading complete rows of a file read.
+fn file_read_excerpt(content: &str, target: usize) -> String {
+    const NOTICE: &str =
+        "[Remaining rows omitted; call read_file with the needed line range to see them.]";
+    if content.chars().count() <= target {
+        return content.to_string();
+    }
     if target <= NOTICE.len() {
         return NOTICE.chars().take(target).collect();
     }

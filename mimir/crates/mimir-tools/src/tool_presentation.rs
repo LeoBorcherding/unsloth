@@ -19,14 +19,7 @@ pub(crate) fn files(
         .and_then(Value::as_u64)
         .and_then(|line| u32::try_from(line).ok());
     let paths: Vec<&str> = match input.get(field) {
-        Some(Value::Array(values)) => values
-            .iter()
-            .filter_map(|value| {
-                value
-                    .as_str()
-                    .or_else(|| value.get("path").and_then(Value::as_str))
-            })
-            .collect(),
+        Some(Value::Array(values)) => values.iter().filter_map(Value::as_str).collect(),
         Some(Value::String(path)) => vec![path],
         _ => Vec::new(),
     };

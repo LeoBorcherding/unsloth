@@ -40,6 +40,41 @@ async fn short_ansi_and_exact_limit_are_verbatim_but_overflow_is_bounded() {
 }
 
 #[tokio::test]
+async fn oversized_row_output_keeps_whole_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = test_agent(temp.path());
+    let rows = (1..=4_000)
+        .map(|number| format!("{number}:match 界 {number} {}", "x".repeat(number % 37)))
+        .collect::<Vec<_>>();
+    let raw = rows.join("\n");
+    let projection = project_tool_output(
+        &agent,
+        "search_contents_by_grep",
+        &serde_json::json!({}),
+        &ToolResult::success(raw.clone()),
+        Duration::ZERO,
+    )
+    .await;
+    assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
+    assert!(projection.model_text.contains("chars omitted"));
+    let kept = projection
+        .model_text
+        .lines()
+        .filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(number, _)| number.parse::<usize>().is_ok())
+        })
+        .collect::<Vec<_>>();
+    assert!(kept.len() > 100);
+    for line in kept {
+        assert!(
+            rows.iter().any(|row| row == line),
+            "partial row kept: {line}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn oversized_generic_output_without_artifact_root_is_bounded_and_explicit() {
     let raw = format!("{}tail-界", "row 界🙂 payload ".repeat(4_000));
     let projection = project_tool_output(
@@ -425,16 +460,15 @@ async fn moved_artifact_root_rehydrates_current_model_path_and_verified_display(
 }
 
 #[tokio::test]
-async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly() {
+async fn large_read_jsonl_has_one_canonical_copy_and_restores_exactly() {
     let temp = tempfile::tempdir().unwrap();
     let raw = (0..3_000)
-        .map(|line| format!("Anchor{line}§let value_{line} = {line};"))
+        .map(|line| format!("{line}\tlet value_{line} = {line};"))
         .collect::<Vec<_>>()
         .join("\n");
     let profile = ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
             path: "src/lib.rs".to_string(),
-            include_anchors: true,
             start_line: Some(1),
             end_line: Some(3_000),
             total_lines: 3_000,
@@ -517,7 +551,14 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
         projected.contains("VERIFIED ARTIFACT RECOVERY")
             || projected.contains("Full raw tool output artifact")
     );
-    assert!(projected.contains("chars omitted"));
+    assert!(projected.starts_with("0\tlet value_0 = 0;\n"));
+    assert!(projected.contains("[Remaining rows omitted"));
+    assert!(
+        projected
+            .lines()
+            .filter(|line| line.contains('\t'))
+            .all(|line| raw.lines().any(|row| row == line))
+    );
     assert_eq!(request_messages[1].display_text(), "unrelated result");
 }
 
@@ -584,41 +625,4 @@ async fn retrieval_web_and_unknown_outputs_use_typed_lossy_provenance() {
         OutputReductionKind::GenericExcerpt
     );
     assert!(unknown_projection.raw_artifact.is_some());
-}
-
-#[tokio::test]
-async fn oversized_excerpt_preserves_complete_anchor_rows() {
-    let token = mimir_tools::line_anchors::anchor_words()[0];
-    let rows = (0..900)
-        .map(|index| {
-            format!(
-                "{}:{token}§line {index}: {}",
-                index + 1,
-                "界 detail ".repeat(12)
-            )
-        })
-        .collect::<Vec<_>>();
-    let raw = format!("--- src/sample.rs ---\n{}", rows.join("\n"));
-    let projection = project_tool_output(
-        &test_agent_without_artifacts(),
-        mimir_tools::tool_names::GREP,
-        &serde_json::json!({}),
-        &ToolResult::success(raw),
-        Duration::ZERO,
-    )
-    .await;
-    assert!(projection.model_text.contains(&rows[0]));
-    assert!(projection.model_text.chars().count() <= MAX_MODEL_TEXT_CHARS);
-    let visible = projection
-        .model_text
-        .lines()
-        .filter(|line| mimir_tools::line_anchors::parse_raw_anchor(line).is_some())
-        .collect::<Vec<_>>();
-    assert!(!visible.is_empty());
-    assert!(
-        visible
-            .iter()
-            .all(|line| rows.iter().any(|row| row == line))
-    );
-    assert!(projection.model_text.contains("omitted"));
 }

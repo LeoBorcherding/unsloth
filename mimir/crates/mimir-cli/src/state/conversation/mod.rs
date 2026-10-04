@@ -408,7 +408,6 @@ pub struct ToolCall {
 pub struct ToolContextVisibility {
     pub state: ToolContextVisibilityState,
     pub source_spans: Vec<ToolContextSourceSpan>,
-    pub anchors_available: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,7 +421,6 @@ pub struct ToolContextSourceSpan {
     pub path: String,
     pub start_line: Option<u64>,
     pub end_line: Option<u64>,
-    pub anchors_available: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1661,10 +1659,6 @@ fn context_visibility_from_details(details: &Value) -> Option<ToolContextVisibil
     Some(ToolContextVisibility {
         state,
         source_spans,
-        anchors_available: visibility
-            .get("anchors_available")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
     })
 }
 
@@ -1673,10 +1667,6 @@ fn context_source_span_from_value(value: &Value) -> Option<ToolContextSourceSpan
         path: value.get("path")?.as_str()?.to_string(),
         start_line: value.get("start_line").and_then(Value::as_u64),
         end_line: value.get("end_line").and_then(Value::as_u64),
-        anchors_available: value
-            .get("anchors_available")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
     })
 }
 

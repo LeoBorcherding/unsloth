@@ -164,14 +164,14 @@ impl Tool for GuestTool {
         self.permission_level
     }
 
-    /// A guest that wraps a built-in anchored tool allocates through it, so
-    /// it keeps that tool's place in its batch's allocation order.
-    fn issues_line_anchors(&self) -> bool {
+    /// A guest that wraps a built-in file tool takes file access through it,
+    /// so it keeps that tool's place in its batch's call order.
+    fn orders_file_access(&self) -> bool {
         self.predecessor
             .lock()
             .expect("guest predecessor pin mutex poisoned")
             .as_ref()
-            .is_some_and(|predecessor| predecessor.tool().issues_line_anchors())
+            .is_some_and(|predecessor| predecessor.tool().orders_file_access())
     }
 
     fn is_available(&self) -> bool {

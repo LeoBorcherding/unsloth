@@ -190,10 +190,10 @@ pub trait Tool: Send + Sync + std::any::Any {
         None
     }
 
-    /// Whether results of this tool issue line-anchor tokens. Such calls in a
-    /// parallel batch allocate in call order (see
-    /// [`AllocationTurns`](crate::line_anchors::AllocationTurns)).
-    fn issues_line_anchors(&self) -> bool {
+    /// Whether this tool reads or writes files through the agent tree's file
+    /// access. Such calls in a parallel batch take it in call order (see
+    /// [`CallOrder`](crate::file_access::CallOrder)).
+    fn orders_file_access(&self) -> bool {
         false
     }
 
@@ -221,13 +221,16 @@ pub enum PermissionLevel {
 mod tests {
     use super::*;
     use crate::{
-        file_read::ReadFileTool, glob_tool::GlobTool, grep_tool::GrepTool, shell::ShellTool,
+        file_edit::EditFileTool, file_read::ReadFileTool, file_write::WriteFileTool,
+        glob_tool::GlobTool, grep_tool::GrepTool, shell::ShellTool,
     };
 
     #[test]
     fn compact_and_explicit_contracts_close_representative_builtin_schemas() {
         let contracts = [
             ReadFileTool.contract(),
+            EditFileTool.contract(),
+            WriteFileTool.contract(),
             ShellTool.contract(),
             GrepTool.contract(),
             GlobTool.contract(),
@@ -241,7 +244,7 @@ mod tests {
     #[test]
     fn compact_and_detailed_contracts_render_distinctly() {
         let compact = ReadFileTool.contract().to_definition().description;
-        assert!(compact.starts_with("Read regular text files as Anchor§line rows"));
+        assert!(compact.starts_with("Read regular text files as numbered rows"));
         for label in ["Description:", "Usage:", "Examples:", "Recovery:"] {
             assert!(!compact.contains(label));
         }
@@ -251,6 +254,13 @@ mod tests {
         for label in ["Description:", "Usage:", "Examples:", "Recovery:"] {
             assert!(detailed.contains(label));
         }
+
+        let edit = EditFileTool.contract().to_definition().description;
+        assert!(edit.starts_with("Description:\nReplace text in an existing file."));
+        assert!(edit.contains("Several edit_file calls in one response apply in order."));
+        assert!(edit.ends_with(
+            "Recovery:\nA failed edit changes nothing; most errors show the current rows to copy from."
+        ));
     }
     fn assert_closed_object_schemas(tool_name: &str, schema: &Value, path: &str) {
         match schema {

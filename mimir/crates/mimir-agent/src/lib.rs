@@ -348,10 +348,10 @@ impl ToolExecutionRuntime {
         })
     }
 
-    /// Returns this runtime's line-anchor store.
+    /// Returns the file access this runtime's tools take.
     #[must_use]
-    pub fn line_anchors(&self) -> mimir_tools::line_anchors::LineAnchorStore {
-        self.tool_runtime.line_anchors().clone()
+    pub fn file_access(&self) -> mimir_tools::file_access::FileAccess {
+        self.tool_runtime.file_access().clone()
     }
 
     /// The latest coarse mode recorded by this runtime.
@@ -419,8 +419,7 @@ impl ToolExecutionRuntime {
     async fn settle(&self) {
         let _calls = self.calls.write().await;
         runner::tool_output::release_session_artifact_publications(self).await;
-        self.tool_runtime.terminate_shell_processes().await;
-        self.tool_runtime.clear_shell_state();
+        self.tool_runtime.settle_shell().await;
         self.tool_runtime.clear_runtime_observations();
     }
 
@@ -845,11 +844,6 @@ impl Agent {
             .tools
             .tool_runtime
             .restore_workspace_runtime_state(projection.workspace_runtime_state.clone());
-        self.runtime
-            .tools
-            .tool_runtime
-            .line_anchors()
-            .restore_high_water(projection.line_anchor_high_water);
     }
 
     pub(crate) fn restore_plan_lifecycle(&self, projection: &SessionProjectionSnapshot) {

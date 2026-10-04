@@ -497,7 +497,7 @@ async fn switching_to_plan_appends_the_mode_and_keeps_the_cached_prefix() {
         .provider(provider)
         .prompt_context_registry(prompt_context("base instructions"))
         .tool(mimir_tools::file_read::ReadFileTool)
-        .tool(mimir_tools::anchor_edit::EditFileTool)
+        .tool(mimir_tools::file_edit::EditFileTool)
         .tool(mimir_tools::shell::ShellTool)
         .tool(mimir_tools::status_update::StatusUpdateTool)
         .build()

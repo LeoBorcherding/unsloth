@@ -71,7 +71,7 @@ const TRUNCATION_MARKER: &str = "...[truncated]";
 
 pub(crate) const CHECKPOINT_ISSUE_UPDATES_KEY: &str = "checkpoint_issue_updates";
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
-const ACTIVE_CHECKPOINT_FOOTER: &str = "Unchanged anchors in retained visible tool output remain usable. Checkpoint summaries are not anchor sources; if exact anchors are no longer visible, reread the affected path/range.\n";
+const ACTIVE_CHECKPOINT_FOOTER: &str = "Checkpoint code is abridged; copy edit_file strings only from rows still visible in tool output, and reread the affected path/range when they are gone.\n";
 const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
 /// A screenshot this many tool rounds old or newer stays verbatim; older ones
 /// fold into the checkpoint, which keeps their path for another look.
@@ -2104,11 +2104,7 @@ impl CheckpointFacts {
                 start_line: read.start_line,
                 end_line: read.end_line,
                 lines,
-                content: sanitize_read_content(&read_content(
-                    text,
-                    &read.path,
-                    retention.source_reads.len(),
-                )),
+                content: read_content(text, &read.path),
             });
         }
         for change in &retention.file_changes {
@@ -2377,7 +2373,7 @@ impl CheckpointFacts {
             output.push_str(&line);
             output.push('\n');
         }
-        strip_anchor_tokens(&output)
+        output
     }
 
     fn recover(text: &str) -> Self {
@@ -3132,24 +3128,20 @@ fn viewed_line_count(start: Option<u64>, end: Option<u64>, total_lines: u64) -> 
     }
 }
 
-fn read_content(text: &str, path: &str, read_count: usize) -> String {
-    if read_count == 1 {
-        return text.to_string();
-    }
-    let marker = format!("--- {path} ---");
-    let Some(start) = text.find(&marker) else {
-        return String::new();
-    };
-    let rest = &text[start..];
-    let end = rest[marker.len()..]
-        .find("\n--- ")
-        .map_or(rest.len(), |offset| marker.len().saturating_add(offset));
-    rest[..end].trim_end().to_string()
-}
+/// The code `path` shows in a `read_file` result: the rows of its own
+/// section without their line-number gutters. Range notes, continuation hints,
+/// the lengths shown for long lines and the sections of other paths are not
+/// code.
+fn read_content(text: &str, path: &str) -> String {
+    use mimir_tools::source_rows::{is_hidden_line, split_numbered_row};
 
-fn sanitize_read_content(text: &str) -> String {
+    let marker = format!("--- {path} ---");
     text.lines()
-        .map(strip_anchor_tokens)
+        .skip_while(|line| *line != marker)
+        .skip(1)
+        .skip_while(|line| line.starts_with("[Lines: "))
+        .map_while(|line| split_numbered_row(line).map(|(_, code)| code))
+        .filter(|code| !is_hidden_line(code))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -3160,37 +3152,8 @@ fn sanitize_factual_text(text: &str) -> String {
             let lower = line.to_ascii_lowercase();
             !lower.contains("content_fingerprint") && !lower.contains("content fingerprint")
         })
-        .map(strip_anchor_tokens)
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn strip_anchor_tokens(line: &str) -> String {
-    let mut output = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(marker) = rest.find('§') {
-        let (before, after_marker) = rest.split_at(marker);
-        let token_start = before
-            .char_indices()
-            .rev()
-            .take_while(|(_, character)| character.is_ascii_alphabetic())
-            .last()
-            .map_or(before.len(), |(index, _)| index);
-        let token = &before[token_start..];
-        if token.starts_with(|character: char| character.is_ascii_uppercase())
-            && token
-                .chars()
-                .all(|character| character.is_ascii_alphabetic())
-        {
-            output.push_str(&before[..token_start]);
-        } else {
-            output.push_str(before);
-            output.push('§');
-        }
-        rest = &after_marker['§'.len_utf8()..];
-    }
-    output.push_str(rest);
-    output
 }
 
 fn bounded(text: &str, max_chars: usize) -> String {
@@ -3680,7 +3643,6 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
-            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         };
@@ -3773,7 +3735,6 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
-            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         };
@@ -5391,7 +5352,7 @@ mod tests {
                 start_line: Some(1),
                 end_line: Some(2),
                 lines: 2,
-                content: sanitize_read_content("12:Anchor§let value = 1;"),
+                content: "let value = 1;".to_string(),
             }],
             changes: vec![ChangeFact {
                 path: "src/lib.rs".to_string(),
@@ -5410,7 +5371,6 @@ mod tests {
             "duration_ms",
             "cwd",
             "replacements",
-            "§",
         ] {
             assert!(!rendered.contains(forbidden), "rendered {forbidden}");
         }
@@ -5563,7 +5523,6 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
-            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         })
@@ -6171,7 +6130,6 @@ mod tests {
             run_lifecycle: None,
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
-            line_anchor_high_water: mimir_types::LineAnchorHighWater::default(),
             transcript_counts: SessionTranscriptCounts::default(),
             usage: mimir_types::Usage::default(),
         });
@@ -6362,19 +6320,14 @@ mod tests {
     }
 
     #[test]
-    fn active_checkpoint_facts_remove_stale_anchors_and_require_reread() {
+    fn active_checkpoint_points_edits_at_visible_rows() {
         let facts = CheckpointFacts {
             viewed_code: vec![ViewedCodeFact {
                 path: "src/lib.rs".to_string(),
                 start_line: Some(10),
                 end_line: Some(20),
                 lines: 11,
-                content: sanitize_read_content("Cedar§let value = 1;"),
-            }],
-            tool_outcomes: vec![ToolOutcomeFact {
-                tool: "search".to_string(),
-                failed: false,
-                outcome: sanitize_factual_text("Beacon§src/lib.rs:10-20"),
+                content: "let value = 1;".to_string(),
             }],
             ..CheckpointFacts::default()
         };
@@ -6383,11 +6336,26 @@ mod tests {
             facts.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active);
 
         assert!(rendered.contains("src/lib.rs"));
-        assert!(rendered.contains("10"));
-        assert!(rendered.contains("20"));
-        assert!(!rendered.contains("Cedar§"));
-        assert!(!rendered.contains("Beacon§"));
+        assert!(rendered.contains("let value = 1;"));
         assert!(rendered.contains("reread the affected path/range"));
+        assert!(
+            !facts
+                .render(SessionCompactionTrigger::Automatic)
+                .contains("reread the affected path/range")
+        );
+    }
+
+    #[test]
+    fn read_content_keeps_only_the_rows_of_its_own_section() {
+        let text = "--- src/a.rs ---\n[Lines: 1-2 of 9]\n1\tfn a() {\n2\t}\n\nMore lines are available. Next read: read_file({\"paths\":[\"src/a.rs\"],\"start_line\":3,\"end_line\":9})\n\n--- src/b.rs ---\n[Lines: 4-4 of 4]\n4\tfn b() {}\n\nFailed path: missing.rs\nFailed to read file\n\nOutput budget reached: 1 paths not attempted, starting at paths[3]. Read those paths separately.";
+
+        assert_eq!(read_content(text, "src/a.rs"), "fn a() {\n}");
+        assert_eq!(read_content(text, "src/b.rs"), "fn b() {}");
+        assert_eq!(read_content(text, "missing.rs"), "");
+
+        let long =
+            "--- min.js ---\n[Lines: 1-2 of 2]\n1\t[line of 90000 chars not shown]\n2\tlet x = 1;";
+        assert_eq!(read_content(long, "min.js"), "let x = 1;");
     }
 
     #[test]

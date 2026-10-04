@@ -1,8 +1,10 @@
 //! Schema-directed decoding and structural repair of tool arguments.
 //!
 //! One normalizer owns every automatic input correction: stringified JSON
-//! containers, misplaced properties, unwrapped array items, singular names
-//! and single strings for required arrays, and numeric maximum violations. A repair is kept
+//! containers and scalars, misplaced properties, unwrapped array items,
+//! singular names and single strings or objects for required arrays, `null`
+//! for optional fields, numeric maximum violations, and, for `edit_file`,
+//! field aliases and a one-edit `edits` envelope. A repair is kept
 //! only when the fully repaired input validates against the pinned schema,
 //! so the strict schema remains the single contract and this module the
 //! single forgiver.
@@ -22,6 +24,23 @@ pub(crate) enum Policy {
     Edit,
 }
 
+impl Policy {
+    /// What to do instead, for an input this policy recognizes but must
+    /// reject.
+    pub(crate) fn rejection_hint(self, input: &Value) -> Option<&'static str> {
+        match self {
+            Self::Schema => None,
+            Self::Edit => input
+                .get("edits")
+                .and_then(Value::as_array)
+                .is_some_and(|edits| edits.len() > 1)
+                .then_some(
+                    "edit_file makes one replacement per call: send one edit_file call per replacement; calls in one response apply in order.",
+                ),
+        }
+    }
+}
+
 /// Normalization passes before giving up. Every applied repair either
 /// removes validation errors or moves stray fields one schema level deeper,
 /// so real inputs finish far below this bound.
@@ -36,8 +55,11 @@ struct ValidationFacts {
     forbidden: Vec<(String, Vec<String>)>,
     maximums: Vec<(String, Value)>,
     decodes: Vec<(String, Value)>,
+    scalars: Vec<(String, Value)>,
 
     array_strings: Vec<String>,
+    array_objects: Vec<String>,
+    nulls: Vec<String>,
 }
 
 /// Decodes stringified containers and repairs common structural slips.
@@ -88,6 +110,18 @@ pub(crate) fn normalize(
                 changed = true;
             }
         }
+        for (path, decoded) in facts.scalars {
+            if let Some(value) = candidate.pointer_mut(&path)
+                && let Some(text) = value.as_str()
+            {
+                repairs.push(format!(
+                    "\"{}\" read as {decoded} from the string {text:?}",
+                    describe_pointer(&path)
+                ));
+                *value = decoded;
+                changed = true;
+            }
+        }
 
         for path in facts.array_strings {
             if let Some(value) = candidate.pointer_mut(&path)
@@ -96,6 +130,28 @@ pub(crate) fn normalize(
                 *value = Value::Array(vec![value.clone()]);
                 repairs.push(format!(
                     "\"{}\" wrapped a single string into a one-element array",
+                    describe_pointer(&path)
+                ));
+                changed = true;
+            }
+        }
+        for path in facts.array_objects {
+            if schema_at(schema, &path).is_some_and(is_array_of_objects)
+                && let Some(value) = candidate.pointer_mut(&path)
+                && value.is_object()
+            {
+                *value = Value::Array(vec![value.clone()]);
+                repairs.push(format!(
+                    "\"{}\" object wrapped in an array",
+                    describe_pointer(&path)
+                ));
+                changed = true;
+            }
+        }
+        for path in facts.nulls {
+            if drop_optional_null(schema, &mut candidate, &path) {
+                repairs.push(format!(
+                    "null \"{}\" treated as absent",
                     describe_pointer(&path)
                 ));
                 changed = true;
@@ -296,145 +352,143 @@ fn within_depth_budget(value: &Value) -> bool {
     true
 }
 
-/// Recover only observed single-file envelopes with complete edit values.
-/// This never closes a source string, edit object, or edits array.
-fn parse_single_file_fragment(fragment: &str, root_path: Option<&Value>) -> Option<Value> {
-    let fragment = fragment.trim();
-    if fragment.len() > 1024 * 1024 || !fragment.starts_with('[') {
-        return None;
-    }
-    // An intact edits array followed by an explicit path and file/list closers.
-    if let Some(tail) = fragment.strip_suffix(']')
-        && let Some(file) = json::parse(&format!("{{\"edits\":{tail}"))
-        && let Some(object) = file.as_object()
-        && object.len() == 2
-        && object.get("path").is_some_and(Value::is_string)
-        && object.get("edits").is_some_and(Value::is_array)
-    {
-        return Some(file);
-    }
-    // [{"edits": [<complete edits>] with only the enclosing file/list left open.
-    // The separately supplied root path must be the sole possible owner.
-    root_path?.as_str()?;
-    let completed = json::parse(&format!("{fragment}}}]"))?;
-    let files = completed.as_array()?;
-    let [file] = files.as_slice() else {
-        return None;
-    };
-    let object = file.as_object()?;
-    (object.len() == 1 && object.get("edits").is_some_and(Value::is_array)).then(|| file.clone())
-}
+/// Names models use for `edit_file` fields, adapted from k0valik's table. See NOTICE.
+const EDIT_ALIASES: &[(&str, &[&str])] = &[
+    (
+        "path",
+        &[
+            "file_path",
+            "filePath",
+            "filepath",
+            "target_file",
+            "targetFile",
+            "file",
+            "absolute_path",
+            "pathname",
+        ],
+    ),
+    (
+        "old_string",
+        &[
+            "oldText",
+            "old_text",
+            "old_str",
+            "oldString",
+            "old",
+            "from",
+            "search",
+            "old_content",
+            "oldContent",
+        ],
+    ),
+    (
+        "new_string",
+        &[
+            "newText",
+            "new_text",
+            "new_str",
+            "newString",
+            "new",
+            "to",
+            "replace",
+            "replacement",
+            "new_content",
+            "newContent",
+        ],
+    ),
+    ("replace_all", &["replaceAll"]),
+];
 
-/// Native edit policy is captured by type identity in the pinned descriptor.
+/// Unwraps a single `edit_file` edit and normalizes its field aliases.
 fn repair_edit_shape(candidate: &mut Value, repairs: &mut Vec<String>) {
-    let Some(root) = candidate.as_object_mut() else {
+    let Some(call) = candidate.as_object_mut() else {
         return;
     };
-    rename_edit_path(root, repairs);
-    let root_path = root.get("path").cloned();
-    if let Some(files) = root.get_mut("files") {
-        if let Some(fragment) = files.as_str()
-            && let Some(file) = parse_single_file_fragment(fragment, root_path.as_ref())
-        {
-            *files = Value::Array(vec![file]);
-            repairs.push("single-file envelope reconstructed; edit text preserved".into());
-        }
-        if files.is_object() {
-            *files = Value::Array(vec![files.clone()]);
-            repairs.push("files object wrapped in an array".into());
-        }
-        if let Some(files) = files.as_array_mut() {
-            for file in files.iter_mut().filter_map(Value::as_object_mut) {
-                repair_file_shape(file, repairs);
-            }
-            if let [file] = files.as_mut_slice()
-                && let Some(file) = file.as_object_mut()
-                && !file.contains_key("path")
-                && let Some(path) = root_path
-            {
-                file.insert("path".into(), path);
-                root.remove("path");
-                repairs.push("path moved from the request root into files[0]".into());
-            }
-        }
-    } else {
-        repair_file_shape(root, repairs);
-    }
+    flatten_single_edit(call, repairs);
+    rename_edit_aliases(call, repairs);
 }
 
-fn rename_edit_path(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
-    if !file.contains_key("path")
-        && let Some(path) = file.remove("file_path")
-    {
-        file.insert("path".into(), path);
-        repairs.push("file_path renamed to path".into());
-    }
-}
-
-/// The same file shape is used directly at the root or inside a batch.
-fn repair_file_shape(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
-    rename_edit_path(file, repairs);
-    hoist_edit_path(file, repairs);
-    if !file.contains_key("edits") && file.contains_key("anchor") {
-        let edit = ["anchor", "end_anchor", "edit_type", "text"]
-            .into_iter()
-            .filter_map(|key| file.remove(key).map(|value| (key.to_string(), value)))
-            .collect::<serde_json::Map<_, _>>();
-        file.insert("edits".into(), Value::Array(vec![Value::Object(edit)]));
-        repairs.push("bare edit fields wrapped into edits".into());
-    }
-    let mut numbered = file
-        .keys()
-        .filter_map(|key| {
-            let suffix = key.strip_prefix("edits")?;
-            let index = suffix.parse::<usize>().ok()?;
-            (index >= 2 && suffix == index.to_string()).then(|| (index, key.clone()))
-        })
-        .collect::<Vec<_>>();
-    numbered.sort();
-    if file.get("edits").is_some_and(Value::is_array)
-        && numbered
-            .iter()
-            .all(|(_, key)| file.get(key).is_some_and(Value::is_array))
-    {
-        for (_, key) in numbered {
-            let Value::Array(extra) = file.remove(&key).unwrap() else {
-                unreachable!()
-            };
-            file.get_mut("edits")
-                .unwrap()
-                .as_array_mut()
-                .unwrap()
-                .extend(extra);
-            repairs.push(format!("{key} appended to edits"));
-        }
-    }
-}
-
-/// Moves a `path` that every edit repeats, in place of the file's own, to the
-/// file. Edits naming different paths stay rejected.
-fn hoist_edit_path(file: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
-    if file.contains_key("path") {
-        return;
-    }
-    let Some(Value::Array(edits)) = file.get_mut("edits") else {
-        return;
+/// Moves the fields of one edit, sent as a one-element `edits` array or a
+/// bare `edits` object, into the call. Fields the call already holds must
+/// agree, so a nested `path` equal to the call's own is hoisted and a
+/// different one stays rejected.
+fn flatten_single_edit(call: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
+    let edit = match call.get("edits") {
+        Some(Value::Array(edits)) => match edits.as_slice() {
+            [Value::Object(edit)] => edit,
+            _ => return,
+        },
+        Some(Value::Object(edit)) => edit,
+        _ => return,
     };
-    let mut paths = edits
+    if edit
         .iter()
-        .map(|edit| edit.get("path").filter(|path| path.is_string()));
-    let Some(Some(path)) = paths.next() else {
+        .any(|(key, value)| call.get(key).is_some_and(|present| present != value))
+    {
         return;
+    }
+    let edit = edit.clone();
+    call.remove("edits");
+    for (key, value) in edit {
+        call.entry(key).or_insert(value);
+    }
+    repairs.push("the one edit in edits moved into the call".into());
+}
+
+/// Renames aliases of edit fields. A present field is never overwritten: an
+/// alias repeating its value is dropped, while an alias that differs from it,
+/// or from another alias, stays rejected.
+fn rename_edit_aliases(call: &mut serde_json::Map<String, Value>, repairs: &mut Vec<String>) {
+    for (field, aliases) in EDIT_ALIASES {
+        let present = aliases
+            .iter()
+            .copied()
+            .filter(|alias| call.contains_key(*alias))
+            .collect::<Vec<_>>();
+        let Some(value) = present.first().map(|alias| call[*alias].clone()) else {
+            continue;
+        };
+        if present.iter().any(|alias| call[*alias] != value)
+            || call.get(*field).is_some_and(|current| *current != value)
+        {
+            continue;
+        }
+        for alias in &present {
+            call.remove(*alias);
+        }
+        let names = present.join(" and ");
+        if call.contains_key(*field) {
+            repairs.push(format!("{names} repeating {field} removed"));
+        } else {
+            call.insert((*field).to_string(), value);
+            repairs.push(format!("{names} renamed to {field}"));
+        }
+    }
+}
+
+/// Removes a null property that its object's schema does not require, as an
+/// omitted optional field written out as `null`.
+fn drop_optional_null(schema: &Value, candidate: &mut Value, pointer: &str) -> bool {
+    let Some((parent, key)) = pointer.rsplit_once('/') else {
+        return false;
     };
-    let path = path.clone();
-    if !paths.all(|other| other == Some(&path)) {
-        return;
-    }
-    for edit in edits.iter_mut().filter_map(Value::as_object_mut) {
-        edit.remove("path");
-    }
-    file.insert("path".into(), path);
-    repairs.push("path repeated in every edit moved to its file".into());
+    let key = key.replace("~1", "/").replace("~0", "~");
+    let optional = schema_at(schema, parent).is_some_and(|object| {
+        object
+            .get("properties")
+            .is_some_and(|properties| properties.get(&key).is_some())
+            && !object
+                .get("required")
+                .and_then(Value::as_array)
+                .is_some_and(|required| required.iter().any(|name| *name == *key))
+    });
+    optional
+        && candidate.pointer(pointer).is_some_and(Value::is_null)
+        && candidate
+            .pointer_mut(parent)
+            .and_then(Value::as_object_mut)
+            .and_then(|object| object.remove(&key))
+            .is_some()
 }
 
 fn move_property(candidate: &mut Value, from: &str, to: &str, key: &str) -> bool {
@@ -540,9 +594,11 @@ fn is_array_of_strings(schema: &Value) -> bool {
             .is_some_and(|kind| kind == "string")
 }
 
-/// Collects string-shape repairs from one validation error, recursing
-/// through union branches: JSON-encoded containers decode in place, and a
-/// plain string where an array is required wraps into a one-element array.
+/// Collects shape repairs from one validation error, recursing through union
+/// branches: JSON-encoded containers decode in place, a string or an object
+/// where an array is required wraps into a one-element array, a string where
+/// a boolean or number is required decodes, and a null is noted so an
+/// optional field can be dropped.
 fn collect_string_facts(error: &ValidationError<'_>, facts: &mut ValidationFacts) {
     match error.kind() {
         ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
@@ -554,8 +610,18 @@ fn collect_string_facts(error: &ValidationError<'_>, facts: &mut ValidationFacts
         }
         ValidationErrorKind::Type { kind } => {
             collect_string_repair(error, kind, &mut facts.decodes);
-            if expects_array(kind) && error.instance().is_string() {
-                facts.array_strings.push(error.instance_path().to_string());
+            let path = error.instance_path().to_string();
+            match error.instance().as_ref() {
+                Value::String(text) => {
+                    if expects_array(kind) {
+                        facts.array_strings.push(path);
+                    } else if let Some(scalar) = decode_scalar(text, kind) {
+                        facts.scalars.push((path, scalar));
+                    }
+                }
+                Value::Object(_) if expects_array(kind) => facts.array_objects.push(path),
+                Value::Null => facts.nulls.push(path),
+                _ => {}
             }
         }
         _ => {}
@@ -564,10 +630,42 @@ fn collect_string_facts(error: &ValidationError<'_>, facts: &mut ValidationFacts
 
 /// Returns true when the expected type set includes an array.
 fn expects_array(kind: &TypeKind) -> bool {
+    expects(kind, JsonType::Array)
+}
+
+fn expects(kind: &TypeKind, expected: JsonType) -> bool {
     match kind {
-        TypeKind::Single(ty) => *ty == JsonType::Array,
-        TypeKind::Multiple(types) => types.contains(JsonType::Array),
+        TypeKind::Single(ty) => *ty == expected,
+        TypeKind::Multiple(types) => types.contains(expected),
     }
+}
+
+/// Reads a boolean or number the model sent as a string, such as `"true"`
+/// or `"20"`, when the schema expects that scalar. Integers must be whole.
+fn decode_scalar(text: &str, kind: &TypeKind) -> Option<Value> {
+    let text = text.trim();
+    if expects(kind, JsonType::Boolean) {
+        match text {
+            "true" => return Some(Value::Bool(true)),
+            "false" => return Some(Value::Bool(false)),
+            _ => {}
+        }
+    }
+    if expects(kind, JsonType::Integer) || expects(kind, JsonType::Number) {
+        if let Ok(integer) = text.parse::<i64>() {
+            return Some(Value::from(integer));
+        }
+        if let Ok(integer) = text.parse::<u64>() {
+            return Some(Value::from(integer));
+        }
+    }
+    if expects(kind, JsonType::Number)
+        && let Ok(number) = text.parse::<f64>()
+        && number.is_finite()
+    {
+        return serde_json::Number::from_f64(number).map(Value::Number);
+    }
+    None
 }
 
 fn collect_string_repair(
@@ -586,11 +684,7 @@ fn collect_string_repair(
         Value::Array(_) => JsonType::Array,
         _ => return,
     };
-    let matches = match kind {
-        TypeKind::Single(ty) => *ty == expected,
-        TypeKind::Multiple(types) => types.contains(expected),
-    };
-    if matches {
+    if expects(kind, expected) {
         repairs.push((error.instance_path().to_string(), decoded));
     }
 }
@@ -600,7 +694,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn edit_shape_schema() -> Value {
+    fn nested_shape_schema() -> Value {
         json!({
             "type": "object",
             "additionalProperties": false,
@@ -612,22 +706,21 @@ mod tests {
                         "additionalProperties": false,
                         "properties": {
                             "path": {"type": "string"},
-                            "edits": {
+                            "changes": {
                                 "type": "array",
                                 "items": {
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
-                                        "edit_type": {"type": "string"},
-                                        "anchor": {"type": "string"},
-                                        "end_anchor": {"type": "string"},
+                                        "kind": {"type": "string"},
+                                        "target": {"type": "string"},
                                         "text": {"type": "string"}
                                     },
-                                    "required": ["edit_type", "anchor", "text"]
+                                    "required": ["kind", "target", "text"]
                                 }
                             }
                         },
-                        "required": ["path", "edits"]
+                        "required": ["path", "changes"]
                     }
                 }
             },
@@ -663,89 +756,97 @@ mod tests {
         normalize(&validator, schema, input, Policy::Schema)
     }
 
-    #[test]
-    fn observed_single_file_fragment_preserves_every_field() {
-        // ChatGPT session 2026-09-21T07-51-12, user payload at line 114.
-        let fragment = r#"[{"anchor": "Lemma§)", "edit_type": "replace", "end_anchor": "Found§)", "text": ")"}], "path": "/tmp/h3prompt/chain.py"}]"#;
-        let schema = edit_shape_schema();
+    fn edit(input: Value) -> (Value, Vec<String>) {
+        let schema = crate::Tool::input_schema(&crate::file_edit::EditFileTool);
         let validator = jsonschema::validator_for(&schema).unwrap();
+        let (value, repairs) = normalize(&validator, &schema, input, Policy::Edit);
+        assert_eq!(validator.is_valid(&value), !repairs.is_empty(), "{value}");
+        (value, repairs)
+    }
+
+    #[test]
+    fn edit_aliases_are_renamed_without_overwriting_present_fields() {
         let (value, repairs) =
-            normalize(&validator, &schema, json!({"files":fragment}), Policy::Edit);
+            edit(json!({"file_path": "a", "oldText": "x", "newText": "y", "replaceAll": true}));
         assert_eq!(
             value,
-            json!({"files":[{"path":"/tmp/h3prompt/chain.py", "edits":[{"anchor":"Lemma§)","edit_type":"replace","end_anchor":"Found§)","text":")"}]}]})
+            json!({"path": "a", "old_string": "x", "new_string": "y", "replace_all": true})
         );
-        assert_eq!(repairs.len(), 1);
-        for invalid in [
-            fragment.trim_end_matches(']'),
-            r#"[{"anchor":"Lemma","text":"truncated}], "path":"x"}]"#,
-            r#"[], "path":"a", "path":"b"}]"#,
+        assert_eq!(repairs.len(), 4, "{repairs:?}");
+        assert!(repairs.contains(&"oldText renamed to old_string".to_string()));
+
+        let (value, repairs) =
+            edit(json!({"path": "a", "file_path": "a", "old_string": "x", "new_string": "y"}));
+        assert_eq!(
+            value,
+            json!({"path": "a", "old_string": "x", "new_string": "y"})
+        );
+        assert_eq!(
+            repairs,
+            vec!["file_path repeating path removed".to_string()]
+        );
+
+        for conflicting in [
+            json!({"path": "a", "file_path": "b", "old_string": "x", "new_string": "y"}),
+            json!({"filePath": "a", "file": "b", "old_string": "x", "new_string": "y"}),
+            json!({"path": "a", "old_string": "x", "old": "z", "new_string": "y"}),
         ] {
-            assert!(parse_single_file_fragment(invalid, None).is_none());
+            assert_eq!(edit(conflicting.clone()), (conflicting, Vec::new()));
         }
     }
 
     #[test]
-    fn incomplete_envelope_repair_rejects_missing_content_and_ambiguous_ownership() {
-        let schema = crate::Tool::input_schema(&crate::anchor_edit::EditFileTool);
-        let validator = jsonschema::validator_for(&schema).unwrap();
-        for fragment in [
-            r#"[{"edits":[{"anchor":"Beacon","text":"truncated"#,
-            r#"[{"edits":[{"anchor":"Beacon","text":"complete"#,
-            r#"[{"edits":[{"anchor":"Beacon","text":"a","text":"b"}]"#,
-            r#"[{"path":"other","edits":[{"anchor":"Beacon","text":"new"}]"#,
-            r#"[{"edits":[{"anchor":"Beacon","text":"a"}]},{"edits":[{"anchor":"Cedar","text":"b"}]"#,
-            r#"[{"edits":[{"anchor":"Beacon","text":"a","unknown_operation":true}]"#,
+    fn a_single_edit_in_edits_is_flattened_and_its_path_hoisted() {
+        let flat = json!({"path": "a", "old_string": "x", "new_string": "y"});
+        for wrapped in [
+            json!({"path": "a", "edits": [{"old_string": "x", "new_string": "y"}]}),
+            json!({"edits": [{"path": "a", "oldText": "x", "newText": "y"}]}),
+            json!({"path": "a", "edits": [{"path": "a", "old_string": "x", "new_string": "y"}]}),
+            json!({"path": "a", "edits": {"old_string": "x", "new_string": "y"}}),
         ] {
-            let input = serde_json::json!({"path":"a", "files":fragment});
-            assert_eq!(
-                normalize(&validator, &schema, input.clone(), Policy::Edit),
-                (input, vec![])
-            );
+            let (value, repairs) = edit(wrapped);
+            assert_eq!(value, flat);
+            assert_eq!(repairs[0], "the one edit in edits moved into the call");
         }
-        let fragment = r#"[{"edits":[{"anchor":"Beacon","text":"new"}]"#;
-        for input in [
-            serde_json::json!({"files":fragment}),
-            serde_json::json!({"path":7,"files":fragment}),
-        ] {
-            assert_eq!(
-                normalize(&validator, &schema, input.clone(), Policy::Edit),
-                (input, vec![])
-            );
-        }
-        let input = serde_json::json!({"path":"a", "files":fragment});
-        assert_eq!(
-            normalize(&validator, &schema, input.clone(), Policy::Schema),
-            (input, vec![])
-        );
+        let elsewhere =
+            json!({"path": "a", "edits": [{"path": "b", "old_string": "x", "new_string": "y"}]});
+        assert_eq!(edit(elsewhere.clone()), (elsewhere, Vec::new()));
     }
 
     #[test]
-    fn native_edit_repairs_preserve_all_operations_and_reject_conflicts() {
-        let schema = crate::Tool::input_schema(&crate::anchor_edit::EditFileTool);
-        let validator = jsonschema::validator_for(&schema).unwrap();
-        let edit = json!({"anchor":"Beacon", "text":"λ braces } and ,] with \\ escapes"});
-        let input = json!({"files":{"file_path":"a.rs","edits":[edit.clone()],"edits3":[edit.clone()],"edits2":[edit]}});
-        let (value, repairs) = normalize(&validator, &schema, input.clone(), Policy::Edit);
-        assert!(validator.is_valid(&value));
-        assert_eq!(value["files"][0]["edits"].as_array().unwrap().len(), 3);
-        assert!(!repairs.is_empty());
-        assert_eq!(
-            normalize(&validator, &schema, input.clone(), Policy::Schema).0,
-            input
+    fn several_edits_are_rejected_with_one_call_per_replacement() {
+        let input = json!({"path": "a", "edits": [
+            {"old_string": "x", "new_string": "y"},
+            {"old_string": "z", "new_string": "w"}
+        ]});
+        assert_eq!(edit(input.clone()), (input.clone(), Vec::new()));
+        let hint = Policy::Edit.rejection_hint(&input).unwrap();
+        assert!(
+            hint.contains(
+                "one edit_file call per replacement; calls in one response apply in order"
+            )
         );
-        let conflict = json!({"files":[{"path":"a", "file_path":"b","edits":[]}]});
-        assert_eq!(
-            normalize(&validator, &schema, conflict.clone(), Policy::Edit),
-            (conflict, vec![])
-        );
+        assert_eq!(Policy::Schema.rejection_hint(&input), None);
+        assert_eq!(Policy::Edit.rejection_hint(&json!({"path": "a"})), None);
+    }
+
+    #[test]
+    fn a_missing_new_string_is_not_repaired() {
+        // It cannot be told apart from a call cut off mid-way.
+        for truncated in [
+            json!({"path": "a", "old_string": "x"}),
+            json!({"path": "a", "oldText": "x"}),
+            json!({"path": "a", "edits": [{"old_string": "x"}]}),
+        ] {
+            assert_eq!(edit(truncated.clone()), (truncated, Vec::new()));
+        }
     }
 
     #[test]
     fn valid_input_passes_through_without_repairs() {
-        let schema = edit_shape_schema();
-        let input = json!({"files": [{"path": "a.rs", "edits": [
-            {"edit_type": "replace", "anchor": "Beacon§old", "text": "new"}
+        let schema = nested_shape_schema();
+        let input = json!({"files": [{"path": "a.rs", "changes": [
+            {"kind": "replace", "target": "old", "text": "new"}
         ]}]});
         let (value, repairs) = run(&schema, input.clone());
         assert_eq!(value, input);
@@ -754,16 +855,16 @@ mod tests {
 
     #[test]
     fn hoists_top_level_property_into_the_object_requiring_it() {
-        let schema = edit_shape_schema();
+        let schema = nested_shape_schema();
         let input = json!({
-            "files": [{"edits": [{"edit_type": "replace", "anchor": "Beacon§old", "text": "new"}]}],
+            "files": [{"changes": [{"kind": "replace", "target": "old", "text": "new"}]}],
             "path": "a.rs"
         });
         let (value, repairs) = run(&schema, input);
         assert_eq!(
             value,
-            json!({"files": [{"path": "a.rs", "edits": [
-                {"edit_type": "replace", "anchor": "Beacon§old", "text": "new"}
+            json!({"files": [{"path": "a.rs", "changes": [
+                {"kind": "replace", "target": "old", "text": "new"}
             ]}]})
         );
         assert_eq!(
@@ -774,11 +875,11 @@ mod tests {
 
     #[test]
     fn ambiguous_hoist_targets_stay_rejected() {
-        let schema = edit_shape_schema();
+        let schema = nested_shape_schema();
         let input = json!({
             "files": [
-                {"edits": [{"edit_type": "replace", "anchor": "A§x", "text": "n"}]},
-                {"edits": [{"edit_type": "replace", "anchor": "B§y", "text": "m"}]}
+                {"changes": [{"kind": "replace", "target": "x", "text": "n"}]},
+                {"changes": [{"kind": "replace", "target": "y", "text": "m"}]}
             ],
             "path": "a.rs"
         });
@@ -788,62 +889,48 @@ mod tests {
     }
 
     #[test]
-    fn wraps_bare_edit_fields_into_the_required_array() {
-        let schema = edit_shape_schema();
+    fn wraps_bare_fields_into_the_required_array() {
+        let schema = nested_shape_schema();
         let input = json!({
-            "files": [{
-                "path": "a.rs",
-                "edit_type": "replace",
-                "anchor": "Beacon§old",
-                "text": "new"
-            }]
+            "files": [{"path": "a.rs", "kind": "replace", "target": "old", "text": "new"}]
         });
         let (value, repairs) = run(&schema, input);
         assert_eq!(
             value,
-            json!({"files": [{"path": "a.rs", "edits": [
-                {"edit_type": "replace", "anchor": "Beacon§old", "text": "new"}
+            json!({"files": [{"path": "a.rs", "changes": [
+                {"kind": "replace", "target": "old", "text": "new"}
             ]}]})
         );
         assert_eq!(
             repairs,
-            vec!["stray fields at files[0] wrapped into \"edits\"".to_string()]
+            vec!["stray fields at files[0] wrapped into \"changes\"".to_string()]
         );
     }
 
     #[test]
-    fn wraps_top_level_single_edit_in_two_passes() {
-        let schema = edit_shape_schema();
-        let input = json!({
-            "path": "a.rs",
-            "edit_type": "replace",
-            "anchor": "Beacon§old",
-            "text": "new"
-        });
+    fn wraps_top_level_bare_fields_in_two_passes() {
+        let schema = nested_shape_schema();
+        let input = json!({"path": "a.rs", "kind": "replace", "target": "old", "text": "new"});
         let (value, repairs) = run(&schema, input);
         assert_eq!(
             value,
-            json!({"files": [{"path": "a.rs", "edits": [
-                {"edit_type": "replace", "anchor": "Beacon§old", "text": "new"}
+            json!({"files": [{"path": "a.rs", "changes": [
+                {"kind": "replace", "target": "old", "text": "new"}
             ]}]})
         );
         assert_eq!(
             repairs,
             vec![
                 "stray fields at the request root wrapped into \"files\"".to_string(),
-                "stray fields at files[0] wrapped into \"edits\"".to_string()
+                "stray fields at files[0] wrapped into \"changes\"".to_string()
             ]
         );
     }
 
     #[test]
     fn bare_fields_without_any_path_stay_rejected() {
-        let schema = edit_shape_schema();
-        let input = json!({"files": [{
-            "edit_type": "replace",
-            "anchor": "Beacon§old",
-            "text": "new"
-        }]});
+        let schema = nested_shape_schema();
+        let input = json!({"files": [{"kind": "replace", "target": "old", "text": "new"}]});
         let (value, repairs) = run(&schema, input.clone());
         assert_eq!(value, input);
         assert!(repairs.is_empty());
@@ -965,9 +1052,9 @@ mod tests {
         for input in [
             json!({"data": "{}", "items": []}),
             json!({"data": "{}", "items": "[1]", "unexpected": true}),
-            json!({"items": "[\"1\"]"}),
+            json!({"items": "[\"one\"]"}),
             json!({"items": "not json"}),
-            json!({"items": "1"}),
+            json!({"items": "x"}),
             json!({"data": "{}"}),
         ] {
             let (value, repairs) = normalize(&validator, &schema, input.clone(), Policy::Schema);
@@ -985,5 +1072,124 @@ mod tests {
             repairs,
             vec!["\"items\" decoded from a JSON string".to_string()]
         );
+        // Numeric strings inside a decoded array read as the integers it requires.
+        let (value, repairs) = normalize(
+            &validator,
+            &schema,
+            json!({"items": "[\"1\"]"}),
+            Policy::Schema,
+        );
+        assert_eq!(value, json!({"items": [1]}));
+        assert_eq!(
+            repairs,
+            vec![
+                "\"items\" decoded from a JSON string".to_string(),
+                "\"items[0]\" read as 1 from the string \"1\"".to_string()
+            ]
+        );
+        let (value, _) = normalize(&validator, &schema, json!({"items": "1"}), Policy::Schema);
+        assert_eq!(value, json!({"items": [1]}));
+    }
+
+    fn scalar_schema() -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "path": {"type": "string"},
+                "replace_all": {"type": "boolean"},
+                "context_lines": {"type": "integer", "minimum": 0, "maximum": 5},
+                "ratio": {"type": "number"},
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {"name": {"type": "string"}},
+                        "required": ["name"]
+                    }
+                }
+            },
+            "required": ["path"]
+        })
+    }
+
+    #[test]
+    fn optional_null_is_treated_as_absent() {
+        let schema = scalar_schema();
+        let (value, repairs) = run(&schema, json!({"path": "a", "replace_all": null}));
+        assert_eq!(value, json!({"path": "a"}));
+        assert_eq!(
+            repairs,
+            vec!["null \"replace_all\" treated as absent".to_string()]
+        );
+    }
+
+    #[test]
+    fn required_null_stays_rejected() {
+        let schema = scalar_schema();
+        let input = json!({"path": null, "replace_all": true});
+        let (value, repairs) = run(&schema, input.clone());
+        assert_eq!(value, input);
+        assert!(repairs.is_empty(), "{repairs:?}");
+    }
+
+    #[test]
+    fn single_object_wraps_into_the_array_of_objects() {
+        let schema = scalar_schema();
+        let (value, repairs) = run(&schema, json!({"path": "a", "items": {"name": "x"}}));
+        assert_eq!(value, json!({"path": "a", "items": [{"name": "x"}]}));
+        assert_eq!(
+            repairs,
+            vec!["\"items\" object wrapped in an array".to_string()]
+        );
+        // An object for an array of strings is not wrapped.
+        let schema = read_shape_schema();
+        let input = json!({"paths": {"name": "x"}});
+        let (value, repairs) = run(&schema, input.clone());
+        assert_eq!(value, input);
+        assert!(repairs.is_empty(), "{repairs:?}");
+    }
+
+    #[test]
+    fn scalar_strings_decode_to_the_expected_type() {
+        let schema = scalar_schema();
+        let (value, repairs) = run(
+            &schema,
+            json!({"path": "a", "replace_all": "true", "context_lines": "3", "ratio": "0.5"}),
+        );
+        assert_eq!(
+            value,
+            json!({"path": "a", "replace_all": true, "context_lines": 3, "ratio": 0.5})
+        );
+        assert_eq!(repairs.len(), 3, "{repairs:?}");
+        assert!(
+            repairs.contains(&"\"replace_all\" read as true from the string \"true\"".to_string())
+        );
+        // A decoded number above the maximum is then clamped.
+        let (value, repairs) = run(&schema, json!({"path": "a", "context_lines": "12"}));
+        assert_eq!(value, json!({"path": "a", "context_lines": 5}));
+        assert_eq!(
+            repairs,
+            vec![
+                "\"context_lines\" read as 12 from the string \"12\"".to_string(),
+                "value at context_lines clamped to 5".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn scalar_strings_that_are_not_the_expected_type_stay_rejected() {
+        let schema = scalar_schema();
+        for input in [
+            json!({"path": "a", "replace_all": "yes"}),
+            json!({"path": "a", "context_lines": "1.5"}),
+            json!({"path": "a", "ratio": "NaN"}),
+            json!({"path": "a", "context_lines": "three"}),
+        ] {
+            let (value, repairs) = run(&schema, input.clone());
+            assert_eq!(value, input);
+            assert!(repairs.is_empty(), "{input} gave {repairs:?}");
+        }
     }
 }

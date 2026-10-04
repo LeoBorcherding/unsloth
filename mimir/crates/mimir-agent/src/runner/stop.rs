@@ -1,3 +1,7 @@
+use std::fmt::Write as _;
+
+use sha2::{Digest, Sha256};
+
 use crate::FinishedTool;
 
 use super::guidance::GuidanceQueue;
@@ -120,7 +124,18 @@ fn append_canonical_string(value: &str, out: &mut String) {
         }
     }
     if chars.next().is_some() {
-        out.push_str("...");
+        // Retries often differ only after the cap, such as extra context added
+        // to an edit's old_string, so the full text still separates them.
+        let digest = Sha256::digest(value.as_bytes());
+        let _ = write!(
+            out,
+            "...{}#{:02x}{:02x}{:02x}{:02x}",
+            value.chars().count(),
+            digest[0],
+            digest[1],
+            digest[2],
+            digest[3]
+        );
     }
     out.push('"');
 }
@@ -327,6 +342,27 @@ mod tests {
         ];
 
         assert!(!policy.detect_doom_loop(&calls));
+    }
+
+    #[test]
+    fn doom_loop_distinguishes_arguments_that_differ_past_the_signature_cap() {
+        let prefix = "x".repeat(MAX_SIGNATURE_STRING_CHARS);
+        let mut policy = StopPolicy::new();
+        let calls = ["a", "b", "c"]
+            .into_iter()
+            .map(|tail| {
+                tool_call(
+                    "edit_file",
+                    serde_json::json!({ "path": "a.py", "old_string": format!("{prefix}{tail}") }),
+                    true,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(!policy.detect_doom_loop(&calls));
+
+        // The same long argument repeated is still one key.
+        let repeated = vec![calls[0].clone(), calls[0].clone(), calls[0].clone()];
+        assert!(policy.detect_doom_loop(&repeated));
     }
 
     #[test]

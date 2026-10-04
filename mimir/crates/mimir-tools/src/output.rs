@@ -339,7 +339,6 @@ pub struct FileReadProfile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileReadEntry {
     pub path: String,
-    pub include_anchors: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_line: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -351,14 +350,6 @@ pub struct FileReadEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_end_line: Option<u64>,
     pub content_fingerprint: String,
-}
-
-impl FileReadProfile {
-    /// Returns true when at least one file entry used line anchors.
-    #[must_use]
-    pub fn includes_anchors(&self) -> bool {
-        self.files.iter().any(|file| file.include_anchors)
-    }
 }
 
 impl ToolOutputProfile {

@@ -34,6 +34,32 @@ pub async fn terminate_process_tree(pid: u32) {
     force_terminate_process_tree_blocking(pid);
 }
 
+/// Terminates what is left of a shell's process group after the shell itself
+/// was reaped. Only the group is signalled: the reaped PID may already name an
+/// unrelated process, but the group ID stays reserved while any member lives.
+pub async fn terminate_process_group(pid: u32) {
+    signal_process_group(pid, false);
+    tokio::time::sleep(TERMINATION_GRACE).await;
+    signal_process_group(pid, true);
+}
+
+#[cfg(unix)]
+fn signal_process_group(pid: u32, force: bool) {
+    let Ok(pid) = i32::try_from(pid) else {
+        return;
+    };
+    let signal = if force {
+        nix::sys::signal::Signal::SIGKILL
+    } else {
+        nix::sys::signal::Signal::SIGTERM
+    };
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(-pid), signal);
+}
+
+// Windows trees are addressed through the root PID, which is gone once reaped.
+#[cfg(not(unix))]
+fn signal_process_group(_pid: u32, _force: bool) {}
+
 /// Terminates a shell process tree from synchronous teardown paths.
 pub fn terminate_process_tree_blocking(pid: u32) {
     soft_terminate_process_tree_blocking(pid);

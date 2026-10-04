@@ -183,7 +183,6 @@ fn hidden_read_context_visibility_suppresses_file_view_notes() {
     tool.context_visibility = Some(ToolContextVisibility {
         state: ToolContextVisibilityState::Hidden,
         source_spans: Vec::new(),
-        anchors_available: false,
     });
 
     let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
@@ -193,32 +192,28 @@ fn hidden_read_context_visibility_suppresses_file_view_notes() {
             .iter()
             .any(|line| line.contains("file view: 1 – 1,000 of 5,000"))
     );
-    assert!(!rendered.iter().any(|line| line.contains("unanchored read")));
 }
 
 #[test]
-fn read_file_full_output_hides_headers_and_visual_anchors() {
+fn read_file_full_output_hides_headers_and_line_numbers() {
     let output = "\
 --- /abs/src/lib.rs ---
 [Lines: 1-2 of 2]
-AnchorOne§fn main() {}
-AnchorTwo§";
+1\tfn main() {}
+2\t";
     let mut tool = tool_with_input_kind(
         "read_file",
         ToolDisplayKind::FileRead,
         json!({ "paths": ["/abs/src/lib.rs"] }),
         Some(output),
     );
-    let mut entry = file_read_entry("/abs/src/lib.rs", 1, 2, 2);
-    entry.include_anchors = true;
+    let entry = file_read_entry("/abs/src/lib.rs", 1, 2, 2);
     tool.output_profile = Some(multi_file_read_profile(vec![entry]));
 
     let rendered = rendered_rows(&tool, 80, ToolOutputMode::Full);
 
     assert!(rendered.iter().any(|line| line == "  └ fn main() {}"));
     assert!(!rendered.iter().any(|line| line.contains("[Lines:")));
-    assert!(!rendered.iter().any(|line| line.contains("AnchorOne§")));
-    assert!(!rendered.iter().any(|line| line.contains("unanchored read")));
 }
 
 #[test]
@@ -226,7 +221,7 @@ fn read_file_full_output_renders_empty_files_as_empty_file() {
     let output = "\
 --- /tmp/empty.txt ---
 [Lines: 1-1 of 1]
-Think§";
+1\t";
     let mut tool = tool_with_input_kind(
         "read_file",
         ToolDisplayKind::FileRead,
@@ -235,7 +230,6 @@ Think§";
     );
     tool.output_profile = Some(multi_file_read_profile(vec![FileReadEntry {
         path: "/tmp/empty.txt".to_string(),
-        include_anchors: true,
         start_line: Some(1),
         end_line: Some(1),
         total_lines: 1,

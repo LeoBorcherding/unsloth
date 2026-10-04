@@ -214,15 +214,18 @@ fn owner_failure_summary_replaces_the_raw_body_in_preview() {
 }
 
 #[test]
-fn partial_edit_failure_keeps_diff_and_error_reason() {
+fn failed_file_change_keeps_diff_and_error_reason() {
+    // A plugin tool can fail after applying part of its change; edit_file
+    // changes nothing when it fails.
     let mut tool = edit_tool_with_file_change_profile("src/lib.rs", "old", "new", 1);
+    tool.name = "plugin_edit".into();
     tool.status = ToolStatus::Error;
-    tool.set_complete_output("Second edit failed: anchor no longer exists");
+    tool.set_complete_output("Second hunk failed: context no longer matches");
     let text = rendered(&tool, 100, ToolOutputMode::Preview);
     assert!(text.contains("old"), "{text}");
     assert!(text.contains("new"), "{text}");
     assert!(
-        text.contains("Second edit failed: anchor no longer exists"),
+        text.contains("Second hunk failed: context no longer matches"),
         "{text}"
     );
 }

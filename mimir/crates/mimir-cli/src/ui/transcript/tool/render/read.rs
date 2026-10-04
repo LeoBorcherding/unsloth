@@ -75,7 +75,7 @@ fn rendered_read_files<'a>(content: &str, view: FileReadView<'a>) -> Vec<Rendere
                 .unwrap_or(raw_lines.len());
             Some(RenderedReadFile {
                 file,
-                lines: read_section_body(&raw_lines[start + 1..end], file.include_anchors),
+                lines: read_section_body(&raw_lines[start + 1..end]),
             })
         })
         .collect()
@@ -91,7 +91,7 @@ fn fallback_rendered_read_files<'a>(
         .map(|(index, file)| RenderedReadFile {
             file,
             lines: if index == 0 {
-                read_section_body(raw_lines, file.include_anchors)
+                read_section_body(raw_lines)
             } else {
                 Vec::new()
             },
@@ -118,7 +118,7 @@ fn is_read_section_header(line: &str, path: &str) -> bool {
         .is_some_and(|header_path| header_path == path)
 }
 
-fn read_section_body(lines: &[&str], include_anchors: bool) -> Vec<String> {
+fn read_section_body(lines: &[&str]) -> Vec<String> {
     let mut body_start = 0usize;
     while lines
         .get(body_start)
@@ -129,7 +129,8 @@ fn read_section_body(lines: &[&str], include_anchors: bool) -> Vec<String> {
 
     let mut body = lines[body_start..]
         .iter()
-        .map(|line| read_body_line(line, include_anchors))
+        .copied()
+        .map(read_body_line)
         .collect::<Vec<_>>();
     while body.last().is_some_and(String::is_empty) {
         body.pop();
@@ -138,15 +139,14 @@ fn read_section_body(lines: &[&str], include_anchors: bool) -> Vec<String> {
 }
 
 fn is_read_metadata_line(line: &str) -> bool {
-    line.starts_with("[Unanchored:") || line.starts_with("[Lines:")
+    line.starts_with("[Lines:")
 }
 
-fn read_body_line(line: &str, include_anchors: bool) -> String {
-    let line = normalize_tool_output_line(line);
-    if include_anchors && let Some((_, content)) = line.split_once('§') {
-        return content.to_string();
-    }
-    line
+/// The code of a numbered row; other lines, such as continuation hints, stay
+/// as they are.
+fn read_body_line(line: &str) -> String {
+    let code = mimir_tools::source_rows::split_numbered_row(line).map_or(line, |(_, code)| code);
+    normalize_tool_output_line(code)
 }
 
 fn read_file_output_lines(
@@ -200,7 +200,6 @@ fn read_file_heading(file: &FileReadEntry, empty_file: bool) -> String {
 fn is_read_recovery_text(content: &str) -> bool {
     let trimmed = content.trim_start();
     trimmed.starts_with("File content was compacted before model context:")
-        || trimmed.starts_with("Anchored file content was compacted before model context:")
 }
 
 fn highlighted_code_body_lines(

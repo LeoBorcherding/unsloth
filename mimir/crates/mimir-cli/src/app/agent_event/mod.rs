@@ -853,7 +853,6 @@ mod tests {
         let output_profile = ToolOutputProfile::FileRead(mimir_tools::FileReadProfile {
             files: vec![mimir_tools::FileReadEntry {
                 path: "src/main.rs".to_string(),
-                include_anchors: false,
                 start_line: Some(1),
                 end_line: Some(2),
                 total_lines: 10,

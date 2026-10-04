@@ -417,15 +417,6 @@ fn fallback_name(command: &str) -> String {
 }
 
 fn tool_input_file_path(input: &Value) -> Option<&str> {
-    direct_tool_input_file_path(input).or_else(|| {
-        input
-            .get("files")
-            .and_then(Value::as_array)
-            .and_then(|files| files.iter().find_map(direct_tool_input_file_path))
-    })
-}
-
-fn direct_tool_input_file_path(input: &Value) -> Option<&str> {
     input
         .get("path")
         .or_else(|| input.get("file_path"))
@@ -604,12 +595,14 @@ mod tests {
     }
 
     #[test]
-    fn command_payload_exposes_first_file_path() {
+    fn command_payload_exposes_file_path() {
         let mut input = CommandInput::new(CommandPoint::PostToolUse, 1, 1);
         input.tool_id = Some("call-1".to_string());
         input.tool_name = Some("edit_file".to_string());
         input.tool_input = Some(json!({
-            "files": [{ "path": "src/App.tsx" }, { "path": "src/App.css" }]
+            "path": "src/App.tsx",
+            "old_string": "old",
+            "new_string": "new"
         }));
         let payload = serde_json::to_value(command_payload(&input)).unwrap();
         assert_eq!(payload["tool_id"], "call-1");

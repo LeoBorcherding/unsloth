@@ -27,6 +27,20 @@ pub enum FileContextSource {
     FileMentioned,
 }
 
+/// How an agent's last observation of a file compares with its content.
+///
+/// An observation is the fingerprint of the whole file when a read, grep or
+/// edit last touched it, not the set of lines the agent was shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObservedContent {
+    /// Never read or written in this session.
+    Unseen,
+    /// Changed since it was last observed, or awaiting a reread.
+    Stale,
+    /// Unchanged since it was last observed.
+    Current,
+}
+
 /// Tracks session file context and lazy filesystem watchers.
 #[derive(Clone, Default)]
 pub struct FileContextStore {
@@ -89,6 +103,21 @@ impl FileContextStore {
             requires_reread,
         };
         self.record(record, true);
+    }
+
+    /// Compares the last observation of `path` with content whose fingerprint
+    /// is `content_fingerprint`.
+    pub(crate) fn observed(&self, path: &Path, content_fingerprint: &str) -> ObservedContent {
+        let key = file_context_key(&canonical_runtime_path(path));
+        match self.inner.contexts.get(&key) {
+            None => ObservedContent::Unseen,
+            Some(record)
+                if !record.requires_reread && record.content_fingerprint == content_fingerprint =>
+            {
+                ObservedContent::Current
+            }
+            Some(_) => ObservedContent::Stale,
+        }
     }
 
     /// Replaces restored file context without marking it pending.

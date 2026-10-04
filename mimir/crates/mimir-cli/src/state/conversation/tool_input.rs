@@ -168,26 +168,15 @@ fn clean_patch_path(path: &str) -> &str {
 }
 
 fn file_paths_argument(arguments: &Value) -> Vec<String> {
-    let mut paths = arguments
-        .get("files")
+    arguments
+        .get("paths")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|file| file.get("path").and_then(Value::as_str))
+        .filter_map(Value::as_str)
         .filter(|path| !path.is_empty())
         .map(ToOwned::to_owned)
-        .collect::<Vec<_>>();
-    paths.extend(
-        arguments
-            .get("paths")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|path| !path.is_empty())
-            .map(ToOwned::to_owned),
-    );
-    paths
+        .collect()
 }
 
 fn single_file_path(paths: &[String]) -> Option<String> {

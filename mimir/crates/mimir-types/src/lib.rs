@@ -75,8 +75,7 @@ pub use plan::{
 };
 #[doc(inline)]
 pub use runtime_context::{
-    LineAnchorHighWater, MAX_WORKSPACE_FACTS, ValidationOutcome, WorkspaceMutation,
-    WorkspaceRuntimeState,
+    MAX_WORKSPACE_FACTS, ValidationOutcome, WorkspaceMutation, WorkspaceRuntimeState,
 };
 #[doc(inline)]
 pub use session::{SessionBranchState, SessionInfo};

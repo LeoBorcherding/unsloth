@@ -4,11 +4,10 @@ use crate::{
     FileContextSource, FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolContext,
     ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
 };
-use crate::{anchored_document, line_anchors};
+use crate::{file_access, file_context::sha256_hex, source_rows, text::split_file_text};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +28,7 @@ impl Tool for ReadFileTool {
         PermissionLevel::ReadOnly
     }
 
-    fn issues_line_anchors(&self) -> bool {
+    fn orders_file_access(&self) -> bool {
         true
     }
 
@@ -62,7 +61,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files as Anchor§line rows: the line's text follows §, and the token before it is not file content but a handle edit_file accepts. Directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
+            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page (about 16,000 characters) shows only its length; change such lines with shell. Directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
         )
     }
 
@@ -93,9 +92,9 @@ impl Tool for ReadFileTool {
 
         // Files are read after earlier calls of the batch finish, and no write
         // lands between a read and its rows.
-        let _files = line_anchors::read_files(ctx).await;
+        let _files = file_access::read_files(ctx).await;
         let mut sections = Vec::with_capacity(input.paths.len());
-        let mut remaining_chars = anchored_document::MAX_PREVIEW_CHARS;
+        let mut remaining_chars = source_rows::MAX_PREVIEW_CHARS;
         let mut entries = Vec::with_capacity(input.paths.len());
         let mut failed = false;
         for (index, requested_path) in input.paths.iter().enumerate() {
@@ -176,26 +175,18 @@ async fn read_one_file(
             .await);
         }
     };
-    let split = line_anchors::split_file_text(&raw);
+    let split = split_file_text(&raw);
     let total_lines = split.lines.len();
     let (start_index, requested_end_index) =
         selected_bounds(total_lines, input.start_line, input.end_line);
-    // Files above the tracking limit stay readable, but without anchors.
-    let anchors = ctx
-        .tool_runtime
-        .line_anchors()
-        .reconcile(&path, &split.lines)
-        .ok();
-
     let body_budget = (*remaining_chars)
-        .saturating_sub(anchored_document::PREVIEW_METADATA_RESERVE)
-        .min(anchored_document::MAX_PREVIEW_CHARS);
-    let preview = anchored_document::bounded_source_preview(
+        .saturating_sub(source_rows::PREVIEW_METADATA_RESERVE)
+        .min(source_rows::MAX_PREVIEW_CHARS);
+    let preview = source_rows::bounded_source_preview(
         &split.lines,
-        anchors.as_ref(),
         start_index,
         requested_end_index,
-        anchored_document::MAX_PREVIEW_LINES,
+        source_rows::MAX_PREVIEW_LINES,
         body_budget,
     );
     let lines_returned = preview.lines_returned;
@@ -208,7 +199,6 @@ async fn read_one_file(
         actual_start_line,
         actual_end_line,
         total_lines,
-        anchors.is_some(),
         &preview.text,
     );
     preview.append_continuation(&mut section, requested_path, requested_end_index);
@@ -218,7 +208,6 @@ async fn read_one_file(
         .record_file_context(&path, &raw, FileContextSource::ReadTool);
     let entry = FileReadEntry {
         path: display_path,
-        include_anchors: anchors.is_some(),
         start_line: actual_start_line,
         end_line: actual_end_line,
         total_lines: usize_to_u64(total_lines),
@@ -279,18 +268,10 @@ fn render_file_section(
     start_line: Option<u64>,
     end_line: Option<u64>,
     total_lines: usize,
-    anchored: bool,
     content: &str,
 ) -> String {
     let mut section = String::new();
     let _ = writeln!(section, "--- {path} ---");
-    if !anchored {
-        let _ = writeln!(
-            section,
-            "[Unanchored: the file is above the {} line limit for edit_file; use shell tools to change it]",
-            line_anchors::MAX_TRACKED_LINES
-        );
-    }
     match (start_line, end_line) {
         (Some(start), Some(end)) => {
             let _ = writeln!(section, "[Lines: {start}-{end} of {total_lines}]");
@@ -318,17 +299,6 @@ fn usize_to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut output = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,11 +319,11 @@ mod tests {
             .await;
         assert!(result.is_error);
         assert!(
-            result.content.contains("§first contents"),
+            result.content.contains("1\tfirst contents"),
             "{}",
             result.content
         );
-        assert!(result.content.contains("§last contents"));
+        assert!(result.content.contains("1\tlast contents"));
         assert!(result.content.contains("Failed path: missing.txt"));
         let ToolOutputProfile::FileRead(profile) = result.output_profile else {
             panic!("successful reads must retain their profile");
@@ -367,21 +337,11 @@ mod tests {
         assert_eq!(records.len(), 2);
         for name in ["first.txt", "last.txt"] {
             assert!(
-                ctx.tool_runtime
-                    .line_anchors()
-                    .has_document(&temp.path().join(name))
-            );
-            assert!(
                 records
                     .iter()
                     .any(|record| record.path == temp.path().join(name))
             );
         }
-        assert!(
-            !ctx.tool_runtime
-                .line_anchors()
-                .has_document(&temp.path().join("missing.txt"))
-        );
     }
 
     #[cfg(unix)]
@@ -418,14 +378,9 @@ mod tests {
             "{}",
             result.content
         );
-        assert!(result.content.len() < anchored_document::MAX_PREVIEW_CHARS + 1024);
+        assert!(result.content.len() < source_rows::MAX_PREVIEW_CHARS + 1024);
         assert!(!result.content.contains("must not be read"));
         assert!(ctx.tool_runtime.drain_file_context_records().is_empty());
-        assert!(
-            !ctx.tool_runtime
-                .line_anchors()
-                .has_document(&temp.path().join("last.txt"))
-        );
     }
 
     #[tokio::test]
@@ -458,11 +413,6 @@ mod tests {
         };
         assert_eq!(profile.files.len(), 1);
         assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
-        assert!(
-            !ctx.tool_runtime
-                .line_anchors()
-                .has_document(&temp.path().join("last.txt"))
-        );
     }
 
     #[tokio::test]
@@ -494,12 +444,12 @@ mod tests {
         assert_eq!(schema["properties"]["end_line"]["minimum"], 1);
     }
 
-    /// Row contents without their anchor tokens.
+    /// Row contents without their line numbers.
     fn body(content: &str) -> String {
         content
             .lines()
-            .filter_map(line_anchors::parse_raw_anchor)
-            .map(|row| row.content)
+            .filter_map(source_rows::split_numbered_row)
+            .map(|(_, text)| text)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -518,7 +468,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_return_anchored_rows_and_record_context() {
+    async fn reads_return_numbered_rows_and_record_context() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("sample.txt");
         std::fs::write(&path, "alpha\nbeta\n").unwrap();
@@ -530,11 +480,15 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.contains("[Lines: 1-2 of 2]"));
+        assert!(
+            result.content.ends_with("1\talpha\n2\tbeta"),
+            "{}",
+            result.content
+        );
         assert_eq!(body(&result.content), "alpha\nbeta");
         let ToolOutputProfile::FileRead(profile) = result.output_profile else {
             panic!("read_file should produce a file-read profile");
         };
-        assert!(profile.files[0].include_anchors);
         assert_eq!(profile.files[0].start_line, Some(1));
         assert_eq!(profile.files[0].end_line, Some(2));
         assert_eq!(
@@ -544,11 +498,11 @@ mod tests {
         let records = ctx.tool_runtime.drain_file_context_records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, FileContextSource::ReadTool);
-        assert!(ctx.tool_runtime.line_anchors().has_document(&path));
+        assert_eq!(records[0].path, path);
     }
 
     #[tokio::test]
-    async fn an_empty_file_has_one_anchored_row() {
+    async fn an_empty_file_has_one_numbered_row() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("empty.txt"), "").unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
@@ -556,7 +510,7 @@ mod tests {
             .execute(serde_json::json!({ "paths": ["empty.txt"] }), &ctx)
             .await;
         assert!(result.content.contains("[Lines: 1-1 of 1]"));
-        assert!(line_anchors::parse_raw_anchor(result.content.lines().last().unwrap()).is_some());
+        assert!(result.content.ends_with("1\t"), "{}", result.content);
     }
 
     #[tokio::test]
@@ -594,7 +548,7 @@ mod tests {
         assert!(result.content.contains(
             r#"Next read: read_file({"paths":["large.txt"],"start_line":241,"end_line":480})"#
         ));
-        assert!(!result.content.contains("§line 241"));
+        assert!(!result.content.contains("241\tline 241"));
     }
 
     #[tokio::test]
@@ -675,33 +629,6 @@ mod tests {
 
         assert!(!result.is_error, "{}", result.content);
         assert_eq!(body(&result.content), "line 7999\nline 8000");
-    }
-
-    #[tokio::test]
-    async fn massive_files_stay_readable_without_anchors() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = numbered_file(
-            temp.path(),
-            "massive.txt",
-            line_anchors::MAX_TRACKED_LINES + 1,
-        );
-        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-
-        let result = ReadFileTool
-            .execute(
-                serde_json::json!({"paths": ["massive.txt"], "start_line": 1, "end_line": 2}),
-                &ctx,
-            )
-            .await;
-
-        assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("[Unanchored:"));
-        assert!(result.content.ends_with("line 1\nline 2"));
-        assert!(!ctx.tool_runtime.line_anchors().has_document(&path));
-        let ToolOutputProfile::FileRead(profile) = result.output_profile else {
-            panic!("read_file should produce a file-read profile");
-        };
-        assert!(!profile.files[0].include_anchors);
     }
 
     #[test]

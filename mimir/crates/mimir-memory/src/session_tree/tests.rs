@@ -1250,57 +1250,6 @@ fn session_usage_is_monotonic_across_branch_navigation() {
 }
 
 #[test]
-fn line_anchor_high_water_covers_every_branch_and_entry_kind() {
-    let recorded = |primary, subagent| {
-        let mut details = serde_json::Value::Null;
-        mimir_types::LineAnchorHighWater { primary, subagent }.write_to_details(&mut details);
-        details
-    };
-    let boundary = Message::User(mimir_types::UserMessage {
-        content: MessageContent::Text("subagent report".to_string()),
-        details: recorded(10, 60),
-    });
-    let nested_tool = mimir_types::ToolResultMessage {
-        tool_call_id: "call-1".into(),
-        tool_name: "read_file".into(),
-        invocation_id: None,
-        presentation: None,
-        display_content: Vec::new(),
-        content: mimir_types::ToolResultContent::Text("rows".into()),
-        is_error: false,
-        details: recorded(75, 5),
-    };
-    let transcript = transcript(vec![
-        message_entry("01", None, Message::user("root")),
-        message_entry("02", Some("01"), boundary),
-        message_entry("03", Some("01"), Message::user("other branch")),
-        SessionEntry::new_tool_finished(
-            "04".to_string(),
-            Some("03".to_string()),
-            "2026-06-24T12:00:04.000Z".to_string(),
-            nested_tool,
-        ),
-    ]);
-
-    for leaf in ["02", "03"] {
-        let projection = SessionProjectionSnapshot::from_transcript(
-            "session-a",
-            4,
-            &transcript,
-            &SessionLeafTarget::Entry(leaf.to_string()),
-        )
-        .expect("branch projection should succeed");
-        assert_eq!(
-            projection.line_anchor_high_water,
-            mimir_types::LineAnchorHighWater {
-                primary: 75,
-                subagent: 60
-            }
-        );
-    }
-}
-
-#[test]
 fn projection_counts_auxiliary_usage_once_in_session_total() {
     let mut completed = run_lifecycle("run-a", RunLifecycleStatus::Completed);
     completed.auxiliary_usage.merge(&Usage {

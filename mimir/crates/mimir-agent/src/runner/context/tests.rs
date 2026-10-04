@@ -70,7 +70,6 @@ fn generic_results_persist_hidden_context_visibility() {
     let visibility = context_visibility_from_details(&details).unwrap();
     assert_eq!(visibility.state, ContextVisibilityState::Hidden);
     assert!(visibility.source_spans.is_empty());
-    assert!(!visibility.anchors_available);
     assert_eq!(
         visibility.visible_fingerprint,
         Some(sha256_hex(b"plain shell output"))
@@ -78,18 +77,14 @@ fn generic_results_persist_hidden_context_visibility() {
 }
 
 #[test]
-fn file_change_results_persist_visible_anchor_spans() {
+fn file_change_results_persist_visible_row_spans() {
     let mut details = file_change_details();
-    let token = mimir_tools::line_anchors::anchor_words()[0];
-    let content =
-        format!("Applied 1/1 edit(s) (+1, -1 lines).\n\nsrc/lib.rs\n```text\n{token}§new\n```");
-    write_context_visibility_for_result(&mut details, &content);
+    let content = "Edited src/lib.rs: replaced 1 occurrence at line 2 (+1, -1 lines).\n\n```text\n1\tfn old() {}\n2\tfn new() {}\n```";
+    write_context_visibility_for_result(&mut details, content);
     let visibility = context_visibility_from_details(&details).unwrap();
     assert_eq!(visibility.state, ContextVisibilityState::Full);
-    assert!(visibility.anchors_available);
     assert_eq!(visibility.source_spans.len(), 1);
     assert_eq!(visibility.source_spans[0].path, "src/lib.rs");
-    assert!(visibility.source_spans[0].anchors_available);
 }
 
 #[test]
@@ -99,7 +94,6 @@ fn compacted_file_change_results_persist_hidden_context_visibility() {
     let visibility = context_visibility_from_details(&details).unwrap();
     assert_eq!(visibility.state, ContextVisibilityState::Hidden);
     assert!(visibility.source_spans.is_empty());
-    assert!(!visibility.anchors_available);
 }
 
 #[test]
@@ -111,7 +105,7 @@ fn framing_does_not_rewrite_persisted_tool_messages() {
     for line_count in [10, 500, 5_000] {
         use std::fmt::Write as _;
         let content = (0..line_count).fold(String::new(), |mut text, line| {
-            writeln!(text, "Anchor§line {line}").unwrap();
+            writeln!(text, "{line}\tline {line}").unwrap();
             text
         });
         let messages = vec![

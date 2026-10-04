@@ -196,7 +196,6 @@ fn file_read_tool(id: &str, path: &str, start_line: u64, end_line: u64, output: 
         ToolOutputProfile::FileRead(FileReadProfile {
             files: vec![FileReadEntry {
                 path: path.to_string(),
-                include_anchors: false,
                 start_line: Some(start_line),
                 end_line: Some(end_line),
                 total_lines: end_line,
@@ -2366,7 +2365,6 @@ fn exploration_group_lifecycle_uses_running_and_error_states() {
     running.output_profile = Some(ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
             path: "src/lib.rs".to_string(),
-            include_anchors: false,
             start_line: Some(1),
             end_line: Some(1),
             total_lines: 1,
@@ -2936,7 +2934,6 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
     let profile = ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
             path: "/abs/src/lib.rs".to_string(),
-            include_anchors: false,
             start_line: Some(10),
             end_line: Some(12),
             total_lines: 30,

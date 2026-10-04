@@ -131,11 +131,6 @@ pub(super) async fn finalize_tool_output(
         .collect();
     let mut details = result.details();
     projection.write_to_details(&mut details);
-    runtime
-        .tool_runtime
-        .line_anchors()
-        .high_water()
-        .write_to_details(&mut details);
     if let Some(workspace_state) = record_runtime_observation_with(
         &runtime.tool_runtime,
         &execution.tool_name,
@@ -250,11 +245,21 @@ pub(super) fn record_runtime_observation_with(
     if !result.is_error
         && let mimir_tools::ToolOutputProfile::FileChange(profile) = &result.output_profile
     {
-        tool_runtime.record_workspace_mutation(
-            tool_name,
-            profile.files.iter().map(|file| file.path.clone()),
-        );
-        workspace_changed = true;
+        // A rewrite with identical content changes nothing, so validations stay current.
+        let changed = profile
+            .files
+            .iter()
+            .filter(|file| {
+                file.status != mimir_tools::FileChangeStatus::Updated
+                    || file.additions > 0
+                    || file.deletions > 0
+            })
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        if !changed.is_empty() {
+            tool_runtime.record_workspace_mutation(tool_name, changed);
+            workspace_changed = true;
+        }
     }
 
     let command = result
@@ -766,6 +771,70 @@ mod tests {
         );
         assert!(snapshot.validations[0].succeeded);
         assert!(!snapshot.validations[1].succeeded);
+    }
+
+    #[test]
+    fn identical_rewrite_keeps_validation_current() {
+        let agent = Agent::builder()
+            .provider(
+                mimir_test_support::NoopProvider::unreachable(
+                    "the persistence regression does not call the provider",
+                )
+                .with_context_window(1_024),
+            )
+            .build()
+            .expect("agent should build");
+        let passed = ToolResult::success("ok").with_shell_metadata(serde_json::json!({
+            "command": "cargo test -p demo",
+            "exitCode": 0,
+            "status": "completed"
+        }));
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
+            mimir_tools::tool_names::SHELL,
+            &serde_json::json!({"command": "cargo test -p demo"}),
+            &passed,
+            Duration::from_millis(1),
+            true,
+        );
+        let rewrite = |additions, status| {
+            ToolResult::success("updated").with_output_profile(ToolOutputProfile::FileChange(
+                FileChangeProfile::single(FileChangeFile {
+                    complete: None,
+                    path: "src/lib.rs".to_string(),
+                    status,
+                    additions,
+                    deletions: 0,
+                    replacements: None,
+                    hunks: Vec::new(),
+                }),
+            ))
+        };
+        let before = agent.runtime.tools.tool_runtime.workspace_runtime_state();
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
+            mimir_tools::tool_names::WRITE_FILE,
+            &serde_json::Value::Null,
+            &rewrite(0, FileChangeStatus::Updated),
+            Duration::from_millis(1),
+            true,
+        );
+        let after = agent.runtime.tools.tool_runtime.workspace_runtime_state();
+        assert_eq!(after.revision, before.revision);
+        assert!(after.mutations.is_empty());
+        assert_eq!(after.validations[0].revision, after.revision);
+
+        // An empty new file is still a change.
+        record_runtime_observation_with(
+            &agent.runtime.tools.tool_runtime,
+            mimir_tools::tool_names::WRITE_FILE,
+            &serde_json::Value::Null,
+            &rewrite(0, FileChangeStatus::Created),
+            Duration::from_millis(1),
+            true,
+        );
+        let created = agent.runtime.tools.tool_runtime.workspace_runtime_state();
+        assert_eq!(created.revision, before.revision + 1);
     }
 
     #[test]

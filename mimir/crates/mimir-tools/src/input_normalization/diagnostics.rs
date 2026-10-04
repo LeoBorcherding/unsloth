@@ -4,7 +4,13 @@ use serde_json::Value;
 
 use crate::ToolContract;
 
-pub(crate) fn describe(error: &ValidationError<'_>, contract: &ToolContract) -> String {
+/// Explains a rejected input; `hint` is what the tool's policy says to do
+/// instead, for an input it recognizes.
+pub(crate) fn describe(
+    error: &ValidationError<'_>,
+    contract: &ToolContract,
+    hint: Option<&str>,
+) -> String {
     let pointer = error.instance_path().to_string();
     let field = mimir_types::text::take_chars(&super::describe_pointer(&pointer), 120);
     let expected = expectation(error, &contract.schema, 0);
@@ -33,6 +39,10 @@ pub(crate) fn describe(error: &ValidationError<'_>, contract: &ToolContract) -> 
                 )),
             }
         }
+    }
+    if let Some(hint) = hint {
+        message.push(' ');
+        message.push_str(hint);
     }
     let example = if let Some(action) = error.instance().get("action") {
         contract.examples.iter().find(|example| {
@@ -346,6 +356,7 @@ mod tests {
                 examples: vec![],
                 recovery: String::new(),
             },
+            None,
         )
     }
 
@@ -355,7 +366,7 @@ mod tests {
         let validator = jsonschema::validator_for(&contract.schema).unwrap();
         let input = json!({});
         let error = validator.validate(&input).unwrap_err();
-        let message = describe(&error, &contract);
+        let message = describe(&error, &contract, None);
         assert!(
             message.contains(r#"Minimal input shape: {"paths":["<paths>"]}"#),
             "{message}"
@@ -369,7 +380,7 @@ mod tests {
         let validator = jsonschema::validator_for(&contract.schema).unwrap();
         let input = json!({"items": [{"id": "fix", "title": "Fix it", "status": "completed"}]});
         let error = validator.validate(&input).unwrap_err();
-        let message = describe(&error, &contract);
+        let message = describe(&error, &contract, None);
         assert!(
             message.contains(
                 r#"Minimal input shape: {"items":[{"step":"<step>","active_form":"<active_form>","status":"pending"}]}"#
@@ -384,7 +395,7 @@ mod tests {
         let validator = jsonschema::validator_for(&contract.schema).unwrap();
         let input = json!(r#"{"paths":["a.rs"]}{"paths":["b.rs"],"start_line":3}"#);
         let error = validator.validate(&input).unwrap_err();
-        let message = describe(&error, &contract);
+        let message = describe(&error, &contract, None);
         assert!(
             message.contains("holds 2 JSON values back to back"),
             "{message}"
@@ -459,7 +470,7 @@ mod tests {
             examples: vec![],
             recovery: String::new(),
         };
-        let message = describe(&error, &contract);
+        let message = describe(&error, &contract, None);
         assert!(message.contains("record"), "{message}");
         assert!(
             message.contains("missing required field \"inputs\""),
@@ -468,7 +479,7 @@ mod tests {
         assert_eq!(input, json!({"record":{}}));
         let ambiguous = json!({"record":{},"manifest":3});
         let error = validator.validate(&ambiguous).unwrap_err();
-        let message = describe(&error, &contract);
+        let message = describe(&error, &contract, None);
         assert!(message.contains("expected one of"), "{message}");
     }
 }

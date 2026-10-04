@@ -8,10 +8,6 @@ use crate::runtime::{RuntimeHost, SessionHost, SessionHostOpen, config::SessionC
 use color_eyre::eyre::{Report, eyre};
 
 impl RuntimeHost {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "every executable open shares this one reservation, lease and recovery boundary"
-    )]
     pub(crate) async fn open_controller(
         &self,
         mut request: SessionHostOpen,
@@ -59,10 +55,6 @@ impl RuntimeHost {
                 .map_err(ConfigurationError::from)?;
             let id = host.config().id.clone();
             let initialized = if let Some(projection) = &projection {
-                // Plugin commands share this runtime even without a connected agent.
-                host.tool_runtime
-                    .line_anchors()
-                    .restore_high_water(projection.line_anchor_high_water);
                 if let Some(agent) = host.session().agent() {
                     agent.restore_session_projection(projection);
                 }

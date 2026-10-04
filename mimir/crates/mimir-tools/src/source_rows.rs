@@ -1,23 +1,87 @@
-//! Shared bounded source previews and pagination guidance.
-
-use crate::line_anchors::{self, Anchors};
+//! Numbered source rows: the row formats of the file tools, bounded
+//! previews, and pagination guidance.
+//!
+//! Read and edit rows are `N<TAB>line`; grep rows are `N:line` for matches
+//! and `N-line` for context. The number and mark are not file content;
+//! `edit_file` strips them when a model copies them into its strings.
 
 pub(crate) const MAX_PREVIEW_CHARS: usize = 16 * 1024;
 pub(crate) const MAX_PREVIEW_LINES: usize = 240;
 pub(crate) const PREVIEW_METADATA_RESERVE: usize = 256;
-/// Rows longer than this show their token without content.
+/// Grep and edit-error rows longer than this many characters show their
+/// length instead of their content; read pages hide only a row too long for
+/// the page.
 pub(crate) const MAX_ROW_CHARS: usize = 2_000;
 
-/// The row for `line`, or its token and length when the line is longer than
-/// [`MAX_ROW_CHARS`].
-pub(crate) fn bounded_row(token: &str, line: &str) -> String {
-    if line.len() > MAX_ROW_CHARS {
-        format!(
-            "{token} [line of {} chars not shown; the token still names the whole line]",
-            line.len()
-        )
+/// What follows the number of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowMark {
+    /// `\t`, in read and edit rows.
+    Read,
+    /// `:`, a grep match.
+    Match,
+    /// `-`, a grep context line.
+    Context,
+}
+
+impl RowMark {
+    const fn as_char(self) -> char {
+        match self {
+            Self::Read => '\t',
+            Self::Match => ':',
+            Self::Context => '-',
+        }
+    }
+}
+
+/// The row for 1-based line `number`, or its length when the line is longer
+/// than [`MAX_ROW_CHARS`].
+pub(crate) fn row(number: usize, mark: RowMark, line: &str) -> String {
+    if line.len() > MAX_ROW_CHARS && line.chars().count() > MAX_ROW_CHARS {
+        hidden_row(number, mark, line)
     } else {
-        line_anchors::format_line(token, line)
+        format!("{number}{}{line}", mark.as_char())
+    }
+}
+
+/// The row for 1-based line `number` with its length in place of its text.
+fn hidden_row(number: usize, mark: RowMark, line: &str) -> String {
+    format!(
+        "{number}{}[line of {} chars not shown]",
+        mark.as_char(),
+        line.chars().count()
+    )
+}
+
+/// Whether the text of a row is the length shown in place of a long line.
+#[must_use]
+pub fn is_hidden_line(text: &str) -> bool {
+    text.strip_prefix("[line of ")
+        .and_then(|rest| rest.strip_suffix(" chars not shown]"))
+        .is_some_and(|count| !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The number, mark and text of `line`, when it is a row.
+pub(crate) fn split_row(line: &str) -> Option<(usize, RowMark, &str)> {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    let mark = match line.as_bytes().get(digits)? {
+        b'\t' => RowMark::Read,
+        b':' => RowMark::Match,
+        b'-' => RowMark::Context,
+        _ => return None,
+    };
+    Some((line[..digits].parse().ok()?, mark, &line[digits + 1..]))
+}
+
+/// The line number and text of a read row.
+#[must_use]
+pub fn split_numbered_row(line: &str) -> Option<(usize, &str)> {
+    match split_row(line)? {
+        (number, RowMark::Read, text) => Some((number, text)),
+        _ => None,
     }
 }
 
@@ -60,14 +124,12 @@ impl SourcePreview {
     }
 }
 
-/// Render complete source rows within both the line and character budgets.
+/// Render complete numbered rows within both the line and character budgets.
 ///
-/// A row that cannot fit is represented by a marker. It is never clipped into
-/// something that could be mistaken for an editable `Anchor§line`. Rows are
-/// issued tokens as they are rendered.
+/// A row that cannot fit is represented by a marker; it is never clipped into
+/// something that could be mistaken for the line's text.
 pub(crate) fn bounded_source_preview(
     lines: &[String],
-    anchors: Option<&Anchors>,
     start_index: usize,
     end_index: usize,
     max_lines: usize,
@@ -86,40 +148,20 @@ pub(crate) fn bounded_source_preview(
             break;
         }
         let separator = usize::from(!rendered.is_empty());
-        if !rendered.is_empty() && used_chars + separator + line.len() > max_chars {
-            // The next page has a fresh budget. Do not consume an unseen row
-            // merely because the preceding rows filled this page.
-            truncated = true;
-            break;
-        }
-        let anchor = anchors.map(|anchors| anchors.show(index));
-        let full = anchor.as_ref().map_or_else(
-            || line.clone(),
-            |anchor| line_anchors::format_line(anchor, line),
-        );
+        let full = format!("{}\t{line}", index + 1);
         let row_len = full.len() + separator;
         if used_chars.saturating_add(row_len) <= max_chars {
             used_chars = used_chars.saturating_add(row_len);
             rendered.push(full);
             continue;
         }
-
         if !rendered.is_empty() {
-            // Its token pushed the row over; it leads the next page instead.
+            // The next page has a fresh budget. Do not consume an unseen row
+            // merely because the preceding rows filled this page.
             truncated = true;
             break;
         }
-
-        let marker = anchor.map_or_else(
-            || format!("[line {} of {} chars not shown]", index + 1, line.len()),
-            |anchor| {
-                format!(
-                    "{anchor} [line {} of {} chars not shown; the token still names the whole line]",
-                    index + 1,
-                    line.len()
-                )
-            },
-        );
+        let marker = hidden_row(index + 1, RowMark::Read, line);
         if marker.len() <= max_chars {
             rendered.push(marker);
         }
@@ -167,12 +209,8 @@ pub(crate) fn updated_windows(
     merged
 }
 
-/// Anchored rows of the edited windows, within one preview budget.
-pub(crate) fn updated_context(
-    lines: &[String],
-    anchors: &Anchors,
-    windows: &[(usize, usize)],
-) -> String {
+/// Numbered rows of the edited windows, within one preview budget.
+pub(crate) fn updated_context(lines: &[String], windows: &[(usize, usize)]) -> String {
     let mut remaining_lines = MAX_PREVIEW_LINES;
     let mut remaining_chars = MAX_PREVIEW_CHARS.saturating_sub(128);
     let mut chunks = Vec::new();
@@ -184,7 +222,6 @@ pub(crate) fn updated_context(
         }
         let preview = bounded_source_preview(
             lines,
-            Some(anchors),
             start,
             end + 1,
             remaining_lines.saturating_sub(2).max(1),

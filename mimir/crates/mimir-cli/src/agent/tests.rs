@@ -626,8 +626,9 @@ fn assert_main_request(provider: &SummaryCaptureProvider, model: &str, max_token
     );
 }
 
-#[test]
-fn child_agents_allocate_in_the_trees_subagent_lane() {
+/// A parent and child built over one session tool runtime, as a session's
+/// agent tree is.
+fn tree_parent_and_child() -> (tempfile::TempDir, mimir_agent::Agent, mimir_agent::Agent) {
     let (temp, session, parent_connection, child_connection, builder, _) =
         summary_integration_fixture(None);
     let runtime =
@@ -649,24 +650,28 @@ fn child_agents_allocate_in_the_trees_subagent_lane() {
         );
     let (parent, child) =
         build_summary_parent_and_child(&session, &parent_connection, child_connection, &builder);
-    let path = temp.path().join("shared.rs");
-    let token = child
-        .user_request_state()
-        .line_anchors()
-        .reconcile(&path, &["fn shared() {}".to_string()])
-        .expect("child anchors should reconcile")
-        .show(0);
-    assert!(token.starts_with(mimir_tools::line_anchors::SUBAGENT_PREFIX));
-    let parent_anchors = parent.user_request_state().line_anchors().clone();
-    assert_eq!(
-        parent_anchors.lookup(&token),
-        mimir_tools::line_anchors::AnchorLookup::OtherAgent
-    );
-    assert!(matches!(
-        parent_anchors.for_subagents().lookup(&token),
-        mimir_tools::line_anchors::AnchorLookup::Live { .. }
-    ));
-    assert_eq!(parent_anchors.high_water().subagent, 1);
+    (temp, parent, child)
+}
+
+#[tokio::test]
+async fn a_child_agents_write_blocks_the_parents_read() {
+    let (_temp, parent, child) = tree_parent_and_child();
+    let (parent_state, child_state) = (parent.user_request_state(), child.user_request_state());
+    let write = child_state.file_access().write().await;
+    let blocked = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        parent_state.file_access().read(),
+    )
+    .await
+    .is_err();
+    assert!(blocked, "the parent reads only after the child's write");
+    drop(write);
+    let _read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        parent_state.file_access().read(),
+    )
+    .await
+    .expect("the parent reads once the child's write finishes");
 }
 
 #[tokio::test]

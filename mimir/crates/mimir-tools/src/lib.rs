@@ -10,15 +10,15 @@
     reason = "mimir-tools has existing internal tool modules not yet pedantic-clean"
 )]
 
-pub mod anchor_edit;
-mod anchored_document;
 pub mod ask_user;
 mod boundary_signal;
 
 pub mod catalog;
 mod context;
 mod contract;
+pub mod file_access;
 pub mod file_context;
+pub mod file_edit;
 mod input_normalization;
 
 pub mod file_read;
@@ -26,7 +26,6 @@ pub mod file_write;
 pub mod glob_tool;
 pub mod goal;
 pub mod grep_tool;
-pub mod line_anchors;
 mod output;
 mod path_guidance;
 
@@ -35,6 +34,7 @@ mod result;
 
 mod retained_terminal;
 mod runtime_state;
+pub mod source_rows;
 
 mod tool_updates;
 
@@ -46,6 +46,7 @@ pub mod status_update;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+mod text;
 pub mod tool_names;
 pub mod tool_presentation;
 pub mod tool_primitives;

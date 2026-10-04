@@ -105,7 +105,7 @@ impl RequestGuidance {
 
 fn file_context_changed_guidance(paths: &[String]) -> String {
     let mut text = String::from(
-        "[FILE_STATE_ALERT]\nCached file context changed outside Mimir or became unreadable. Refresh the affected source range with read_file, or use fresh anchored grep/edit-error context. Do not repeat an edit against changed content.",
+        "[FILE_STATE_ALERT]\nCached file context changed outside Mimir or became unreadable. Refresh the affected source range with read_file, or use fresh grep/edit-error context. Do not repeat an edit against changed content.",
     );
     for path in paths {
         let _ = write!(text, "\n- {path}");
@@ -354,13 +354,12 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
         .any(|tool| tool.name == mimir_tools::tool_names::READ_FILE);
     if has_write && has_edit {
         text.push_str(
-            "\n- Use write_file for complete content of new files or deliberate full replacements; inspect existing content sufficiently before replacing it. Use edit_file for partial changes with visible anchors.",
+            "\n- Use write_file for complete content of new files or deliberate full replacements; inspect existing content sufficiently before replacing it. Use edit_file for partial changes.",
         );
     }
     if has_read && has_edit {
         text.push_str(
-            "\n- Use current anchor tokens from read, grep, write/edit previews, or fresh error context. Each token names one line of one file for the whole session.\n\
-             - Copy the whole intended row as the anchor, so its text is checked; a bare token is not checked. Never invent tokens. Rereads, edits of other lines, and compression keep a line's token; reread only when the relevant rows are no longer visible.",
+            "\n- Copy edit_file's old_string from the current text in read, grep, or edit output, without the line numbers. Include enough surrounding lines for it to match one place; reread only when the relevant text is no longer visible or has changed.",
         );
     }
     if tools
@@ -664,7 +663,7 @@ mod tests {
         assert_ne!(plan.runtime_context, build.runtime_context);
     }
     #[test]
-    fn read_edit_contract_reinforces_current_anchors_without_repeating_tool_manuals() {
+    fn read_edit_contract_reinforces_current_text_without_repeating_tool_manuals() {
         let opts = AgentContractOptions {
             mode: SessionMode::Build,
             ..Default::default()
@@ -681,47 +680,17 @@ mod tests {
         assert!(
             contract
                 .combined_instructions()
-                .contains("Each token names one line")
+                .contains("Copy edit_file's old_string from the current text")
         );
         assert!(
             contract
                 .combined_instructions()
-                .contains("current anchor tokens")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("Copy the whole intended row as the anchor")
-        );
-        assert!(
-            contract
-                .combined_instructions()
-                .contains("Never invent tokens")
-        );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("Anchored read example")
-        );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("edit_file replace example")
-        );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("Beacon§let old = true;")
-        );
-        assert!(
-            !contract
-                .combined_instructions()
-                .contains("Keep same-file edits non-overlapping")
+                .contains("without the line numbers")
         );
     }
 
     #[test]
-    fn write_edit_contract_prefers_anchored_source_edits() {
+    fn write_edit_contract_prefers_partial_edits() {
         let opts = AgentContractOptions {
             mode: SessionMode::Build,
             ..Default::default()
@@ -743,7 +712,7 @@ mod tests {
         assert!(
             contract
                 .combined_instructions()
-                .contains("Use edit_file for partial changes with visible anchors")
+                .contains("Use edit_file for partial changes.")
         );
     }
 

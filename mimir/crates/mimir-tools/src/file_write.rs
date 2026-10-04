@@ -3,7 +3,9 @@
 use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
     ToolContext, ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolPreviewPolicy,
-    ToolResult, ToolRetryPolicy, anchored_document, line_anchors, tool_primitives::fs as pfs,
+    ToolResult, ToolRetryPolicy, file_access,
+    text::{LineEnding, split_file_text},
+    tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -30,7 +32,7 @@ impl Tool for WriteFileTool {
         PermissionLevel::Write
     }
 
-    fn issues_line_anchors(&self) -> bool {
+    fn orders_file_access(&self) -> bool {
         true
     }
 
@@ -49,7 +51,7 @@ impl Tool for WriteFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Write complete content to a new or existing regular text file, creating missing parent directories. Inspect existing content before deliberate full replacement; use edit_file for partial anchored changes.",
+            "Write complete content to a new or existing regular text file, creating missing parent directories. Inspect existing content before deliberate full replacement; use edit_file for partial changes.",
         )
     }
 
@@ -67,7 +69,7 @@ impl Tool for WriteFileTool {
 
         // Written after earlier calls of the batch finish, and never between
         // another tool's read and its rows.
-        let access = line_anchors::write_files(ctx).await;
+        let access = file_access::write_files(ctx).await;
         let path = pfs::resolve_path(&input.path, &ctx.working_dir);
         let before = match tokio::fs::metadata(&path).await {
             Ok(metadata) if !metadata.is_file() => {
@@ -115,9 +117,8 @@ impl Tool for WriteFileTool {
                     FileContextSource::MimirEdited,
                 );
                 let display_path = path.display().to_string();
-                let auto_read = anchored_preview(ctx, &path, &input.path, &content);
-                ToolResult::success(format!("{action} file: {display_path}{auto_read}"))
-                    .with_output_profile(ToolOutputProfile::FileChange(FileChangeProfile::single(
+                ToolResult::success(format!("{action} file: {display_path}")).with_output_profile(
+                    ToolOutputProfile::FileChange(FileChangeProfile::single(
                         FileChangeFile::from_text_diff(
                             &input.path,
                             status,
@@ -126,7 +127,8 @@ impl Tool for WriteFileTool {
                             None,
                             FILE_CHANGE_CONTEXT_LINES,
                         ),
-                    )))
+                    )),
+                )
             }
             Err(e) => ToolResult::error(
                 crate::path_guidance::path_io_error(
@@ -146,50 +148,14 @@ impl Tool for WriteFileTool {
 /// An overwrite keeps the file's BOM and CRLF line endings, as `edit_file`
 /// does: rows never show them, so content written from rows carries neither.
 fn keep_file_conventions(before: &str, mut content: String) -> String {
-    let file = line_anchors::split_file_text(before);
-    if file.newline == line_anchors::LineEnding::Crlf && !content.contains('\r') {
+    let file = split_file_text(before);
+    if file.newline == LineEnding::Crlf && !content.contains('\r') {
         content = content.replace('\n', "\r\n");
     }
     if file.bom && !content.starts_with('\u{feff}') {
         content.insert(0, '\u{feff}');
     }
     content
-}
-
-/// Anchored rows of the written file, so a follow-up edit needs no read.
-fn anchored_preview(
-    ctx: &ToolContext,
-    path: &std::path::Path,
-    requested: &str,
-    content: &str,
-) -> String {
-    let split = line_anchors::split_file_text(content);
-    let Ok(anchors) = ctx
-        .tool_runtime
-        .line_anchors()
-        .reconcile(path, &split.lines)
-    else {
-        return format!(
-            "\n\nNo anchored preview: the file is above the {} line limit for edit_file.",
-            line_anchors::MAX_TRACKED_LINES
-        );
-    };
-    let preview = anchored_document::bounded_source_preview(
-        &split.lines,
-        Some(&anchors),
-        0,
-        split.lines.len(),
-        anchored_document::MAX_PREVIEW_LINES,
-        anchored_document::MAX_PREVIEW_CHARS - anchored_document::PREVIEW_METADATA_RESERVE,
-    );
-    let mut text = format!(
-        "\n\n{requested}\n[Lines: 1-{} of {}]\n```text\n{}\n```",
-        preview.end_index,
-        split.lines.len(),
-        preview.text
-    );
-    preview.append_continuation(&mut text, requested, split.lines.len());
-    text
 }
 
 #[cfg(test)]
@@ -247,7 +213,7 @@ mod tests {
     async fn write_preserves_exact_content_and_reports_replacements() {
         let temp = tempfile::tempdir().unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
-        for (index, content) in ["Apple§first\r\n\tliteral  \r\n", "", "no newline"]
+        for (index, content) in ["first\r\n\tliteral  \r\n", "", "no newline"]
             .iter()
             .enumerate()
         {
@@ -279,11 +245,6 @@ mod tests {
                     .starts_with(if index == 0 { "Created" } else { "Updated" })
             );
         }
-        assert!(
-            ctx.tool_runtime
-                .line_anchors()
-                .has_document(&temp.path().join("sample.txt"))
-        );
         let result = WriteFileTool
             .execute(serde_json::json!({"path":"empty.txt", "content":""}), &ctx)
             .await;
@@ -316,7 +277,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn successful_write_returns_anchored_preview_for_followup_edit() {
+    async fn a_write_reports_the_path_without_echoing_the_content() {
         let temp = tempfile::tempdir().unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
@@ -328,14 +289,12 @@ mod tests {
             .await;
 
         assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.contains("§alpha"));
-        let anchor = result
-            .content
-            .lines()
-            .find(|line| line.ends_with("§beta"))
-            .unwrap();
-        let edited = crate::anchor_edit::EditFileTool
-            .execute(serde_json::json!({"files":[{"path":"sample.txt","edits":[{"edit_type":"replace","anchor":anchor,"text":"BETA"}]}]}), &ctx)
+        assert!(!result.content.contains("alpha"), "{}", result.content);
+        let edited = crate::file_edit::EditFileTool
+            .execute(
+                serde_json::json!({"path":"sample.txt","old_string":"beta","new_string":"BETA"}),
+                &ctx,
+            )
             .await;
         assert!(!edited.is_error, "{}", edited.content);
         assert_eq!(

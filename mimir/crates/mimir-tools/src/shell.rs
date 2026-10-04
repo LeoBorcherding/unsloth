@@ -492,16 +492,19 @@ fn start_retained_command(
 
     let state_ctx = ctx.clone();
     let monitored = terminal.clone();
-    tokio::spawn(async move {
+    let supervisor = tokio::spawn(async move {
         let started = Instant::now();
         let deadline = tokio::time::Instant::now() + timeout.granted_duration();
-        let (mut status, mut exit_code, mut reason) =
+        let (mut status, mut exit_code, mut reason, reaped) =
             match tokio::time::timeout_at(deadline, child.wait()).await {
-                Ok(Ok(exit)) if exit.success() => {
-                    (RetainedTerminalStatus::Completed, exit.code(), "completed")
-                }
-                Ok(Ok(exit)) => (RetainedTerminalStatus::Failed, exit.code(), "failed"),
-                Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed"),
+                Ok(Ok(exit)) if exit.success() => (
+                    RetainedTerminalStatus::Completed,
+                    exit.code(),
+                    "completed",
+                    true,
+                ),
+                Ok(Ok(exit)) => (RetainedTerminalStatus::Failed, exit.code(), "failed", true),
+                Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed", false),
                 Err(_) => {
                     process_control::terminate_process_tree(pid).await;
                     let exit = child.wait().await.ok();
@@ -509,6 +512,7 @@ fn start_retained_command(
                         RetainedTerminalStatus::Terminated,
                         exit.and_then(|exit| exit.code()),
                         "timeout",
+                        exit.is_some(),
                     )
                 }
             };
@@ -524,12 +528,19 @@ fn start_retained_command(
         .await
         .is_ok();
         if !readers_drained {
-            process_control::terminate_process_tree(pid).await;
-            let exit = child.wait().await.ok();
+            // Whatever still holds the output pipes belongs to the shell's
+            // process group; the shell's own PID is not signalled once reaped.
+            if reaped {
+                process_control::terminate_process_group(pid).await;
+            } else {
+                process_control::terminate_process_tree(pid).await;
+                if let Ok(exit) = child.wait().await {
+                    exit_code = exit.code().or(exit_code);
+                }
+            }
             reader_tasks.abort_all();
             while reader_tasks.join_next().await.is_some() {}
             status = RetainedTerminalStatus::Terminated;
-            exit_code = exit.and_then(|exit| exit.code()).or(exit_code);
             reason = "timeout";
         }
         drop(log);
@@ -543,6 +554,8 @@ fn start_retained_command(
             reason,
         );
     });
+    ctx.tool_runtime
+        .attach_retained_supervisor(&terminal, supervisor);
     Ok(terminal)
 }
 
@@ -1249,6 +1262,94 @@ mod tests {
         assert!(!inspected.content.contains("second-done"));
         ctx.tool_runtime.clear_shell_state();
         assert!(ctx.tool_runtime.retained_terminals().is_empty());
+    }
+
+    // `setsid` (util-linux) moves the output holder out of the shell's group.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn settlement_awaits_a_supervisor_whose_output_outlives_the_shell() {
+        /// Opens the gate on drop, releasing the holder even if an assertion fails.
+        struct Gate(PathBuf);
+        impl Drop for Gate {
+            fn drop(&mut self) {
+                let _ = std::fs::write(&self.0, "\n");
+            }
+        }
+
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join("moved")).unwrap();
+        let mut ctx = test_ctx("settled-supervisor");
+        ctx.working_dir = workspace.path().to_path_buf();
+        // The shell records its state and exits at once, but a holder in its own
+        // session keeps stdout open past group termination until the test opens
+        // the gate, so the supervisor stays blocked on its readers.
+        let started = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "mkfifo gate && cd moved && export LEAKED=yes && (setsid sh -c 'read -r _ < ../gate' &)",
+                    "yield_time_ms": 250
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!started.is_error, "{}", started.content);
+        assert_eq!(started.metadata.as_ref().unwrap()["status"], "running");
+        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
+            .as_u64()
+            .unwrap();
+        let state_prefix = format!("mimir-shell-settled-supervisor-{session_id}-");
+        let recorded_state = || {
+            std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "state")
+                        && path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.starts_with(&state_prefix))
+                        && std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
+                })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let state_path = loop {
+            if let Some(path) = recorded_state() {
+                break path;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the shell never recorded its state"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        // The command has finished, so the gate exists and the holder is started.
+        let gate = Gate(workspace.path().join("gate"));
+
+        ctx.tool_runtime.settle_shell().await;
+        // The supervisor owned the state file; it is gone once settlement returns.
+        assert!(
+            !state_path.exists(),
+            "settlement left the supervisor running"
+        );
+        assert!(ctx.tool_runtime.retained_terminals().is_empty());
+        assert_eq!(ctx.tool_runtime.shell_state_snapshot().cwd, None);
+        // Opening the gate blocks until the holder reads it, then releases it.
+        drop(gate);
+
+        let next = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command": "pwd; echo \"leaked=${LEAKED:-no}\"",
+                    "yield_time_ms": 5000
+                }),
+                &ctx,
+            )
+            .await;
+        assert_eq!(next.metadata.as_ref().unwrap()["status"], "completed");
+        assert!(!next.content.contains("moved"), "{}", next.content);
+        assert!(next.content.contains("leaked=no"), "{}", next.content);
     }
 
     #[cfg(unix)]

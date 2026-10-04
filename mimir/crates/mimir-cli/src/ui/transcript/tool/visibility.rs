@@ -67,14 +67,6 @@ fn file_read_visibility_notes(tool: &ToolCall) -> Vec<String> {
             "file view".to_string()
         };
         notes.push(format!("{prefix}: {range}"));
-        if !file.include_anchors {
-            let note = if view.is_multi_file() {
-                format!("unanchored read: {}", file.path)
-            } else {
-                "unanchored read".to_string()
-            };
-            notes.push(note);
-        }
         let Some(end) = file.end_line else {
             continue;
         };
@@ -114,14 +106,6 @@ fn file_read_context_visibility_notes(
             base.to_string()
         };
         notes.push(format!("{prefix}: {range}"));
-        if !span.anchors_available {
-            let anchor_note = "unanchored read";
-            if multi_file {
-                notes.push(format!("{anchor_note}: {}", span.path));
-            } else {
-                notes.push(anchor_note.to_string());
-            }
-        }
     }
     notes
 }

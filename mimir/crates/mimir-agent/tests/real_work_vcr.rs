@@ -13,7 +13,7 @@ use mimir_test_support::{
     native_vcr::{self, DEEPSEEK, GLM, LUNA, ScenarioModel},
 };
 use mimir_tools::{
-    ToolCatalog, ToolContribution, ToolOwner, anchor_edit::EditFileTool, file_read::ReadFileTool,
+    ToolCatalog, ToolContribution, ToolOwner, file_edit::EditFileTool, file_read::ReadFileTool,
     glob_tool::GlobTool, grep_tool::GrepTool, shell::ShellTool,
 };
 use mimir_types::{Message, StopReason};

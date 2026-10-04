@@ -3449,7 +3449,9 @@ fn file_change_events_become_typed_completion_facts() {
             id: "edit-1".to_string(),
             invocation_id: "invocation-edit-1".to_string(),
             input: serde_json::json!({
-                "files": [{"path": "src/auth.rs"}, {"path": "src/session.rs"}]
+                "path": "src/auth.rs",
+                "old_string": "old",
+                "new_string": "new"
             }),
             presentation: ToolPresentation::new(
                 ToolDisplayKind::FileChange,

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
-use crate::line_anchors;
+use crate::text::split_file_text;
 
 /// Largest file content search reads.
 const MAX_SEARCH_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -352,11 +352,7 @@ pub async fn grep(
                 return true;
             }
             let mut count = 0;
-            for (index, line) in line_anchors::split_file_text(&text)
-                .lines
-                .into_iter()
-                .enumerate()
-            {
+            for (index, line) in split_file_text(&text).lines.into_iter().enumerate() {
                 if !regex.is_match(&line) {
                     continue;
                 }

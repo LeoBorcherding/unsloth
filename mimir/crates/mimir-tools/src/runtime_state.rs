@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::file_context::{FileContextRecord, FileContextSource};
 
 use crate::runtime_observation::{MAX_RUNTIME_OBSERVATIONS, RuntimeObservation};
-use crate::{ask_user, file_context, line_anchors, status_update};
+use crate::{ask_user, file_access, file_context, status_update};
 const WORKSPACE_TEXT_LIMIT: usize = 512;
 const WORKSPACE_TOOL_NAME_LIMIT: usize = 160;
 
@@ -34,7 +34,7 @@ pub struct ToolRuntimeState {
     shell_state_sequence: Arc<AtomicU64>,
     pub(crate) retained_terminals: Arc<crate::retained_terminal::RetainedTerminalStore>,
     ask_user_request: Arc<parking_lot::Mutex<Option<AskUserPending>>>,
-    line_anchor_state: line_anchors::LineAnchorStore,
+    file_access: file_access::FileAccess,
     file_context: file_context::FileContextStore,
     runtime_observations: Arc<parking_lot::Mutex<RuntimeObservations>>,
     workspace: Arc<parking_lot::Mutex<mimir_types::WorkspaceRuntimeState>>,
@@ -95,20 +95,18 @@ impl ToolRuntimeState {
         Self::default()
     }
 
-    /// Creates empty tool runtime state that shares another runtime's line
-    /// anchors, so tokens stay unique and valid across a parent and its children.
+    /// Shares another runtime's file access, so reads and writes exclude each
+    /// other across a parent and its children.
     #[must_use]
-    pub fn with_line_anchors(line_anchors: line_anchors::LineAnchorStore) -> Self {
-        Self {
-            line_anchor_state: line_anchors,
-            ..Self::default()
-        }
+    pub fn with_file_access(mut self, file_access: file_access::FileAccess) -> Self {
+        self.file_access = file_access;
+        self
     }
 
-    /// Returns the shared line-anchor store.
+    /// Returns the file access shared by this runtime's agent tree.
     #[must_use]
-    pub fn line_anchors(&self) -> &line_anchors::LineAnchorStore {
-        &self.line_anchor_state
+    pub fn file_access(&self) -> &file_access::FileAccess {
+        &self.file_access
     }
 
     /// Returns the current monotonic workspace revision.
@@ -325,6 +323,16 @@ impl ToolRuntimeState {
         self.file_context.begin_mimir_write(path)
     }
 
+    /// How this agent's last observation of `path` compares with content
+    /// whose fingerprint is `content_fingerprint`.
+    pub(crate) fn observed_file_content(
+        &self,
+        path: &Path,
+        content_fingerprint: &str,
+    ) -> file_context::ObservedContent {
+        self.file_context.observed(path, content_fingerprint)
+    }
+
     /// Records the latest file context from a precomputed fingerprint.
     pub fn record_file_context_fingerprint(
         &self,
@@ -402,14 +410,34 @@ impl ToolRuntimeState {
         self.shell_state.lock().clone()
     }
 
-    /// Clears shell state and terminates any remaining processes.
+    /// Clears shell state and terminates any remaining processes. Supervisors
+    /// still running are stopped; use [`Self::settle_shell`] to await them.
     pub fn clear_shell_state(&self) {
+        drop(self.reset_shell_state());
+    }
+
+    /// Terminates retained processes, clears shell state and awaits every
+    /// launch's supervisor, so nothing a launch owns outlives settlement.
+    pub async fn settle_shell(&self) {
+        self.terminate_shell_processes().await;
+        for supervisor in self.reset_shell_state() {
+            // Stopped supervisors end at their next await point.
+            let _ = supervisor.await;
+        }
+    }
+
+    fn reset_shell_state(&self) -> Vec<tokio::task::JoinHandle<()>> {
         let mut shell_state = self.shell_state.lock();
-        self.shell_execution_sequence.store(0, Ordering::Release);
-        self.shell_state_sequence.store(0, Ordering::Release);
+        // The clear takes a sequence of its own: every command launched before
+        // it is older, so a late completion can no longer persist its state.
+        let fence = self
+            .shell_execution_sequence
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        self.shell_state_sequence.store(fence, Ordering::Release);
         *shell_state = ShellState::default();
         drop(shell_state);
-        self.clear_retained_terminals();
+        self.clear_retained_terminals()
     }
 }
 pub(crate) fn unix_time_millis() -> u64 {
@@ -443,6 +471,26 @@ mod tests {
             }
         ));
         assert_eq!(state.shell_state_snapshot().cwd, latest.cwd);
+    }
+
+    #[test]
+    fn a_clear_rejects_late_state_from_earlier_launches() {
+        let state = ToolRuntimeState::new();
+        let state_at = |cwd: &str| ShellState {
+            cwd: Some(PathBuf::from(cwd)),
+            ..ShellState::default()
+        };
+        let (earlier, _) = state.begin_shell_execution();
+        let (last, _) = state.begin_shell_execution();
+        state.clear_shell_state();
+        assert!(!state.persist_shell_state_if_latest(last, state_at("/stale")));
+        assert!(!state.persist_shell_state_if_latest(earlier, state_at("/stale")));
+        assert_eq!(state.shell_state_snapshot().cwd, None);
+
+        let (next, snapshot) = state.begin_shell_execution();
+        assert_eq!(snapshot.cwd, None);
+        assert!(state.persist_shell_state_if_latest(next, state_at("/next")));
+        assert_eq!(state.shell_state_snapshot().cwd, state_at("/next").cwd);
     }
 
     #[test]

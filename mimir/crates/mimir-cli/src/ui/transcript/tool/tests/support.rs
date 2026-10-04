@@ -92,7 +92,7 @@ pub(super) fn tool_with_input_kind(
     let mut presentation = match name {
         "shell" => mimir_tools::shell::ShellTool.presentation(&input),
         "read_file" => mimir_tools::file_read::ReadFileTool.presentation(&input),
-        "edit_file" => mimir_tools::anchor_edit::EditFileTool.presentation(&input),
+        "edit_file" => mimir_tools::file_edit::EditFileTool.presentation(&input),
         "write_file" => mimir_tools::file_write::WriteFileTool.presentation(&input),
         "search_contents_by_grep" => mimir_tools::grep_tool::GrepTool.presentation(&input),
         "search_paths_by_glob" => mimir_tools::glob_tool::GlobTool.presentation(&input),
@@ -143,7 +143,7 @@ pub(super) fn edit_tool_with_file_change_profile(
     let mut tool = tool_with_input_kind(
         "edit_file",
         ToolDisplayKind::FileChange,
-        json!({ "file_path": path }),
+        json!({ "path": path }),
         Some("Edited file."),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
@@ -186,7 +186,6 @@ pub(super) fn file_read_entry(
 ) -> FileReadEntry {
     FileReadEntry {
         path: path.to_string(),
-        include_anchors: false,
         start_line: Some(start_line),
         end_line: Some(end_line),
         total_lines,

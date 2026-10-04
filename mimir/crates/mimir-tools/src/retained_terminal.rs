@@ -126,6 +126,8 @@ pub struct RetainedTerminalSnapshot {
 struct RetainedTerminalEntry {
     terminal: RetainedTerminal,
     output_changed: Arc<tokio::sync::Notify>,
+    /// The task that waits for the process and records its outcome.
+    supervisor: Option<tokio::task::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -143,6 +145,9 @@ impl Drop for RetainedTerminalStore {
     fn drop(&mut self) {
         for entry in self.registry.get_mut().entries.drain(..) {
             entry.terminal.retire();
+            if let Some(supervisor) = entry.supervisor {
+                supervisor.abort();
+            }
         }
     }
 }
@@ -203,8 +208,27 @@ impl ToolRuntimeState {
         registry.entries.push(RetainedTerminalEntry {
             terminal,
             output_changed: Arc::new(tokio::sync::Notify::new()),
+            supervisor: None,
         });
         true
+    }
+
+    /// Hands a launch's supervisor to the store, which settles it with the
+    /// launch. A launch already cleared gets its supervisor stopped at once.
+    pub(crate) fn attach_retained_supervisor(
+        &self,
+        terminal: &RetainedTerminal,
+        supervisor: tokio::task::JoinHandle<()>,
+    ) {
+        let mut registry = self.retained_terminals.registry.lock();
+        match registry
+            .entries
+            .iter_mut()
+            .find(|entry| entry.terminal.same_launch(terminal))
+        {
+            Some(entry) => entry.supervisor = Some(supervisor),
+            None => supervisor.abort(),
+        }
     }
 
     /// Returns the per-session signal used by output-aware long polls.
@@ -483,15 +507,23 @@ impl ToolRuntimeState {
             .map(|entry| entry.terminal.clone())
     }
 
-    pub(crate) fn clear_retained_terminals(&self) {
+    /// Retires every launch and stops its supervisor. The returned handles
+    /// let an async owner await the supervisors before reusing the runtime.
+    pub(crate) fn clear_retained_terminals(&self) -> Vec<tokio::task::JoinHandle<()>> {
         let entries = {
             let mut registry = self.retained_terminals.registry.lock();
             registry.reserved_ids.clear();
             std::mem::take(&mut registry.entries)
         };
+        let mut supervisors = Vec::new();
         for entry in entries {
             entry.terminal.retire();
+            if let Some(supervisor) = entry.supervisor {
+                supervisor.abort();
+                supervisors.push(supervisor);
+            }
         }
+        supervisors
     }
 }
 
