@@ -83,6 +83,23 @@ async fn an_exact_unique_match_is_replaced_and_shown_with_line_numbers() {
 }
 
 #[tokio::test]
+async fn an_absolute_path_is_named_as_read_and_grep_name_it() {
+    let fixture = Fixture::new("let x = 1;\n");
+    let result = fixture
+        .call(json!({"path": fixture.path(), "old_string": "x = 1", "new_string": "x = 2"}))
+        .await;
+    assert!(
+        result.content.starts_with("Edited sample.txt: "),
+        "{}",
+        result.content
+    );
+    let ToolOutputProfile::FileChange(profile) = result.output_profile else {
+        panic!("file change profile");
+    };
+    assert_eq!(profile.files[0].path, "sample.txt");
+}
+
+#[tokio::test]
 async fn several_matches_are_rejected_with_every_place_unless_replace_all() {
     let before = "a = 1\nb = 2\na = 1\n";
     let fixture = Fixture::new(before);

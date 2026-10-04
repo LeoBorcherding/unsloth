@@ -9,7 +9,7 @@ const MAX_LOCAL_ENTRIES: usize = 64;
 const MAX_NAME_SEARCH_FILES: usize = 20_000;
 const MAX_NAME_SUGGESTIONS: usize = 5;
 
-pub(crate) const FILE_PATH_DESCRIPTION: &str = "Workspace-relative file path preferred, for example crates/foo/src/lib.rs. Absolute paths are also accepted. If search_paths_by_glob or search_contents_by_grep returned the target, copy that exact path.";
+pub(crate) const FILE_PATH_DESCRIPTION: &str = "Workspace-relative file path preferred, for example crates/foo/src/lib.rs. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
 pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "Literal workspace-relative file or directory path preferred; use glob for wildcard filters. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
 pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str = "Literal workspace-relative directory path preferred; files are invalid and wildcard filters belong in pattern. Absolute paths are also accepted. If another tool returned the directory, copy that exact path.";
 

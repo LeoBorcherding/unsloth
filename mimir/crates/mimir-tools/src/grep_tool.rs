@@ -74,7 +74,7 @@ impl Tool for GrepTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Search file contents with a regex. Matches return as N:line rows grouped by file, like grep -n (context rows use N-); the number and marker are not file content. A line longer than 2000 characters shows only its length; change such lines with shell. Respects .gitignore, includes hidden files, and skips .git and binary files.",
+            "Search file contents with a regex. Matches return as N:line rows grouped by file, like grep -n (context rows use N-); the number and marker are not file content. A line longer than 2000 characters shows only its start and length; view or change such lines with shell. Respects .gitignore, includes hidden files, and skips .git and binary files.",
         )
     }
 
@@ -617,11 +617,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_rows_show_their_length_without_content() {
+    async fn oversized_rows_show_their_start_and_length_without_content() {
         let (_temp, ctx) = fixture(&[("lib.rs", &format!("needle {}", "x".repeat(20_000)))]);
         let result = grep(&ctx, serde_json::json!({"pattern": "needle"})).await;
         assert!(
-            result.content.contains("1:[line of 20007 chars not shown]"),
+            result.content.contains(
+                "1:[line of 20007 chars not shown; it starts \"needle xxxxxxxxxxxxxxxxxxxxxxx\"]"
+            ),
             "{}",
             result.content
         );

@@ -32,19 +32,30 @@ fn rows_are_numbered_from_one_with_a_tab() {
 fn long_rows_count_characters_not_bytes() {
     let wide = "界".repeat(MAX_ROW_CHARS);
     assert_eq!(row(3, RowMark::Match, &wide), format!("3:{wide}"));
-    let long = "x".repeat(MAX_ROW_CHARS + 1);
+    let long = format!("\t\"{}", "x".repeat(MAX_ROW_CHARS - 1));
+    let marker = row(3, RowMark::Read, &long);
     assert_eq!(
-        row(3, RowMark::Read, &long),
-        "3\t[line of 2001 chars not shown]"
+        marker,
+        "3\t[line of 2001 chars not shown; it starts \"\\t\\\"xxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]"
     );
-    assert!(is_hidden_line("[line of 2001 chars not shown]"));
-    assert!(!is_hidden_line("[line of many chars not shown]"));
+    assert!(is_hidden_line(split_numbered_row(&marker).unwrap().1));
+    assert!(!is_hidden_line("[line of 2001 chars not shown]"));
+    assert!(!is_hidden_line(
+        "[line of many chars not shown; it starts \"x\"]"
+    ));
+    assert!(!is_hidden_line("[line of 9 chars not shown; it starts x]"));
 }
 
 #[test]
 fn a_row_too_long_for_the_page_becomes_a_marker() {
     let lines = vec!["y".repeat(5_000)];
     let preview = bounded_source_preview(&lines, 0, 1, 240, 1000);
-    assert_eq!(preview.text, "1\t[line of 5000 chars not shown]");
+    assert_eq!(
+        preview.text,
+        format!(
+            "1\t[line of 5000 chars not shown; it starts \"{}\"]",
+            "y".repeat(30)
+        )
+    );
     assert!(preview.truncated);
 }

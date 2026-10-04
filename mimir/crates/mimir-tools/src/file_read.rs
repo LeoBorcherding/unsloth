@@ -4,12 +4,15 @@ use crate::{
     FileContextSource, FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolContext,
     ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
 };
-use crate::{file_access, file_context::sha256_hex, source_rows, text::split_file_text};
+use crate::{
+    file_access, file_context::sha256_hex, path_guidance::workspace_display, source_rows,
+    text::split_file_text,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct ReadFileTool;
 
@@ -61,7 +64,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page (about 16,000 characters) shows only its length; change such lines with shell. Directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
+            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page (about 16,000 characters) shows only its start and length; view or change such lines with shell. Directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
         )
     }
 
@@ -193,7 +196,7 @@ async fn read_one_file(
     let actual_start_line =
         (lines_returned > 0).then(|| usize_to_u64(start_index.saturating_add(1)));
     let actual_end_line = (lines_returned > 0).then(|| usize_to_u64(preview.end_index));
-    let display_path = canonical_display_path(&path);
+    let display_path = workspace_display(&path, &ctx.working_dir);
     let mut section = render_file_section(
         &display_path,
         actual_start_line,
@@ -201,7 +204,7 @@ async fn read_one_file(
         total_lines,
         &preview.text,
     );
-    preview.append_continuation(&mut section, requested_path, requested_end_index);
+    preview.append_continuation(&mut section, &display_path, requested_end_index);
     *remaining_chars = remaining_chars.saturating_sub(section.len().saturating_add(2));
 
     ctx.tool_runtime
@@ -282,13 +285,6 @@ fn render_file_section(
     }
     section.push_str(content);
     section
-}
-
-fn canonical_display_path(path: &Path) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| PathBuf::from(path))
-        .display()
-        .to_string()
 }
 
 fn contract_error(content: impl Into<String>) -> ToolResult {
@@ -454,7 +450,7 @@ mod tests {
             .join("\n")
     }
 
-    fn numbered_file(dir: &Path, name: &str, lines: usize) -> PathBuf {
+    fn numbered_file(dir: &Path, name: &str, lines: usize) -> std::path::PathBuf {
         let path = dir.join(name);
         std::fs::write(
             &path,
@@ -593,25 +589,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn multi_file_reads_have_per_file_sections() {
+    async fn sections_name_workspace_files_by_their_relative_path() {
         let temp = tempfile::tempdir().unwrap();
-        let a = temp.path().join("a.txt");
-        let b = temp.path().join("b.txt");
-        std::fs::write(&a, "alpha").unwrap();
+        std::fs::create_dir(temp.path().join("src")).unwrap();
+        let b = temp.path().join("src/b.txt");
+        std::fs::write(temp.path().join("a.txt"), "alpha").unwrap();
         std::fs::write(&b, "beta").unwrap();
         let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
 
+        // Spellings of a workspace path all show the path grep and edit_file show.
         let result = ReadFileTool
-            .execute(serde_json::json!({ "paths": ["a.txt", "b.txt"] }), &ctx)
+            .execute(
+                serde_json::json!({ "paths": ["./a.txt", b.to_str().unwrap()] }),
+                &ctx,
+            )
             .await;
 
         assert!(!result.is_error);
-        assert_eq!(result.content.matches("--- ").count(), 2);
+        assert!(
+            result.content.starts_with("--- a.txt ---\n"),
+            "{}",
+            result.content
+        );
+        assert!(
+            result.content.contains("\n--- src/b.txt ---\n"),
+            "{}",
+            result.content
+        );
         let ToolOutputProfile::FileRead(profile) = result.output_profile else {
             panic!("read_file should produce a file-read profile");
         };
-        assert_eq!(profile.files[0].path, canonical_display_path(&a));
-        assert_eq!(profile.files[1].path, canonical_display_path(&b));
+        assert_eq!(profile.files[0].path, "a.txt");
+        assert_eq!(profile.files[1].path, "src/b.txt");
     }
 
     #[tokio::test]

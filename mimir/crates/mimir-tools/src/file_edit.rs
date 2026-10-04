@@ -17,6 +17,7 @@ use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, PermissionLevel, Tool, ToolContext,
     ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy, file_access,
     file_context::{self, ObservedContent},
+    path_guidance::workspace_display,
     source_rows,
     text::{LineEnding, SplitText, split_file_text},
 };
@@ -130,14 +131,14 @@ impl Tool for EditFileTool {
         // Held from the read through the write, so no other tool of this
         // agent tree changes the file in between.
         let access = file_access::write_files(ctx).await;
-        let display_path = input.path.as_str();
-        let path = crate::tool_primitives::fs::resolve_path(display_path, &ctx.working_dir);
+        let path = crate::tool_primitives::fs::resolve_path(&input.path, &ctx.working_dir);
         if !path.exists() {
             let message =
-                crate::path_guidance::missing_path_error("File", "path", display_path, &path, ctx)
+                crate::path_guidance::missing_path_error("File", "path", &input.path, &path, ctx)
                     .await;
             return ToolResult::error(message).with_retry_policy(ToolRetryPolicy::Retryable);
         }
+        let display_path = workspace_display(&path, &ctx.working_dir);
         let original = match tokio::fs::read_to_string(&path).await {
             Ok(text) => text,
             Err(error) => {
@@ -145,7 +146,7 @@ impl Tool for EditFileTool {
                     "Failed to read file before edit",
                     &error,
                     "path",
-                    display_path,
+                    &input.path,
                     &path,
                     ctx,
                 )
@@ -186,14 +187,14 @@ impl Tool for EditFileTool {
         );
 
         let change = FileChangeFile::from_text_diff(
-            display_path,
+            &display_path,
             FileChangeStatus::Updated,
             &original,
             &updated.file,
             Some(u64::try_from(edit.lines.len()).unwrap_or(u64::MAX)),
             FILE_CHANGE_CONTEXT_LINES,
         );
-        let output = format_success(display_path, &edit, &change, &updated, observed);
+        let output = format_success(&display_path, &edit, &change, &updated, observed);
         ToolResult::success(output).with_output_profile(ToolOutputProfile::FileChange(
             FileChangeProfile::single(change),
         ))

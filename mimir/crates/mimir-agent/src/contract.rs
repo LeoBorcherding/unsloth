@@ -366,12 +366,36 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
         .iter()
         .any(|tool| tool.name == mimir_tools::tool_names::SHELL)
     {
+        text.push_str(&shell_file_tools_bullet(tools));
         text.push_str(
             "\n- shell is brave-by-default and requires no core command allowlist or confirmation round. Follow the active mode's behavioral scope; project trust gates project resources, not shell execution.\n\
              - Treat shell terminal status as authoritative for exit, timeout, cwd/environment changes, and background processes. Do not assume success or process completion when status says otherwise.",
         );
     }
     text
+}
+
+/// Points file searches and reads made through shell at the file tools the
+/// agent has, whose rows are bounded and numbered.
+fn shell_file_tools_bullet(tools: &[ToolContract]) -> String {
+    use mimir_tools::tool_names::{GLOB, GREP, READ_FILE};
+
+    let replacements = [
+        (GREP, "grep or rg"),
+        (GLOB, "find"),
+        (READ_FILE, "cat, head, tail, or sed -n"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| tools.iter().any(|tool| tool.name == *name))
+    .map(|(name, commands)| format!("{name}, not {commands}"))
+    .collect::<Vec<_>>();
+    if replacements.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n- Search and read files with file tools rather than shell: {}. Their output is bounded and shows file text as numbered rows. Keep shell for builds, tests, and other commands.",
+        replacements.join("; ")
+    )
 }
 
 fn skills_block(opts: &AgentContractOptions) -> String {
@@ -714,6 +738,35 @@ mod tests {
                 .combined_instructions()
                 .contains("Use edit_file for partial changes.")
         );
+    }
+
+    #[test]
+    fn shell_contract_points_file_searches_at_the_file_tools_present() {
+        use mimir_tools::tool_names::{GLOB, GREP, READ_FILE, SHELL};
+
+        let opts = AgentContractOptions {
+            mode: SessionMode::Build,
+            ..Default::default()
+        };
+        let instructions = |tools: &[&str]| {
+            render_agent_contract(&opts, tools.iter().map(|name| tool(name)).collect())
+                .combined_instructions()
+        };
+
+        let all = instructions(&[SHELL, GREP, GLOB, READ_FILE]);
+        assert!(
+            all.contains(
+                "Search and read files with file tools rather than shell: search_contents_by_grep, not grep or rg; search_paths_by_glob, not find; read_file, not cat, head, tail, or sed -n."
+            ),
+            "{all}"
+        );
+
+        // Only tools the agent has are named.
+        let read_only = instructions(&[SHELL, READ_FILE]);
+        assert!(read_only.contains("rather than shell: read_file, not cat"));
+        assert!(!read_only.contains("search_contents_by_grep"));
+        assert!(!instructions(&[SHELL]).contains("rather than shell"));
+        assert!(!instructions(&[GREP, READ_FILE]).contains("rather than shell"));
     }
 
     #[test]

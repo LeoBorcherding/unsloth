@@ -33,7 +33,7 @@ const CHECKPOINT_HEADER: &str = "History processor:";
 const SUBAGENTS: usize = 8;
 const SUBAGENT_NAMES: usize = 24;
 const COMMANDS: usize = 30;
-const VIEWED_FILES: usize = 10;
+const VIEWED_RANGES: usize = 10;
 const VIEWED_LINES: u64 = 3_000;
 const VIEWED_CHARS: usize = 60_000;
 const MANUAL_TASK_DESCRIPTIONS: usize = 10;
@@ -1580,6 +1580,28 @@ struct ViewedCodeFact {
     lines: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     content: String,
+    /// The file was edited or written after this view; its code is not kept.
+    #[serde(default, skip_serializing_if = "is_false")]
+    changed_since_viewed: bool,
+}
+
+impl ViewedCodeFact {
+    /// Whether both views show a common line of one file. A view without a
+    /// line range showed no rows, and is superseded by any later view.
+    fn overlaps(&self, other: &Self) -> bool {
+        self.path == other.path
+            && match (
+                self.start_line,
+                self.end_line,
+                other.start_line,
+                other.end_line,
+            ) {
+                (Some(start), Some(end), Some(other_start), Some(other_end)) => {
+                    start <= other_end && other_start <= end
+                }
+                _ => true,
+            }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2105,11 +2127,21 @@ impl CheckpointFacts {
                 end_line: read.end_line,
                 lines,
                 content: read_content(text, &read.path),
+                changed_since_viewed: false,
             });
         }
         for change in &retention.file_changes {
+            let path = bounded(&change.path, FIELD_CHARS);
+            for viewed in self
+                .viewed_code
+                .iter_mut()
+                .filter(|viewed| viewed.path == path)
+            {
+                viewed.content.clear();
+                viewed.changed_since_viewed = true;
+            }
             self.merge_change(ChangeFact {
-                path: bounded(&change.path, FIELD_CHARS),
+                path,
                 status: format!("{:?}", change.status),
                 additions: change.additions,
                 deletions: change.deletions,
@@ -2228,14 +2260,10 @@ impl CheckpointFacts {
         }
     }
 
+    /// A view replaces the earlier views it overlaps; other ranges of the
+    /// same file stay.
     fn merge_viewed(&mut self, incoming: ViewedCodeFact) {
-        if let Some(index) = self
-            .viewed_code
-            .iter()
-            .position(|old| old.path == incoming.path)
-        {
-            self.viewed_code.remove(index);
-        }
+        self.viewed_code.retain(|old| !old.overlaps(&incoming));
         self.viewed_code.push(incoming);
     }
 
@@ -2252,7 +2280,7 @@ impl CheckpointFacts {
 
     fn limit(&mut self) {
         retain_tail(&mut self.commands, COMMANDS);
-        retain_tail(&mut self.viewed_code, VIEWED_FILES);
+        retain_tail(&mut self.viewed_code, VIEWED_RANGES);
         retain_tail(&mut self.changes, CHANGE_BLOCKS);
         retain_tail(&mut self.artifacts, ARTIFACTS);
         self.limit_subagents();
@@ -2321,7 +2349,7 @@ impl CheckpointFacts {
             COMMAND_SECTION_CHARS,
         );
         let mut viewed = self.viewed_code.clone();
-        let include_content = viewed.len() <= VIEWED_FILES
+        let include_content = viewed.len() <= VIEWED_RANGES
             && viewed.iter().map(|read| read.lines).sum::<u64>() <= VIEWED_LINES
             && viewed
                 .iter()
@@ -3026,9 +3054,9 @@ fn conversation_summary_input(prior: Option<&str>, turns: &[String], budget: usi
     input
 }
 
-/// Head/tail truncation: short texts pass through; long ones keep the
-/// head and tail halves with a marker so opening framing and newest outcome
-/// both survive.
+/// Head/tail truncation: short texts pass through; long ones keep the head
+/// and tail halves with a marker so opening framing and newest outcome both
+/// survive.
 fn truncate_head_tail(text: &str, limit: usize) -> String {
     const MARKER: &str = "\n...\ntruncated\n...\n";
     let trimmed = text.trim();
@@ -5353,6 +5381,7 @@ mod tests {
                 end_line: Some(2),
                 lines: 2,
                 content: "let value = 1;".to_string(),
+                changed_since_viewed: false,
             }],
             changes: vec![ChangeFact {
                 path: "src/lib.rs".to_string(),
@@ -6319,6 +6348,147 @@ mod tests {
         assert!(matches!(retained[1], Message::Assistant(_)));
     }
 
+    fn ingest_read(facts: &mut CheckpointFacts, path: &str, lines: (u64, u64), rows: &str) {
+        let text = format!(
+            "--- {path} ---\n[Lines: {}-{} of 99]\n{rows}",
+            lines.0, lines.1
+        );
+        facts.ingest_tool(
+            "read_file",
+            &text,
+            &crate::ToolRetentionFacts {
+                shell: None,
+                source_reads: vec![crate::RetainedSourceRead {
+                    path: path.to_string(),
+                    start_line: Some(lines.0),
+                    end_line: Some(lines.1),
+                    total_lines: 99,
+                    content_fingerprint: String::new(),
+                }],
+                file_changes: Vec::new(),
+                retrieval: None,
+                failure: crate::ToolFailureFacts {
+                    is_error: false,
+                    retry_policy: String::new(),
+                    critical_lines: Vec::new(),
+                },
+            },
+            None,
+            None,
+        );
+    }
+
+    fn ingest_edit(facts: &mut CheckpointFacts, path: &str) {
+        facts.ingest_tool(
+            "edit_file",
+            "Edited",
+            &crate::ToolRetentionFacts {
+                shell: None,
+                source_reads: Vec::new(),
+                file_changes: vec![crate::RetainedFileChange {
+                    path: path.to_string(),
+                    status: mimir_tools::FileChangeStatus::Updated,
+                    additions: 1,
+                    deletions: 1,
+                    replacements: Some(1),
+                }],
+                retrieval: None,
+                failure: crate::ToolFailureFacts {
+                    is_error: false,
+                    retry_policy: String::new(),
+                    critical_lines: Vec::new(),
+                },
+            },
+            None,
+            None,
+        );
+    }
+
+    fn viewed(facts: &CheckpointFacts) -> Vec<(String, Option<u64>, String, bool)> {
+        facts
+            .viewed_code
+            .iter()
+            .map(|view| {
+                (
+                    view.path.clone(),
+                    view.start_line,
+                    view.content.clone(),
+                    view.changed_since_viewed,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn checkpoint_code_of_a_changed_file_is_dropped_until_it_is_viewed_again() {
+        let mut facts = CheckpointFacts::default();
+        ingest_read(&mut facts, "src/a.rs", (1, 1), "1\tlet a = 1;");
+        ingest_read(&mut facts, "src/b.rs", (1, 1), "1\tlet b = 1;");
+        ingest_edit(&mut facts, "src/a.rs");
+        assert_eq!(
+            viewed(&facts),
+            [
+                ("src/a.rs".to_string(), Some(1), String::new(), true),
+                (
+                    "src/b.rs".to_string(),
+                    Some(1),
+                    "let b = 1;".to_string(),
+                    false
+                ),
+            ]
+        );
+        let rendered = facts.render(SessionCompactionTrigger::Automatic);
+        assert!(
+            rendered.contains("\"changed_since_viewed\":true"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("let a = 1;"), "{rendered}");
+
+        ingest_read(&mut facts, "src/a.rs", (1, 1), "1\tlet a = 2;");
+        assert_eq!(
+            viewed(&facts),
+            [
+                (
+                    "src/b.rs".to_string(),
+                    Some(1),
+                    "let b = 1;".to_string(),
+                    false
+                ),
+                (
+                    "src/a.rs".to_string(),
+                    Some(1),
+                    "let a = 2;".to_string(),
+                    false
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn checkpoint_keeps_every_range_of_a_file_a_later_view_does_not_overlap() {
+        let mut facts = CheckpointFacts::default();
+        ingest_read(&mut facts, "src/a.rs", (1, 2), "1\tfirst\n2\tsecond");
+        ingest_read(&mut facts, "src/a.rs", (10, 11), "10\ttenth\n11\televenth");
+        ingest_read(&mut facts, "src/a.rs", (2, 3), "2\tsecond\n3\tthird");
+        assert_eq!(
+            viewed(&facts),
+            [
+                (
+                    "src/a.rs".to_string(),
+                    Some(10),
+                    "tenth\neleventh".to_string(),
+                    false
+                ),
+                (
+                    "src/a.rs".to_string(),
+                    Some(2),
+                    "second\nthird".to_string(),
+                    false
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn active_checkpoint_points_edits_at_visible_rows() {
         let facts = CheckpointFacts {
@@ -6328,6 +6498,7 @@ mod tests {
                 end_line: Some(20),
                 lines: 11,
                 content: "let value = 1;".to_string(),
+                changed_since_viewed: false,
             }],
             ..CheckpointFacts::default()
         };
@@ -6353,8 +6524,7 @@ mod tests {
         assert_eq!(read_content(text, "src/b.rs"), "fn b() {}");
         assert_eq!(read_content(text, "missing.rs"), "");
 
-        let long =
-            "--- min.js ---\n[Lines: 1-2 of 2]\n1\t[line of 90000 chars not shown]\n2\tlet x = 1;";
+        let long = "--- min.js ---\n[Lines: 1-2 of 2]\n1\t[line of 90000 chars not shown; it starts \"!function(e)\"]\n2\tlet x = 1;";
         assert_eq!(read_content(long, "min.js"), "let x = 1;");
     }
 

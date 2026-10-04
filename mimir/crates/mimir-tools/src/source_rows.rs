@@ -9,9 +9,11 @@ pub(crate) const MAX_PREVIEW_CHARS: usize = 16 * 1024;
 pub(crate) const MAX_PREVIEW_LINES: usize = 240;
 pub(crate) const PREVIEW_METADATA_RESERVE: usize = 256;
 /// Grep and edit-error rows longer than this many characters show their
-/// length instead of their content; read pages hide only a row too long for
-/// the page.
+/// start and length instead of their content; read pages hide only a row too
+/// long for the page.
 pub(crate) const MAX_ROW_CHARS: usize = 2_000;
+/// Characters of a hidden row's start that its marker quotes.
+const HIDDEN_ROW_START_CHARS: usize = 30;
 
 /// What follows the number of a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +36,8 @@ impl RowMark {
     }
 }
 
-/// The row for 1-based line `number`, or its length when the line is longer
-/// than [`MAX_ROW_CHARS`].
+/// The row for 1-based line `number`, or its start and length when the line
+/// is longer than [`MAX_ROW_CHARS`].
 pub(crate) fn row(number: usize, mark: RowMark, line: &str) -> String {
     if line.len() > MAX_ROW_CHARS && line.chars().count() > MAX_ROW_CHARS {
         hidden_row(number, mark, line)
@@ -44,21 +46,34 @@ pub(crate) fn row(number: usize, mark: RowMark, line: &str) -> String {
     }
 }
 
-/// The row for 1-based line `number` with its length in place of its text.
+/// The row for 1-based line `number` with its length and quoted start in
+/// place of its text. The quotes escape the start, so the marker is never
+/// mistaken for the line.
 fn hidden_row(number: usize, mark: RowMark, line: &str) -> String {
+    let start = line
+        .chars()
+        .take(HIDDEN_ROW_START_CHARS)
+        .collect::<String>();
     format!(
-        "{number}{}[line of {} chars not shown]",
+        "{number}{}[line of {} chars not shown; it starts {}]",
         mark.as_char(),
-        line.chars().count()
+        line.chars().count(),
+        serde_json::Value::String(start)
     )
 }
 
-/// Whether the text of a row is the length shown in place of a long line.
+/// Whether the text of a row is the marker shown in place of a long line.
 #[must_use]
 pub fn is_hidden_line(text: &str) -> bool {
-    text.strip_prefix("[line of ")
-        .and_then(|rest| rest.strip_suffix(" chars not shown]"))
-        .is_some_and(|count| !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()))
+    let Some(rest) = text.strip_prefix("[line of ") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0
+        && rest[digits..]
+            .strip_prefix(" chars not shown; it starts ")
+            .and_then(|quoted| quoted.strip_suffix(']'))
+            .is_some_and(|quoted| serde_json::from_str::<String>(quoted).is_ok())
 }
 
 /// The number, mark and text of `line`, when it is a row.

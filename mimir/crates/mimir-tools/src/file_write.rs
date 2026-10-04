@@ -4,6 +4,7 @@ use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
     ToolContext, ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolPreviewPolicy,
     ToolResult, ToolRetryPolicy, file_access,
+    path_guidance::workspace_display,
     text::{LineEnding, split_file_text},
     tool_primitives::fs as pfs,
 };
@@ -116,11 +117,11 @@ impl Tool for WriteFileTool {
                     &content,
                     FileContextSource::MimirEdited,
                 );
-                let display_path = path.display().to_string();
+                let display_path = workspace_display(&path, &ctx.working_dir);
                 ToolResult::success(format!("{action} file: {display_path}")).with_output_profile(
                     ToolOutputProfile::FileChange(FileChangeProfile::single(
                         FileChangeFile::from_text_diff(
-                            &input.path,
+                            &display_path,
                             status,
                             before.as_deref().unwrap_or(""),
                             &content,
@@ -170,7 +171,7 @@ mod tests {
         let result = WriteFileTool
             .execute(
                 serde_json::json!({
-                    "path": "nested/sample.txt",
+                    "path": "./nested/sample.txt",
                     "content": "created\n"
                 }),
                 &ctx,
@@ -178,6 +179,8 @@ mod tests {
             .await;
 
         assert!(!result.is_error, "{}", result.content);
+        // Named as read_file and grep name it, whatever the spelling of the input.
+        assert_eq!(result.content, "Created file: nested/sample.txt");
         assert_eq!(
             tokio::fs::read_to_string(&path)
                 .await
