@@ -110,7 +110,12 @@ fn plan_review_full_tabs_revision_and_save_remain_operable() {
     // Save-and-stop is the third action, not an implementation request.
     tui.send(b"\t\t");
     tui.send(ENTER);
-    wait_for_saved_plan(&tui);
+    let saved = wait_for_saved_plan(&tui);
+    println!("=== saved plan composer ===\n{saved}");
+    assert!(
+        !saved.contains("Working"),
+        "saved plan is still working:\n{saved}"
+    );
     tui.send(CTRL_P);
     // The full view keeps the previously selected Delivery tab across save.
     tui.wait_for_screen("DELIVERY_BODY_1");

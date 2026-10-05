@@ -11,7 +11,15 @@ impl App {
         self.sync_input_mode_to_session_mode(self.session.mode);
         self.refresh_status_from_session();
         if self.controller().is_busy() {
-            self.state.view.begin_stream();
+            let executing = self.session.stream_kind.is_some()
+                || self.pending_shell_command.is_some()
+                || self
+                    .pending_compression
+                    .as_ref()
+                    .is_some_and(|pending| pending.session_id == self.session.config.id);
+            if executing && !self.state.view.is_streaming {
+                self.state.view.begin_stream();
+            }
             if let Some(request) = self
                 .session
                 .runtime_state

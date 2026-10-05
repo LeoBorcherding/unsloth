@@ -397,7 +397,9 @@ fn build_prompt_projection(
     cursor_visible: bool,
 ) -> PromptProjection {
     let DataCursor(cursor_row, cursor_col) = composer.textarea().cursor();
-    let options = WrapOptions::new(usize::from(content_width.max(1))).preserve_break_spaces();
+    let options = WrapOptions::new(usize::from(content_width.max(1)))
+        .preserve_break_spaces()
+        .greedy();
     let mut line_start = 0usize;
     let mut lines = Vec::new();
     let mut visual_rows = Vec::new();
@@ -876,6 +878,30 @@ mod tests {
                 expected_lines: &["first", "second "],
                 cursor_line: 1,
             },
+            Case {
+                label: "exact-width breakspace fills the row without a phantom wrap",
+                text: "abc   abc",
+                width: 6,
+                paste: false,
+                expected_lines: &["abc   ", "abc "],
+                cursor_line: 1,
+            },
+            Case {
+                label: "hyphenated word preserves the wrapped cursor",
+                text: "hello-world",
+                width: 6,
+                paste: false,
+                expected_lines: &["hello-", "world "],
+                cursor_line: 1,
+            },
+            Case {
+                label: "wide unicode cursor lands on the wrapped row",
+                text: "界界界界",
+                width: 4,
+                paste: false,
+                expected_lines: &["界界", "界界", " "],
+                cursor_line: 2,
+            },
         ];
 
         for case in cases {
@@ -976,5 +1002,27 @@ mod tests {
         assert_eq!(prompt.cursor_byte_offset(), Some("界界".len()));
         assert!(move_vertical(&mut prompt, PromptVerticalDirection::Down));
         assert_eq!(prompt.cursor_byte_offset(), Some("界界界界".len()));
+    }
+
+    #[test]
+    fn appended_word_does_not_move_completed_words_off_their_row() {
+        let mut prompt = PromptComposer::new();
+        prompt.insert_str("one two three four five six x hel");
+        let before = projected_lines(&prompt, 33);
+        assert_eq!(
+            before.lines.iter().map(line_text).collect::<Vec<_>>(),
+            ["one two three four five six x hel", " "]
+        );
+        assert_eq!(before.cursor_line, Some(1));
+
+        prompt.insert_str(" world");
+        let after = projected_lines(&prompt, 33);
+        assert_eq!(
+            after.lines.iter().map(line_text).collect::<Vec<_>>(),
+            ["one two three four five six x hel", "world "]
+        );
+        assert_eq!(after.cursor_line, Some(1));
+        assert_eq!(after.visual_rows[0].source_range, 0..33);
+        assert_eq!(after.visual_rows[1].source_range, 34..39);
     }
 }

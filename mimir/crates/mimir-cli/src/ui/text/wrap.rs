@@ -22,7 +22,7 @@ pub struct WrapOptions {
     initial_indent: String,
     subsequent_indent: String,
     preserve_break_spaces: bool,
-    code: bool,
+    greedy: bool,
 }
 
 impl WrapOptions {
@@ -32,13 +32,13 @@ impl WrapOptions {
             initial_indent: String::new(),
             subsequent_indent: String::new(),
             preserve_break_spaces: false,
-            code: false,
+            greedy: false,
         }
     }
 
-    /// Greedy wrapping keeps earlier code/output rows stable as text is appended.
-    pub fn code(mut self) -> Self {
-        self.code = true;
+    /// Uses first-fit wrapping without inserted hyphens instead of balancing rows.
+    pub fn greedy(mut self) -> Self {
+        self.greedy = true;
         self
     }
 
@@ -85,7 +85,7 @@ pub fn adaptive_wrap_line_with_ranges(line: &Line<'_>, options: &WrapOptions) ->
     let mut textwrap_options = Options::new(options.width)
         .initial_indent(&options.initial_indent)
         .subsequent_indent(&options.subsequent_indent);
-    if options.code {
+    if options.greedy {
         textwrap_options = textwrap_options
             .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit)
             .word_splitter(textwrap::WordSplitter::NoHyphenation);
@@ -403,5 +403,31 @@ mod tests {
 
         assert_eq!(text, ["hello ", "world"]);
         assert_eq!(wrapped[0].spans[1].style, cursor);
+    }
+
+    #[test]
+    fn greedy_wrapping_keeps_earlier_rows_stable_as_words_are_appended() {
+        let options = WrapOptions::new(9).greedy();
+        let before = adaptive_wrap_line(&Line::from("aaaa bbbb cccc"), &options);
+        let after = adaptive_wrap_line(&Line::from("aaaa bbbb cccc dddd"), &options);
+        let before_text = before.iter().map(line_plain_text).collect::<Vec<_>>();
+        let after_text = after.iter().map(line_plain_text).collect::<Vec<_>>();
+
+        assert_eq!(before_text, ["aaaa bbbb", "cccc"]);
+        assert_eq!(after_text, ["aaaa bbbb", "cccc dddd"]);
+        assert_eq!(
+            before_text[0], after_text[0],
+            "the first row must not reflow"
+        );
+    }
+
+    #[test]
+    fn greedy_wrapping_splits_an_unbreakable_word_without_a_hyphen() {
+        let line = Line::from("supercalifragilistic");
+        let wrapped = adaptive_wrap_line(&line, &WrapOptions::new(6).greedy());
+        let text = wrapped.iter().map(line_plain_text).collect::<Vec<_>>();
+
+        assert_eq!(text, ["superc", "alifra", "gilist", "ic"]);
+        assert!(!text.iter().any(|row| row.contains('-')));
     }
 }

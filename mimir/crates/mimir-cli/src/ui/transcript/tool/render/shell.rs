@@ -189,7 +189,7 @@ fn command_lines(
         let linked = LinkedLine::annotate_urls(Line::from(spans));
         let mut wrapped = linked.wrap(
             &WrapOptions::new(usize::from(width))
-                .code()
+                .greedy()
                 .initial_indent(prefix.to_string())
                 .subsequent_indent(COMMAND_CONTINUATION),
         );

@@ -3,6 +3,49 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
+async fn configuration_during_prompt_admission_does_not_start_a_chat_stream() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let controller = app.controller().clone();
+    let admission = controller.acquire_prompt().unwrap();
+    controller
+        .configure(crate::runtime::config::SessionConfigChange {
+            mode: Some(mimir_agent::SessionMode::Build),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(controller.is_busy());
+    assert!(controller.presentation().stream_kind.is_none());
+    app.handle_session_update(Ok((None, crate::runtime::controller::SessionUpdate::State)))
+        .await;
+    assert!(!app.state.view.is_streaming);
+    assert!(app.state.view.stream_started_at.is_none());
+    drop(admission);
+}
+
+#[tokio::test]
+async fn state_refresh_during_a_real_stream_preserves_cancellation_and_start_time() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+
+    app.submit_prompt(prompt_submission("keep timer")).await;
+    wait_for_active_session_entry(&mut app).await;
+    assert!(app.state.view.is_streaming);
+
+    app.state.view.mark_cancelling_stream();
+    let started_at = app.state.view.stream_started_at;
+
+    app.handle_session_update(Ok((None, crate::runtime::controller::SessionUpdate::State)))
+        .await;
+
+    assert!(app.state.view.is_streaming);
+    assert!(app.state.view.is_cancelling_stream());
+    assert_eq!(app.state.view.stream_started_at, started_at);
+}
+
+#[tokio::test]
 async fn only_parent_agent_runs_activate_task_metrics() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();

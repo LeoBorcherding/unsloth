@@ -45,7 +45,7 @@ pub(in crate::ui::transcript::tool) fn plain_output_lines(
             LinkedLine::annotate_urls(Line::from(Span::styled(normalized, style)))
                 .wrap(
                     &WrapOptions::new(content_width)
-                        .code()
+                        .greedy()
                         .subsequent_indent(" ".repeat(indent)),
                 )
                 .into_iter()

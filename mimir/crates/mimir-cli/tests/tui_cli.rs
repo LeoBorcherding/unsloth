@@ -114,6 +114,30 @@ fn keymaps_card_is_compact_inline_help_in_the_real_tui() {
 }
 
 #[test]
+fn composer_keeps_completed_words_on_their_row_when_typing_the_next_word() {
+    let sandbox = ProcessSandbox::offline("http://127.0.0.1:1/v1");
+    let mut tui = PtyProcess::spawn(&sandbox, &[], 30, 40);
+    tui.wait_for_screen("? keymaps");
+    let first_row = "one two three four five six x hel";
+    tui.type_text(first_row);
+    tui.wait_for_screen(first_row);
+    println!("=== before appending ===\n{}", tui.screen());
+    tui.type_text(" world");
+    tui.wait_for_screen("world");
+    let screen = tui.screen();
+    println!("=== after appending ===\n{screen}");
+    assert!(
+        screen.contains(first_row),
+        "completed words moved:\n{screen}"
+    );
+    tui.send(b"\x15");
+    tui.send(CTRL_C);
+    tui.send(CTRL_C);
+    let output = tui.finish();
+    assert!(!output.contains("cleanup timed out"), "{output}");
+}
+
+#[test]
 fn composer_selection_copies_draft_in_the_real_tui() {
     use base64::Engine as _;
 
