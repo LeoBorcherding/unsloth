@@ -11,6 +11,7 @@ use crate::{
     runtime::{PluginLoaderSnapshot, PluginSelectionPlan},
 };
 use mimir_plugin::{CatalogScan, Frontend, PluginLifetime};
+use mimir_runtime::Retirement;
 
 impl ExtensionInventory {
     pub(crate) fn plugins(
@@ -340,37 +341,30 @@ fn plugin_observation(
                     live.applied.package.version.to_string(),
                 ));
             }
-            status = Some(
-                if live.stuck_retiring.is_some() || live.retiring == Some(true) {
-                    "retiring"
-                } else if live.retiring.is_none() {
-                    "retired"
-                } else if live.failures.is_some() {
-                    "failed"
-                } else if plugin.pending() {
-                    "pending apply"
-                } else if !live.missing_requirements.is_empty() {
-                    "inactive"
-                } else {
-                    "mounted"
-                },
-            );
+            status = Some(match &live.retirement {
+                Some(Retirement::Pending) => "retiring",
+                Some(Retirement::Clean) => "retired",
+                Some(Retirement::Failed(_)) => "retirement failed",
+                None if live.failures.is_some() => "failed",
+                None if plugin.pending() => "pending apply",
+                None if !live.missing_requirements.is_empty() => "inactive",
+                None => "mounted",
+            });
             if !live.missing_requirements.is_empty() {
                 details.push(ExtensionDetail::Field(
                     "Waiting for",
                     live.missing_requirements.join(", "),
                 ));
             }
-            details.extend(
-                live.stuck_retiring
-                    .iter()
-                    .cloned()
-                    .map(ExtensionDetail::Issue),
-            );
+            let retirement_failures = match &live.retirement {
+                Some(Retirement::Failed(failures)) => failures.as_slice(),
+                _ => &[],
+            };
             details.extend(
                 live.failures
                     .iter()
                     .flatten()
+                    .chain(retirement_failures)
                     .map(|failure| ExtensionDetail::Issue(failure.message().to_owned())),
             );
         } else if plugin.desired.is_some() {

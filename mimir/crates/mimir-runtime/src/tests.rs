@@ -8,7 +8,7 @@ use tokio::time::timeout;
 
 use crate::{
     ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, ComponentSpec, Context,
-    ContextError, DiagnosticStage, Effect, MountHandle, MountId, ServiceKey, UseGate,
+    ContextError, DiagnosticStage, Effect, MountHandle, MountId, Retirement, ServiceKey, UseGate,
 };
 
 const REGISTRY: ServiceKey<Registry> = ServiceKey::new("tests.registry");
@@ -1312,7 +1312,7 @@ async fn retirement_excludes_new_calls_and_drains_all_admitted_use_kinds() {
 }
 
 #[tokio::test]
-async fn retirement_deadline_retains_an_inspectable_retryable_mount() {
+async fn retirement_deadline_keeps_recovery_owned_until_a_later_request() {
     let context = Context::with_retirement_timeout(Duration::from_millis(20));
     let component = Arc::new(QuiescenceComponent::default());
     let mount = context
@@ -1327,19 +1327,23 @@ async fn retirement_deadline_retains_an_inspectable_retryable_mount() {
         .expect("use gate");
     let lease = gate.acquire().expect("in-flight call");
 
-    context.retire(mount.id()).await;
-
-    let stuck = mount
-        .stuck_retiring()
-        .await
-        .expect("timed-out mount remains inspectable");
-    assert!(stuck.contains("deadline expired"), "{stuck}");
+    assert_eq!(context.retire(mount.id()).await, Some(Retirement::Pending));
+    assert_eq!(mount.retirement().await, Some(Retirement::Pending));
+    assert_eq!(mount.retire().await, Retirement::Pending);
+    assert!(
+        matches!(
+            mount.revise().await,
+            Err(ContextError::RetirementIncomplete { mount: id }) if id == mount.id()
+        ),
+        "pending recovery cannot be bypassed by revision"
+    );
     assert!(*component.live.lock().expect("live lock"));
 
     drop(lease);
-    context.retire(mount.id()).await;
-    assert!(mount.stuck_retiring().await.is_none());
+    assert_eq!(mount.retire().await, Retirement::Clean);
     assert!(!*component.live.lock().expect("live lock"));
+    assert_eq!(mount.retirement().await, Some(Retirement::Clean));
+    assert_eq!(context.retire(mount.id()).await, None);
 }
 
 #[tokio::test]
@@ -1818,4 +1822,378 @@ async fn optional_service_activates_without_it_and_follows_its_provider() {
     )
     .await;
     context.shutdown().await;
+}
+
+struct FailingRecovery {
+    label: &'static str,
+    recovered: Trace,
+}
+
+#[async_trait]
+impl Component for FailingRecovery {
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        for fails in [false, true] {
+            let label = self.label;
+            let recovered = self.recovered.clone();
+            scope
+                .install(Effect::new(move |_| async move {
+                    Ok::<_, BoxError>(AppliedEffect::new((), move || async move {
+                        if fails {
+                            push(&recovered, format!("{label}:failed"));
+                            Err::<(), BoxError>(
+                                std::io::Error::other(format!("{label} recovery failed")).into(),
+                            )
+                        } else {
+                            push(&recovered, format!("{label}:recovered"));
+                            Ok(())
+                        }
+                    }))
+                }))
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn recovery_messages(retirement: &Retirement) -> Vec<String> {
+    let Retirement::Failed(failures) = retirement else {
+        panic!("expected failed recovery, got {retirement:?}");
+    };
+    assert!(
+        failures
+            .iter()
+            .all(|failure| failure.stage() == DiagnosticStage::Recovery),
+        "{failures:?}"
+    );
+    failures
+        .iter()
+        .map(|failure| failure.message().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn failed_recovery_is_retained_after_removal_and_repeated_retirement() {
+    let context = Context::new();
+    let recovered = Trace::default();
+    let clean = context
+        .mount(Arc::new(QuiescenceComponent::default()))
+        .await
+        .expect("clean mount");
+    let failed = context
+        .mount(Arc::new(FailingRecovery {
+            label: "failed",
+            recovered: recovered.clone(),
+        }))
+        .await
+        .expect("failing mount");
+
+    assert_eq!(clean.retire().await, Retirement::Clean);
+    let outcome = failed.retire().await;
+    assert_eq!(recovery_messages(&outcome), ["failed recovery failed"]);
+    let Retirement::Failed(failures) = &outcome else {
+        unreachable!()
+    };
+    assert_eq!(failures[0].mount(), failed.id());
+    assert_eq!(
+        *recovered.lock().expect("recovery trace"),
+        ["failed:failed", "failed:recovered"]
+    );
+    assert_eq!(failed.retire().await, outcome);
+    assert_eq!(failed.retirement().await, Some(outcome));
+    assert_eq!(clean.retirement().await, Some(Retirement::Clean));
+    assert_eq!(context.retire(failed.id()).await, None);
+}
+
+#[tokio::test]
+async fn revision_after_failed_recovery_reports_the_predecessor_failure() {
+    let context = Context::new();
+    let clean = context
+        .mount(Arc::new(QuiescenceComponent::default()))
+        .await
+        .expect("clean mount");
+    let failed = context
+        .mount(Arc::new(FailingRecovery {
+            label: "revised",
+            recovered: Trace::default(),
+        }))
+        .await
+        .expect("failing mount");
+
+    let (_, clean_predecessor) = clean.revise().await.expect("clean revision");
+    assert_eq!(clean_predecessor, Retirement::Clean);
+    let (replacement, predecessor) = failed.revise().await.expect("deliberate revision");
+    assert_eq!(recovery_messages(&predecessor), ["revised recovery failed"]);
+    assert_eq!(failed.retirement().await, Some(predecessor));
+    assert_ne!(replacement.id(), failed.id());
+    assert_eq!(replacement.failure().await, None);
+}
+
+#[tokio::test]
+async fn descendant_recovery_failure_fails_the_withdrawn_parent_activation() {
+    let registry = Registry::default();
+    let (context, provider) = context_with_registry(registry.clone()).await;
+    let recovered = Trace::default();
+    let parent = context
+        .mount(Arc::new(Parent {
+            child: Arc::new(FailingRecovery {
+                label: "child",
+                recovered: recovered.clone(),
+            }),
+            output: Arc::new(Mutex::new(None)),
+        }))
+        .await
+        .expect("parent mount");
+
+    assert_eq!(provider.retire().await, Retirement::Clean);
+
+    assert_eq!(
+        *recovered.lock().expect("recovery trace"),
+        ["child:failed", "child:recovered"]
+    );
+    assert_eq!(registry.recovered_labels(), ["parent"]);
+    let failure = parent
+        .failure()
+        .await
+        .expect("a descendant inverse failure must fail the owning activation");
+    assert!(
+        failure.iter().any(|diagnostic| {
+            diagnostic.stage() == DiagnosticStage::Recovery
+                && diagnostic.mount() != parent.id()
+                && diagnostic.message() == "child recovery failed"
+        }),
+        "{failure:?}"
+    );
+    assert_eq!(
+        recovery_messages(&parent.retire().await),
+        ["child recovery failed"]
+    );
+}
+
+#[tokio::test]
+async fn retiring_a_parent_reports_descendant_recovery_failure() {
+    let registry = Registry::default();
+    let (context, _provider) = context_with_registry(registry.clone()).await;
+    let parent = |child: Arc<dyn Component>| Parent {
+        child,
+        output: Arc::new(Mutex::new(None)),
+    };
+    let clean = context
+        .mount(Arc::new(parent(Arc::new(QuiescenceComponent::default()))))
+        .await
+        .expect("clean parent");
+    let failed = context
+        .mount(Arc::new(parent(Arc::new(FailingRecovery {
+            label: "descendant",
+            recovered: Trace::default(),
+        }))))
+        .await
+        .expect("failing parent");
+
+    assert_eq!(clean.retire().await, Retirement::Clean);
+    let outcome = failed.retire().await;
+    assert_eq!(recovery_messages(&outcome), ["descendant recovery failed"]);
+    let Retirement::Failed(failures) = &outcome else {
+        unreachable!()
+    };
+    assert_ne!(failures[0].mount(), failed.id());
+    assert_eq!(registry.recovered_labels(), ["parent", "parent"]);
+}
+
+#[tokio::test]
+async fn shutdown_reports_pending_recovery_then_the_retained_failure() {
+    let context = Context::with_retirement_timeout(Duration::from_millis(20));
+    let blocked = Arc::new(QuiescenceComponent::default());
+    context.mount(blocked.clone()).await.expect("blocked mount");
+    let failed = context
+        .mount(Arc::new(FailingRecovery {
+            label: "shutdown",
+            recovered: Trace::default(),
+        }))
+        .await
+        .expect("failing mount");
+    let lease = blocked
+        .gate
+        .lock()
+        .expect("gate lock")
+        .clone()
+        .expect("use gate")
+        .acquire()
+        .expect("in-flight call");
+
+    assert_eq!(context.shutdown().await, Retirement::Pending);
+    assert!(*blocked.live.lock().expect("live lock"));
+    assert!(matches!(
+        context
+            .mount(Arc::new(QuiescenceComponent::default()))
+            .await,
+        Err(ContextError::ShuttingDown)
+    ));
+
+    drop(lease);
+    let outcome = context.shutdown().await;
+    assert_eq!(recovery_messages(&outcome), ["shutdown recovery failed"]);
+    assert!(!*blocked.live.lock().expect("live lock"));
+    assert_eq!(context.shutdown().await, outcome);
+    assert_eq!(failed.retirement().await, Some(outcome));
+}
+
+#[tokio::test]
+async fn restarted_mount_keeps_failed_recovery_in_its_retirement_outcome() {
+    let context = Context::new();
+    let recovered = Trace::default();
+    let mount = context
+        .mount(Arc::new(FailingRecovery {
+            label: "restarted",
+            recovered: recovered.clone(),
+        }))
+        .await
+        .expect("failing mount");
+
+    mount.carrier_failed("guest instance lost").await;
+    let failure = mount.failure().await.expect("carrier failure");
+    assert!(
+        failure
+            .iter()
+            .any(|diagnostic| diagnostic.stage() == DiagnosticStage::Recovery)
+    );
+    assert!(mount.restart().await);
+    assert_eq!(mount.failure().await, None);
+
+    assert_eq!(
+        recovery_messages(&mount.retire().await),
+        ["restarted recovery failed", "restarted recovery failed"]
+    );
+    assert_eq!(recovered.lock().expect("recovery trace").len(), 4);
+}
+
+#[tokio::test]
+async fn retirement_aggregation_keeps_failures_in_order_and_pending_dominant() {
+    let combined = |outcomes: Vec<Retirement>| outcomes.into_iter().collect::<Retirement>();
+    let context = Context::new();
+    let mut failed = Vec::new();
+    for label in ["first", "second"] {
+        let mount = context
+            .mount(Arc::new(FailingRecovery {
+                label,
+                recovered: Trace::default(),
+            }))
+            .await
+            .expect("failing mount");
+        failed.push(mount.retire().await);
+    }
+    let [first, second] = [failed[0].clone(), failed[1].clone()];
+    let failures = |outcome: &Retirement| match outcome {
+        Retirement::Failed(failures) => failures.clone(),
+        other => panic!("expected failed recovery, got {other:?}"),
+    };
+
+    assert_eq!(combined(Vec::new()), Retirement::Clean);
+    assert_eq!(
+        combined(vec![Retirement::Clean, Retirement::Clean]),
+        Retirement::Clean
+    );
+    assert_eq!(
+        combined(vec![
+            Retirement::Clean,
+            Retirement::Failed(Vec::new()),
+            Retirement::Clean,
+        ]),
+        Retirement::Failed(Vec::new()),
+        "a failed retirement without diagnostics is never relabeled clean"
+    );
+    assert_eq!(
+        combined(vec![first.clone(), Retirement::Clean, second.clone()]),
+        Retirement::Failed([failures(&first), failures(&second)].concat())
+    );
+    assert_eq!(
+        combined(vec![
+            second.clone(),
+            Retirement::Failed(Vec::new()),
+            first.clone()
+        ]),
+        Retirement::Failed([failures(&second), failures(&first)].concat())
+    );
+    assert_eq!(
+        combined(vec![
+            first.clone(),
+            Retirement::Pending,
+            Retirement::Failed(Vec::new())
+        ]),
+        Retirement::Pending
+    );
+    assert_eq!(
+        combined(vec![Retirement::Clean, Retirement::Pending]),
+        Retirement::Pending
+    );
+}
+
+/// Fails recovery once its admitted uses drain.
+#[derive(Default)]
+struct BlockedFailure {
+    gate: Mutex<Option<UseGate>>,
+}
+
+#[async_trait]
+impl Component for BlockedFailure {
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .install(Effect::new(|_| async {
+                Ok::<_, BoxError>(AppliedEffect::new((), || async {
+                    Err::<(), BoxError>(std::io::Error::other("detached recovery failed").into())
+                }))
+            }))
+            .await?;
+        *self.gate.lock().expect("gate lock") = Some(scope.use_gate().await?);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn shutdown_reports_each_detached_root_once_but_not_retired_revisions() {
+    let context = Context::with_retirement_timeout(Duration::from_millis(20));
+    let failing = |label| {
+        Arc::new(FailingRecovery {
+            label,
+            recovered: Trace::default(),
+        })
+    };
+    let revised = context.mount(failing("revised")).await.expect("revised");
+    assert_eq!(
+        recovery_messages(&revised.retire().await),
+        ["revised recovery failed"],
+        "a retiring caller reports its own outcome"
+    );
+    context
+        .mount(failing("equal"))
+        .await
+        .expect("detached")
+        .detach()
+        .await;
+    let blocked = Arc::new(BlockedFailure::default());
+    let pending = context.mount(blocked.clone()).await.expect("pending");
+    let lease = blocked
+        .gate
+        .lock()
+        .expect("gate lock")
+        .clone()
+        .expect("use gate")
+        .acquire()
+        .expect("in-flight call");
+    pending.detach().await;
+    context.mount(failing("equal")).await.expect("mounted");
+
+    assert_eq!(context.shutdown().await, Retirement::Pending);
+    drop(lease);
+    let outcome = context.shutdown().await;
+    assert_eq!(
+        recovery_messages(&outcome),
+        [
+            "equal recovery failed",
+            "detached recovery failed",
+            "equal recovery failed"
+        ],
+        "a detached root still mounted at shutdown is reported once, and \
+         equal diagnostics of distinct mounts are both kept"
+    );
+    assert_eq!(context.shutdown().await, outcome);
 }

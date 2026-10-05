@@ -6,10 +6,18 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
 pub const INSTALL_RECEIPT_FILE_NAME: &str = ".mimir-install.json";
+
+#[cfg(test)]
+pub(super) fn interrupt_publication(point: &str) {
+    if std::env::var("MIMIR_TEST_PUBLICATION_INTERRUPT").as_deref() == Ok(point) {
+        std::process::exit(73);
+    }
+}
 
 /// Host-written provenance, not a second package manifest or compatibility gate.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -55,6 +63,7 @@ pub(super) fn catalog_lock(root: &Path) -> Result<fs::File, String> {
         .map_err(|e| format!("cannot open catalog lock: {e}"))?;
     file.lock_exclusive()
         .map_err(|e| format!("cannot lock catalog: {e}"))?;
+    super::transaction::recover_catalog(root)?;
     Ok(file)
 }
 
@@ -92,7 +101,13 @@ pub(super) fn prepare_receipt(
 ) -> Result<(), String> {
     if let Some(receipt) = receipt {
         let bytes = serde_json::to_vec_pretty(receipt).map_err(|e| e.to_string())?;
-        fs::write(staged.join(INSTALL_RECEIPT_FILE_NAME), bytes)
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(staged.join(INSTALL_RECEIPT_FILE_NAME))
+            .map_err(|e| format!("cannot create install receipt: {e}"))?;
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
             .map_err(|e| format!("cannot write install receipt: {e}"))?;
     }
     Ok(())
@@ -134,14 +149,21 @@ impl PluginRuntime {
         let _lock = catalog_lock(&root)?;
         let target = installed_package_path(&root, id)?
             .ok_or_else(|| format!("no installed package with identity {id}"))?;
-        let transaction = tempfile::Builder::new()
-            .prefix(".mimir-plugin-remove-")
-            .tempdir_in(root.parent().unwrap_or_else(|| Path::new(".")))
-            .map_err(|e| e.to_string())?;
-        fs::rename(&target, transaction.path().join(id))
-            .map_err(|e| format!("cannot remove package: {e}"))?;
-        transaction
-            .close()
-            .map_err(|e| format!("package removed but temporary byte cleanup failed: {e}"))
+        let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+        let transaction = super::transaction::Transaction::begin(
+            &root,
+            &target,
+            id,
+            super::transaction::Mutation::Remove,
+        )?;
+        match transaction.publish().and_then(|()| transaction.commit()) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                transaction
+                    .recover()
+                    .map_err(|recovery| format!("{error}; package recovery failed: {recovery}"))?;
+                Err(error)
+            }
+        }
     }
 }

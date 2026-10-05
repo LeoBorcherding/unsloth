@@ -168,23 +168,35 @@ def main() -> int:
             )
         bundle.extractall(WORK / "extracted")
     sdk = WORK / "extracted" / f"mimir-plugin-sdk-{SDK_VERSION}"
-    fixture = WORK / "external-counter"
-    # Cargo excludes nested packages, so copy the standalone template separately.
-    shutil.copytree(ROOT / "crates/mimir-plugin-sdk/template", fixture)
-    manifest = fixture / "Cargo.toml"
-    text = manifest.read_text()
-    dependency = tomllib.loads(text)["dependencies"]["mimir-plugin-sdk"]
-    if dependency != SDK_VERSION:
-        raise RuntimeError(
-            f"template SDK dependency {dependency!r} differs from package {SDK_VERSION}"
-        )
-    text = text.replace(
-        f'mimir-plugin-sdk = "{SDK_VERSION}"',
-        f'mimir-plugin-sdk = {{ path = {json.dumps(sdk.as_posix())} }}',
+    cli = build_host_cli()
+    tool_home = Path.home()
+    cli_env = dict(
+        os.environ,
+        HOME=str(WORK / "home"),
+        CARGO_HOME=os.environ.get("CARGO_HOME", str(tool_home / ".cargo")),
+        RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(tool_home / ".rustup")),
+        MIMIR_CODING_AGENT_DIR=str(WORK / "agent"),
+        MIMIR_DISABLE_MODELS_FETCH="1",
     )
-    if (ROOT / "crates/mimir-plugin-sdk").as_posix() in text:
-        raise RuntimeError("external fixture references the SDK source checkout")
-    manifest.write_text(text)
+    if os.name == "nt":
+        cli_env.update(
+            USERPROFILE=cli_env["HOME"],
+            APPDATA=str(WORK / "home/AppData/Roaming"),
+            LOCALAPPDATA=str(WORK / "home/AppData/Local"),
+        )
+    Path(cli_env["HOME"]).mkdir()
+    Path(cli_env["MIMIR_CODING_AGENT_DIR"]).mkdir()
+    fixture = WORK / "external-counter"
+    run([cli, "plugin", "new", fixture, "--sdk", sdk], env=cli_env)
+    dependency = tomllib.loads((fixture / "Cargo.toml").read_text())["dependencies"]["mimir-plugin-sdk"]
+    if (
+        set(dependency) != {"version", "path"}
+        or dependency["version"] != f"={SDK_VERSION}"
+        or not Path(dependency["path"]).samefile(sdk)
+    ):
+        raise RuntimeError(f"scaffold selected unexpected SDK: {dependency}")
+    if "Cargo.lock" in (fixture / ".gitignore").read_text():
+        raise RuntimeError("scaffold ignores its reproducible lockfile")
 
     external_target = WORK / "build"
     env = dict(os.environ, CARGO_BUILD_JOBS="4", CARGO_TARGET_DIR=str(external_target))
@@ -196,12 +208,15 @@ def main() -> int:
         capture=True,
     ).stdout)
     sdk_package = next(package for package in metadata["packages"] if package["name"] == "mimir-plugin-sdk")
-    if not Path(sdk_package["manifest_path"]).is_relative_to(sdk):
+    if not Path(sdk_package["manifest_path"]).parent.samefile(sdk):
         raise RuntimeError(f"SDK resolved outside extracted package: {sdk_package['manifest_path']}")
+    lock = (fixture / "Cargo.lock").read_bytes()
     run([
         "cargo", "build", "--locked", "--target", "wasm32-wasip2", "--release",
     ], cwd=fixture, env=env)
-    artifact = external_target / "wasm32-wasip2/release/mimir_counter.wasm"
+    if (fixture / "Cargo.lock").read_bytes() != lock:
+        raise RuntimeError("locked scaffold build changed Cargo.lock")
+    artifact = external_target / "wasm32-wasip2/release/external_counter.wasm"
     run(["wasm-tools", "validate", artifact])
     shutil.copy2(artifact, fixture / "plugin.wasm")
 
@@ -215,8 +230,8 @@ def main() -> int:
     shutil.copytree(ROOT / "tools/quality/fixtures/external-frontend", frontend)
     frontend_manifest = frontend / "Cargo.toml"
     frontend_manifest.write_text(frontend_manifest.read_text().replace(
-        f'mimir-plugin-sdk = "{SDK_VERSION}"',
-        f'mimir-plugin-sdk = {{ path = {json.dumps(sdk.as_posix())} }}',
+        f'mimir-plugin-sdk = "={SDK_VERSION}"',
+        f'mimir-plugin-sdk = {{ version = "={SDK_VERSION}", path = {json.dumps(sdk.as_posix())} }}',
     ))
     run(["cargo", "generate-lockfile"], cwd=frontend, env=env)
     frontend_metadata = json.loads(run(
@@ -224,41 +239,21 @@ def main() -> int:
         cwd=frontend, env=env, capture=True,
     ).stdout)
     resolved_sdk = next(p for p in frontend_metadata["packages"] if p["name"] == "mimir-plugin-sdk")
-    if not Path(resolved_sdk["manifest_path"]).is_relative_to(sdk):
+    if not Path(resolved_sdk["manifest_path"]).parent.samefile(sdk):
         raise RuntimeError("frontend resolved SDK outside extracted package")
     run(["cargo", "build", "--locked", "--target", "wasm32-wasip2", "--release"], cwd=frontend, env=env)
     frontend_artifact = external_target / "wasm32-wasip2/release/external_frontend.wasm"
     run(["wasm-tools", "validate", frontend_artifact])
     shutil.copy2(frontend_artifact, frontend / "plugin.wasm")
 
-    cli = build_host_cli()
-
-    tool_home = Path.home()
-
-    cli_env = dict(
-        os.environ,
-        HOME=str(WORK / "home"),
-
-        CARGO_HOME=os.environ.get("CARGO_HOME", str(tool_home / ".cargo")),
-        RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(tool_home / ".rustup")),
-        MIMIR_CODING_AGENT_DIR=str(WORK / "agent"),
-    )
-    if os.name == "nt":
-        cli_env.update(
-            USERPROFILE=cli_env["HOME"],
-            APPDATA=str(WORK / "home/AppData/Roaming"),
-            LOCALAPPDATA=str(WORK / "home/AppData/Local"),
-        )
-    Path(cli_env["HOME"]).mkdir()
-    Path(cli_env["MIMIR_CODING_AGENT_DIR"]).mkdir()
     checked = run([cli, "plugin", "check", fixture], env=cli_env, capture=True)
-    if "Compatible: example.counter 0.1.0" not in checked.stdout:
+    if "Compatible: local.external-counter 0.1.0" not in checked.stdout:
         raise RuntimeError(checked.stdout + checked.stderr)
     run([cli, "plugin", "install", fixture], env=cli_env)
     run([cli, "plugin", "check", frontend], env=cli_env)
     run([cli, "plugin", "install", frontend], env=cli_env)
     listed = run([cli, "plugin", "list"], env=cli_env, capture=True)
-    if "example.counter 0.1.0 [compatible]" not in listed.stdout:
+    if "local.external-counter (external-counter) 0.1.0 [compatible]" not in listed.stdout:
         raise RuntimeError(listed.stdout + listed.stderr)
     frontend_env = {
         "HOME": cli_env["HOME"],
@@ -275,7 +270,7 @@ def main() -> int:
     try:
         frontend_counter_smoke(cli, fixture, frontend_env)
     finally:
-        run([cli, "plugin", "remove", "example.counter"], env=cli_env)
+        run([cli, "plugin", "remove", "local.external-counter"], env=cli_env)
         run([cli, "plugin", "remove", "example.external-frontend"], env=cli_env)
         final_list = run([cli, "plugin", "list"], env=cli_env, capture=True)
         if "No plugins installed." not in final_list.stdout:

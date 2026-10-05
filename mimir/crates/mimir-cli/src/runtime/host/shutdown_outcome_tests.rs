@@ -2296,6 +2296,7 @@ async fn unsettled_controller_cleanup_is_retained_for_retry() {
             subagents_settled: true,
             mcp_settled: true,
             retired_settled: true,
+            composition: mimir_runtime::Retirement::Pending,
         };
         host.force_shutdown_outcomes([incomplete.clone(), incomplete]);
         let attachment = attach_test_host(&runtime, host);
@@ -2729,8 +2730,13 @@ async fn configuration_does_not_wait_for_model_consumer_retirement() {
         "replacement-model"
     );
     // The intentionally stuck consumer is only relevant when the context closes.
-    runtime.close_session(&mut current).await;
-    assert!(consumer.stuck_retiring().await.is_some());
+    let outcome = runtime.close_session(&mut current).await;
+    assert_eq!(outcome.composition, mimir_runtime::Retirement::Pending);
+    assert!(!outcome.completed());
+    assert_eq!(
+        consumer.retirement().await,
+        Some(mimir_runtime::Retirement::Pending)
+    );
 }
 
 #[tokio::test]
@@ -3186,7 +3192,7 @@ async fn unsettled_agent_generation_remains_owned_until_retry_settles() {
 }
 
 #[test]
-fn completion_requires_parent_subagents_and_mcp_to_settle() {
+fn completion_requires_parent_subagents_mcp_and_composition_to_settle() {
     let completed = SessionHostShutdownOutcome::already_completed();
     assert!(completed.completed());
     for outcome in [
@@ -3208,6 +3214,14 @@ fn completion_requires_parent_subagents_and_mcp_to_settle() {
         },
         SessionHostShutdownOutcome {
             retired_settled: false,
+            ..completed.clone()
+        },
+        SessionHostShutdownOutcome {
+            composition: mimir_runtime::Retirement::Pending,
+            ..completed.clone()
+        },
+        SessionHostShutdownOutcome {
+            composition: mimir_runtime::Retirement::Failed(Vec::new()),
             ..completed.clone()
         },
     ] {
@@ -3512,4 +3526,758 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
     assert_eq!(attachment.controller.context_window(), 32_768);
     attachment.release().await.unwrap();
     runtime.shutdown().await.unwrap();
+}
+
+struct CompositionRecovery(Option<&'static str>);
+
+#[async_trait]
+impl Component for CompositionRecovery {
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let failure = self.0;
+        scope
+            .install(mimir_runtime::Effect::new(move |_| async move {
+                Ok::<_, mimir_runtime::BoxError>(mimir_runtime::AppliedEffect::new(
+                    (),
+                    move || async move {
+                        match failure {
+                            Some(message) => Err::<(), mimir_runtime::BoxError>(message.into()),
+                            None => std::future::pending().await,
+                        }
+                    },
+                ))
+            }))
+            .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn failed_composition_recovery_is_reported_by_every_session_shutdown() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let mut host = open_test_host(
+        &runtime,
+        tempdir.path(),
+        "failed-composition",
+        SessionFrontend::Headless,
+    )
+    .await;
+    host.context()
+        .mount(Arc::new(CompositionRecovery(Some(
+            "injected session recovery failure",
+        ))))
+        .await
+        .unwrap();
+
+    let first = host.shutdown().await;
+    assert!(
+        !first.completed(),
+        "a failed composition inverse is not a completed shutdown"
+    );
+    let mimir_runtime::Retirement::Failed(failures) = &first.composition else {
+        panic!("expected failed composition recovery: {first:?}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].message(), "injected session recovery failure");
+    assert!(first.host_completed() && first.mcp_settled && first.retired_settled);
+    let repeated = host.shutdown().await;
+    assert_eq!(
+        repeated, first,
+        "repeated shutdown must keep reporting the failed inverse"
+    );
+    assert_eq!(
+        runtime.close_session(&mut host).await.composition,
+        first.composition
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_composition_recovery_keeps_session_shutdown_incomplete() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let mut host = open_test_host(
+        &runtime,
+        tempdir.path(),
+        "pending-composition",
+        SessionFrontend::Headless,
+    )
+    .await;
+    host.context()
+        .mount(Arc::new(CompositionRecovery(None)))
+        .await
+        .unwrap();
+
+    let outcome = host.shutdown().await;
+    assert!(
+        !outcome.completed(),
+        "composition recovery past its deadline is not a completed shutdown"
+    );
+    assert_eq!(outcome.composition, mimir_runtime::Retirement::Pending);
+}
+
+#[tokio::test]
+async fn controller_release_reports_failed_composition_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let host = open_test_host(&runtime, temp.path(), "released", SessionFrontend::Headless).await;
+    host.context()
+        .mount(Arc::new(CompositionRecovery(Some(
+            "injected controller recovery failure",
+        ))))
+        .await
+        .unwrap();
+    let attachment = attach_test_host(&runtime, host);
+
+    let error = attachment
+        .release()
+        .await
+        .expect_err("failed composition recovery must fail the release");
+    assert!(
+        error.starts_with("session composition recovery failed: ")
+            && error.contains("injected controller recovery failure"),
+        "{error}"
+    );
+    assert!(
+        runtime.sessions.reserve("released").is_err(),
+        "failed recovery keeps the session retry-only"
+    );
+    let error = runtime
+        .shutdown()
+        .await
+        .expect_err("process shutdown keeps reporting the retained failure");
+    assert!(
+        error
+            .to_string()
+            .contains("injected controller recovery failure"),
+        "{error}"
+    );
+}
+
+struct GatedRecovery {
+    release: Arc<tokio::sync::Notify>,
+    recovered: Arc<tokio::sync::Notify>,
+    failure: &'static str,
+}
+
+#[async_trait]
+impl Component for GatedRecovery {
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let release = Arc::clone(&self.release);
+        let recovered = Arc::clone(&self.recovered);
+        let failure = self.failure;
+        scope
+            .install(mimir_runtime::Effect::new(move |_| async move {
+                Ok::<_, mimir_runtime::BoxError>(mimir_runtime::AppliedEffect::new(
+                    (),
+                    move || async move {
+                        release.notified().await;
+                        recovered.notify_one();
+                        Err::<(), mimir_runtime::BoxError>(failure.into())
+                    },
+                ))
+            }))
+            .await?;
+        Ok(())
+    }
+}
+
+async fn detach_as_tui(
+    host: &mut SessionHost,
+    component: Arc<dyn Component>,
+) -> mimir_runtime::MountId {
+    let mount = host.context().mount(component).await.unwrap();
+    let id = mount.id();
+    host.tui_mount = Some(mount);
+    host.detach_tui().await;
+    id
+}
+
+struct RecordedRecovery(Arc<std::sync::atomic::AtomicBool>);
+
+#[async_trait]
+impl Component for RecordedRecovery {
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let recovered = Arc::clone(&self.0);
+        scope
+            .install(mimir_runtime::Effect::new(move |_| async move {
+                Ok::<_, mimir_runtime::BoxError>(mimir_runtime::AppliedEffect::new(
+                    (),
+                    move || async move {
+                        recovered.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok::<(), mimir_runtime::BoxError>(())
+                    },
+                ))
+            }))
+            .await?;
+        Ok(())
+    }
+}
+
+fn composition_failures(outcome: &SessionHostShutdownOutcome) -> Vec<String> {
+    let mimir_runtime::Retirement::Failed(failures) = &outcome.composition else {
+        panic!("expected failed composition recovery: {outcome:?}");
+    };
+    failures
+        .iter()
+        .map(|failure| failure.message().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn detached_tui_recovery_failure_is_reported_by_every_session_shutdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let mut host = open_test_host(
+        &runtime,
+        temp.path(),
+        "detached-failure",
+        SessionFrontend::Headless,
+    )
+    .await;
+    detach_as_tui(
+        &mut host,
+        Arc::new(CompositionRecovery(Some("injected detach failure"))),
+    )
+    .await;
+
+    let first = host.shutdown().await;
+    assert!(!first.completed(), "{first:?}");
+    assert_eq!(composition_failures(&first), ["injected detach failure"]);
+    assert_eq!(host.shutdown().await, first);
+}
+
+#[tokio::test(start_paused = true)]
+async fn detached_tui_recovery_settling_before_shutdown_is_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let mut host = open_test_host(
+        &runtime,
+        temp.path(),
+        "detached-late",
+        SessionFrontend::Headless,
+    )
+    .await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let recovered = Arc::new(tokio::sync::Notify::new());
+    let detached = detach_as_tui(
+        &mut host,
+        Arc::new(GatedRecovery {
+            release: Arc::clone(&release),
+            recovered: Arc::clone(&recovered),
+            failure: "injected late detach failure",
+        }),
+    )
+    .await;
+    release.notify_one();
+    recovered.notified().await;
+    assert_ne!(
+        host.context().retire(detached).await,
+        Some(mimir_runtime::Retirement::Pending),
+        "the detached mount is removed before session shutdown begins"
+    );
+
+    let outcome = host.shutdown().await;
+    assert!(!outcome.completed(), "{outcome:?}");
+    assert_eq!(
+        composition_failures(&outcome),
+        ["injected late detach failure"]
+    );
+}
+
+#[tokio::test]
+async fn pending_detached_tui_recovery_does_not_block_independent_shutdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut host = SessionHost::for_test(isolated_config(temp.path(), "detached-pending"));
+    // A real Context and MCP peer; only the outer retirement deadline is short.
+    host.context = Context::with_retirement_timeout(std::time::Duration::from_millis(200));
+    let peer = McpPeer::start(false).await;
+    host.mcp = connected_mcp(temp.path(), &[("peer", &peer.url)]).await;
+    let independent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    host.context()
+        .mount(Arc::new(RecordedRecovery(Arc::clone(&independent))))
+        .await
+        .unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let recovered = Arc::new(tokio::sync::Notify::new());
+    detach_as_tui(
+        &mut host,
+        Arc::new(GatedRecovery {
+            release: Arc::clone(&release),
+            recovered: Arc::clone(&recovered),
+            failure: "injected pending detach failure",
+        }),
+    )
+    .await;
+
+    let pending = host.shutdown().await;
+    assert!(!pending.completed(), "{pending:?}");
+    assert_eq!(pending.composition, mimir_runtime::Retirement::Pending);
+    assert!(
+        independent.load(std::sync::atomic::Ordering::SeqCst),
+        "pending detached recovery must not keep an independent mount active"
+    );
+    assert!(
+        matches!(
+            host.context()
+                .mount(Arc::new(RecordedRecovery(Arc::default())))
+                .await,
+            Err(mimir_runtime::ContextError::ShuttingDown)
+        ),
+        "session shutdown closes composition admission"
+    );
+    assert!(host.observation_registrations.is_empty());
+    assert!(pending.mcp_settled, "{pending:?}");
+    assert_eq!(peer.deletes(), 1, "MCP peer cleanup is awaited");
+
+    release.notify_one();
+    recovered.notified().await;
+    let settled = host.shutdown().await;
+    assert_eq!(
+        composition_failures(&settled),
+        ["injected pending detach failure"],
+        "a detached mount that settles during shutdown is reported exactly once"
+    );
+    assert_eq!(host.shutdown().await, settled);
+    assert_eq!(peer.deletes(), 1);
+}
+
+fn faulted_open(
+    config: &SessionConfig,
+    connection: Option<Connection>,
+    recovery: CompositionRecovery,
+    parent_error: Option<&'static str>,
+) -> SessionHostOpen {
+    let tool_extensions = mimir_tools::Extensions::default();
+    tool_extensions.insert(OpenFault {
+        component: Arc::new(recovery),
+        parent_error,
+    });
+    SessionHostOpen {
+        session_config: config.clone(),
+        mode: SessionMode::Build,
+        frontend: SessionFrontend::Headless,
+        interactive: false,
+        connection,
+        resolve_default: false,
+        mcp_servers: Vec::new(),
+        require_trace: false,
+        tool_extensions,
+    }
+}
+
+fn assert_identity_retained(runtime: &RuntimeHost, config: &SessionConfig) {
+    assert!(
+        runtime.sessions.reserve(&config.id).is_err(),
+        "unsettled opening cleanup keeps the session identity reserved"
+    );
+    assert!(
+        mimir_memory::SessionLease::try_acquire(&config.dir, &config.id)
+            .unwrap()
+            .is_none(),
+        "unsettled opening cleanup keeps the cross-process lease"
+    );
+}
+
+#[tokio::test]
+async fn failed_parent_build_reports_composition_recovery_and_stays_retry_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let config = SessionConfig::with_id(temp.path(), "failed-parent");
+
+    let error = runtime
+        .open_controller(
+            faulted_open(
+                &config,
+                Some(test_connection()),
+                CompositionRecovery(Some("injected opening recovery failure")),
+                Some("injected parent build failure"),
+            ),
+            false,
+        )
+        .await
+        .expect_err("the parent build failure fails the open")
+        .to_string();
+    assert!(
+        error.contains("injected parent build failure")
+            && error.contains("injected opening recovery failure"),
+        "{error}"
+    );
+    assert_identity_retained(&runtime, &config);
+    let error = runtime
+        .shutdown()
+        .await
+        .expect_err("process shutdown keeps reporting the failed opening cleanup");
+    assert!(
+        error
+            .to_string()
+            .contains("injected opening recovery failure"),
+        "{error}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_parent_build_cleanup_keeps_the_session_identity_and_lease() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let config = SessionConfig::with_id(temp.path(), "pending-parent");
+
+    let error = runtime
+        .open_controller(
+            faulted_open(
+                &config,
+                Some(test_connection()),
+                CompositionRecovery(None),
+                Some("injected parent build failure"),
+            ),
+            false,
+        )
+        .await
+        .expect_err("the parent build failure fails the open")
+        .to_string();
+    assert!(
+        error.contains("injected parent build failure") && error.contains("did not settle"),
+        "{error}"
+    );
+    assert_identity_retained(&runtime, &config);
+}
+
+#[tokio::test]
+async fn failed_session_initialization_reports_composition_recovery_and_stays_retry_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let config = SessionConfig::with_id(temp.path(), "failed-initialization");
+    std::fs::create_dir_all(config.dir.join(format!("{}.jsonl", config.id))).unwrap();
+
+    let error = runtime
+        .open_controller(
+            faulted_open(
+                &config,
+                None,
+                CompositionRecovery(Some("injected initialization recovery failure")),
+                None,
+            ),
+            false,
+        )
+        .await
+        .expect_err("journal initialization fails the open")
+        .to_string();
+    assert!(
+        error.contains("injected initialization recovery failure"),
+        "{error}"
+    );
+    assert_identity_retained(&runtime, &config);
+}
+
+#[tokio::test]
+async fn failed_session_initialization_with_clean_cleanup_releases_the_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let config = SessionConfig::with_id(temp.path(), "clean-initialization");
+    std::fs::create_dir_all(config.dir.join(format!("{}.jsonl", config.id))).unwrap();
+    let request = SessionHostOpen {
+        session_config: config.clone(),
+        mode: SessionMode::Build,
+        frontend: SessionFrontend::Headless,
+        interactive: false,
+        connection: None,
+        resolve_default: false,
+        mcp_servers: Vec::new(),
+        require_trace: false,
+        tool_extensions: mimir_tools::Extensions::default(),
+    };
+
+    let error = runtime
+        .open_controller(request, false)
+        .await
+        .expect_err("journal initialization fails the open")
+        .to_string();
+    assert!(!error.contains("session cleanup also failed"), "{error}");
+    assert!(runtime.sessions.reserve(&config.id).is_ok());
+    assert!(
+        mimir_memory::SessionLease::try_acquire(&config.dir, &config.id)
+            .unwrap()
+            .is_some()
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+fn isolated_config(root: &std::path::Path, id: &str) -> SessionConfig {
+    let mut config = SessionConfig::with_id(root, id);
+    config.dir = root.join("sessions");
+    config.agent_dir = root.join("agent");
+    config
+}
+
+fn session_mcp(servers: &[(&str, &str)]) -> Vec<crate::mcp::SessionMcpServer> {
+    crate::mcp::SessionMcpServer::validate(servers.iter().map(|(name, url)| {
+        (
+            (*name).to_owned(),
+            crate::mcp::SessionMcpTransport::Http {
+                url: (*url).to_owned(),
+                headers: Vec::new(),
+            },
+        )
+    }))
+    .unwrap()
+}
+
+async fn connected_mcp(root: &std::path::Path, servers: &[(&str, &str)]) -> McpRuntime {
+    let (mcp, _, required) =
+        McpRuntime::load_for_session(root.join("agent"), root, true, session_mcp(servers)).unwrap();
+    mcp.connect_required(&required).await.unwrap();
+    mcp
+}
+
+fn required_mcp_open(config: &SessionConfig, servers: &[(&str, &str)]) -> SessionHostOpen {
+    SessionHostOpen {
+        session_config: config.clone(),
+        mode: SessionMode::Build,
+        frontend: SessionFrontend::Headless,
+        interactive: false,
+        connection: None,
+        resolve_default: false,
+        mcp_servers: session_mcp(servers),
+        require_trace: false,
+        tool_extensions: mimir_tools::Extensions::default(),
+    }
+}
+
+fn assert_identity_released(runtime: &RuntimeHost, config: &SessionConfig) {
+    assert!(runtime.sessions.reserve(&config.id).is_ok());
+    assert!(
+        mimir_memory::SessionLease::try_acquire(&config.dir, &config.id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn artifact_ownership_rejection_starts_no_required_mcp_server() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path().join("agent")),
+        SessionFrontend::Headless,
+    );
+    let config = isolated_config(temp.path(), "artifact-owner");
+    let artifacts = config.tool_output_artifact_dir().unwrap();
+    std::fs::create_dir_all(&artifacts).unwrap();
+    std::fs::write(artifacts.join(".session-id"), "another-session").unwrap();
+    let peer = McpPeer::start(false).await;
+
+    let error = runtime
+        .open_controller(
+            required_mcp_open(&config, &[("required", &peer.url)]),
+            false,
+        )
+        .await
+        .expect_err("another session's artifact root rejects the open")
+        .to_string();
+    assert!(error.contains("different session"), "{error}");
+    assert!(
+        peer.requests().is_empty(),
+        "validation must reject before any required MCP server starts: {:?}",
+        peer.requests()
+    );
+    assert_identity_released(&runtime, &config);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_required_mcp_connection_cleans_up_the_connected_peer_before_release() {
+    for (id, failing_cleanup) in [("peer-cleanup-clean", false), ("peer-cleanup-failed", true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = RuntimeHost::new(
+            ConfigStore::from_agent_dir(temp.path().join("agent")),
+            SessionFrontend::Headless,
+        );
+        let config = isolated_config(temp.path(), id);
+        let peer = McpPeer::start(failing_cleanup).await;
+        let refused = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!("http://{}/mcp", listener.local_addr().unwrap())
+        };
+
+        let error = runtime
+            .open_controller(
+                required_mcp_open(&config, &[("alpha", &peer.url), ("beta", &refused)]),
+                false,
+            )
+            .await
+            .expect_err("an unreachable required MCP server fails the open")
+            .to_string();
+        assert!(error.contains("beta"), "{error}");
+        assert_eq!(
+            peer.deletes(),
+            1,
+            "the connected peer is cleaned up before the open returns"
+        );
+        if failing_cleanup {
+            assert!(error.contains("session cleanup also failed"), "{error}");
+            assert_identity_retained(&runtime, &config);
+            assert!(
+                runtime.shutdown().await.is_err(),
+                "process shutdown keeps reporting the unsettled opening cleanup"
+            );
+        } else {
+            assert!(!error.contains("session cleanup also failed"), "{error}");
+            assert_identity_released(&runtime, &config);
+            runtime.shutdown().await.unwrap();
+        }
+    }
+}
+
+/// A real MCP Streamable HTTP peer. Its session DELETE is the peer cleanup a
+/// session awaits; a failing peer answers it with a server error.
+struct McpPeer {
+    url: String,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl McpPeer {
+    async fn start(failing_cleanup: bool) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let received = Arc::clone(&requests);
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(serve_mcp_peer(
+                    stream,
+                    Arc::clone(&received),
+                    failing_cleanup,
+                ));
+            }
+        });
+        Self {
+            url,
+            requests,
+            task,
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn deletes(&self) -> usize {
+        self.requests()
+            .iter()
+            .filter(|request| *request == "DELETE")
+            .count()
+    }
+}
+
+impl Drop for McpPeer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve_mcp_peer(
+    mut stream: tokio::net::TcpStream,
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
+    failing_cleanup: bool,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let header_end = loop {
+        let read = stream.read(&mut buffer).await.unwrap_or(0);
+        if read == 0 {
+            return;
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+        if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end + 4;
+        }
+    };
+    let header = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    let length = header
+        .lines()
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|value| value.trim().parse::<usize>().unwrap())
+        })
+        .unwrap_or(0);
+    while bytes.len() < header_end + length {
+        let read = stream.read(&mut buffer).await.unwrap_or(0);
+        if read == 0 {
+            return;
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+    }
+    let (status, body) = if header.starts_with("POST ") {
+        let request: serde_json::Value =
+            serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        requests.lock().unwrap().push(format!("POST {method}"));
+        let result = match method.as_str() {
+            _ if request.get("id").is_none() => None,
+            "initialize" => Some(serde_json::json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "peer", "version": "1"}
+            })),
+            "tools/list" => Some(serde_json::json!({"tools": []})),
+            method => panic!("unexpected MCP method: {method}"),
+        };
+        match result {
+            Some(result) => (
+                "200 OK",
+                serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+                    .to_string(),
+            ),
+            None => ("202 Accepted", String::new()),
+        }
+    } else if header.starts_with("DELETE ") {
+        requests.lock().unwrap().push("DELETE".to_owned());
+        let status = if failing_cleanup {
+            "500 Internal Server Error"
+        } else {
+            "200 OK"
+        };
+        (status, String::new())
+    } else {
+        ("405 Method Not Allowed", String::new())
+    };
+    let session = if body.contains("\"protocolVersion\"") {
+        format!("Mcp-Session-Id: {}\r\n", mimir_memory::new_session_id())
+    } else {
+        String::new()
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\n{session}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
 }

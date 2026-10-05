@@ -113,7 +113,7 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
     tokio::time::timeout(Duration::from_secs(5), started.notified())
         .await
         .unwrap();
-    retire_pending(&mounted, &cleanup).await;
+    let retirement = retire_pending(&mounted, &cleanup).await;
     tokio::time::timeout(Duration::from_secs(5), peer)
         .await
         .unwrap()
@@ -132,10 +132,11 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
     let controller = &runtime.sessions.get(id).unwrap().controller;
     assert!(!controller.mcp.configured_names().contains("staged-guest"));
     assert!(!controller.mcp.configured_names().contains("pending-guest"));
-    let diagnostics = format!("{:?}", context.diagnostics().await);
+    let diagnostics = format!("{retirement:?}");
+    let failed = retirement != mimir_runtime::Retirement::Clean;
     assert_eq!(
-        diagnostics.contains("cleanup did not settle"),
-        fail,
+        (failed, diagnostics.contains("cleanup did not settle")),
+        (fail, fail),
         "{diagnostics}"
     );
     assert_redacted(&diagnostics, &fixture.url);
@@ -199,7 +200,10 @@ async fn assert_normal_admission(
     );
 }
 
-async fn retire_pending(mount: &Arc<mimir_runtime::MountHandle>, cleanup: &Cleanup) {
+async fn retire_pending(
+    mount: &Arc<mimir_runtime::MountHandle>,
+    cleanup: &Cleanup,
+) -> mimir_runtime::Retirement {
     let retiring = mount.clone();
     let mut retirement = tokio::spawn(async move { retiring.retire().await });
     tokio::time::timeout(Duration::from_secs(5), cleanup.started.notified())
@@ -215,5 +219,5 @@ async fn retire_pending(mount: &Arc<mimir_runtime::MountHandle>, cleanup: &Clean
     tokio::time::timeout(Duration::from_secs(5), retirement)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
 }

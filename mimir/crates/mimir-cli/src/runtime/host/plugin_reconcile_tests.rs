@@ -1,6 +1,6 @@
 use super::*;
 use async_trait::async_trait;
-use mimir_runtime::{ActivationScope, Component, ComponentResult, UseGate};
+use mimir_runtime::{ActivationScope, Component, ComponentResult, Retirement, UseGate};
 use std::{fs, path::Path, sync::Mutex, time::Duration};
 
 const HEALTHY_COMPONENT: &str = r#"
@@ -97,7 +97,7 @@ async fn identical_failed_activation_is_retired_and_retried() {
     let entry = &snapshot.entries[0];
     let live = entry.live.as_ref().unwrap();
     assert_eq!(live.mount_id, first.id());
-    assert_eq!(live.retiring, Some(false));
+    assert_eq!(live.retirement, None);
     assert_eq!(live.failures, first.failure().await);
     assert!(entry.load_failure.is_none());
     assert_eq!(entry.desired.as_ref(), Some(&live.applied));
@@ -159,26 +159,50 @@ async fn identical_stuck_retirement_is_settled_before_remounting() {
         .unwrap()
         .acquire()
         .unwrap();
-    context.retire(old_id).await;
-    assert!(
-        loader
-            .mount("com.example.reload-health")
-            .unwrap()
-            .stuck_retiring()
-            .await
-            .is_some()
-    );
+    assert_eq!(context.retire(old_id).await, Some(Retirement::Pending));
     let snapshot = tokio::time::timeout(Duration::from_secs(1), loader.snapshot(&plan))
         .await
         .expect("snapshot must not wait for an outstanding activation use");
     let live = snapshot.entries[0].live.as_ref().unwrap();
     assert_eq!(live.mount_id, old_id);
-    assert_eq!(live.retiring, Some(true));
-    assert!(live.stuck_retiring.is_some());
+    assert_eq!(live.retirement, Some(Retirement::Pending));
     assert!(live.failures.is_none());
     let removed = loader.snapshot(&PluginSelectionPlan::default()).await;
     assert!(removed.entries[0].desired.is_none());
     assert_eq!(removed.entries[0].live.as_ref().unwrap(), live);
+
+    let replacement_attempt = loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &plan,
+            SessionFrontend::Headless,
+        )
+        .await;
+    assert_eq!(replacement_attempt.changed, 0);
+    assert!(
+        replacement_attempt
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.contains("replacement blocked")),
+        "{:?}",
+        replacement_attempt.diagnostics
+    );
+    let retained = loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &PluginSelectionPlan::default(),
+            SessionFrontend::Headless,
+        )
+        .await;
+    assert_eq!(retained.changed, 0);
+    assert_eq!(
+        loader.mount("com.example.reload-health").unwrap().id(),
+        old_id
+    );
     drop(lease);
 
     loader
@@ -196,8 +220,7 @@ async fn identical_stuck_retirement_is_settled_before_remounting() {
     let snapshot = loader.snapshot(&plan).await;
     let live = snapshot.entries[0].live.as_ref().unwrap();
     assert_eq!(live.mount_id, replacement.id());
-    assert_eq!(live.retiring, Some(false));
-    assert!(live.stuck_retiring.is_none());
+    assert_eq!(live.retirement, None);
     context.shutdown().await;
 }
 
@@ -230,7 +253,7 @@ async fn snapshot_distinguishes_desired_unmounted_inactive_and_removed() {
         .await;
     let snapshot = loader.snapshot(&plan).await;
     let live = snapshot.entries[0].live.as_ref().unwrap();
-    assert_eq!(live.retiring, Some(false));
+    assert_eq!(live.retirement, None);
     assert!(!live.missing_requirements.is_empty());
     assert!(live.failures.is_none());
     assert!(snapshot.entries[0].load_failure.is_none());
@@ -239,9 +262,12 @@ async fn snapshot_distinguishes_desired_unmounted_inactive_and_removed() {
         live.missing_requirements,
         mount.missing_requirements().await
     );
-    mount.retire().await;
+    assert_eq!(mount.retire().await, Retirement::Clean);
     let snapshot = loader.snapshot(&plan).await;
-    assert_eq!(snapshot.entries[0].live.as_ref().unwrap().retiring, None);
+    assert_eq!(
+        snapshot.entries[0].live.as_ref().unwrap().retirement,
+        Some(Retirement::Clean)
+    );
     context.shutdown().await;
 }
 
@@ -416,4 +442,108 @@ async fn runtime_snapshot_does_not_acquire_plugin_operation() {
     drop(recovery);
     drop(operation);
     runtime.shutdown().await.unwrap();
+}
+
+struct FailingRecovery;
+
+#[async_trait]
+impl Component for FailingRecovery {
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .install(mimir_runtime::Effect::new(|_| async {
+                Ok::<_, mimir_runtime::BoxError>(mimir_runtime::AppliedEffect::new((), || async {
+                    Err::<(), mimir_runtime::BoxError>(
+                        "injected predecessor recovery failure".into(),
+                    )
+                }))
+            }))
+            .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn replacement_reports_failed_predecessor_recovery_and_proceeds() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = temp.path().join("agent");
+    install(&agent, HEALTHY_COMPONENT);
+    let store = crate::config::ConfigStore::from_agent_dir(&agent);
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+    let context = Context::new();
+    let foundation = foundation(&agent, temp.path());
+    context.mount(foundation.clone()).await.unwrap();
+    let plan = selection(&store, temp.path());
+    let selected = plan.selected().first().unwrap();
+    let predecessor = context.mount(Arc::new(FailingRecovery)).await.unwrap();
+    let old_id = predecessor.id();
+    let mut applied = selected.clone();
+    applied.config = serde_json::json!({ "revision": 0 });
+    let mut loader = PluginLoader::default();
+    loader
+        .reconciler
+        .insert_mounted(selected.package.id.clone(), applied, Arc::new(predecessor));
+
+    let outcome = loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &plan,
+            SessionFrontend::Headless,
+        )
+        .await;
+
+    assert!(
+        outcome.diagnostics.iter().any(|diagnostic| {
+            diagnostic.starts_with("com.example.reload-health · ")
+                && diagnostic.contains("injected predecessor recovery failure")
+        }),
+        "{:?}",
+        outcome.diagnostics
+    );
+    let replacement = loader.mount("com.example.reload-health").unwrap();
+    assert_ne!(replacement.id(), old_id);
+    assert!(replacement.failure().await.is_none());
+    context.shutdown().await;
+}
+
+#[tokio::test]
+async fn removal_reports_failed_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = temp.path().join("agent");
+    install(&agent, HEALTHY_COMPONENT);
+    let store = crate::config::ConfigStore::from_agent_dir(&agent);
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+    let context = Context::new();
+    let foundation = foundation(&agent, temp.path());
+    let plan = selection(&store, temp.path());
+    let selected = plan.selected().first().unwrap();
+    let mount = context.mount(Arc::new(FailingRecovery)).await.unwrap();
+    let mut loader = PluginLoader::default();
+    loader.reconciler.insert_mounted(
+        selected.package.id.clone(),
+        selected.clone(),
+        Arc::new(mount),
+    );
+
+    let outcome = loader
+        .reconcile(
+            &runtime,
+            &context,
+            &foundation,
+            &PluginSelectionPlan::default(),
+            SessionFrontend::Headless,
+        )
+        .await;
+
+    assert!(loader.mount("com.example.reload-health").is_none());
+    assert!(
+        outcome.diagnostics.iter().any(|diagnostic| {
+            diagnostic.starts_with("com.example.reload-health · ")
+                && diagnostic.contains("injected predecessor recovery failure")
+        }),
+        "{:?}",
+        outcome.diagnostics
+    );
+    context.shutdown().await;
 }

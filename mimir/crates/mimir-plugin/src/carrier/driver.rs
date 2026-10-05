@@ -125,17 +125,18 @@ impl Driver {
         }
         let runs = store.take_agent_runs();
         let processes = store.take_processes();
-        let mut sessions = std::mem::take(&mut store.retirements);
+        // Activation recovery awaits these with the guest's other retirements.
         for (_, attachment) in store.mcp_attachments.drain() {
-            sessions
+            store
+                .retirements
                 .spawn(async move { attachment.close().await.map_err(|error| error.message()) });
         }
         for (_, session) in store.session_handles.drain() {
             if let super::store::SessionHandle::Open(session) = session {
-                sessions.spawn(session.release());
+                store.retirements.spawn(session.release());
             }
         }
-        let mut errors = std::mem::take(&mut store.cleanup_errors);
+        let mut errors = Vec::new();
         for process in &processes {
             if let Err(error) = process.cancel() {
                 errors.push(format!("process cancellation failed: {error:?}"));
@@ -183,21 +184,32 @@ impl Driver {
                 errors.push(format!("process cleanup failed: {error:?}"));
             }
         }
-        while let Some(result) = sessions.join_next().await {
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => errors.push(error),
-                Err(error) => errors.push(format!("plugin cleanup failed: {error}")),
-            }
-        }
         errors
     }
 
-    pub(super) async fn stop(self) -> Result<Vec<String>, String> {
+    /// Stops execution and returns its cleanup errors, including a failed join.
+    pub(super) async fn stop(self) -> Vec<String> {
         self.stop.cancel();
         self.task
             .await
-            .map_err(|error| format!("guest execution task failed: {error}"))
+            .unwrap_or_else(|error| vec![format!("guest execution task failed: {error}")])
+    }
+}
+
+#[cfg(test)]
+impl Driver {
+    pub(super) fn panicking() -> Self {
+        let (sender, _) = mpsc::unbounded_channel();
+        let (_, terminal) = watch::channel(None);
+        Self {
+            endpoint: Endpoint {
+                sender,
+                admission: Arc::new(Semaphore::new(0)),
+                terminal,
+            },
+            stop: CancellationToken::new(),
+            task: tokio::spawn(async { panic!("injected guest execution panic") }),
+        }
     }
 }
 

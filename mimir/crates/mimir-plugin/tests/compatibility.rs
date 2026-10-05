@@ -86,6 +86,33 @@ async fn current_major_lifecycle_callbacks_link_and_activate_across_patch_and_mi
 }
 
 #[test]
+fn frozen_guest_admission_depends_on_consumed_contracts_not_author_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
+    let bytes = wat::parse_str(include_str!(
+        "../src/carrier_tests/testdata/valid_component.wat"
+    ))
+    .unwrap();
+    for version in ["0.1.0", "1.0.0", "999.0.0"] {
+        let package = package(temp.path(), "example.compatibility", &bytes);
+        std::fs::write(&package.manifest_path, format!(
+            "manifest_version = 1\nid = 'example.compatibility'\nversion = '{version}'\nartifact = 'plugin.wasm'\n"
+        )).unwrap();
+        let checked = runtime.check_package(&package.package_path).unwrap();
+        assert_eq!(checked.package.version.to_string(), version);
+        assert_eq!(
+            checked.imported_interfaces,
+            ["mimir:plugin-core/plugin-runtime@3.0.0"]
+        );
+        assert_eq!(
+            checked.exported_interfaces,
+            ["mimir:plugin-core/lifecycle@3.0.0"]
+        );
+        assert_eq!(runtime.live_instance_count(), 0);
+    }
+}
+
+#[test]
 fn current_major_structural_failures_reject_before_initialization() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new(None).unwrap();

@@ -7,9 +7,11 @@ use super::{
     TOOL_CATALOG_SERVICE, TUI_BROKER_SERVICE, ToolCatalogMutation, async_trait, requirements,
 };
 
+use std::sync::PoisonError;
+
 use crate::USAGE_QUERY_SERVICE;
 
-use super::{BusEndpoint, bus_service_key};
+use super::{BusEndpoint, bus_service_key, store::GuestRetirements};
 
 #[expect(
     clippy::too_many_lines,
@@ -274,6 +276,9 @@ impl Component for GuestComponent {
         let instance = self.instance.clone();
         let factory = self.factory.clone();
         let configuration = self.configuration.clone();
+        // Recovery owns the guest's started cleanup before instantiation can
+        // schedule any, so a failed initializer cannot abort it with the store.
+        let retirements = GuestRetirements::default();
         let guest = scope
             .install(Effect::new(move |_| async move {
                 let instance_for_recovery = instance.clone();
@@ -282,23 +287,26 @@ impl Component for GuestComponent {
                         instance,
                         factory,
                         configuration,
+                        retirements: retirements.clone(),
                     },
                     move || async move {
-                        let mut errors = Vec::new();
-
+                        // Every ledger entry is independent: a failed execution
+                        // or entry never skips the remaining recoveries.
                         let driver = instance_for_recovery
                             .lock()
-                            .map_err(|_| std::io::Error::other("guest execution unavailable"))?
+                            .unwrap_or_else(PoisonError::into_inner)
                             .take();
-                        if let Some(driver) = driver {
-                            errors.extend(driver.stop().await.map_err(std::io::Error::other)?);
-                        }
-                        let mut recoveries = if let Ok(mut ledger) = recovery_ledger.lock() {
-                            std::mem::take(&mut ledger.entries)
-                        } else {
-                            errors.push("guest recovery ledger is unavailable".to_string());
-                            Vec::new()
+                        let mut errors = match driver {
+                            Some(driver) => driver.stop().await,
+                            None => Vec::new(),
                         };
+                        errors.extend(retirements.settle().await);
+                        let mut recoveries = std::mem::take(
+                            &mut recovery_ledger
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .entries,
+                        );
                         while let Some(recovery) = recoveries.pop() {
                             if let Err(error) = recovery.recover().await {
                                 errors.push(error);

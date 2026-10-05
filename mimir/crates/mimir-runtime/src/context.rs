@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
@@ -126,6 +126,47 @@ impl fmt::Display for DependencyCycle {
             write!(formatter, " -> {first}")?;
         }
         Ok(())
+    }
+}
+
+/// How the retirement of a mount, or the shutdown of a Context, ended.
+///
+/// Handles retain the outcome after their mount is removed, so repeated
+/// requests keep reporting it. A completed outcome never changes to `Clean`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Retirement {
+    /// Removed after every inverse, including its descendants', succeeded.
+    Clean,
+    /// Removed, but these inverses failed and their effects may remain.
+    Failed(Vec<ContextDiagnostic>),
+    /// The deadline expired first. The Context still owns the mount and keeps
+    /// recovering it; a later request waits for the same retirement again.
+    Pending,
+}
+
+/// Combines independent retirements: pending while any is pending, otherwise
+/// failed when any failed, with every failure in order.
+impl FromIterator<Retirement> for Retirement {
+    fn from_iter<I: IntoIterator<Item = Retirement>>(outcomes: I) -> Self {
+        let mut failures: Option<Vec<ContextDiagnostic>> = None;
+        for outcome in outcomes {
+            match outcome {
+                Self::Clean => {}
+                Self::Failed(failed) => failures.get_or_insert_default().extend(failed),
+                Self::Pending => return Self::Pending,
+            }
+        }
+        failures.map_or(Self::Clean, Self::Failed)
+    }
+}
+
+impl Retirement {
+    fn of(failures: &[ContextDiagnostic]) -> Self {
+        if failures.is_empty() {
+            Self::Clean
+        } else {
+            Self::Failed(failures.to_vec())
+        }
     }
 }
 
@@ -301,8 +342,8 @@ impl Context {
                     next_mount_id: 1,
                     mounts: HashMap::new(),
                     published: HashMap::new(),
-                    diagnostics: Vec::new(),
-                    closing: false,
+                    closed: false,
+                    reported: BTreeMap::new(),
                 }),
                 changed: Notify::new(),
                 retirement_timeout,
@@ -323,8 +364,17 @@ impl Context {
 
     /// Retires a mount by identity. This host-facing entry point permits a
     /// carrier or parent coordinator to withdraw an activation still in flight.
-    pub async fn retire(&self, id: MountId) {
-        self.inner.clone().retire(id).await;
+    /// Returns `None` when no mount with this identity remains.
+    pub async fn retire(&self, id: MountId) -> Option<Retirement> {
+        let completion = self
+            .inner
+            .state
+            .lock()
+            .await
+            .mounts
+            .get(&id)
+            .map(|record| record.completion.clone())?;
+        Some(self.inner.retire(id, &completion).await)
     }
 
     /// Reports fatal carrier loss, withdraws all live work, and leaves the
@@ -333,39 +383,43 @@ impl Context {
         self.inner.clone().carrier_failed(id, message.into()).await;
     }
 
-    pub async fn shutdown(&self) {
+    /// Closes admission and retires every mount. Every call reports each root
+    /// mounted at the first call and each detached root once, so a failed
+    /// inverse remains visible after removal.
+    pub async fn shutdown(&self) -> Retirement {
         let deadline = Instant::now() + self.inner.retirement_timeout;
-        let completions = {
-            let mut state = self.inner.state.lock().await;
-            state.closing = true;
-            let completions = state
-                .mounts
-                .iter()
-                .map(|(id, record)| (*id, record.completion.clone()))
-                .collect::<Vec<_>>();
+        let roots = {
+            let mut guard = self.inner.state.lock().await;
+            let state = &mut *guard;
+            if !state.closed {
+                state.closed = true;
+                for (id, record) in &state.mounts {
+                    if record.parent.is_none() {
+                        state
+                            .reported
+                            .entry(*id)
+                            .or_insert_with(|| record.completion.clone());
+                    }
+                }
+            }
             let ids = state.mounts.keys().copied().collect::<Vec<_>>();
             for id in ids {
                 state.request_retirement(id);
             }
             state.reconcile_withdrawals();
-            completions
+            state.reported.values().cloned().collect::<Vec<_>>()
         };
         self.inner.changed.notify_waiters();
         self.inner.kick();
-        for (id, completion) in completions {
-            if tokio::time::timeout_at(deadline, completion.wait())
-                .await
-                .is_err()
-            {
-                self.inner.mark_stuck_retiring(id).await;
-            }
+        let mut outcomes = Vec::with_capacity(roots.len());
+        for completion in roots {
+            outcomes.push(
+                tokio::time::timeout_at(deadline, completion.wait())
+                    .await
+                    .unwrap_or(Retirement::Pending),
+            );
         }
-    }
-
-    /// Completed lifecycle diagnostics, including every failed recovery
-    /// inverse rather than only the first one.
-    pub async fn diagnostics(&self) -> Vec<ContextDiagnostic> {
-        self.inner.state.lock().await.diagnostics.clone()
+        outcomes.into_iter().collect()
     }
 
     /// Reports dependency cycles that currently prevent otherwise fully
@@ -399,6 +453,7 @@ pub struct ActivationScope {
     declared_provisions: HashSet<ServiceId>,
     services: HashMap<ServiceId, ScopedService>,
     uses: UseGate,
+    completion: Arc<Completion>,
 }
 
 impl ActivationScope {
@@ -580,10 +635,8 @@ impl ActivationScope {
         let Some((activation, retiring)) = accepted else {
             drop(state);
             let errors = run_recoveries(vec![applied.recovery]).await;
-            if !errors.is_empty() {
-                let mut state = self.context.state.lock().await;
-                state.record_recovery_errors(self.owner, errors);
-            }
+            self.completion
+                .retain(recovery_failures(self.owner, errors));
             return Err(ContextError::ScopeClosed { mount: self.owner });
         };
 
@@ -622,6 +675,7 @@ pub struct MountHandle {
     component: Arc<dyn Component>,
     context: Arc<ContextInner>,
     id: MountId,
+    completion: Arc<Completion>,
 }
 
 impl MountHandle {
@@ -630,49 +684,58 @@ impl MountHandle {
         self.id
     }
 
-    /// Withdraws dependents, descendants, and uses before recovering this mount.
-    pub async fn retire(&self) {
-        self.context.clone().retire(self.id).await;
+    /// Withdraws dependents, descendants, and uses before recovering this
+    /// mount, and reports how its retirement ended.
+    pub async fn retire(&self) -> Retirement {
+        self.context.retire(self.id, &self.completion).await
     }
 
-    /// Retires this Mount completely, then inserts its Component as a fresh
-    /// Mount. The old instance and Effects are gone before replacement begins.
+    /// Retires this root mount and hands its outcome to the Context, whose
+    /// shutdown reports it even after removal. Use [`Self::retire`] when the
+    /// caller reports the outcome itself.
+    pub async fn detach(self) {
+        {
+            let mut state = self.context.state.lock().await;
+            debug_assert!(
+                state
+                    .mounts
+                    .get(&self.id)
+                    .is_none_or(|record| record.parent.is_none()),
+                "a descendant's outcome belongs to its parent"
+            );
+            state.reported.insert(self.id, Arc::clone(&self.completion));
+        }
+        self.retire().await;
+    }
+
+    /// Retires this Mount, then inserts its Component as a fresh Mount.
+    /// Replacement waits for recovery to finish, but failed inverses may leave
+    /// effects behind. The predecessor outcome is returned beside the replacement.
     ///
     /// # Errors
     ///
-    /// Returns an error if retirement remains incomplete or the replacement cannot be admitted.
-    pub async fn revise(&self) -> Result<MountHandle, ContextError> {
-        self.context.clone().retire(self.id).await;
-        if self.stuck_retiring().await.is_some() {
+    /// Returns an error if retirement remains pending or the replacement cannot be admitted.
+    pub async fn revise(&self) -> Result<(MountHandle, Retirement), ContextError> {
+        let retirement = self.retire().await;
+        if retirement == Retirement::Pending {
             return Err(ContextError::RetirementIncomplete { mount: self.id });
         }
-        self.context
+        let replacement = self
+            .context
             .clone()
             .insert(None, Arc::clone(&self.component))
-            .await
+            .await?;
+        Ok((replacement, retirement))
     }
 
-    /// Reports why the Mount remains retained after its outer retirement deadline.
-    pub async fn stuck_retiring(&self) -> Option<String> {
-        self.context
-            .state
-            .lock()
-            .await
-            .mounts
-            .get(&self.id)
-            .and_then(|record| record.stuck_retiring.clone())
-    }
-
-    /// Reports whether this mount is still present and retiring.
-    /// `None` means retirement already removed the mount from its Context.
-    pub async fn is_retiring(&self) -> Option<bool> {
-        self.context
-            .state
-            .lock()
-            .await
-            .mounts
-            .get(&self.id)
-            .map(|record| record.retiring)
+    /// Reports this mount's retirement without requesting it: `None` while it
+    /// is not retiring, `Pending` until it is removed, then its retained outcome.
+    pub async fn retirement(&self) -> Option<Retirement> {
+        let state = self.context.state.lock().await;
+        match state.mounts.get(&self.id) {
+            Some(record) => record.retiring.then_some(Retirement::Pending),
+            None => self.completion.outcome(),
+        }
     }
 
     /// Handles fatal loss of the carrier backing this mount. Unlike retirement,
@@ -740,8 +803,10 @@ struct ContextState {
     next_mount_id: u64,
     mounts: HashMap<MountId, MountRecord>,
     published: HashMap<ServiceId, ProviderBinding>,
-    diagnostics: Vec<ContextDiagnostic>,
-    closing: bool,
+    closed: bool,
+    /// Root completions reported by shutdown, once per mount: detached roots,
+    /// and once closed, every root mounted at the first shutdown.
+    reported: BTreeMap<MountId, Arc<Completion>>,
 }
 
 struct MountRecord {
@@ -751,7 +816,6 @@ struct MountRecord {
     state: MountState,
     next_activation_generation: u64,
     retiring: bool,
-    stuck_retiring: Option<String>,
     completion: Arc<Completion>,
 }
 
@@ -766,6 +830,16 @@ enum MountState {
 
 impl MountState {
     fn activation(&self) -> Option<&ActivationRecord> {
+        match self {
+            Self::Activating(activation)
+            | Self::Active(activation)
+            | Self::Draining(activation)
+            | Self::RecoveryRunning(activation) => Some(activation),
+            Self::Inactive | Self::Failed(_) => None,
+        }
+    }
+
+    fn activation_mut(&mut self) -> Option<&mut ActivationRecord> {
         match self {
             Self::Activating(activation)
             | Self::Active(activation)
@@ -825,25 +899,45 @@ struct ResolvedTarget {
 }
 
 struct Completion {
-    done: watch::Sender<bool>,
+    state: watch::Sender<CompletionState>,
+}
+
+#[derive(Default)]
+struct CompletionState {
+    removed: bool,
+    failures: Vec<ContextDiagnostic>,
 }
 
 impl Completion {
     fn new() -> Self {
-        let (done, _) = watch::channel(false);
-        Self { done }
+        let (state, _) = watch::channel(CompletionState::default());
+        Self { state }
     }
 
-    async fn wait(&self) {
-        let mut done = self.done.subscribe();
-        if *done.borrow() {
-            return;
+    fn outcome(&self) -> Option<Retirement> {
+        let state = self.state.borrow();
+        state.removed.then(|| Retirement::of(&state.failures))
+    }
+
+    async fn wait(&self) -> Retirement {
+        let mut state = self.state.subscribe();
+        let _ = state.wait_for(|state| state.removed).await;
+        self.outcome()
+            .expect("the shared completion outlives every waiter")
+    }
+
+    fn retain(&self, failures: Vec<ContextDiagnostic>) {
+        if !failures.is_empty() {
+            self.state
+                .send_modify(|state| state.failures.extend(failures));
         }
-        let _ = done.wait_for(|done| *done).await;
     }
 
-    fn finish(&self) {
-        self.done.send_replace(true);
+    fn finish(&self, failures: Vec<ContextDiagnostic>) {
+        self.state.send_modify(|state| {
+            state.failures.extend(failures);
+            state.removed = true;
+        });
     }
 }
 
@@ -856,6 +950,7 @@ struct ActivationStart {
     declared_provisions: HashSet<ServiceId>,
     services: HashMap<ServiceId, ScopedService>,
     uses: UseGate,
+    completion: Arc<Completion>,
 }
 
 enum ActivationOutcome {
@@ -883,11 +978,11 @@ impl ContextInner {
         component: Arc<dyn Component>,
     ) -> Result<MountHandle, ContextError> {
         let spec = component.spec();
-        let id =
+        let (id, completion) =
             {
                 let mut state = self.state.lock().await;
 
-                if state.closing {
+                if state.closed {
                     return Err(ContextError::ShuttingDown);
                 }
                 state.reconcile_withdrawals();
@@ -920,12 +1015,10 @@ impl ContextInner {
                         state: MountState::Inactive,
                         next_activation_generation: 1,
                         retiring: false,
-
-                        stuck_retiring: None,
                         completion: completion.clone(),
                     },
                 );
-                id
+                (id, completion)
             };
 
         self.changed.notify_waiters();
@@ -935,6 +1028,7 @@ impl ContextInner {
             context: self,
             id,
             component,
+            completion,
         })
     }
 
@@ -954,28 +1048,17 @@ impl ContextInner {
         }
     }
 
-    async fn retire(self: Arc<Self>, id: MountId) {
-        let completion = {
+    async fn retire(self: &Arc<Self>, id: MountId, completion: &Completion) -> Retirement {
+        {
             let mut state = self.state.lock().await;
-            let completion = state
-                .mounts
-                .get(&id)
-                .map(|record| record.completion.clone());
             state.request_retirement(id);
             state.reconcile_withdrawals();
-            completion
-        };
+        }
         self.changed.notify_waiters();
         self.kick();
-        if let Some(completion) = completion {
-            let deadline = Instant::now() + self.retirement_timeout;
-            if tokio::time::timeout_at(deadline, completion.wait())
-                .await
-                .is_err()
-            {
-                self.mark_stuck_retiring(id).await;
-            }
-        }
+        tokio::time::timeout(self.retirement_timeout, completion.wait())
+            .await
+            .unwrap_or(Retirement::Pending)
     }
 
     async fn carrier_failed(self: Arc<Self>, id: MountId, message: String) {
@@ -986,13 +1069,11 @@ impl ContextInner {
         }
         self.changed.notify_waiters();
         self.kick();
-        let deadline = Instant::now() + self.retirement_timeout;
-        if tokio::time::timeout_at(deadline, self.wait_until_failed_or_removed(id))
-            .await
-            .is_err()
-        {
-            self.mark_stuck_retiring(id).await;
-        }
+        let _ = tokio::time::timeout(
+            self.retirement_timeout,
+            self.wait_until_failed_or_removed(id),
+        )
+        .await;
     }
 
     async fn restart(self: Arc<Self>, id: MountId) -> bool {
@@ -1003,18 +1084,6 @@ impl ContextInner {
             self.wait_until_settled_for(id).await;
         }
         restarted
-    }
-
-    async fn mark_stuck_retiring(&self, id: MountId) {
-        let mut state = self.state.lock().await;
-        if let Some(record) = state.mounts.get_mut(&id) {
-            record.stuck_retiring = Some(
-                "retirement deadline expired while waiting for admitted work or recovery"
-                    .to_string(),
-            );
-        }
-        drop(state);
-        self.changed.notify_waiters();
     }
 
     async fn wait_until_failed_or_removed(&self, id: MountId) {
@@ -1053,6 +1122,7 @@ impl ContextInner {
                         declared_provisions: start.declared_provisions,
                         services: start.services,
                         uses: start.uses,
+                        completion: start.completion,
                     };
                     let outcome = match AssertUnwindSafe(start.component.activate(scope))
                         .catch_unwind()
@@ -1090,6 +1160,13 @@ impl ContextInner {
             }
         }
     }
+}
+
+fn recovery_failures(mount: MountId, errors: Vec<String>) -> Vec<ContextDiagnostic> {
+    errors
+        .into_iter()
+        .map(|message| ContextDiagnostic::new(mount, DiagnosticStage::Recovery, message))
+        .collect()
 }
 
 async fn run_recoveries(mut recoveries: Vec<Recovery>) -> Vec<String> {
@@ -1207,7 +1284,7 @@ impl ContextState {
                     && matches!(record.state, MountState::Inactive | MountState::Failed(_))
             })
         }) {
-            self.remove_mount(id);
+            self.remove_recovered(id);
             return Action::Continue;
         }
 
@@ -1267,41 +1344,44 @@ impl ContextState {
             if !matches!(record.state, MountState::Inactive) || record.retiring {
                 continue;
             }
-            let Some(resolved) = Self::resolve_target(&record.spec, &self.published) else {
-                continue;
-            };
-
-            let record = self
-                .mounts
-                .get_mut(&id)
-                .expect("selected inactive mount remains under the same lock");
-            let generation = record.next_activation_generation;
-            record.next_activation_generation += 1;
-            let uses = UseGate::new();
-            record.state = MountState::Activating(ActivationRecord {
-                generation,
-                target: resolved.target,
-                provisions: HashMap::new(),
-                recoveries: Vec::new(),
-                uses: uses.clone(),
-                failures: Vec::new(),
-            });
-            return Action::Activate(ActivationStart {
-                id,
-                parent: record.parent,
-                generation,
-                component: record.component.clone(),
-                declared_requirements: record.spec.requirement_set(),
-                declared_provisions: record.spec.provision_set(),
-                services: resolved.services,
-                uses,
-            });
+            if let Some(resolved) = Self::resolve_target(&record.spec, &self.published) {
+                return Action::Activate(self.begin_activation(id, resolved));
+            }
         }
 
         if waiting_uses.is_empty() {
             Action::Done
         } else {
             Action::WaitForUses(waiting_uses)
+        }
+    }
+
+    fn begin_activation(&mut self, id: MountId, resolved: ResolvedTarget) -> ActivationStart {
+        let record = self
+            .mounts
+            .get_mut(&id)
+            .expect("selected inactive mount remains under the same lock");
+        let generation = record.next_activation_generation;
+        record.next_activation_generation += 1;
+        let uses = UseGate::new();
+        record.state = MountState::Activating(ActivationRecord {
+            generation,
+            target: resolved.target,
+            provisions: HashMap::new(),
+            recoveries: Vec::new(),
+            uses: uses.clone(),
+            failures: Vec::new(),
+        });
+        ActivationStart {
+            id,
+            parent: record.parent,
+            generation,
+            component: record.component.clone(),
+            declared_requirements: record.spec.requirement_set(),
+            declared_provisions: record.spec.provision_set(),
+            services: resolved.services,
+            uses,
+            completion: record.completion.clone(),
         }
     }
 
@@ -1396,30 +1476,15 @@ impl ContextState {
             record.state = MountState::RecoveryRunning(activation);
             return;
         }
-        activation.failures.extend(
-            errors
-                .into_iter()
-                .map(|message| ContextDiagnostic::new(id, DiagnosticStage::Recovery, message)),
-        );
+        activation.failures.extend(recovery_failures(id, errors));
         let failures = activation.failures;
-        let retiring = record.retiring;
 
-        if retiring {
-            self.diagnostics.extend(failures);
-            self.remove_mount(id);
+        if record.retiring {
+            self.remove_mount(id, failures);
         } else if failures.is_empty() {
-            self.mounts
-                .get_mut(&id)
-                .expect("recovered mount remains present")
-                .state = MountState::Inactive;
+            record.state = MountState::Inactive;
         } else {
-            self.diagnostics.extend(failures.iter().cloned());
-            let record = self
-                .mounts
-                .get_mut(&id)
-                .expect("failed mount remains present");
             record.state = MountState::Failed(failures);
-            record.stuck_retiring = None;
         }
     }
 
@@ -1429,7 +1494,6 @@ impl ContextState {
                 return;
             };
             record.retiring = true;
-            record.stuck_retiring = None;
             if let Some(activation) = record.state.activation() {
                 activation.uses.close();
             }
@@ -1448,14 +1512,12 @@ impl ContextState {
             return;
         };
         if record.retiring {
-            self.diagnostics.push(diagnostic);
             return;
         }
         let state = std::mem::replace(&mut record.state, MountState::Inactive);
         match state {
             MountState::Inactive => {
-                record.state = MountState::Failed(vec![diagnostic.clone()]);
-                self.diagnostics.push(diagnostic);
+                record.state = MountState::Failed(vec![diagnostic]);
             }
             MountState::Activating(mut activation) => {
                 activation.failures.push(diagnostic);
@@ -1485,9 +1547,8 @@ impl ContextState {
                 record.state = MountState::RecoveryRunning(activation);
             }
             MountState::Failed(mut failures) => {
-                failures.push(diagnostic.clone());
+                failures.push(diagnostic);
                 record.state = MountState::Failed(failures);
-                self.diagnostics.push(diagnostic);
             }
         }
     }
@@ -1496,19 +1557,21 @@ impl ContextState {
         let Some(record) = self.mounts.get_mut(&id) else {
             return false;
         };
-        if self.closing || record.retiring || !matches!(record.state, MountState::Failed(_)) {
+        if self.closed || record.retiring || !matches!(record.state, MountState::Failed(_)) {
             return false;
         }
-        record.state = MountState::Inactive;
-        true
-    }
-
-    fn record_recovery_errors(&mut self, id: MountId, errors: Vec<String>) {
-        self.diagnostics.extend(
-            errors
+        let MountState::Failed(failures) =
+            std::mem::replace(&mut record.state, MountState::Inactive)
+        else {
+            unreachable!("restart checked the failed state under the same lock")
+        };
+        record.completion.retain(
+            failures
                 .into_iter()
-                .map(|message| ContextDiagnostic::new(id, DiagnosticStage::Recovery, message)),
+                .filter(|failure| failure.stage == DiagnosticStage::Recovery)
+                .collect(),
         );
+        true
     }
 
     fn reconcile_withdrawals(&mut self) {
@@ -1677,9 +1740,32 @@ impl ContextState {
             .collect()
     }
 
-    fn remove_mount(&mut self, id: MountId) {
-        if let Some(record) = self.mounts.remove(&id) {
-            record.completion.finish();
+    fn remove_recovered(&mut self, id: MountId) {
+        let failures = match self.mounts.get_mut(&id).map(|record| &mut record.state) {
+            Some(MountState::Failed(failures)) => std::mem::take(failures),
+            _ => Vec::new(),
+        };
+        self.remove_mount(id, failures);
+    }
+
+    fn remove_mount(&mut self, id: MountId, failures: Vec<ContextDiagnostic>) {
+        let Some(record) = self.mounts.remove(&id) else {
+            return;
+        };
+        record.completion.finish(
+            failures
+                .into_iter()
+                .filter(|failure| failure.stage == DiagnosticStage::Recovery)
+                .collect(),
+        );
+        if let Some(Retirement::Failed(failures)) = record.completion.outcome()
+            && let Some(parent) = record
+                .parent
+                .and_then(|parent| self.mounts.get_mut(&parent))
+                .and_then(|parent| parent.state.activation_mut())
+                .filter(|activation| !activation.uses.is_accepting())
+        {
+            parent.failures.extend(failures);
         }
     }
 }

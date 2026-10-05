@@ -1,6 +1,6 @@
 use super::{
     Arc, ConfigStore, PluginRuntime, Result, RuntimeHost, SessionHost, SessionHostOpen,
-    SessionHostShutdownOutcome, eyre,
+    SessionHostShutdownOutcome, SessionOpenError, eyre,
 };
 
 mod resources;
@@ -275,7 +275,7 @@ impl RuntimeHost {
         &self,
         request: SessionHostOpen,
         memory: Option<Arc<mimir_memory::JsonlSessionStore>>,
-    ) -> Result<(SessionHost, Vec<String>)> {
+    ) -> std::result::Result<(SessionHost, Vec<String>), SessionOpenError> {
         Box::pin(SessionHost::open(self, request, memory)).await
     }
 
@@ -314,8 +314,17 @@ impl RuntimeHost {
         let mut errors = Vec::new();
         let plugins = self.process_plugins.lock().await;
         if let Some(plugins) = plugins.as_ref() {
-            plugins.context.shutdown().await;
-            errors.extend(plugins.loader.report_stuck_retirements("runtime").await);
+            match plugins.context.shutdown().await {
+                mimir_runtime::Retirement::Clean => {}
+                mimir_runtime::Retirement::Failed(failures) => errors.extend(
+                    failures
+                        .iter()
+                        .map(|failure| format!("runtime composition recovery failed: {failure}")),
+                ),
+                mimir_runtime::Retirement::Pending => {
+                    errors.push("runtime composition retirement did not settle".into());
+                }
+            }
             if let Some(resources) = &plugins.resources {
                 resources.stop();
             }
@@ -337,5 +346,103 @@ impl RuntimeHost {
         let _operation = self.plugin_operation.lock().await;
         acquired.notify_one();
         self.shutdown_locked().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use mimir_runtime::{ActivationScope, Component, ComponentResult};
+
+    /// Installs one effect whose inverse fails, or never finishes when `None`.
+    struct CompositionRecovery(Option<&'static str>);
+
+    #[async_trait]
+    impl Component for CompositionRecovery {
+        async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+            let failure = self.0;
+            scope
+                .install(mimir_runtime::Effect::new(move |_| async move {
+                    Ok::<_, mimir_runtime::BoxError>(mimir_runtime::AppliedEffect::new(
+                        (),
+                        move || async move {
+                            match failure {
+                                Some(message) => Err::<(), mimir_runtime::BoxError>(message.into()),
+                                None => std::future::pending().await,
+                            }
+                        },
+                    ))
+                }))
+                .await?;
+            Ok(())
+        }
+    }
+
+    async fn started_runtime(root: &std::path::Path, recovery: CompositionRecovery) -> RuntimeHost {
+        let runtime = RuntimeHost::new(
+            ConfigStore::from_agent_dir(root),
+            super::super::SessionFrontend::Headless,
+        );
+        assert!(runtime.start_plugins(root).await.unwrap().is_empty());
+        runtime
+            .process_plugins
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .context
+            .mount(Arc::new(recovery))
+            .await
+            .unwrap();
+        runtime
+    }
+
+    #[tokio::test]
+    async fn process_shutdown_reports_failed_composition_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = started_runtime(
+            temp.path(),
+            CompositionRecovery(Some("injected runtime recovery failure")),
+        )
+        .await;
+
+        let error = runtime
+            .shutdown()
+            .await
+            .expect_err("a failed runtime inverse must fail process shutdown");
+        assert!(
+            error
+                .to_string()
+                .contains("injected runtime recovery failure"),
+            "{error}"
+        );
+        let error = runtime
+            .shutdown()
+            .await
+            .expect_err("repeated process shutdown must keep reporting it");
+        assert!(
+            error
+                .to_string()
+                .contains("injected runtime recovery failure"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn process_shutdown_reports_pending_composition_recovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = started_runtime(temp.path(), CompositionRecovery(None)).await;
+
+        let error = runtime
+            .shutdown()
+            .await
+            .expect_err("runtime recovery past its deadline must fail process shutdown");
+        assert!(
+            error
+                .to_string()
+                .contains("runtime composition retirement did not settle"),
+            "{error}"
+        );
     }
 }

@@ -4,7 +4,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::SessionController;
 use crate::runtime::config::ConfigurationError;
-use crate::runtime::{RuntimeHost, SessionHost, SessionHostOpen, config::SessionConfiguration};
+use crate::runtime::session_registry::SessionOpening;
+use crate::runtime::{
+    RuntimeHost, SessionHost, SessionHostOpen, SessionOpenError, config::SessionConfiguration,
+};
 use color_eyre::eyre::{Report, eyre};
 
 impl RuntimeHost {
@@ -49,10 +52,14 @@ impl RuntimeHost {
             };
             // Headless sessions, including ones plugins open, reload explicitly.
             let watch_plugins = request.frontend != crate::runtime::SessionFrontend::Headless;
-            let (mut host, warnings) = runtime
-                .open_session(request, Some(memory))
-                .await
-                .map_err(ConfigurationError::from)?;
+            let (mut host, warnings) = match runtime.open_session(request, Some(memory)).await {
+                Ok(opened) => opened,
+                Err(SessionOpenError::Rejected(error)) => return Err(error.into()),
+                Err(SessionOpenError::Composed { host, error }) => {
+                    let controller = controller(&runtime, *host, lease);
+                    return Err(abandon(opening, controller, error.into()).await);
+                }
+            };
             let id = host.config().id.clone();
             let initialized = if let Some(projection) = &projection {
                 if let Some(agent) = host.session().agent() {
@@ -83,16 +90,10 @@ impl RuntimeHost {
             // The restored model/goal state is installed. Frontend attachment
             // reads its own exact delivery cut; do not retain another history copy.
             drop(projection);
+            let controller = controller(&runtime, host, lease);
             if let Err(error) = initialized {
-                runtime.close_failed_controller(&mut host).await;
-                return Err(error);
+                return Err(abandon(opening, controller, error).await);
             }
-            let controller = Arc::new(SessionController::new(
-                runtime.clone(),
-                host,
-                Arc::new(Mutex::new(CancellationToken::new())),
-            ));
-            controller.hold_lease(lease);
             if watch_plugins {
                 controller.watch_plugin_catalog();
             }
@@ -111,23 +112,40 @@ impl RuntimeHost {
             }
             .await;
             if let Err(error) = initialized {
-                controller.retire();
-                if let Err(cleanup) = controller.shutdown().await {
-                    return Err(ConfigurationError::from(eyre!(
-                        "{error}; session cleanup also failed: {cleanup}"
-                    )));
-                }
-                return Err(ConfigurationError::from(eyre!(error)));
+                return Err(
+                    abandon(opening, controller, ConfigurationError::from(eyre!(error))).await,
+                );
             }
             Ok((opening.attach(controller), warnings))
         })
         .await
         .map_err(|error| ConfigurationError::from(Report::new(error)))?
     }
+}
 
-    async fn close_failed_controller(&self, host: &mut SessionHost) {
-        if !self.close_session(host).await.completed() {
-            tracing::warn!(session_id = %host.config().id, "failed session opening cleanup did not settle");
+fn controller(
+    runtime: &RuntimeHost,
+    host: SessionHost,
+    lease: mimir_memory::SessionLease,
+) -> Arc<SessionController> {
+    let controller = Arc::new(SessionController::new(
+        runtime.clone(),
+        host,
+        Arc::new(Mutex::new(CancellationToken::new())),
+    ));
+    controller.hold_lease(lease);
+    controller
+}
+
+async fn abandon(
+    opening: SessionOpening,
+    controller: Arc<SessionController>,
+    error: ConfigurationError,
+) -> ConfigurationError {
+    match opening.abandon(controller).await {
+        Ok(()) => error,
+        Err(cleanup) => {
+            ConfigurationError::from(eyre!("{error}; session cleanup also failed: {cleanup}"))
         }
     }
 }

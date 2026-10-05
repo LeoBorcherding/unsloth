@@ -400,9 +400,10 @@ fn shell_file_tools_bullet(tools: &[ToolContract]) -> String {
 
 fn skills_block(opts: &AgentContractOptions) -> String {
     let mut text = String::from(
-        "- Use only listed skills. Never invent skill names.\n\
+        "- Use skills from the Available skills list or explicitly named by the user or active instructions, including a loaded skill. Never invent skill names.\n\
+         - Unlisted skills are omitted from discovery, not unavailable; read them by name when explicitly referenced. Missing or disabled skills may still fail to load.\n\
          - If a skill is already provided in <skill> context, follow it directly; do not call read_skill for that selected skill.\n\
-         - For other relevant or requested listed skills, call read_skill and read its instructions before applying it.\n\
+         - For other relevant or requested skills, call read_skill and read its instructions before applying it.\n\
          - Do not treat skills as executable templates; they are documentation to follow.\n\
          - Avoid deep reference-chasing; read directly required skill references and stop when the task is unblocked.",
     );
@@ -1023,6 +1024,14 @@ mod tests {
         assert!(instructions.contains("Available skills:\n- deploy: deploy description"));
         assert!(!instructions.contains("routine"));
         assert!(!instructions.contains("com.example.kit:deploy"));
+        assert!(instructions.contains("explicitly named by the user or active instructions"));
+        assert!(instructions.contains("including a loaded skill"));
+        assert!(
+            instructions.contains("Unlisted skills are omitted from discovery, not unavailable")
+        );
+        assert!(!instructions.contains("Use only listed skills"));
+        assert!(!instructions.contains("requested listed skills"));
+        assert!(instructions.contains("Never invent skill names"));
     }
 
     #[test]

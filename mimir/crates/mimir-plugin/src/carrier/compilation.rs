@@ -185,6 +185,7 @@ impl InstanceFactory {
         &self,
         configuration: String,
         activation: Option<GuestActivation>,
+        retirements: super::store::GuestRetirements,
     ) -> Result<GuestInstance, CarrierDiagnostic> {
         let pre = self.preinstantiate()?;
         let stdio = self
@@ -209,6 +210,7 @@ impl InstanceFactory {
             ),
         );
         store.data_mut().callback_exports = OptionalExports::present(&pre);
+        store.data_mut().retirements = retirements;
         store.limiter(|state| &mut state.limits);
         store.set_fuel(u64::MAX).expect("fuel enabled");
         store

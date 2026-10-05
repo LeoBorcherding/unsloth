@@ -17,10 +17,8 @@ const TEMPLATE_CARGO: &str = include_str!("../../mimir-plugin-sdk/template/Cargo
 const TEMPLATE_MANIFEST: &str = include_str!("../../mimir-plugin-sdk/template/mimir-plugin.toml");
 const TEMPLATE_LIB: &str = include_str!("../../mimir-plugin-sdk/template/src/lib.rs");
 const TEMPLATE_README: &str = "# Mimir plugin\n\nRun `cargo generate-lockfile` before the first build. Use `mimir plugin check .` to validate the package.\n";
-/// Present when Mimir runs from a source checkout.
-const CHECKOUT_SDK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mimir-plugin-sdk");
 
-pub(crate) fn new_project(directory: &Path) -> Result<()> {
+pub(crate) fn new_project(directory: &Path, sdk: Option<&Path>) -> Result<()> {
     if directory.exists() {
         bail!("{} already exists", directory.display());
     }
@@ -30,16 +28,33 @@ pub(crate) fn new_project(directory: &Path) -> Result<()> {
         .map(slug)
         .filter(|slug| !slug.is_empty())
         .ok_or_else(|| eyre!("cannot derive a plugin name from {}", directory.display()))?;
-    let sdk = Path::new(CHECKOUT_SDK).canonicalize().map_or_else(
-        |_| r#"{ git = "https://github.com/wasimysaid/mimir" }"#.to_string(),
-        |path| format!("{{ path = {:?} }}", path.display().to_string()),
-    );
-    let cargo = TEMPLATE_CARGO
-        .replace("name = \"mimir-counter\"", &format!("name = \"{slug}\""))
-        .replace(
-            &format!("mimir-plugin-sdk = \"{}\"", sdk_version()),
-            &format!("mimir-plugin-sdk = {sdk}"),
-        );
+    let mut cargo: toml::Table = toml::from_str(TEMPLATE_CARGO)?;
+    cargo["package"]["name"] = slug.clone().into();
+    if let Some(sdk) = sdk {
+        let sdk = sdk.canonicalize()?;
+        let sdk_manifest: toml::Table =
+            toml::from_str(&std::fs::read_to_string(sdk.join("Cargo.toml"))?)?;
+        let package = sdk_manifest
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .ok_or_else(|| eyre!("SDK manifest has no package"))?;
+        if package.get("name").and_then(toml::Value::as_str) != Some("mimir-plugin-sdk") {
+            bail!("--sdk must point to the mimir-plugin-sdk package");
+        }
+        let version = package
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| eyre!("SDK needs an explicit package version"))?;
+        semver::Version::parse(version)?;
+        let path = sdk
+            .to_str()
+            .ok_or_else(|| eyre!("SDK path must be valid UTF-8"))?;
+        cargo["dependencies"]["mimir-plugin-sdk"] = toml::Value::Table(toml::Table::from_iter([
+            ("version".into(), format!("={version}").into()),
+            ("path".into(), path.into()),
+        ]));
+    }
+    let cargo = toml::to_string_pretty(&cargo)?;
     let manifest = TEMPLATE_MANIFEST.replace(
         "id = \"example.counter\"",
         &format!("id = \"local.{slug}\"\nname = \"{slug}\""),
@@ -49,16 +64,21 @@ pub(crate) fn new_project(directory: &Path) -> Result<()> {
     std::fs::write(directory.join("mimir-plugin.toml"), manifest)?;
     std::fs::write(directory.join("src/lib.rs"), TEMPLATE_LIB)?;
     std::fs::write(directory.join("README.md"), TEMPLATE_README)?;
-    std::fs::write(directory.join(".gitignore"), "/target\n/Cargo.lock\n")?;
+    std::fs::write(directory.join(".gitignore"), "/target\n")?;
     println!(
-        "Created plugin local.{slug} in {}.\nNext: mimir plugin dev {}",
+        "Created plugin local.{slug} in {}.\nGenerate and retain Cargo.lock, then run: mimir plugin dev {} --locked",
         directory.display(),
         directory.display()
     );
+    if sdk.is_none() {
+        println!(
+            "The manifest pins the registry SDK. For unpublished SDKs, create a project with --sdk <extracted-package-or-source-path>."
+        );
+    }
     Ok(())
 }
 
-pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
+pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path, locked: bool) -> Result<()> {
     let directory = directory.canonicalize()?;
     if !target_installed(&directory) {
         bail!("the {TARGET} target is missing; run `rustup target add {TARGET}`");
@@ -87,7 +107,7 @@ pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
         tokio::select! {
             biased;
             _ = &mut interrupt => return Ok(()),
-            result = build_and_install(runtime, &directory) => match result {
+            result = build_and_install(runtime, &directory, locked) => match result {
                 Ok(id) => println!(
                     "Installed {id}; running sessions reload it when idle. Logs: mimir plugin logs -f {id}"
                 ),
@@ -105,49 +125,53 @@ pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path) -> Result<()> {
     }
 }
 
-/// Changes outside `target/` and `Cargo.lock` trigger a rebuild.
 fn is_source(root: &Path, path: &Path) -> bool {
     let relative = path.strip_prefix(root).unwrap_or(path);
-    !relative.starts_with("target") && !relative.ends_with("Cargo.lock")
+    !relative.starts_with("target") && !relative.starts_with(".git")
 }
 
-/// Build in release mode, then install a staged package holding the manifest
-/// and the artifact at the manifest's `artifact` path.
-async fn build_and_install(runtime: &RuntimeHost, directory: &Path) -> Result<String> {
-    let wasm = build(directory).await?;
-    let manifest_path = directory.join(mimir_plugin::MANIFEST_FILE_NAME);
-    let manifest: toml::Table = toml::from_str(&std::fs::read_to_string(&manifest_path)?)?;
-    let artifact = manifest
-        .get("artifact")
-        .and_then(toml::Value::as_str)
-        .ok_or_else(|| eyre!("{} has no artifact", manifest_path.display()))?;
+async fn build_and_install(
+    runtime: &RuntimeHost,
+    directory: &Path,
+    locked: bool,
+) -> Result<String> {
+    let wasm = build(directory, locked).await?;
     let staged = tempfile::tempdir()?;
-    let destination = staged.path().join(artifact);
-    if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::copy(wasm, destination)?;
-    std::fs::copy(
-        &manifest_path,
-        staged.path().join(mimir_plugin::MANIFEST_FILE_NAME),
-    )?;
     let package =
-        crate::extensions::plugins::install(runtime, &staged.path().display().to_string(), None)
-            .await?;
+        mimir_plugin::Package::stage_built(directory, &wasm, &staged.path().join("package"))
+            .map_err(|error| eyre!(error))?;
+    crate::runtime::check_configuration_schema(&package).map_err(|error| eyre!(error))?;
+    let receipt = mimir_plugin::InstallReceipt {
+        requested: directory.display().to_string(),
+        resolved: directory.display().to_string(),
+        archive_sha256: None,
+    };
+    let package = runtime
+        .plugin_engine()?
+        .install_with_receipt(
+            &package.package_path,
+            &runtime.config_store().agent_dir().join("plugins"),
+            Some(&receipt),
+        )
+        .map_err(|error| eyre!(error))?;
     Ok(package.id)
 }
 
 /// Cargo's own report of the component it built for this directory's package,
 /// so workspaces with several plugins and renamed crates resolve correctly.
-async fn build(directory: &Path) -> Result<PathBuf> {
-    let output = tokio::process::Command::new("cargo")
-        .args([
-            "build",
-            "--release",
-            "--target",
-            TARGET,
-            "--message-format=json-render-diagnostics",
-        ])
+async fn build(directory: &Path, locked: bool) -> Result<PathBuf> {
+    let mut command = tokio::process::Command::new("cargo");
+    command.args([
+        "build",
+        "--release",
+        "--target",
+        TARGET,
+        "--message-format=json-render-diagnostics",
+    ]);
+    if locked {
+        command.arg("--locked");
+    }
+    let output = command
         .current_dir(directory)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
@@ -191,14 +215,6 @@ fn target_installed(directory: &Path) -> bool {
         })
 }
 
-fn sdk_version() -> &'static str {
-    TEMPLATE_CARGO
-        .lines()
-        .find_map(|line| line.strip_prefix("mimir-plugin-sdk = \""))
-        .and_then(|rest| rest.strip_suffix('"'))
-        .expect("the template depends on a released SDK version")
-}
-
 /// A Cargo package name: lowercase words joined by `-`, not starting with a digit.
 fn slug(name: &str) -> String {
     let slug = name
@@ -225,17 +241,115 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_project_points_at_the_checkout_sdk() {
+    fn new_project_pins_sdk_without_implicit_checkout_or_git() {
         let temp = tempfile::tempdir().unwrap();
         let directory = temp.path().join("My Plugin");
-        new_project(&directory).unwrap();
-        let cargo = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
-        assert!(cargo.contains("name = \"my-plugin\""), "{cargo}");
-        assert!(cargo.contains("mimir-plugin-sdk = { path = "), "{cargo}");
+        new_project(&directory, None).unwrap();
+        let cargo: toml::Table =
+            toml::from_str(&std::fs::read_to_string(directory.join("Cargo.toml")).unwrap())
+                .unwrap();
+        assert_eq!(cargo["package"]["name"].as_str(), Some("my-plugin"));
+        assert_eq!(
+            cargo["dependencies"]["mimir-plugin-sdk"].as_str(),
+            Some("=0.14.0")
+        );
         let manifest = std::fs::read_to_string(directory.join("mimir-plugin.toml")).unwrap();
         assert!(manifest.contains("id = \"local.my-plugin\""), "{manifest}");
-        assert!(new_project(&directory).is_err(), "never overwrites");
+        let parsed: toml::Table = toml::from_str(&manifest).unwrap();
+        assert_eq!(parsed["assets"].as_array().unwrap(), &[]);
+        assert_eq!(
+            std::fs::read_to_string(directory.join(".gitignore")).unwrap(),
+            "/target\n"
+        );
+        assert!(new_project(&directory, None).is_err(), "never overwrites");
         assert_eq!(slug("2048"), "plugin-2048");
+        assert!(is_source(&directory, &directory.join("Cargo.lock")));
+        assert!(!is_source(&directory, &directory.join("target/build")));
+    }
+
+    #[test]
+    fn explicit_sdk_selection_preserves_version_and_quoted_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let sdk = temp.path().join("sdk ' quoted");
+        std::fs::create_dir(&sdk).unwrap();
+        std::fs::write(
+            sdk.join("Cargo.toml"),
+            "[package]\nname = 'mimir-plugin-sdk'\nversion = '9.2.1'\n",
+        )
+        .unwrap();
+        let directory = temp.path().join("plugin");
+        new_project(&directory, Some(&sdk)).unwrap();
+        let cargo: toml::Table =
+            toml::from_str(&std::fs::read_to_string(directory.join("Cargo.toml")).unwrap())
+                .unwrap();
+        let dependency = &cargo["dependencies"]["mimir-plugin-sdk"];
+        assert_eq!(dependency["version"].as_str(), Some("=9.2.1"));
+        assert_eq!(
+            dependency["path"].as_str(),
+            sdk.canonicalize().unwrap().to_str()
+        );
+    }
+
+    #[test]
+    fn invalid_sdk_never_creates_a_project_or_falls_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let sdk = temp.path().join("sdk");
+        std::fs::create_dir(&sdk).unwrap();
+        for manifest in [
+            "not toml",
+            "[package]\nname = 'other'\nversion = '1.0.0'",
+            "[package]\nname = 'mimir-plugin-sdk'\nversion = 'invalid'",
+            "[package]\nname = 'mimir-plugin-sdk'\nversion.workspace = true",
+        ] {
+            std::fs::write(sdk.join("Cargo.toml"), manifest).unwrap();
+            let directory = temp.path().join("plugin");
+            assert!(new_project(&directory, Some(&sdk)).is_err());
+            assert!(!directory.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn locked_build_preserves_lock_and_refuses_stale_resolution() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().canonicalize().unwrap();
+        std::fs::create_dir(directory.join("src")).unwrap();
+        let manifest = "[package]\nname = 'locked-build-probe'\nversion = '0.1.0'\nedition = '2024'\n[workspace]\n[lib]\ncrate-type = ['cdylib']\n";
+        std::fs::write(directory.join("Cargo.toml"), manifest).unwrap();
+        std::fs::write(
+            directory.join("src/lib.rs"),
+            "pub fn number() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        let generated = std::process::Command::new("cargo")
+            .arg("generate-lockfile")
+            .current_dir(&directory)
+            .status()
+            .unwrap();
+        assert!(generated.success());
+        let original = std::fs::read(directory.join("Cargo.lock")).unwrap();
+        assert!(build(&directory, true).await.unwrap().is_file());
+        assert_eq!(
+            std::fs::read(directory.join("Cargo.lock")).unwrap(),
+            original
+        );
+        let dependency = directory.join("dependency");
+        std::fs::create_dir_all(dependency.join("src")).unwrap();
+        std::fs::write(
+            dependency.join("Cargo.toml"),
+            "[package]\nname = 'lock-dependency'\nversion = '0.1.0'\nedition = '2024'\n",
+        )
+        .unwrap();
+        std::fs::write(dependency.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            directory.join("Cargo.toml"),
+            format!("{manifest}\n[dependencies]\nlock-dependency = {{ path = 'dependency' }}\n"),
+        )
+        .unwrap();
+        assert!(build(&directory, true).await.is_err());
+        assert_eq!(
+            std::fs::read(directory.join("Cargo.lock")).unwrap(),
+            original
+        );
     }
 
     #[test]

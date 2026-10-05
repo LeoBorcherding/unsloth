@@ -12,6 +12,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::FutureExt as _;
 use mimir_runtime::{
     ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, Effect, MountHandle,
     ServiceKey,
@@ -546,11 +547,26 @@ struct GuestRecoveryEntry {
 
 impl GuestRecoveryEntry {
     fn recover(self) -> impl Future<Output = Result<(), String>> + Send {
-        let recovery = (self.recover)();
+        let Self {
+            description,
+            recover,
+            ..
+        } = self;
         async move {
-            recovery
+            // Constructing the inverse inside the guarded future also contains
+            // a panicking constructor to this entry.
+            let outcome = std::panic::AssertUnwindSafe(async move { recover().await })
+                .catch_unwind()
                 .await
-                .map_err(|error| format!("cannot recover {}: {error}", self.description))
+                .unwrap_or_else(|payload| {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                        .unwrap_or("non-string panic payload");
+                    Err(format!("recovery panicked: {message}"))
+                });
+            outcome.map_err(|error| format!("cannot recover {description}: {error}"))
         }
     }
 }
@@ -776,6 +792,7 @@ struct GuestLease {
     instance: Arc<Mutex<Option<driver::Driver>>>,
     factory: InstanceFactory,
     configuration: Arc<str>,
+    retirements: store::GuestRetirements,
 }
 
 impl GuestLease {
@@ -787,7 +804,11 @@ impl GuestLease {
         let failure = activation.mount_failure.clone();
         let instance = self
             .factory
-            .create_instance(self.configuration.to_string(), Some(activation))
+            .create_instance(
+                self.configuration.to_string(),
+                Some(activation),
+                self.retirements.clone(),
+            )
             .await?;
         let driver = driver::Driver::start(instance, failure);
         let endpoint = driver.endpoint.clone();
@@ -863,5 +884,8 @@ mod model_runtime_guest_contract_tests;
 
 #[cfg(all(test, unix))]
 mod host_process_tests;
+
+#[cfg(test)]
+mod recovery_tests;
 
 pub use tool_invocation::{ToolCallContext, ToolInvocation, subagent_run_from_wit};

@@ -9,7 +9,12 @@ use std::{
     sync::Arc,
 };
 
-use mimir_runtime::{Component, Context, ContextDiagnostic, DiagnosticStage, MountHandle, MountId};
+use mimir_runtime::{
+    Component, Context, ContextDiagnostic, DiagnosticStage, MountHandle, MountId, Retirement,
+};
+
+const RETIREMENT_PENDING: &str =
+    "retirement deadline expired while waiting for admitted work or recovery";
 
 pub(crate) trait ExtensionKind: Sync {
     type Item: Clone + PartialEq + Send + Sync;
@@ -76,7 +81,7 @@ struct Live<I> {
 
 impl<I> Live<I> {
     async fn is_healthy(&self) -> bool {
-        self.mount.is_retiring().await == Some(false) && self.mount.failure().await.is_none()
+        self.mount.retirement().await.is_none() && self.mount.failure().await.is_none()
     }
 }
 
@@ -115,9 +120,7 @@ impl<I: PartialEq> ExtensionSnapshot<I> {
 pub(crate) struct MountSnapshot<I> {
     pub(crate) applied: I,
     pub(crate) mount_id: MountId,
-    /// None means the Context has already removed this exact mount.
-    pub(crate) retiring: Option<bool>,
-    pub(crate) stuck_retiring: Option<String>,
+    pub(crate) retirement: Option<Retirement>,
     pub(crate) failures: Option<Vec<ContextDiagnostic>>,
     /// Empty does not prove activation: activation may be in flight.
     pub(crate) missing_requirements: Vec<&'static str>,
@@ -178,12 +181,13 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
                 continue;
             }
             match self.retire(&id).await {
-                Ok(()) => {
+                Retirement::Pending => {
+                    diagnostics.push(format!("{id} · retirement: {RETIREMENT_PENDING}"));
+                }
+                retirement => {
                     changed.insert(id.clone());
                     diagnostics.push(format!("{id} · inactive: removed from desired state"));
-                }
-                Err(error) => {
-                    diagnostics.push(format!("{id} · retirement: {error}"));
+                    report_recovery(&id, retirement, &mut diagnostics);
                 }
             }
         }
@@ -207,9 +211,14 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             };
             self.load_failures.remove(&id);
             if self.entries.contains_key(&id) {
-                if let Err(error) = self.retire(&id).await {
-                    diagnostics.push(format!("{id} · retirement: replacement blocked: {error}"));
-                    continue;
+                match self.retire(&id).await {
+                    Retirement::Pending => {
+                        diagnostics.push(format!(
+                            "{id} · retirement: replacement blocked: {RETIREMENT_PENDING}"
+                        ));
+                        continue;
+                    }
+                    retirement => report_recovery(&id, retirement, &mut diagnostics),
                 }
                 changed.insert(id.clone());
             }
@@ -266,8 +275,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
                 Some(entry) => Some(MountSnapshot {
                     applied: entry.applied.clone(),
                     mount_id: entry.mount.id(),
-                    retiring: entry.mount.is_retiring().await,
-                    stuck_retiring: entry.mount.stuck_retiring().await,
+                    retirement: entry.mount.retirement().await,
                     failures: entry.mount.failure().await,
                     missing_requirements: entry.mount.missing_requirements().await,
                 }),
@@ -298,29 +306,17 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
         self.entries.get(id).map(|entry| Arc::clone(&entry.mount))
     }
 
-    pub(crate) async fn report_stuck_retirements(&self, kind: &str) -> Vec<String> {
-        let mut errors = Vec::new();
-        for (id, entry) in &self.entries {
-            if let Some(error) = entry.mount.stuck_retiring().await {
-                errors.push(format!("{kind} {id} retirement did not settle: {error}"));
-            }
-        }
-        errors
-    }
-
     #[cfg(test)]
     pub(crate) fn insert_mounted(&mut self, id: String, applied: I, mount: Arc<MountHandle>) {
         self.entries.insert(id, Live { applied, mount });
     }
 
-    async fn retire(&mut self, id: &str) -> Result<(), String> {
-        let mount = Arc::clone(&self.entries[id].mount);
-        mount.retire().await;
-        if let Some(error) = mount.stuck_retiring().await {
-            return Err(error);
+    async fn retire(&mut self, id: &str) -> Retirement {
+        let retirement = self.entries[id].mount.retire().await;
+        if retirement != Retirement::Pending {
+            self.entries.remove(id);
         }
-        self.entries.remove(id);
-        Ok(())
+        retirement
     }
 
     fn record_failure(&mut self, id: String, item: &I, diagnostic: String) -> String {
@@ -335,16 +331,26 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
     }
 }
 
+fn report_failures(id: &str, failures: Vec<ContextDiagnostic>, diagnostics: &mut Vec<String>) {
+    diagnostics.extend(failures.into_iter().map(|failure| {
+        let stage = match failure.stage() {
+            DiagnosticStage::Activation => "activation",
+            DiagnosticStage::Carrier => "carrier",
+            DiagnosticStage::Recovery => "recovery",
+        };
+        format!("{id} · {stage}: {}", failure.message())
+    }));
+}
+
+fn report_recovery(id: &str, retirement: Retirement, diagnostics: &mut Vec<String>) {
+    if let Retirement::Failed(failures) = retirement {
+        report_failures(id, failures, diagnostics);
+    }
+}
+
 async fn report_mount_state(id: &str, mount: &MountHandle, diagnostics: &mut Vec<String>) {
     if let Some(failures) = mount.failure().await {
-        diagnostics.extend(failures.into_iter().map(|failure| {
-            let stage = match failure.stage() {
-                DiagnosticStage::Activation => "activation",
-                DiagnosticStage::Carrier => "carrier",
-                DiagnosticStage::Recovery => "recovery",
-            };
-            format!("{id} · {stage}: {}", failure.message())
-        }));
+        report_failures(id, failures, diagnostics);
     }
     let missing = mount.missing_requirements().await;
     if !missing.is_empty() {

@@ -5,6 +5,7 @@ use crate::PluginRuntime;
 mod installation;
 #[cfg(test)]
 mod mutation_tests;
+mod transaction;
 pub use installation::{INSTALL_RECEIPT_FILE_NAME, InstallReceipt, PackageCheck};
 use installation::{catalog_lock, installed_package_path};
 
@@ -119,6 +120,47 @@ pub struct Package {
 }
 
 impl Package {
+    /// Stages only the manifest, built artifact, and explicitly declared assets.
+    ///
+    /// # Errors
+    /// Returns manifest, staging, or package validation errors. Invalid artifact
+    /// and asset declarations are rejected before any staging bytes are written.
+    pub fn stage_built(source: &Path, wasm: &Path, destination: &Path) -> Result<Self, String> {
+        if !ordinary_entry(source)?.is_dir() {
+            return Err("build source must be an ordinary directory".into());
+        }
+        let manifest_path = source.join(MANIFEST_FILE_NAME);
+        ordinary_file(&manifest_path)?;
+        ordinary_file(wasm)?;
+        let manifest: Manifest =
+            toml::from_str(&fs::read_to_string(&manifest_path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        let payload = BuildPayload::from_manifest(&manifest)?;
+        for asset in &payload.assets {
+            let mut path = source.to_path_buf();
+            for component in asset.components() {
+                path.push(component);
+                ordinary_entry(&path)?;
+            }
+            validate_asset_tree(&path)?;
+        }
+        fs::create_dir(destination).map_err(|error| error.to_string())?;
+        copy_package_file(&manifest_path, &destination.join(MANIFEST_FILE_NAME))?;
+        for asset in payload.assets {
+            let target = destination.join(&asset);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            copy_package_entry(&source.join(asset), &target)?;
+        }
+        let artifact = destination.join(payload.artifact);
+        if let Some(parent) = artifact.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        copy_package_file(wasm, &artifact)?;
+        validated_package(destination)
+    }
+
     /// The manifest name, or the id when the package has none.
     #[must_use]
     pub fn display_name(&self) -> &str {
@@ -191,6 +233,8 @@ struct Manifest {
     id: String,
     version: String,
     artifact: String,
+    #[serde(default)]
+    assets: Vec<String>,
     frontends: Option<Vec<Frontend>>,
     #[serde(default)]
     lifetime: PluginLifetime,
@@ -341,36 +385,29 @@ impl CatalogScan {
 }
 
 impl PluginRuntime {
-    /// Validates a package completely before atomically installing or replacing it.
+    /// Validates and installs package bytes with optional host-written provenance.
     ///
-    /// The caller owns global enablement settings; this operation changes only
-    /// admitted package bytes, so an update preserves the existing enabled state.
-    /// Existing packages are selected by manifest identity and updated in place,
-    /// including manually placed directories whose names differ from their IDs.
+    /// Replacements preserve the manifest-selected destination and user settings.
+    /// Catalog access recovers interrupted mutations before scanning or writing.
     ///
     /// # Errors
-    ///
-    /// Returns an error if package validation, compilation, staging, or atomic installation fails. An invalid update does not replace the installed package.
-    pub fn install_or_update(&self, source: &Path, catalog_root: &Path) -> Result<Package, String> {
-        self.install_with_receipt(source, catalog_root, None)
-    }
-
-    /// Installs staged bytes and host-written provenance in the same transaction.
-    ///
-    /// # Errors
-    /// Returns validation, provenance, or filesystem errors without replacing a valid prior package.
+    /// Returns validation, provenance, or filesystem errors. Before commit, errors
+    /// restore the prior package. After commit, cleanup errors retain the new bytes
+    /// and report that temporary journal cleanup remains pending.
     pub fn install_with_receipt(
         &self,
         source: &Path,
         catalog_root: &Path,
         receipt: Option<&InstallReceipt>,
     ) -> Result<Package, String> {
+        let catalog_root = &std::path::absolute(catalog_root).map_err(|error| error.to_string())?;
         let _lock = catalog_lock(catalog_root)?;
         let source_package = validated_package(source)?;
         self.compile(&source_package)
             .map_err(|diagnostic| diagnostic.attributed())?;
 
         ensure_catalog_root(catalog_root)?;
+        let catalog_root = &fs::canonicalize(catalog_root).map_err(|error| error.to_string())?;
         let installed = installed_package_path(catalog_root, &source_package.id)?;
         let replaced = installed.is_some();
         let target = installed.unwrap_or_else(|| catalog_root.join(&source_package.id));
@@ -388,75 +425,46 @@ impl PluginRuntime {
                 }
             }
         }
-        let transaction = tempfile::Builder::new()
-            .prefix(".mimir-plugin-install-")
-            .tempdir_in(catalog_root.parent().unwrap_or_else(|| Path::new(".")))
-            .map_err(|error| format!("cannot create package transaction: {error}"))?;
-        let staged_path = transaction.path().join(&source_package.id);
-        copy_package_tree(source, &staged_path)?;
-        let staged_receipt = staged_path.join(INSTALL_RECEIPT_FILE_NAME);
-        if staged_receipt.exists() {
-            fs::remove_file(&staged_receipt)
-                .map_err(|error| format!("cannot discard copied receipt: {error}"))?;
-        }
-        installation::prepare_receipt(receipt, &staged_path)?;
-        let staged_package = validated_package(&staged_path)?;
-        if staged_package.id != source_package.id
-            || staged_package.version != source_package.version
-        {
-            return Err("package identity/version changed while staging installation".into());
-        }
-        self.compile(&staged_package)
-            .map_err(|diagnostic| diagnostic.attributed())?;
-
-        // Once prior installed bytes move, persist the transaction directory so
-        // failed rollback can never make TempDir cleanup delete the only copy.
-        let transaction_path = transaction.keep();
-        let previous = transaction_path.join("previous");
-        if replaced {
-            fs::rename(&target, &previous).map_err(|error| {
-                format!("cannot stage installed package for replacement: {error}")
-            })?;
-        }
-
-        if let Err(commit_error) = fs::rename(&staged_path, &target) {
-            if replaced {
-                fs::rename(&previous, &target).map_err(|rollback_error| {
-                    format!(
-                        "cannot commit package transaction: {commit_error}; rollback failed: {rollback_error}; prior package retained at {}",
-                        previous.display()
-                    )
-                })?;
-            }
-            let _ = fs::remove_dir_all(&transaction_path);
-            return Err(format!("cannot commit package transaction: {commit_error}"));
-        }
-
-        match validated_package(&target) {
-            Ok(package) => {
-                let _ = fs::remove_dir_all(&transaction_path);
-                Ok(package)
-            }
-            Err(validation_error) => {
-                let failed = transaction_path.join("failed");
-                fs::rename(&target, &failed).map_err(|rollback_error| {
-                    format!(
-                        "committed package failed validation: {validation_error}; cannot preserve failed candidate for rollback: {rollback_error}; prior package retained at {}",
-                        previous.display()
-                    )
-                })?;
-                if replaced {
-                    fs::rename(&previous, &target).map_err(|rollback_error| {
-                        format!(
-                            "committed package failed validation: {validation_error}; rollback failed: {rollback_error}; prior package retained at {}",
-                            previous.display()
-                        )
-                    })?;
+        let transaction = transaction::Transaction::begin(
+            catalog_root,
+            &target,
+            &source_package.id,
+            transaction::Mutation::Install { replaces: replaced },
+        )?;
+        let result = (|| {
+            let staged_path = transaction.candidate();
+            fs::create_dir(&staged_path).map_err(|error| error.to_string())?;
+            for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                if entry.file_name() == INSTALL_RECEIPT_FILE_NAME {
+                    ordinary_file(&entry.path())?;
+                } else {
+                    copy_package_entry(&entry.path(), &staged_path.join(entry.file_name()))?;
                 }
-                let _ = fs::remove_dir_all(&transaction_path);
-                Err(format!(
-                    "committed package failed validation and was rolled back: {validation_error}"
-                ))
+            }
+            installation::prepare_receipt(receipt, &staged_path)?;
+            let staged_package = validated_package(&staged_path)?;
+            if staged_package.id != source_package.id
+                || staged_package.version != source_package.version
+            {
+                return Err(
+                    "package identity/version changed while staging installation".to_string(),
+                );
+            }
+            self.compile(&staged_package)
+                .map_err(|diagnostic| diagnostic.attributed())?;
+            transaction.publish()?;
+            let package = validated_package(&target)?;
+            transaction.commit()?;
+            Ok(package)
+        })();
+        match result {
+            Ok(package) => Ok(package),
+            Err(error) => {
+                transaction
+                    .recover()
+                    .map_err(|recovery| format!("{error}; package recovery failed: {recovery}"))?;
+                Err(error)
             }
         }
     }
@@ -478,38 +486,136 @@ fn ensure_catalog_root(root: &Path) -> Result<(), String> {
     }
 }
 
-fn copy_package_tree(source: &Path, destination: &Path) -> Result<(), String> {
-    fs::create_dir(destination).map_err(|error| {
-        format!(
-            "cannot create staged package {}: {error}",
-            destination.display()
-        )
-    })?;
-    for entry in fs::read_dir(source)
-        .map_err(|error| format!("cannot enumerate package {}: {error}", source.display()))?
-    {
-        let entry = entry.map_err(|error| format!("cannot inspect package entry: {error}"))?;
-        let metadata = entry
-            .file_type()
-            .map_err(|error| format!("cannot inspect package entry type: {error}"))?;
-        let target = destination.join(entry.file_name());
-        if metadata.is_dir() {
-            copy_package_tree(&entry.path(), &target)?;
-        } else if metadata.is_file() {
-            fs::copy(entry.path(), &target).map_err(|error| {
-                format!(
-                    "cannot copy package file {}: {error}",
-                    entry.path().display()
-                )
-            })?;
-        } else {
-            return Err(format!(
-                "package entry {} must be an ordinary file or directory",
-                entry.path().display()
-            ));
+fn artifact_relative(raw: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let mut relative = PathBuf::new();
+    for component in Path::new(raw).components() {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
+            Component::ParentDir if relative.pop() => {}
+            Component::ParentDir => {
+                return Err("artifact resolves outside its package directory".into());
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err("artifact must be a non-empty package-relative path".into());
+            }
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        return Err("artifact must be a non-empty package-relative path".into());
+    }
+    if relative.extension().and_then(|value| value.to_str()) != Some("wasm") {
+        return Err("artifact must have the .wasm extension".into());
+    }
+    Ok(relative)
+}
+
+struct BuildPayload {
+    artifact: PathBuf,
+    assets: Vec<PathBuf>,
+}
+
+impl BuildPayload {
+    fn from_manifest(manifest: &Manifest) -> Result<Self, String> {
+        let artifact = artifact_relative(&manifest.artifact)?;
+        let mut assets = Vec::new();
+        let mut occupied = vec![
+            artifact.to_string_lossy().to_ascii_lowercase(),
+            MANIFEST_FILE_NAME.into(),
+            INSTALL_RECEIPT_FILE_NAME.into(),
+        ];
+        for raw in &manifest.assets {
+            if raw.split('/').any(|part| {
+                part.is_empty()
+                    || part == "."
+                    || part == ".."
+                    || part.ends_with(['.', ' '])
+                    || part.contains(['\\', ':', '*', '?', '<', '>', '|', '"', '\0'])
+            }) {
+                return Err(format!(
+                    "asset {raw:?} must be an unambiguous package-relative path"
+                ));
+            }
+            let path = PathBuf::from(raw);
+            let folded = raw.to_ascii_lowercase();
+            let key = Path::new(&folded);
+            if occupied
+                .iter()
+                .any(|existing| key.starts_with(existing) || Path::new(existing).starts_with(key))
+            {
+                return Err(format!(
+                    "asset {raw:?} overlaps another asset or a reserved package path"
+                ));
+            }
+            occupied.push(folded);
+            assets.push(path);
+        }
+        Ok(Self { artifact, assets })
+    }
+}
+
+fn ordinary_entry(path: &Path) -> Result<fs::Metadata, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot inspect package entry {}: {error}", path.display()))?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(format!(
+            "package entry {} must be an ordinary file or directory",
+            path.display()
+        ));
+    }
+    Ok(metadata)
+}
+
+fn ordinary_file(path: &Path) -> Result<(), String> {
+    if !ordinary_entry(path)?.is_file() {
+        return Err(format!(
+            "package entry {} must be an ordinary file",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_asset_tree(path: &Path) -> Result<(), String> {
+    if ordinary_entry(path)?.is_dir() {
+        for entry in fs::read_dir(path).map_err(|error| error.to_string())? {
+            validate_asset_tree(&entry.map_err(|error| error.to_string())?.path())?;
         }
     }
     Ok(())
+}
+
+fn copy_package_entry(source: &Path, destination: &Path) -> Result<(), String> {
+    if ordinary_entry(source)?.is_dir() {
+        fs::create_dir(destination).map_err(|error| error.to_string())?;
+        for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            copy_package_entry(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        copy_package_file(source, destination)
+    }
+}
+
+fn copy_package_file(source: &Path, destination: &Path) -> Result<(), String> {
+    let mut input = fs::File::open(source)
+        .map_err(|error| format!("cannot read package file {}: {error}", source.display()))?;
+    let permissions = input
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .permissions();
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|error| error.to_string())?;
+    std::io::copy(&mut input, &mut output)
+        .and_then(|_| output.sync_all())
+        .and_then(|()| output.set_permissions(permissions))
+        .and_then(|()| output.sync_all())
+        .map_err(|error| format!("cannot copy package file {}: {error}", source.display()))
 }
 
 fn validated_package(path: &Path) -> Result<Package, String> {
@@ -644,6 +750,10 @@ fn validate_package(path: &Path) -> PackageValidation {
     if let Err(error) = manifest.services.validate() {
         return invalid(DiagnosticStage::Manifest, path, Some(id), error);
     }
+    let payload = match BuildPayload::from_manifest(&manifest) {
+        Ok(payload) => payload,
+        Err(error) => return invalid(DiagnosticStage::Artifact, path, Some(id), error),
+    };
     let frontends = manifest.frontends.unwrap_or_else(|| Frontend::ALL.to_vec());
     if frontends.is_empty() {
         return invalid(
@@ -661,27 +771,7 @@ fn validate_package(path: &Path) -> PackageValidation {
             "frontends must not contain duplicates",
         );
     }
-    let relative_artifact = Path::new(&manifest.artifact);
-    if relative_artifact.is_absolute() || relative_artifact.as_os_str().is_empty() {
-        return invalid(
-            DiagnosticStage::Artifact,
-            path,
-            Some(id),
-            "artifact must be a non-empty package-relative path",
-        );
-    }
-    if relative_artifact
-        .extension()
-        .and_then(|extension| extension.to_str())
-        != Some("wasm")
-    {
-        return invalid(
-            DiagnosticStage::Artifact,
-            path,
-            Some(id),
-            "artifact must have the .wasm extension",
-        );
-    }
+    let relative_artifact = payload.artifact;
     let canonical_package = match fs::canonicalize(path) {
         Ok(path) => path,
         Err(error) => {
@@ -933,7 +1023,7 @@ mod tests {
         );
         // Installing an installed local directory must not inherit stale provenance.
         runtime
-            .install_or_update(&package.package_path, &catalog)
+            .install_with_receipt(&package.package_path, &catalog, None)
             .unwrap();
         assert_eq!(InstallReceipt::read(&package.package_path).unwrap(), None);
         assert_eq!(CatalogScan::scan(&catalog).packages.len(), 1);
@@ -972,7 +1062,7 @@ mod tests {
 
         let runtime = PluginRuntime::new(None).unwrap();
         let installed = runtime
-            .install_or_update(&initial_root.join(id), &catalog)
+            .install_with_receipt(&initial_root.join(id), &catalog, None)
             .unwrap();
         let installed_bytes = fs::read(&installed.artifact).unwrap();
 
@@ -984,7 +1074,7 @@ mod tests {
         );
         fs::write(update_root.join(id).join("plugin.wasm"), b"not a component").unwrap();
         let error = runtime
-            .install_or_update(&update_root.join(id), &catalog)
+            .install_with_receipt(&update_root.join(id), &catalog, None)
             .unwrap_err();
 
         assert!(error.contains("cannot compile Component Model artifact"));

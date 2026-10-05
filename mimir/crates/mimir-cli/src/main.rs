@@ -85,8 +85,12 @@ async fn run() -> color_eyre::Result<()> {
         headless::Command::PluginList => plugin_commands::list(&runtime),
         headless::Command::PluginRemove(id) => plugin_commands::remove(&runtime, &id),
         headless::Command::PluginRun(id) => runtime.run_frontend(&id).await,
-        headless::Command::PluginNew(directory) => plugin_dev::new_project(&directory),
-        headless::Command::PluginDev(directory) => plugin_dev::dev(&runtime, &directory).await,
+        headless::Command::PluginNew { directory, sdk } => {
+            plugin_dev::new_project(&directory, sdk.as_deref())
+        }
+        headless::Command::PluginDev { directory, locked } => {
+            plugin_dev::dev(&runtime, &directory, locked).await
+        }
         headless::Command::PluginLogs { id, follow } => {
             plugin_commands::logs(&runtime, &id, follow).await
         }

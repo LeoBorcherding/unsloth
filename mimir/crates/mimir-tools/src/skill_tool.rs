@@ -43,7 +43,7 @@ impl Tool for SkillTool {
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "Exact skill name from the active Available skills list."
+                    "description": "Exact skill name from Available skills or explicitly referenced by the user or active instructions. Referenced unlisted skills are also readable."
                 },
                 "path": {
                     "type": "string",
@@ -294,6 +294,13 @@ mod tests {
         let ctx = test_ctx();
         ctx.extensions.insert(registry.snapshot());
         let tool = SkillTool::new();
+        let schema = tool.input_schema();
+        let name_description = schema["properties"]["name"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(name_description.contains("explicitly referenced"));
+        assert!(name_description.contains("unlisted skills"));
+        assert_eq!(registry.snapshot().listed_skills().count(), 0);
 
         let body = tool
             .execute(serde_json::json!({"name": "review"}), &ctx)

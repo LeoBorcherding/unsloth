@@ -40,24 +40,6 @@ impl GuestInterceptor {
         self.endpoint().map_or(0, |endpoint| endpoint.capacity())
     }
 
-    /// # Errors
-    /// Returns an error if the activation retires, the invocation is cancelled,
-    /// or its guest callback fails.
-    pub async fn retire(&self) -> Result<(), String> {
-        let driver = self
-            .instance
-            .lock()
-            .map_err(|_| "guest execution is unavailable".to_string())?
-            .take();
-        if let Some(driver) = driver {
-            let errors = driver.stop().await?;
-            if !errors.is_empty() {
-                return Err(errors.join("; "));
-            }
-        }
-        Ok(())
-    }
-
     async fn invoke_agent_callback<T, F>(
         &self,
         invocation: Invocation,

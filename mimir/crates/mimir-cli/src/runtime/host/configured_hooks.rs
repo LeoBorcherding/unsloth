@@ -216,9 +216,7 @@ impl SessionHost {
             .into_iter()
             .find_map(|snapshot| snapshot.live);
         ConfiguredHooksSnapshot {
-            retiring: live
-                .as_ref()
-                .is_some_and(|live| live.retiring != Some(false) || live.stuck_retiring.is_some()),
+            retiring: live.as_ref().is_some_and(|live| live.retirement.is_some()),
             applied: live.map(|live| live.applied.hooks).unwrap_or_default(),
         }
     }

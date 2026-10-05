@@ -308,6 +308,61 @@ mod tests {
     }
 
     #[test]
+    fn parse_plugin_authoring_flags_are_explicit_and_order_independent() {
+        assert_eq!(
+            parse_args(["mimir", "plugin", "new", "project"]).unwrap(),
+            Command::PluginNew {
+                directory: "project".into(),
+                sdk: None
+            }
+        );
+        for args in [
+            ["mimir", "plugin", "new", "project", "--sdk", "sdk"],
+            ["mimir", "plugin", "new", "--sdk", "sdk", "project"],
+        ] {
+            assert_eq!(
+                parse_args(args).unwrap(),
+                Command::PluginNew {
+                    directory: "project".into(),
+                    sdk: Some("sdk".into())
+                }
+            );
+        }
+        assert_eq!(
+            parse_args(["mimir", "plugin", "dev", "project"]).unwrap(),
+            Command::PluginDev {
+                directory: "project".into(),
+                locked: false
+            }
+        );
+        for args in [
+            ["mimir", "plugin", "dev", "project", "--locked"],
+            ["mimir", "plugin", "dev", "--locked", "project"],
+        ] {
+            assert_eq!(
+                parse_args(args).unwrap(),
+                Command::PluginDev {
+                    directory: "project".into(),
+                    locked: true
+                }
+            );
+        }
+        for args in [
+            vec!["mimir", "plugin", "new", "project", "--sdk"],
+            vec!["mimir", "plugin", "new", "--sdk", "sdk"],
+            vec!["mimir", "plugin", "new", "project", "--unknown"],
+            vec![
+                "mimir", "plugin", "new", "project", "--sdk", "sdk", "--sdk", "other",
+            ],
+            vec!["mimir", "plugin", "dev", "--locked"],
+            vec!["mimir", "plugin", "dev", "project", "--locked", "--locked"],
+            vec!["mimir", "plugin", "dev", "project", "extra"],
+        ] {
+            assert!(parse_args(args.clone()).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn parse_plugin_state_purge_requires_explicit_durable_scope() {
         assert_eq!(
             parse_args([

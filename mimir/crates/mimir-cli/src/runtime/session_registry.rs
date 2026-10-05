@@ -109,6 +109,28 @@ impl SessionOpening {
         );
         attachment
     }
+
+    /// Hands the controller of a failed opening to retry-only retirement. The
+    /// reservation becomes its retiring entry, so the identity stays taken
+    /// until a cleanup attempt completes.
+    pub(crate) async fn abandon(self, controller: Arc<SessionController>) -> Result<(), String> {
+        let (completed, cleanup) = tokio::sync::watch::channel(None);
+        let entry = SessionEntry {
+            controller,
+            attachment: Weak::new(),
+            completed,
+        };
+        self.registry
+            .state
+            .lock()
+            .expect("session registry mutex poisoned")
+            .abandon_opening(self.id.clone(), entry.clone());
+        let registry = self.registry.clone();
+        let id = self.id.clone();
+        drop(self);
+        registry.start_cleanup(id, entry);
+        LiveSessions::wait_cleanup(Some(cleanup)).await
+    }
 }
 
 impl Drop for SessionOpening {
@@ -275,9 +297,13 @@ impl LiveSessions {
             entry.completed.send_replace(None);
             (entry, completed)
         };
+        self.start_cleanup(id.to_string(), entry);
+        Some((completed, true))
+    }
+
+    fn start_cleanup(self: &Arc<Self>, id: String, entry: SessionEntry) {
         entry.controller.retire();
         let registry = self.clone();
-        let id = id.to_string();
         tokio::spawn(async move {
             let result = entry.controller.shutdown().await;
             registry
@@ -287,7 +313,6 @@ impl LiveSessions {
                 .finish_retirement_attempt(&id, result.is_ok());
             entry.completed.send_replace(Some(result));
         });
-        Some((completed, true))
     }
 }
 
@@ -343,6 +368,18 @@ impl RegistryState {
         Ok(())
     }
 
+    fn abandon_opening(&mut self, id: String, actor: SessionEntry) {
+        let reserved = self.opening.remove(&id);
+        debug_assert!(reserved, "only a reserved opening can be abandoned");
+        self.retiring.insert(
+            id,
+            Retirement {
+                actor,
+                in_flight: true,
+            },
+        );
+    }
+
     fn actor(&self, id: &str) -> Option<&SessionEntry> {
         self.active.get(id)
     }
@@ -393,6 +430,44 @@ mod tests {
         drop(opening);
         shutdown.await.unwrap();
         assert!(registry.reserve("after-shutdown").is_err());
+    }
+
+    #[tokio::test]
+    async fn abandoned_opening_does_not_erase_its_successor_reservation() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(temp.path()),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "session-a");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let controller = Arc::new(SessionController::new(
+            runtime.clone(),
+            crate::runtime::SessionHost::for_test(config),
+            Arc::new(Mutex::new(tokio_util::sync::CancellationToken::new())),
+        ));
+        let registry = Arc::new(LiveSessions::default());
+        let opening = registry.reserve("session-a").unwrap();
+        let mut abandoned = Box::pin(opening.abandon(controller.clone()));
+        assert!(futures::poll!(&mut abandoned).is_pending());
+        let completed = registry
+            .state
+            .lock()
+            .unwrap()
+            .retiring
+            .get("session-a")
+            .unwrap()
+            .actor
+            .completed
+            .subscribe();
+        LiveSessions::wait_cleanup(Some(completed)).await.unwrap();
+        let successor = registry.reserve("session-a").unwrap();
+        abandoned.await.unwrap();
+        assert!(registry.reserve("session-a").is_err());
+        let attachment = successor.attach(controller);
+        assert!(registry.get("session-a").is_some());
+        attachment.release().await.unwrap();
     }
 
     #[test]

@@ -12,8 +12,8 @@ Usage:
   mimir [--approve|--no-approve]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
-  mimir plugin new <directory>
-  mimir plugin dev <directory>
+  mimir plugin new <directory> [--sdk <path>]
+  mimir plugin dev <directory> [--locked]
   mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
   mimir plugin check <directory>
   mimir plugin list
@@ -48,8 +48,14 @@ pub(crate) enum Command {
         id: String,
         follow: bool,
     },
-    PluginNew(PathBuf),
-    PluginDev(PathBuf),
+    PluginNew {
+        directory: PathBuf,
+        sdk: Option<PathBuf>,
+    },
+    PluginDev {
+        directory: PathBuf,
+        locked: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,12 +158,8 @@ where
                 [command] if command == "list" => Ok(Command::PluginList),
                 [command, id] if command == "remove" => Ok(Command::PluginRemove(id.clone())),
                 [command, id] if command == "run" => Ok(Command::PluginRun(id.clone())),
-                [command, directory] if command == "new" => {
-                    Ok(Command::PluginNew(directory.into()))
-                }
-                [command, directory] if command == "dev" => {
-                    Ok(Command::PluginDev(directory.into()))
-                }
+                [command, args @ ..] if command == "new" => parse_plugin_new_args(args),
+                [command, args @ ..] if command == "dev" => parse_plugin_dev_args(args),
                 [command, id] if command == "logs" => Ok(Command::PluginLogs {
                     id: id.clone(),
                     follow: false,
@@ -183,6 +185,50 @@ where
         _ => Err(eyre!("unknown command: {command}\n\n{USAGE}")),
     }
 }
+fn parse_plugin_new_args(args: &[String]) -> Result<Command> {
+    let (directory, sdk) = match args {
+        [directory] => (directory, None),
+        [directory, flag, sdk] if flag == "--sdk" => (directory, Some(sdk)),
+        [flag, sdk, directory] if flag == "--sdk" => (directory, Some(sdk)),
+        _ => {
+            return Err(eyre!(
+                "expected plugin new <directory> [--sdk <path>]\n\n{USAGE}"
+            ));
+        }
+    };
+    if directory.starts_with('-') || sdk.is_some_and(|path| path.starts_with('-')) {
+        return Err(eyre!(
+            "expected plugin new <directory> [--sdk <path>]\n\n{USAGE}"
+        ));
+    }
+    Ok(Command::PluginNew {
+        directory: directory.into(),
+        sdk: sdk.map(PathBuf::from),
+    })
+}
+
+fn parse_plugin_dev_args(args: &[String]) -> Result<Command> {
+    let (directory, locked) = match args {
+        [directory] => (directory, false),
+        [directory, flag] if flag == "--locked" => (directory, true),
+        [flag, directory] if flag == "--locked" => (directory, true),
+        _ => {
+            return Err(eyre!(
+                "expected plugin dev <directory> [--locked]\n\n{USAGE}"
+            ));
+        }
+    };
+    if directory.starts_with('-') {
+        return Err(eyre!(
+            "expected plugin dev <directory> [--locked]\n\n{USAGE}"
+        ));
+    }
+    Ok(Command::PluginDev {
+        directory: directory.into(),
+        locked,
+    })
+}
+
 fn parse_plugin_state_args(args: &[String]) -> Result<Command> {
     if args
         .iter()

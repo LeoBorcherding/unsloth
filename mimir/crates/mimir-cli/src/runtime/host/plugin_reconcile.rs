@@ -214,12 +214,6 @@ impl PluginLoader {
             .reconcile(&kind, context, &selection.desired())
             .await
     }
-
-    pub(super) async fn report_stuck_retirements(&self, lifetime: &str) -> Vec<String> {
-        self.reconciler
-            .report_stuck_retirements(&format!("{lifetime} plugin"))
-            .await
-    }
 }
 
 async fn prepare(

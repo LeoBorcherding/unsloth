@@ -16,6 +16,8 @@ pub(crate) use plugins::{
 };
 
 pub(crate) use host::{ConfiguredHooksSnapshot, PluginLoaderSnapshot};
-pub(crate) use host::{RuntimeHost, SessionHost, SessionHostFollowUp, SessionHostOpen};
+pub(crate) use host::{
+    RuntimeHost, SessionHost, SessionHostFollowUp, SessionHostOpen, SessionOpenError,
+};
 
 pub(crate) mod session_registry;

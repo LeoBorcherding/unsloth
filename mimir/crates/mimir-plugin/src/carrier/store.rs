@@ -94,20 +94,67 @@ impl OwnedRegistration {
     }
 }
 
+/// Cleanup a guest started while it ran, such as early-closed registrations
+/// and released sessions, with the errors of cleanup that already finished.
+/// The store only schedules into it; activation recovery owns it from before
+/// instantiation, so losing the store, even with a failed initializer or
+/// execution, cannot abort or forget the work.
+#[derive(Clone, Default)]
+pub(super) struct GuestRetirements(Arc<Mutex<Retirements>>);
+
+#[derive(Default)]
+struct Retirements {
+    tasks: tokio::task::JoinSet<Result<(), String>>,
+    errors: Vec<String>,
+}
+
+impl GuestRetirements {
+    pub(super) fn spawn(&self, cleanup: impl Future<Output = Result<(), String>> + Send + 'static) {
+        let mut retirements = self.lock();
+        while let Some(result) = retirements.tasks.try_join_next() {
+            retirements.errors.extend(cleanup_error(result));
+        }
+        retirements.tasks.spawn(cleanup);
+    }
+
+    /// Awaits every scheduled cleanup and returns all cleanup errors.
+    pub(super) async fn settle(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        loop {
+            let mut tasks = {
+                let mut retirements = self.lock();
+                errors.append(&mut retirements.errors);
+                std::mem::take(&mut retirements.tasks)
+            };
+            if tasks.is_empty() {
+                return errors;
+            }
+            while let Some(result) = tasks.join_next().await {
+                errors.extend(cleanup_error(result));
+            }
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Retirements> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn cleanup_error(result: Result<Result<(), String>, tokio::task::JoinError>) -> Option<String> {
+    match result {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error),
+        Err(error) => Some(format!("plugin cleanup failed: {error}")),
+    }
+}
+
 impl GuestStore {
     pub(super) fn track_retirement(
         &mut self,
         cleanup: impl Future<Output = Result<(), String>> + Send + 'static,
     ) {
-        while let Some(result) = self.retirements.try_join_next() {
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => self.cleanup_errors.push(error),
-                Err(error) => self
-                    .cleanup_errors
-                    .push(format!("plugin cleanup failed: {error}")),
-            }
-        }
         self.retirements.spawn(cleanup);
     }
 
@@ -182,8 +229,7 @@ impl GuestStore {
             next_session_rep: 0,
             session_handles: HashMap::new(),
             mcp_attachments: HashMap::new(),
-            retirements: tokio::task::JoinSet::new(),
-            cleanup_errors: Vec::new(),
+            retirements: GuestRetirements::default(),
             next_service_rep: 0,
             services: HashMap::new(),
             dropped_services: Vec::new(),
@@ -352,8 +398,7 @@ pub(crate) struct GuestStore {
     pub(super) next_session_rep: u32,
     pub(super) session_handles: HashMap<u32, SessionHandle>,
     pub(super) mcp_attachments: HashMap<u32, Arc<dyn crate::session_control::PluginMcpAttachment>>,
-    pub(super) retirements: tokio::task::JoinSet<Result<(), String>>,
-    pub(super) cleanup_errors: Vec<String>,
+    pub(super) retirements: GuestRetirements,
     pub(super) next_service_rep: u32,
     pub(super) services: HashMap<u32, super::runtime::OwnedService>,
     pub(super) dropped_services: Vec<super::runtime::OwnedService>,

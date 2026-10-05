@@ -1312,22 +1312,15 @@ impl SessionController {
         }
         self.flush_cancelled_requests().await?;
         let _host_operation = self.host_operation.lock().await;
-        let active_completed = {
+        {
             let mut locked = self.host.lock().await;
-            match locked.as_mut() {
-                Some(host) => {
-                    let completed = self.runtime.close_session(host).await.completed();
-                    if completed {
-                        locked.take();
-                    }
-                    completed
+            if let Some(host) = locked.as_mut() {
+                let outcome = self.runtime.close_session(host).await;
+                if !outcome.completed() {
+                    return Err(outcome.incomplete_reason());
                 }
-                None => true,
+                locked.take();
             }
-        };
-
-        if !active_completed {
-            return Err(String::from("session cleanup did not settle"));
         }
         // Another process may execute this conversation only now that this
         // one, its children and its tools have settled.
