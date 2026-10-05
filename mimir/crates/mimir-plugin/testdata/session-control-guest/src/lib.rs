@@ -21,9 +21,6 @@ enum Action {
         tool: Option<String>,
         input: Value,
     },
-    Catalog {
-        cwd: String,
-    },
     List {
         cwd: Option<String>,
         cursor: Option<String>,
@@ -52,42 +49,15 @@ enum Action {
         name: Option<String>,
         selection: api::EntrySelection,
     },
-    ReadEntryChunk {
-        name: String,
-        selection: api::ChunkSelection,
-    },
     /// The first `count` view items.
     View {
         name: String,
         count: usize,
     },
-    Children {
-        name: String,
-    },
-    ChildOutcome {
-        name: String,
-        handle: String,
-        attempt: u32,
-    },
-    StopChild {
-        name: String,
-        handle: String,
-        attempt: u32,
-    },
-    SteerChild {
-        name: String,
-        handle: String,
-        attempt: u32,
-        text: String,
-    },
     /// Without a name, the callback's current session.
     Notify {
         name: Option<String>,
         notice: api::Notice,
-    },
-    Configure {
-        name: String,
-        configuration: api::ConfigurationChange,
     },
     Prompt {
         name: String,
@@ -96,25 +66,6 @@ enum Action {
         #[serde(default)]
         key: Option<String>,
         wait: bool,
-    },
-    Wait {
-        name: String,
-        request_id: String,
-    },
-    Question {
-        name: String,
-    },
-    Steer {
-        name: String,
-        text: String,
-    },
-    Answer {
-        name: String,
-        request_id: String,
-        answers: Vec<api::Answer>,
-    },
-    Cancel {
-        name: String,
     },
 }
 
@@ -138,19 +89,6 @@ impl Plugin for Probe {
             sessions: RefCell::new(HashMap::new()),
         })
     }
-}
-
-fn terminal(state: &api::ViewState, request_id: &str) -> bool {
-    state.requests.iter().any(|request| {
-        request.id == request_id
-            && matches!(
-                request.status,
-                api::RequestStatus::Completed
-                    | api::RequestStatus::Cancelled
-                    | api::RequestStatus::Failed
-                    | api::RequestStatus::Interrupted
-            )
-    })
 }
 
 impl Probe {
@@ -211,7 +149,6 @@ impl Commands for Probe {
                     json!(snapshot.list())
                 }
             }
-            Action::Catalog { cwd } => json!(api::catalog(context, cwd).await?),
             Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
             Action::Create {
                 name,
@@ -278,13 +215,6 @@ impl Commands for Probe {
                 }
                 json!(page)
             }
-            Action::ReadEntryChunk { name, selection } => {
-                json!(
-                    self.session(&name)?
-                        .read_entry_chunk(context, selection)
-                        .await?
-                )
-            }
             Action::View { name, count } => {
                 let mut view = self.session(&name)?.open_view(api::ViewDetail::Full)?;
                 let mut items = Vec::new();
@@ -293,23 +223,6 @@ impl Commands for Probe {
                 }
                 json!(items)
             }
-            Action::Children { name } => json!(self.session(&name)?.children(context).await?),
-            Action::ChildOutcome {
-                name,
-                handle,
-                attempt,
-            } => json!(self.session(&name)?.child_outcome(&handle, attempt)?),
-            Action::StopChild {
-                name,
-                handle,
-                attempt,
-            } => json!(self.session(&name)?.stop_child(&handle, attempt)?),
-            Action::SteerChild {
-                name,
-                handle,
-                attempt,
-                text,
-            } => json!(self.session(&name)?.steer_child(&handle, attempt, &text)?),
             Action::Notify {
                 name: Some(name),
                 notice,
@@ -327,14 +240,6 @@ impl Commands for Probe {
                     Err(error) => return Err(error.into()),
                 }
             }
-            Action::Configure {
-                name,
-                configuration,
-            } => json!(
-                self.session(&name)?
-                    .configure(context, configuration)
-                    .await?
-            ),
             Action::Prompt {
                 name,
                 input,
@@ -360,71 +265,6 @@ impl Commands for Probe {
                 } else {
                     json!({"accepted": id})
                 }
-            }
-            Action::Question { name } => {
-                let session = self.session(&name)?;
-                let mut view = session.open_view(api::ViewDetail::Lifecycle)?;
-                loop {
-                    let event = view
-                        .next()
-                        .await
-                        .ok_or("the view ended before a question")?;
-                    match event.item {
-                        api::ViewItem::Start(start) | api::ViewItem::Reset(start)
-                            if start.state.user_request.is_some() =>
-                        {
-                            break json!(start.state.user_request);
-                        }
-                        api::ViewItem::State(state) if state.user_request.is_some() => {
-                            break json!(state.user_request);
-                        }
-                        api::ViewItem::Observation(observed) => {
-                            if let mimir_plugin_sdk::raw::session_observation::Event::UserRequestReady(request) = observed.observation.event {
-                                break json!(request.request);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Action::Wait { name, request_id } => {
-                let session = self.session(&name)?;
-                let mut view = session.open_view(api::ViewDetail::Lifecycle)?;
-                loop {
-                    let event = view
-                        .next()
-                        .await
-                        .ok_or("the view ended before completion")?;
-                    let state = match event.item {
-                        api::ViewItem::Start(start) | api::ViewItem::Reset(start) => start.state,
-                        api::ViewItem::State(state) => state,
-                        api::ViewItem::Completed(completion)
-                            if completion.request_id == request_id =>
-                        {
-                            session.state(context).await?
-                        }
-                        _ => continue,
-                    };
-                    if terminal(&state, &request_id) {
-                        break json!(state);
-                    }
-                }
-            }
-            Action::Steer { name, text } => {
-                self.session(&name)?.steer(&text)?;
-                json!({"steered": true})
-            }
-            Action::Answer {
-                name,
-                request_id,
-                answers,
-            } => {
-                self.session(&name)?.answer(&request_id, &answers)?;
-                json!({"answered": true})
-            }
-            Action::Cancel { name } => {
-                self.session(&name)?.cancel_all();
-                json!({"cancelled": true})
             }
         };
         Ok(CommandOutcome::Display(result.to_string()))

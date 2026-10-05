@@ -100,7 +100,6 @@ enum Action {
         handle: String,
     },
     Trap,
-    Finish,
 }
 
 type Subscription = LocalBoxStream<'static, (u64, api::ViewEvent)>;
@@ -279,7 +278,6 @@ impl Fixture {
                     json!("dropped")
                 }
                 Action::Trap => panic!("intentional frontend trap"),
-                Action::Finish => json!("finished"),
             })
         }
         .await;
@@ -300,14 +298,13 @@ impl Frontend for Fixture {
         let mut events = SelectAll::<Subscription>::new();
         let mut buffer = Vec::new();
         let mut eof = false;
-        let mut finished = false;
         loop {
-            if (eof || finished) && pending.is_empty() {
+            if eof && pending.is_empty() {
                 break;
             }
             let frame = futures::select! {
                 chunk = async {
-                    if eof || finished { futures::future::pending().await } else { input.read(Vec::with_capacity(8192)).await }
+                    if eof { futures::future::pending().await } else { input.read(Vec::with_capacity(8192)).await }
                 }.fuse() => {
                     let (status, chunk) = chunk;
                     eof = matches!(status, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
@@ -315,9 +312,7 @@ impl Frontend for Fixture {
                     while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                         let line = buffer.drain(..=end).collect::<Vec<_>>();
                         let request: Request = serde_json::from_slice(&line).map_err(|error| format!("invalid fixture frame: {error}"))?;
-                        finished = matches!(request.action, Action::Finish);
                         pending.push(self.request(context, request));
-                        if finished { break; }
                     }
                     if buffer.len() > 1024 * 1024 { return Err("fixture frame too large".into()); }
                     if eof && !buffer.is_empty() { return Err("incomplete fixture frame at EOF".into()); }
@@ -342,11 +337,9 @@ impl Frontend for Fixture {
         output_done
             .await
             .map_err(|error| format!("stdout: {error:?}"))?;
-        if eof {
-            input_done
-                .await
-                .map_err(|error| format!("stdin: {error:?}"))?;
-        }
+        input_done
+            .await
+            .map_err(|error| format!("stdin: {error:?}"))?;
         Ok(())
     }
 }

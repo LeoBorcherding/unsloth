@@ -92,9 +92,6 @@ impl human_command_handler::Guest for HumanCommandGuest {
                 context.cancelled().await;
                 Err("cancelled".into())
             }
-            (_, "spin") => loop {
-                core::hint::spin_loop();
-            },
             (_, "fail") => Err("requested command failure".into()),
             ("echo", "usage") => {
                 use mimir::usage::aggregate_usage::{self, QueryRequest, Scope};
