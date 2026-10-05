@@ -591,7 +591,6 @@ mod tests {
     }
     #[test]
     fn remove_self_preserves_sibling_trees() {
-        // Removing one artifact root must not touch neighboring sessions.
         let temp = tempfile::tempdir().unwrap();
         let owned = temp.path().join("session-a");
         let sibling = temp.path().join("session-b");

@@ -1,5 +1,4 @@
 //! Compact active-subagent widget rendered above the prompt.
-// Rust guideline compliant 2026-02-21
 
 use mimir_types::SubagentRunPresentation;
 use ratatui::{

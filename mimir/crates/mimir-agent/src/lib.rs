@@ -37,7 +37,6 @@ mod runner;
 mod summary_runtime;
 pub mod turn_mode;
 
-// Re-export runner utilities
 #[doc(inline)]
 pub use execution::{
     ExecutionBudgetSource, ExecutionController, ExecutionSnapshot, ExecutionSummary,

@@ -92,8 +92,6 @@ impl InstanceFactory {
             .collect()
     }
 
-    /// Links and instantiates a fresh session-owned guest without ambient WASI.
-    ///
     /// # Errors
     ///
     /// Returns an attributed diagnostic if typed export validation or guest preparation fails.

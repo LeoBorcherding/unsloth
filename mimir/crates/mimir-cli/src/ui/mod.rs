@@ -773,7 +773,6 @@ mod tests {
             .expect("splash context");
         let mut app = app_for_cwd(temp.path());
         let mut cache = TranscriptRenderCache::default();
-        // Leave room for discovered skills as well as the revised four hint rows.
         let splash_rows =
             splash::startup_splash_transcript_lines(app.startup_splash_info(), None, 98).len();
         let area = Rect::new(0, 0, 100, u16::try_from(splash_rows + 8).unwrap());

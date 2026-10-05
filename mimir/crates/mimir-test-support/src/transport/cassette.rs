@@ -20,8 +20,7 @@ pub struct TransportOptions {
     pub relevant_headers: Vec<String>,
     /// Headers whose presence is matched but whose secret value is never recorded.
     pub secret_headers: Vec<String>,
-    /// Optional header used only by the recorder to select a conversation lane.
-    /// It is removed before forwarding upstream.
+    /// Removed before forwarding upstream.
     pub lane_header: String,
     /// Ordered, explicitly documented normalization rules.
     pub normalization_rules: Vec<NormalizationRule>,

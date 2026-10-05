@@ -53,7 +53,6 @@ pub trait Tool: serde::de::DeserializeOwned + schemars::JsonSchema + 'static {
     ) -> Result<agent_types::ToolResult, String>;
 }
 
-/// The catalog contribution of `T`, answered by the `tools` export.
 #[doc(hidden)]
 #[must_use]
 pub fn __contribution<T: Tool>() -> tool_catalog::Contribution {

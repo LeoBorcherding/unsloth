@@ -49,7 +49,6 @@ impl ProviderMetadata {
         }
     }
 
-    /// Returns true when no provider metadata is present.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.openai_responses.is_none()
@@ -579,7 +578,6 @@ impl Message {
         })
     }
 
-    /// Creates a user message with typed runtime details.
     #[must_use]
     pub fn user_with_details(content: impl Into<String>, details: Value) -> Self {
         Self::User(UserMessage {

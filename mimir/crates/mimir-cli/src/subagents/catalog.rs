@@ -647,5 +647,3 @@ mod tests {
         assert_eq!(catalog.warnings().len(), 1);
     }
 }
-
-// Rust guideline compliant 2026-02-21

@@ -1,5 +1,4 @@
 //! Native subagent lifecycle tests.
-// Rust guideline compliant 2026-02-21
 
 use std::{
     collections::HashMap,

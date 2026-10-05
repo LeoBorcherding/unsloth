@@ -13,5 +13,3 @@ pub(crate) mod runtime;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod tools;
-
-// Rust guideline compliant 2026-02-21

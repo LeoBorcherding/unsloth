@@ -15,8 +15,6 @@ fn session_fixture(id: &str, timestamp: &str, content: &str) -> String {
     ])
 }
 
-// These listing-policy tests moved from the frontend when listing became a
-// single cancellable summary scan instead of a summary plus full-transcript read.
 #[tokio::test]
 async fn loads_sessions_from_runtime_metadata() {
     let temp = tempfile::tempdir().unwrap();

@@ -17,8 +17,7 @@ pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
 
 /// [`Provider`] whose completion future never resolves.
 ///
-/// Tracks invocation count so tests can assert how many requests were admitted,
-/// and can optionally signal a [`tokio::sync::Notify`] when first called.
+/// Tracks invocation count so tests can assert how many requests were admitted.
 #[derive(Clone)]
 pub struct PendingProvider {
     calls: Arc<AtomicUsize>,
@@ -49,7 +48,6 @@ impl PendingProvider {
         Self::default()
     }
 
-    /// Pending provider that notifies `started` on its first call.
     #[must_use]
     pub fn signalling(started: Arc<tokio::sync::Notify>) -> Self {
         Self {

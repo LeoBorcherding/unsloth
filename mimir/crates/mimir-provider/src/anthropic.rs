@@ -99,7 +99,6 @@ impl Provider for AnthropicMessages {
         }
         append_request_local_message(&mut api_messages, request.request_local_instructions());
 
-        // Build request body
         let mut body = serde_json::json!({
             "model": model,
             "max_tokens": request.max_tokens,
@@ -154,7 +153,6 @@ impl Provider for AnthropicMessages {
         );
         apply_body_params(&mut body, &self.body_params, ANTHROPIC_RESERVED_BODY_PARAMS);
 
-        // Build HTTP request
         let url = format!("{}/v1/messages", self.base_url);
         let mut req_builder = self
             .client

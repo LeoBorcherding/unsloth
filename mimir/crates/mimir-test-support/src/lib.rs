@@ -1,7 +1,6 @@
 //! `mimir-test-support`: shared provider test doubles for crate tests.
 //!
-//! These doubles were previously reimplemented per test module. They are
-//! dev-only dependencies; no production crate depends on this one.
+//! These doubles are dev-only dependencies; no production crate depends on this one.
 
 #![warn(clippy::pedantic)]
 

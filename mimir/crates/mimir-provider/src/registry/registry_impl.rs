@@ -73,8 +73,7 @@ impl ProviderRegistry {
             .collect()
     }
 
-    /// Returns authenticated providers whose endpoint answers. Unauthenticated providers are
-    /// probed synchronously, so async callers must run this on a blocking thread.
+    /// Unauthenticated providers are probed synchronously, so async callers must run this on a blocking thread.
     #[must_use]
     pub fn available_providers(&self, auth: &AuthStore) -> Vec<&ProviderSpec> {
         self.authenticated_providers(auth)
@@ -101,7 +100,6 @@ impl ProviderRegistry {
             .collect()
     }
 
-    /// Returns flat model rows for authenticated, reachable providers.
     #[must_use]
     pub fn available_model_rows(&self, auth: &AuthStore) -> Vec<ModelRow> {
         self.available_providers(auth)

@@ -37,7 +37,6 @@ fn line(text: String, handler: &tui::InputHandler) -> tui::Block<'_> {
     })
 }
 
-/// A table row whose first cell links out.
 fn row(handler: &tui::InputHandler) -> tui::Block<'_> {
     let column = |width, align| tui::Column { width, align };
     tui::Block::Table(tui::Table {

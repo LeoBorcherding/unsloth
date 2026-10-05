@@ -230,10 +230,9 @@ pub struct CommandProcess {
 }
 
 impl CommandProcess {
-    ///
     /// # Errors
     ///
-    /// Returns a configuration error when the command definition is incompatible with the selected command point.
+    /// Returns a configuration error.
     pub fn from_definition_with_source(
         point: CommandPoint,
         definition: CommandDefinition,

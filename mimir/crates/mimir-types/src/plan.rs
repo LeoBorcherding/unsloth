@@ -18,7 +18,6 @@ pub struct PlanArtifactIdentity {
 }
 
 impl PlanArtifactIdentity {
-    /// Creates a plan artifact identity.
     #[must_use]
     pub fn new(
         plan_id: impl Into<String>,
@@ -330,7 +329,6 @@ impl PromptCommandSubagentCompletion {
         self
     }
 
-    /// Adds the bounded changed-file list and omitted-file count.
     #[must_use]
     pub fn with_changed_files(
         mut self,
@@ -373,19 +371,16 @@ impl PromptCommandSubagentCompletion {
         self.run.status
     }
 
-    /// Returns the bounded changed-file list.
     #[must_use]
     pub fn changed_files(&self) -> &[String] {
         &self.changed_files
     }
 
-    /// Returns the number of omitted changed files.
     #[must_use]
     pub const fn omitted_changed_files(&self) -> usize {
         self.omitted_changed_files
     }
 
-    /// Returns the bounded terminal result preview.
     #[must_use]
     pub fn result_preview(&self) -> &str {
         &self.result_preview

@@ -55,7 +55,6 @@ pub struct ToolContext {
     pub working_dir: PathBuf,
     pub session_id: String,
     pub cancel_token: tokio_util::sync::CancellationToken,
-    // Rust guideline compliant 2026-02-21
     /// Parent model tool-call identifier for this specific invocation.
     pub tool_call_id: Option<String>,
     /// Session-unique host identity, independent of provider call IDs.

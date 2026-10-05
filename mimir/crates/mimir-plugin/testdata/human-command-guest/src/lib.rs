@@ -34,7 +34,7 @@ impl exports::mimir::plugin_core::lifecycle::Guest for HumanCommandGuest {
             description: "Display guest command input".into(),
             aliases: vec!["say".into()],
             argument: human_commands::Argument::Optional("text".into()),
-            // Display-only: admitted during active work by design and exercised that way.
+            // Display-only: admitted during active work by design.
             availability: human_commands::Availability::Any,
             order: 20,
         })

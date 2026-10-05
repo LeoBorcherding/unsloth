@@ -462,5 +462,3 @@ mod tests {
         assert!(!definition.instructions.contains("<delegated_task>"));
     }
 }
-
-// Rust guideline compliant 2026-02-21

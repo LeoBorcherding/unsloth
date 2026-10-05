@@ -1,5 +1,3 @@
-//! Skill tool: list and read skill documentation.
-
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;

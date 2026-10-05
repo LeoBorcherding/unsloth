@@ -424,5 +424,3 @@ fn previous_choice<T: Copy + Ord>(current: T, choices: &[T]) -> T {
                 .expect("setting choices must not be empty")
         })
 }
-
-// Rust guideline compliant 2026-02-21

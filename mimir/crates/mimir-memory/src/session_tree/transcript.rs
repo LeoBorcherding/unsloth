@@ -68,7 +68,7 @@ impl SessionTranscript {
     ///
     /// # Errors
     ///
-    /// Returns an error if the active path or compaction boundary is invalid.
+    /// Returns an error if the active path is invalid.
     pub fn active_model_messages(&self, target: &SessionLeafTarget) -> Result<Vec<Message>> {
         Ok(self
             .active_projection(target)?
@@ -81,7 +81,7 @@ impl SessionTranscript {
     ///
     /// # Errors
     ///
-    /// Returns an error if the active path or compaction boundary is invalid.
+    /// Returns an error if the active path is invalid.
     pub fn active_projection(&self, target: &SessionLeafTarget) -> Result<Vec<ProjectedMessage>> {
         Ok(self
             .active_projected_entries(target)?
@@ -97,7 +97,7 @@ impl SessionTranscript {
     ///
     /// # Errors
     ///
-    /// Returns an error if the active path or compaction boundary is invalid.
+    /// Returns an error if the active path is invalid.
     pub fn active_projected_entries(
         &self,
         target: &SessionLeafTarget,

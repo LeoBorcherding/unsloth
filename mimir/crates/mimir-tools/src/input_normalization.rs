@@ -314,7 +314,6 @@ fn apply_repairs(
         }
     }
 
-    // Clamp numeric maximum violations to the schema limit.
     for (pointer, limit) in &facts.maximums {
         let Some(value) = candidate.pointer_mut(pointer) else {
             continue;

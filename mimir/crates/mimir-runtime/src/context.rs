@@ -75,10 +75,6 @@ impl ContextDiagnostic {
     }
 
     #[must_use]
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the context or parent scope is closed, or the component specification cannot be admitted.
     pub const fn mount(&self) -> MountId {
         self.mount
     }
@@ -316,9 +312,7 @@ impl Context {
 
     /// Inserts a durable mount.
     ///
-    /// Missing requirements leave the mount ordinarily inactive. When it is
-    /// ready, this call drives all immediately available lifecycle work before
-    /// returning.
+    /// Missing requirements leave the mount ordinarily inactive.
     ///
     /// # Errors
     ///
@@ -339,8 +333,6 @@ impl Context {
         self.inner.clone().carrier_failed(id, message.into()).await;
     }
 
-    /// Retires every mount and returns only after all observers have drained
-    /// and all recoveries have been attempted.
     pub async fn shutdown(&self) {
         let deadline = Instant::now() + self.inner.retirement_timeout;
         let completions = {

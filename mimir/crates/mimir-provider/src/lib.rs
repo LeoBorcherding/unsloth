@@ -1,7 +1,6 @@
 //! `mimir-provider`: Provider trait and built-in LLM providers.
 //!
 //! Providers abstract over different LLM backends (Anthropic, `OpenAI`, local models).
-//! Each provider implements streaming completion, token counting, and capability discovery.
 #![allow(
     clippy::doc_markdown,
     clippy::wildcard_imports,
@@ -81,7 +80,6 @@ pub trait Provider: Send + Sync {
     }
 }
 
-// Blanket impl: Box<dyn Provider> is itself a Provider.
 #[async_trait]
 impl Provider for Box<dyn Provider> {
     fn name(&self) -> &str {

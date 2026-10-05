@@ -186,7 +186,6 @@ fn host_message_json_matches_sdk_serde_exactly() {
         let sdk: mimir_plugin_sdk::raw::agent_types::Message =
             serde_json::from_slice(&host).unwrap();
         assert_eq!(host, serde_json::to_vec(&sdk).unwrap());
-        // pstack's previous sizing converts the SDK value to JSON Value first.
         assert_eq!(
             host.len(),
             serde_json::to_vec(&serde_json::to_value(&sdk).unwrap())

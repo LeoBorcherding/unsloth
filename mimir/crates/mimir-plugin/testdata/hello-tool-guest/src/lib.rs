@@ -63,7 +63,6 @@ impl Tool for Greet {
     }
 }
 
-/// Tools published through the raw catalog would be answered here.
 impl ToolExecution for Hello {
     async fn intercept_tool_execution(
         &self,

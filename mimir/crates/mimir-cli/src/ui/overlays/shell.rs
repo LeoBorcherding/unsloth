@@ -19,7 +19,6 @@ use super::super::{
     },
 };
 
-// U+2571 keeps the dialog ornament geometric and terminal-native without the lore-heavy rune tone.
 const DIALOG_HEADER_ORNAMENT: &str = "╱";
 pub(super) const DIALOG_SELECTION_SYMBOL: &str = "→ ";
 
