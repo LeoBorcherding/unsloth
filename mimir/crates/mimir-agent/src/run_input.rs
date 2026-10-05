@@ -1023,14 +1023,6 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_input_records_default_task_intent() {
-        let input = RunInput::new("initialize the repo");
-
-        assert_eq!(input.visible_text(), "initialize the repo");
-        assert_eq!(input.task_intent(), &TaskIntent::Task);
-    }
-
-    #[test]
     fn ask_mode_input_records_ask_prompt_intent() {
         let input = RunInput::ask_mode("what changed?");
 

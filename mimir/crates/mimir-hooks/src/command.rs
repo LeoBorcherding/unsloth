@@ -552,23 +552,38 @@ mod tests {
     #[tokio::test]
     async fn disabled_definition_does_not_launch_a_process() {
         let parsed: CommandDefinition =
-            serde_json::from_str(r#"{"command":"echo blocked; exit 2"}"#).unwrap();
+            serde_json::from_str(r#"{"command":"echo launched"}"#).unwrap();
         assert!(parsed.enabled);
+        let marker = std::env::temp_dir().join(format!(
+            "mimir-disabled-hook-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let process = CommandProcess::from_definition_with_source(
             CommandPoint::PreToolUse,
             CommandDefinition {
                 enabled: false,
+                command: format!("echo launched > \"{}\"", marker.display()),
                 ..parsed
             },
             None,
         )
         .unwrap();
-        assert_eq!(
-            process
-                .run(&CommandInput::new(CommandPoint::PreToolUse, 0, 0))
-                .await,
-            CommandOutput::default()
+        let output = process
+            .run(&CommandInput::new(CommandPoint::PreToolUse, 0, 0))
+            .await;
+        let launched = marker.exists();
+        if launched {
+            std::fs::remove_file(&marker).unwrap();
+        }
+        assert!(
+            !launched,
+            "disabled command created its process-side marker"
         );
+        assert_eq!(output, CommandOutput::default());
     }
 
     fn definition(command: &str) -> CommandDefinition {
@@ -661,16 +676,17 @@ mod tests {
             CommandDefinition {
                 enabled: true,
                 timeout_seconds: 1,
-                ..definition("sleep 2")
+                ..definition(
+                    r#"sleep 3; printf '%s' '{"decision":"allow","context":["completed"]}'"#,
+                )
             },
             None,
         )
         .unwrap();
-        assert_eq!(
-            process
-                .run(&CommandInput::new(CommandPoint::PreToolUse, 1, 1))
-                .await,
-            CommandOutput::default()
-        );
+        let input = CommandInput::new(CommandPoint::PreToolUse, 1, 1);
+        let output = tokio::time::timeout(Duration::from_secs(2), process.run(&input))
+            .await
+            .expect("configured timeout must return before the command completes");
+        assert_eq!(output, CommandOutput::default());
     }
 }

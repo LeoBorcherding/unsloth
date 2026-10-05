@@ -136,7 +136,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brief_normalization_rejects_empty_objective_and_drops_empty_optionals() {
+    fn brief_normalization_trims_objective_and_drops_empty_scope_and_findings() {
         let brief = SubagentBrief {
             objective: " ship parser ".to_string(),
             scope: Some("  ".to_string()),

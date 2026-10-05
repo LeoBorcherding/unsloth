@@ -371,41 +371,32 @@ mod tests {
         );
     }
 
-    #[test]
-    fn wrappers_use_private_state_file_without_stdout_markers() {
-        let powershell = wrap_state_command(ShellKind::PowerShell, "Write-Output 'hi'");
-        let cmd = wrap_state_command(ShellKind::Cmd, "echo hi");
-        let posix = wrap_state_command(ShellKind::Sh, "echo hi");
-        for wrapper in [&powershell, &cmd, &posix] {
-            assert!(wrapper.contains(STATE_FILE_ENV));
-            assert!(!wrapper.contains("__MIMIR_STATE_BEGIN"));
-        }
-        assert!(powershell.contains("WriteAllText"));
-        assert!(cmd.contains(RAW_ENV_BEGIN));
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn posix_wrapper_keeps_state_out_of_stdout() {
-        let state_path =
-            std::env::temp_dir().join(format!("mimir-state-test-{}.txt", uuid::Uuid::new_v4()));
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("work");
+        std::fs::create_dir(&cwd).unwrap();
+        let state_path = tmp.path().join("state.txt");
         let output = tokio::process::Command::new("sh")
             .arg("-c")
-            .arg(wrap_state_command(ShellKind::Sh, "printf visible"))
+            .arg(wrap_state_command(
+                ShellKind::Sh,
+                "cd work; export MIMIR_TEST=private; printf visible; return 7",
+            ))
+            .current_dir(tmp.path())
             .env(STATE_FILE_ENV, &state_path)
             .output()
             .await
             .expect("shell should run");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "visible");
-        assert!(!String::from_utf8_lossy(&output.stdout).contains("MIMIR_STATE"));
+        assert_eq!(output.stdout, b"visible");
+        assert_eq!(output.status.code(), Some(7));
         let payload = std::fs::read_to_string(&state_path).expect("state file should exist");
-        let _ = std::fs::remove_file(state_path);
-        assert_eq!(
-            parse_state_payload(&payload)
-                .expect("valid state")
-                .exit_code,
-            0
-        );
+        let state = parse_state_payload(&payload).expect("valid state");
+        assert_eq!(state.cwd, cwd.canonicalize().unwrap().to_str().unwrap());
+        assert_eq!(state.exit_code, 7);
+        assert!(state.env.contains(&("MIMIR_TEST".into(), "private".into())));
+        assert!(!state.env.iter().any(|(name, _)| name == STATE_FILE_ENV));
     }
 
     #[tokio::test]

@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn early_drop_cancels_provider_and_slow_consumer_is_backpressured() {
+    async fn early_drop_cancels_provider() {
         let catalog = ModelProviderCatalog::new();
         let cancelled = Arc::new(Notify::new());
         let registration = catalog
@@ -1223,9 +1223,8 @@ mod tests {
             .await
             .unwrap();
         drop(inference);
-        tokio::time::timeout(Duration::from_secs(1), cancelled.notified())
-            .await
-            .unwrap();
+        let cancellation = tokio::time::timeout(Duration::from_secs(1), cancelled.notified()).await;
         registration.retire().await.unwrap();
+        assert!(cancellation.is_ok(), "drop did not cancel provider");
     }
 }

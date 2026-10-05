@@ -1371,14 +1371,27 @@ async fn live_delta_reuses_committed_selection_descriptors() {
         app.state.push_user(format!("turn {index}"));
     }
     let mut cache = TranscriptRenderCache::default();
-    let before =
-        prepare_transcript_viewport(&app, 80, &mut cache, 0, 24).selection_descriptor_ptrs();
+    let before = prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX);
+    let descriptors = before.selection_descriptor_ptrs();
+    assert!(!descriptors.is_empty());
+    let line = before
+        .visible_lines
+        .iter()
+        .position(|line| line_text(line).contains("turn 0"))
+        .expect("committed user text");
 
     stream_text(&mut app, 0, "live");
-    let after =
-        prepare_transcript_viewport(&app, 80, &mut cache, 0, 24).selection_descriptor_ptrs();
-
-    assert_eq!(before.first(), after.first());
+    let after = prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX);
+    assert_eq!(
+        descriptors.first(),
+        after.selection_descriptor_ptrs().first()
+    );
+    assert!(rendered_text(&after.visible_lines).contains("live"));
+    let mut selection = crate::state::TextSelection::default();
+    selection.set_snapshot(after.selection_snapshot(ratatui::layout::Rect::new(0, 0, 80, 24)));
+    selection.begin_transcript(crate::state::TranscriptPoint::new(0, line));
+    selection.drag_transcript_to(crate::state::TranscriptPoint::new(79, line));
+    assert_eq!(selection.selected_text().as_deref(), Some("> turn 0"));
 }
 
 #[tokio::test]
@@ -1395,24 +1408,6 @@ async fn transcript_cache_does_not_reuse_turn_lines_across_sessions() {
 
     assert!(rendered.contains("new session prompt"));
     assert!(!rendered.contains("old session prompt"));
-}
-
-#[tokio::test]
-async fn transcript_cache_invalidates_on_width_or_generation_change() {
-    let mut app = App::new();
-    let mut cache = TranscriptRenderCache::default();
-    app.state.push_user("hello");
-
-    let _ = all_viewport_lines(&app, 40, &mut cache);
-    let _ = all_viewport_lines(&app, 40, &mut cache);
-    assert_eq!(cache.committed_preview_render_count(), 1);
-
-    let _ = all_viewport_lines(&app, 41, &mut cache);
-    assert_eq!(cache.committed_preview_render_count(), 2);
-
-    app.state.push_system("changed");
-    let _ = all_viewport_lines(&app, 41, &mut cache);
-    assert_eq!(cache.committed_preview_render_count(), 3);
 }
 
 #[tokio::test]

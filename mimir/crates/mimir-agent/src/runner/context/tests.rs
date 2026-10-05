@@ -1,40 +1,8 @@
 use super::visibility::sha256_hex;
 use super::*;
 use crate::Agent;
-use async_trait::async_trait;
-use mimir_provider::{
-    CompletionRequest, CompletionStream, Provider, ProviderCacheHintPolicy, ProviderCapabilities,
-};
 use mimir_tools::{FileChangeFile, FileChangeProfile, FileChangeStatus, ToolOutputProfile};
 use mimir_types::{ContentBlock, Message};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
-
-struct CountingProvider {
-    cache_policy_calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl Provider for CountingProvider {
-    fn name(&self) -> &'static str {
-        "counting"
-    }
-    fn context_window(&self, _: &str) -> u64 {
-        128_000
-    }
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities::default()
-    }
-    fn cache_hint_policy(&self) -> ProviderCacheHintPolicy {
-        self.cache_policy_calls.fetch_add(1, Ordering::Relaxed);
-        ProviderCacheHintPolicy::disabled()
-    }
-    async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
-        unreachable!("context tests never call the provider")
-    }
-}
 
 fn tool_call_message(id: &str, name: &str) -> Message {
     Message::assistant_blocks(vec![ContentBlock::ToolCall {
@@ -129,35 +97,17 @@ fn framing_does_not_rewrite_persisted_tool_messages() {
 }
 
 #[test]
-fn corrupt_history_is_repaired_before_provider_request() {
-    let framed = ContextManager::frame_messages(vec![
-        Message::tool_result("orphan", "shell", "orphaned", false),
-        tool_call_message("missing", "shell"),
-    ]);
-    assert!(
-        framed
-            .iter()
-            .filter_map(Message::as_tool_result)
-            .all(|result| result.tool_call_id != "orphan")
-    );
-    let repaired = framed
-        .iter()
-        .filter_map(Message::as_tool_result)
-        .find(|result| result.tool_call_id == "missing")
-        .unwrap();
-    assert!(repaired.is_error);
-}
-
-#[test]
-fn request_is_constructed_once_after_context_framing() {
-    let cache_policy_calls = Arc::new(AtomicUsize::new(0));
+fn provider_request_and_analysis_use_repaired_history() {
     let agent = Agent::builder()
-        .provider(CountingProvider {
-            cache_policy_calls: Arc::clone(&cache_policy_calls),
-        })
+        .provider(mimir_test_support::NoopProvider::new())
         .build()
         .unwrap();
-    ContextManager::new(&agent)
+    let history = vec![
+        Message::tool_result("orphan", "shell", "orphaned", false),
+        tool_call_message("missing", "shell"),
+    ];
+    *agent.conversation.messages.lock() = history.clone();
+    let frame = ContextManager::new(&agent)
         .build_request(
             &[],
             agent.mode(),
@@ -165,5 +115,43 @@ fn request_is_constructed_once_after_context_framing() {
             &crate::ExecutionController::new(None),
         )
         .unwrap();
-    assert_eq!(cache_policy_calls.load(Ordering::Relaxed), 1);
+    let request = frame.request_bundle.request;
+    assert_eq!(request.messages.len(), 3);
+    assert_eq!(
+        request.messages[..2],
+        [
+            tool_call_message("missing", "shell"),
+            Message::tool_result(
+                "missing",
+                "shell",
+                "Tool result unavailable after context repair.",
+                true,
+            ),
+        ]
+    );
+    assert_eq!(*agent.conversation.messages.lock(), history);
+    let prefix_tokens = u64::try_from(request.instructions.stable.unwrap().len())
+        .unwrap()
+        .div_ceil(4);
+    let runtime_tokens = u64::try_from(request.messages[2].model_text().len())
+        .unwrap()
+        .div_ceil(4);
+    assert_eq!(
+        [
+            frame.analysis.system_prompt_tokens,
+            frame.analysis.tool_definitions_tokens,
+            frame.analysis.conversation_history_tokens,
+            frame.analysis.tool_results_tokens,
+            frame.analysis.attachments_tokens,
+            frame.analysis.total_tokens,
+        ],
+        [
+            prefix_tokens,
+            1,
+            runtime_tokens + 1,
+            12,
+            0,
+            prefix_tokens + runtime_tokens + 14
+        ]
+    );
 }

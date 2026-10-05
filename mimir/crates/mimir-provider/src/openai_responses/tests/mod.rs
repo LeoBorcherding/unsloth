@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::registry::ReasoningEffort;
+use crate::registry::{ReasoningEffort, ThinkingLevelValue};
 use crate::tool_names::ProviderToolNameMapper;
 use mimir_types::ImageSource;
 
@@ -143,7 +143,8 @@ fn responses_user_image_blocks_are_sent_as_input_images() {
 fn explicit_thinking_map_can_override_xhigh() {
     let mut request = CompletionRequest::new("openrouter/openai/gpt-5.4");
     request.options.reasoning_effort = Some(ReasoningEffort::XHigh);
-    let map = ThinkingLevelMap::canonical();
+    let mut map = ThinkingLevelMap::canonical();
+    map.xhigh = Some(ThinkingLevelValue::label("provider-extra-high"));
 
     let body = build_body(
         &request,
@@ -153,7 +154,7 @@ fn explicit_thinking_map_can_override_xhigh() {
         &serde_json::Map::new(),
     );
 
-    assert_eq!(body["reasoning"]["effort"], "xhigh");
+    assert_eq!(body["reasoning"]["effort"], "provider-extra-high");
 }
 
 #[test]

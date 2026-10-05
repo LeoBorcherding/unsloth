@@ -231,18 +231,27 @@ mod tests {
 
     #[test]
     fn test_analyze_context() {
-        let messages = sample_messages();
+        let mut messages = sample_messages();
+        messages.push(Message::user_blocks(vec![ContentBlock::Image {
+            source: mimir_types::ImageSource::base64("image/png", "AA==", None),
+        }]));
         let analysis = analyze_context(
             Some("You are a helpful assistant."),
             Some(r#"[{"name":"Read","description":"Read files"}]"#),
             &messages,
         );
 
-        assert!(analysis.system_prompt_tokens > 0);
-        assert!(analysis.tool_definitions_tokens > 0);
-        assert!(analysis.conversation_history_tokens > 0);
-        assert!(analysis.tool_results_tokens > 0);
-        assert!(analysis.total_tokens > 0);
+        assert_eq!(
+            [
+                analysis.system_prompt_tokens,
+                analysis.tool_definitions_tokens,
+                analysis.conversation_history_tokens,
+                analysis.tool_results_tokens,
+                analysis.attachments_tokens,
+                analysis.total_tokens,
+            ],
+            [7, 11, 26, 800, 8_192, 9_036]
+        );
     }
 
     #[test]

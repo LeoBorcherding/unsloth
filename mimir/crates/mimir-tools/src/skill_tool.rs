@@ -413,8 +413,9 @@ mod tests {
         assert!(parent.content.contains("cannot contain '..'"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn skill_path_rejects_symlink_escape() {
+    async fn skill_path_propagates_loader_symlink_escape_error() {
         let tmp = tempfile::tempdir().unwrap();
         let skill_dir = tmp.path().join(".mimir/skills/aws-deploy");
         std::fs::create_dir_all(&skill_dir).unwrap();
@@ -424,26 +425,23 @@ mod tests {
         )
         .unwrap();
         std::fs::write(tmp.path().join("outside.md"), "secret").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(tmp.path().join("outside.md"), skill_dir.join("link.md"))
             .unwrap();
-
-        #[cfg(unix)]
-        {
-            let tool = SkillTool::new();
-            let ctx = project_skill_ctx(tmp.path(), "aws-deploy");
-
-            let r = tool
-                .execute(
-                    serde_json::json!({
-                        "name": "aws-deploy",
-                        "path": "link.md"
-                    }),
-                    &ctx,
-                )
-                .await;
-            assert!(r.is_error);
-            assert!(r.content.contains("inside the named skill directory"));
-        }
+        let tool = SkillTool::new();
+        let ctx = project_skill_ctx(tmp.path(), "aws-deploy");
+        let r = tool
+            .execute(
+                serde_json::json!({
+                    "name": "aws-deploy",
+                    "path": "link.md"
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(r.is_error);
+        assert_eq!(
+            r.content,
+            "read_skill path must stay inside the named skill directory."
+        );
     }
 }
