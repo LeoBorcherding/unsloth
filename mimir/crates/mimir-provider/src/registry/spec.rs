@@ -353,12 +353,16 @@ pub struct ModelSpec {
     pub name: Option<String>,
     /// Optional provider API model ID when this row is a catalog alias.
     pub api_model_id: Option<String>,
+    /// Resolved catalog identity, independent of the upstream request ID.
+    pub catalog_model_id: Option<String>,
     /// Optional API-format override.
     pub api_format: Option<ApiFormat>,
     /// Context window in tokens.
     pub context_window: Option<u64>,
     /// Maximum output tokens.
     pub max_output_tokens: Option<u32>,
+    /// Input modalities when declared by metadata or configuration.
+    pub input_modalities: Option<Vec<String>>,
     /// Provider capabilities for this model.
     pub capabilities: ProviderCapabilities,
     /// Provider-specific thinking effort label map.
@@ -379,9 +383,11 @@ impl ModelSpec {
             id: id.into(),
             name: None,
             api_model_id: None,
+            catalog_model_id: None,
             api_format: None,
             context_window: None,
             max_output_tokens: None,
+            input_modalities: None,
             capabilities: ProviderCapabilities {
                 streaming: true,
                 tool_use: true,

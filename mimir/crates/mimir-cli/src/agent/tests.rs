@@ -66,9 +66,11 @@ fn custom_provider_with_cap(
             id: model_id.to_string(),
             name: None,
             api_model_id: None,
+            catalog_model_id: None,
             api_format: None,
             context_window: Some(context_window),
             max_output_tokens,
+            input_modalities: Some(vec!["text".into(), "image".into()]),
             capabilities: ProviderCapabilities {
                 streaming: true,
                 tool_use: true,

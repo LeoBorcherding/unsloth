@@ -2,7 +2,10 @@
 //! Catalog identity never rewrites the upstream model ID or selects a transport.
 use std::collections::HashMap;
 
-use mimir_provider::registry::{ModelSpec, ProviderSpec};
+use mimir_provider::{
+    DiscoveredModelMetadata,
+    registry::{ModelSpec, ProviderSpec},
+};
 use serde_json::{Map, Value};
 
 use super::{
@@ -56,7 +59,49 @@ pub(super) fn local_model_base(
     Ok(resolved)
 }
 
-type UniqueRows<'a> = HashMap<String, Option<&'a Value>>;
+/// Exact gateway metadata outranks inherited metadata. Sparse local patches
+/// must be parsed after this overlay, never inferred from resolved values.
+pub(in crate::config) fn apply_discovered_metadata(
+    spec: &mut ModelSpec,
+    metadata: &DiscoveredModelMetadata,
+) {
+    if let Some(context) = metadata.context_length.or(metadata.max_input_tokens) {
+        spec.context_window = Some(context);
+    }
+    if let Some(output) = metadata.max_output_tokens_u32() {
+        spec.max_output_tokens = Some(output);
+    }
+    if let Some(vision) = metadata.vision() {
+        spec.capabilities.vision = vision;
+        spec.input_modalities.clone_from(&metadata.input_modalities);
+    }
+    if let Some(reasoning) = metadata.reasoning {
+        spec.capabilities.thinking = reasoning;
+    }
+    if let Some(tool_use) = metadata.tool_call {
+        spec.capabilities.tool_use = tool_use;
+    }
+}
+
+pub(in crate::config) fn apply_local_model_patch(
+    provider: &ProviderSpec,
+    spec: &ModelSpec,
+    patch: &Value,
+) -> Result<ModelSpec, String> {
+    parse_model_spec(
+        &spec.id,
+        patch,
+        ModelParseContext {
+            source: CatalogSource::LocalModelsJson,
+            provider,
+            preserve_native_transport: false,
+        },
+        Some(spec),
+    )
+}
+
+type CatalogRow<'a> = (&'a str, &'a Value);
+type UniqueRows<'a> = HashMap<String, Option<CatalogRow<'a>>>;
 
 /// An immutable per-load index; ambiguity is represented explicitly, not resolved
 /// by catalog iteration order. No second persistent model store is introduced.
@@ -73,10 +118,10 @@ impl<'a> CanonicalModels<'a> {
         let mut leaves = HashMap::new();
         let mut versions = HashMap::new();
         for (id, value) in rows {
-            insert_unique(&mut qualified, id.to_ascii_lowercase(), value);
+            insert_unique(&mut qualified, id.to_ascii_lowercase(), (id, value));
             let leaf = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
-            insert_unique(&mut versions, normalized_version(&leaf), value);
-            insert_unique(&mut leaves, leaf, value);
+            insert_unique(&mut versions, normalized_version(&leaf), (id, value));
+            insert_unique(&mut leaves, leaf, (id, value));
         }
         Self {
             rows,
@@ -86,10 +131,10 @@ impl<'a> CanonicalModels<'a> {
         }
     }
 
-    fn row(&self, id: &str) -> Option<&'a Value> {
+    fn row(&self, id: &str) -> Option<CatalogRow<'a>> {
         let id = id.trim();
-        if let Some(row) = self.rows.get(id) {
-            return Some(row);
+        if let Some((key, row)) = self.rows.get_key_value(id) {
+            return Some((key, row));
         }
         let folded = id.to_ascii_lowercase();
         let mut suffix = folded.as_str();
@@ -112,11 +157,14 @@ impl<'a> CanonicalModels<'a> {
     }
 
     pub(in crate::config) fn model(&self, id: &str) -> Option<ModelSpec> {
-        portable_model(id, self.row(id)?)
+        let (canonical_id, row) = self.row(id)?;
+        let mut model = portable_model(id, row)?;
+        model.catalog_model_id = Some(canonical_id.to_string());
+        Some(model)
     }
 }
 
-fn insert_unique<'a>(rows: &mut UniqueRows<'a>, key: String, value: &'a Value) {
+fn insert_unique<'a>(rows: &mut UniqueRows<'a>, key: String, value: CatalogRow<'a>) {
     rows.entry(key)
         .and_modify(|row| *row = None)
         .or_insert(Some(value));
@@ -168,6 +216,14 @@ impl<'a> MetadataCatalog<'a> {
             .filter(|id| !id.is_empty())
             .or_else(|| request.and_then(|model| model.api_model_id.as_deref()))
             .unwrap_or(id);
+        let api_format = if include_endpoint {
+            super::model::parse_model_api(patch.get("api"), CatalogSource::LocalModelsJson)?
+                .or(request.and_then(|model| model.api_format))
+                .unwrap_or(provider.api_format)
+        } else {
+            provider.api_format
+        };
+        let endpoint = self.endpoint_row(provider, wire_id, api_format);
         let mut spec = if let Some(reference) = patch.get("catalogModel") {
             let reference = reference
                 .as_str()
@@ -176,20 +232,24 @@ impl<'a> MetadataCatalog<'a> {
             let row = self.canonical.rows.get(reference).ok_or_else(|| {
                 format!("catalogModel '{reference}' is not in the canonical catalog")
             })?;
-            Some(portable_model(id, row).ok_or_else(|| {
+            let mut model = portable_model(id, row).ok_or_else(|| {
                 format!("catalogModel '{reference}' is not a text/tool model with valid metadata")
-            })?)
+            })?;
+            model.catalog_model_id = Some(reference.to_string());
+            Some(model)
         } else {
-            self.canonical.model(wire_id)
+            endpoint
+                .and_then(|row| row.get("canonical_model_id"))
+                .and_then(Value::as_str)
+                .and_then(|reference| {
+                    let row = self.canonical.rows.get(reference)?;
+                    let mut model = portable_model(id, row)?;
+                    model.catalog_model_id = Some(reference.to_string());
+                    Some(model)
+                })
+                .or_else(|| self.canonical.model(wire_id))
         };
-        let api_format = if include_endpoint {
-            super::model::parse_model_api(patch.get("api"), CatalogSource::LocalModelsJson)?
-                .or(request.and_then(|model| model.api_format))
-                .unwrap_or(provider.api_format)
-        } else {
-            provider.api_format
-        };
-        if include_endpoint && let Some(row) = self.endpoint_row(provider, wire_id, api_format) {
+        if include_endpoint && let Some(row) = endpoint {
             let base = spec.get_or_insert_with(|| {
                 let mut model = ModelSpec::new(id);
                 model.capabilities.tool_use = false;

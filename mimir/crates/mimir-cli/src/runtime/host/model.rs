@@ -659,9 +659,11 @@ fn native_model_from_wit(
         id: descriptor.id,
         name: descriptor.name,
         api_model_id: model.api_model_id,
+        catalog_model_id: None,
         api_format: None,
         context_window: descriptor.context_window,
         max_output_tokens: descriptor.max_output_tokens,
+        input_modalities: None,
         capabilities: mimir_provider::ProviderCapabilities {
             streaming: descriptor.capabilities.streaming,
             tool_use: descriptor.capabilities.tool_use,

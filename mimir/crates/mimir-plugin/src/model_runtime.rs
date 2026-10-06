@@ -100,11 +100,25 @@ type StartFuture = Pin<Box<dyn Future<Output = Result<ModelEventStream, Provider
 type StartInference = dyn Fn(ModelRequest, ModelCallContext) -> StartFuture + Send + Sync + 'static;
 
 type ModelCatalog = dyn Fn() -> Vec<ModelDescriptor> + Send + Sync + 'static;
+pub use crate::carrier::bindings::mimir::json::types::JsonValue as ModelSettingsJson;
+pub use crate::carrier::bindings::mimir::model_configuration::model_configuration::NativeModelSettings;
+type NativeSettingsList = dyn Fn() -> Result<Vec<NativeModelSettings>, String> + Send + Sync;
+type SaveSettingsFuture = Pin<Box<dyn Future<Output = Result<NativeModelSettings, String>> + Send>>;
+type NativeSettingsSave = dyn Fn(String, String, ModelSettingsJson, Vec<String>, ModelCallContext) -> SaveSettingsFuture
+    + Send
+    + Sync;
+
+#[derive(Clone)]
+struct NativeConfiguration {
+    list: Arc<NativeSettingsList>,
+    save: Arc<NativeSettingsSave>,
+}
 
 #[derive(Clone)]
 pub struct ModelRuntimeService {
     catalog: Arc<ModelCatalog>,
     start: Arc<StartInference>,
+    native_configuration: Option<NativeConfiguration>,
 }
 
 impl std::fmt::Debug for ModelRuntimeService {
@@ -136,7 +150,64 @@ impl ModelRuntimeService {
         Self {
             catalog: Arc::new(catalog),
             start: Arc::new(move |request, context| Box::pin(start(request, context))),
+            native_configuration: None,
         }
+    }
+
+    /// Attach host-native settings persistence to this session's Model Runtime.
+    #[must_use]
+    pub fn with_native_configuration<L, S, Fut>(mut self, list: L, save: S) -> Self
+    where
+        L: Fn() -> Result<Vec<NativeModelSettings>, String> + Send + Sync + 'static,
+        S: Fn(String, String, ModelSettingsJson, Vec<String>, ModelCallContext) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = Result<NativeModelSettings, String>> + Send + 'static,
+    {
+        self.native_configuration = Some(NativeConfiguration {
+            list: Arc::new(list),
+            save: Arc::new(move |provider, model, patch, remove, context| {
+                Box::pin(save(provider, model, patch, remove, context))
+            }),
+        });
+        self
+    }
+
+    /// # Errors
+    /// Returns an error if native settings are unavailable or cannot be read.
+    pub fn list_native(&self) -> Result<Vec<NativeModelSettings>, String> {
+        let configuration = self
+            .native_configuration
+            .as_ref()
+            .ok_or("native model configuration is unavailable")?;
+        (configuration.list)()
+    }
+
+    /// Persist sparse native settings and await the host's configuration update.
+    ///
+    /// # Errors
+    /// Returns validation, persistence, refresh, or pre-admission cancellation errors.
+    pub async fn save_native(
+        &self,
+        provider: String,
+        model: String,
+        patch: ModelSettingsJson,
+        remove: Vec<String>,
+        context: ModelCallContext,
+    ) -> Result<NativeModelSettings, String> {
+        if context.is_cancelled()
+            || context
+                .deadline
+                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+        {
+            return Err("model settings operation was cancelled or expired".into());
+        }
+        let configuration = self
+            .native_configuration
+            .as_ref()
+            .ok_or("native model configuration is unavailable")?;
+        (configuration.save)(provider, model, patch, remove, context).await
     }
 
     /// # Panics

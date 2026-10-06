@@ -24,7 +24,7 @@ pub struct LoginOverlay {
     pub stage: LoginStage,
     pub request_id: u64,
     /// Models validated for a custom draft. The draft is saved only when one is selected.
-    pub models: Vec<String>,
+    pub models: Vec<mimir_provider::DiscoveredModel>,
     pub oauth_device_code: Option<DeviceCodeInfo>,
 
     pub oauth_method: OAuthLoginMethod,

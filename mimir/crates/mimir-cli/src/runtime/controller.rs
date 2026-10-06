@@ -607,6 +607,25 @@ impl SessionController {
         Ok(self.commands.snapshot())
     }
 
+    pub(crate) async fn reload_native_model_settings(&self) -> Result<(), String> {
+        let current = self.configuration();
+        let mut settings = current.settings.clone();
+        let (loaded, _) = self
+            .runtime
+            .config_store()
+            .load_settings_with_project(&settings.cwd, settings.project_trusted);
+        settings.apply_settings(loaded);
+        self.configure(SessionConfigChange {
+            settings: Some(settings),
+            provider: current.selected.provider,
+            model: current.selected.model,
+            ..Default::default()
+        })
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string())
+    }
+
     pub(crate) async fn configure(
         &self,
         change: SessionConfigChange,

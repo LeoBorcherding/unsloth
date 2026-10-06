@@ -58,7 +58,7 @@ impl Provider for ResolvedProvider {
         self.transport().complete(request).await
     }
 
-    async fn list_models(&self) -> mimir_types::Result<Vec<String>> {
+    async fn list_models(&self) -> mimir_types::Result<Vec<crate::DiscoveredModel>> {
         self.transport().list_models().await
     }
 }

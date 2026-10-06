@@ -7,6 +7,7 @@ wit_bindgen::generate!({
     inline: r#"package mimir:fixture;
         world fixture {
             import mimir:model/model-runtime@5.0.0;
+            import mimir:model-configuration/model-configuration@1.0.0;
             export run: interface {
                 use mimir:plugin-core/plugin-runtime@3.0.0.{call-context};
                 run: async func(context: borrow<call-context>) -> result<string, string>;
@@ -24,6 +25,29 @@ impl exports::run::Guest for ModelRuntimeGuest {
     async fn run(
         context: &mimir::plugin_core::plugin_runtime::CallContext,
     ) -> Result<String, String> {
+        use mimir::{
+            json::types::{JsonNode, JsonValue},
+            model_configuration::model_configuration as settings,
+        };
+        let native = settings::list_native()?
+            .into_iter()
+            .next()
+            .ok_or("empty native settings")?;
+        assert_eq!(native.provider_id, "fixture");
+        assert_eq!(native.model_id, "model");
+        let saved = settings::save_native(
+            context,
+            "fixture".into(),
+            "model".into(),
+            JsonValue {
+                root: 0,
+                nodes: vec![JsonNode::Object(vec![])],
+            },
+            vec!["/limit/context".into()],
+        )
+        .await?;
+        assert_eq!(saved.provider_id, native.provider_id);
+        assert_eq!(saved.model_id, native.model_id);
         let model = model_runtime::catalog()
             .into_iter()
             .next()

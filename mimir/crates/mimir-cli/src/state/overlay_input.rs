@@ -1705,7 +1705,10 @@ mod tests {
     fn a_search_that_hides_the_staged_provider_selects_the_native_model_as_native() {
         let mut model = model_overlay();
         let mut login = LoginOverlay::custom();
-        login.models = vec!["staged-only".to_string()];
+        login.models = vec![mimir_provider::DiscoveredModel {
+            id: "staged-only".into(),
+            metadata: mimir_provider::DiscoveredModelMetadata::default(),
+        }];
         model.stage_custom(login);
         assert!(model.staged_is_selected());
         let mut overlay = Overlay::Model(Box::new(model));

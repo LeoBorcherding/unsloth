@@ -26,6 +26,7 @@ world component {
     import mimir:sessions/session-control@9.0.0;
     import mimir:observations/session-observation@8.0.0;
     import mimir:model/model-runtime@5.0.0;
+    import mimir:model-configuration/model-configuration@1.0.0;
     import mimir:model-provider/provider-handlers@4.0.0;
     import mimir:model-provider/provider-catalog@4.0.0;
     import mimir:mcp/mcp-runtime@2.0.0;

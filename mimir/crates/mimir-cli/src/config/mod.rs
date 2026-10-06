@@ -29,7 +29,9 @@ mod hooks;
 
 mod entry;
 mod json_io;
+mod model_settings;
 mod models_dev;
+pub(crate) use model_settings::NativeModelSettings;
 mod provider_models;
 
 mod provider_discovery;
@@ -174,7 +176,7 @@ impl ConfigStore {
     pub(crate) fn replace_discovered_provider_models(
         &self,
         provider: &ProviderSpec,
-        models: impl IntoIterator<Item = String>,
+        models: impl IntoIterator<Item = mimir_provider::DiscoveredModel>,
     ) -> io::Result<()> {
         provider_discovery::replace_provider_models(
             &self.provider_discovery_cache_path(),
@@ -240,6 +242,7 @@ impl ConfigStore {
             catalog,
             &mut warnings,
         );
+        provider_models::reapply_model_overrides(&self.models_path(), &mut settings, &mut warnings);
 
         (settings, warnings)
     }
@@ -419,7 +422,7 @@ impl ConfigStore {
         base_url: &str,
         auth: AuthRequirement,
         default_model: Option<&str>,
-        discovered_models: &[String],
+        discovered_models: &[mimir_provider::DiscoveredModel],
     ) -> io::Result<()> {
         if default_model.is_some_and(|model| model.trim().is_empty()) {
             return Err(io::Error::new(
@@ -444,7 +447,10 @@ impl ConfigStore {
                 );
                 // Listings are replaceable discovery state, not user-owned model patches.
                 // A manually entered model remains explicit even if /models omits it.
-                if !discovered_models.iter().any(|id| id == selected_model) {
+                if !discovered_models
+                    .iter()
+                    .any(|model| model.id == selected_model)
+                {
                     object_field(provider, "models")
                         .entry(selected_model.to_string())
                         .or_insert_with(|| Value::Object(Map::new()));

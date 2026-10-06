@@ -2,6 +2,49 @@
 
 use super::{GuestStore, Ordering, Resource, agent_types, host_model_runtime};
 
+use super::bindings::mimir::model_configuration::model_configuration as configuration;
+
+impl configuration::Host for GuestStore {
+    fn list_native(&mut self) -> Result<Vec<configuration::NativeModelSettings>, String> {
+        self.activation()
+            .model_runtime
+            .as_ref()
+            .ok_or_else(|| "Model Runtime is unavailable".to_string())?
+            .list_native()
+    }
+}
+
+impl configuration::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
+    async fn save_native(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        call_context: super::CallContext,
+        provider_id: String,
+        model_id: String,
+        patch: super::bindings::mimir::json::types::JsonValue,
+        remove: Vec<String>,
+    ) -> Result<configuration::NativeModelSettings, String> {
+        let (service, context) = accessor.with(|mut access| {
+            let store = access.get();
+            let operation = store.call_context(&call_context)?.operation.clone();
+            let activation = store.activation();
+            let service = activation
+                .model_runtime
+                .clone()
+                .ok_or("Model Runtime is unavailable")?;
+            let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
+            let context = operation.model_call(
+                &activation.activation_id,
+                sequence,
+                tokio_util::sync::CancellationToken::new(),
+            );
+            Ok::<_, String>((service, context))
+        })?;
+        service
+            .save_native(provider_id, model_id, patch, remove, context)
+            .await
+    }
+}
+
 impl host_model_runtime::Host for GuestStore {
     fn catalog(&mut self) -> Vec<host_model_runtime::Model> {
         self.activation()

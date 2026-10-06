@@ -72,7 +72,8 @@ pub use mcp_runtime::{
 
 pub use model_runtime::{
     MODEL_RUNTIME_SERVICE, MODEL_RUNTIME_STREAM_CAPACITY, ModelCallContext, ModelCapabilities,
-    ModelDescriptor, ModelEventStream, ModelRuntimeService, ModelTerminal,
+    ModelDescriptor, ModelEventStream, ModelRuntimeService, ModelSettingsJson, ModelTerminal,
+    NativeModelSettings,
 };
 pub use state::{
     PluginStateService, StateCursor, StateEntry, StateError, StateMutation, StateMutationResult,

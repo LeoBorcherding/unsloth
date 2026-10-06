@@ -1,5 +1,38 @@
 use super::*;
 
+fn native_settings() -> crate::NativeModelSettings {
+    crate::NativeModelSettings {
+        provider_id: "fixture".into(),
+        model_id: "model".into(),
+        name: Some("Fixture".into()),
+        effective: crate::json_types::JsonValue {
+            root: 0,
+            nodes: vec![crate::json_types::JsonNode::Object(vec![])],
+        },
+        overrides: crate::json_types::JsonValue {
+            root: 0,
+            nodes: vec![crate::json_types::JsonNode::Object(vec![])],
+        },
+    }
+}
+
+fn fixture_model() -> crate::ModelDescriptor {
+    crate::ModelDescriptor {
+        id: "fixture/model".into(),
+        name: Some("Fixture".into()),
+        context_window: Some(4096),
+        max_output_tokens: Some(256),
+        capabilities: crate::ModelCapabilities {
+            streaming: true,
+            tool_use: false,
+            vision: false,
+            thinking: false,
+            system_prompt: true,
+            caching: false,
+        },
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn executable_guest_streams_usage_and_drains_cancelled_and_dropped_inferences() {
     struct DropSignal(Arc<AtomicUsize>);
@@ -10,21 +43,9 @@ async fn executable_guest_streams_usage_and_drains_cancelled_and_dropped_inferen
     }
     let started = Arc::new(AtomicUsize::new(0));
     let dropped = Arc::new(AtomicUsize::new(0));
+    let saves = Arc::new(AtomicUsize::new(0));
     let service = ModelRuntimeService::new(
-        vec![crate::ModelDescriptor {
-            id: "fixture/model".into(),
-            name: Some("Fixture".into()),
-            context_window: Some(4096),
-            max_output_tokens: Some(256),
-            capabilities: crate::ModelCapabilities {
-                streaming: true,
-                tool_use: false,
-                vision: false,
-                thinking: false,
-                system_prompt: true,
-                caching: false,
-            },
-        }],
+        vec![fixture_model()],
         {
             let started = started.clone();
             let dropped = dropped.clone();
@@ -73,6 +94,21 @@ async fn executable_guest_streams_usage_and_drains_cancelled_and_dropped_inferen
                 }
             }
         },
+    ).with_native_configuration(
+        move || Ok(vec![native_settings()]),
+        {
+            let saves = saves.clone();
+            move |provider, model, patch, remove, context| {
+                assert_eq!(provider, "fixture");
+                assert_eq!(model, "model");
+                assert_eq!(patch.root, 0);
+                assert!(matches!(&patch.nodes[..], [crate::json_types::JsonNode::Object(fields)] if fields.is_empty()));
+                assert_eq!(remove, ["/limit/context"]);
+                assert_eq!(context.plugin_id, "com.example.contract");
+                saves.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(native_settings()) }
+            }
+        },
     );
     let (mut store, instance, context) =
         contract_tests::instantiate(&mimir_test_support::guest("model_runtime")).await;
@@ -86,6 +122,7 @@ async fn executable_guest_streams_usage_and_drains_cancelled_and_dropped_inferen
     .unwrap();
     assert_eq!(result, "model-runtime:complete");
     assert_eq!(started.load(Ordering::SeqCst), 3);
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
     assert!(store.data().model_inferences.is_empty());
     let inferences = store.data_mut().take_model_inferences();
     drop(store);

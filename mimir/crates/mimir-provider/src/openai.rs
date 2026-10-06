@@ -48,26 +48,12 @@ impl OpenAiChatCompletions {
     }
 
     /// Lists models from the OpenAI Chat Completions `/models` endpoint.
-    async fn list_models(&self) -> Result<Vec<String>> {
+    /// Official `OpenAI` returns bare IDs; richer gateways may advertise extra
+    /// per-model metadata parsed by [`crate::discovery::parse_discovered_models`].
+    async fn list_models(&self) -> Result<Vec<DiscoveredModel>> {
         #[derive(Deserialize)]
         struct ModelsResponse {
-            data: Vec<ModelEntry>,
-        }
-
-        #[derive(Deserialize)]
-        struct ModelEntry {
-            id: String,
-        }
-
-        fn model_ids(data: Vec<ModelEntry>) -> Vec<String> {
-            let mut models = data
-                .into_iter()
-                .map(|model| model.id)
-                .filter(|id| !id.trim().is_empty())
-                .collect::<Vec<_>>();
-            models.sort();
-            models.dedup();
-            models
+            data: Vec<crate::discovery::WireModelEntry>,
         }
 
         let url = format!("{}/models", self.base_url.trim_end_matches('/'));
@@ -81,7 +67,7 @@ impl OpenAiChatCompletions {
 
         let response = request.send().await?;
         let body: ModelsResponse = parse_models_response(response).await?;
-        Ok(model_ids(body.data))
+        Ok(crate::discovery::parse_discovered_models(body.data))
     }
 }
 
@@ -176,7 +162,7 @@ impl Provider for OpenAiChatCompletions {
         ))
     }
 
-    async fn list_models(&self) -> Result<Vec<String>> {
+    async fn list_models(&self) -> Result<Vec<DiscoveredModel>> {
         OpenAiChatCompletions::list_models(self).await
     }
 }

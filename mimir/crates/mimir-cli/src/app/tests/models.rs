@@ -632,7 +632,16 @@ async fn provider_model_refresh_caches_new_rows_without_mutating_models_json() {
         request_id,
         vec![(
             queried_provider.clone(),
-            Ok(vec!["model-old".to_string(), "model-new".to_string()]),
+            Ok(vec![
+                mimir_provider::DiscoveredModel {
+                    id: "model-old".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+                mimir_provider::DiscoveredModel {
+                    id: "model-new".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+            ]),
         )],
     );
 
@@ -674,7 +683,10 @@ async fn provider_model_refresh_caches_new_rows_without_mutating_models_json() {
         request_id + 1,
         vec![(
             queried_provider,
-            Ok(vec!["stale-endpoint-model".to_string()]),
+            Ok(vec![mimir_provider::DiscoveredModel {
+                id: "stale-endpoint-model".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }]),
         )],
     );
     let discovery = std::fs::read_to_string(app.config_store().provider_discovery_cache_path())
@@ -745,7 +757,16 @@ async fn custom_draft_is_browsable_and_saved_only_on_model_selection() {
     app.handle_login_models_fetched(
         2,
         Ok(crate::llm::connection::FetchedModels {
-            models: vec!["model-a".to_string(), "model-b".to_string()],
+            models: vec![
+                mimir_provider::DiscoveredModel {
+                    id: "model-a".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+                mimir_provider::DiscoveredModel {
+                    id: "model-b".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+            ],
             live: true,
         }),
     );
@@ -804,7 +825,7 @@ async fn custom_draft_is_browsable_and_saved_only_on_model_selection() {
     .unwrap();
     assert_eq!(
         cache["providers"][0]["models"],
-        serde_json::json!(["model-a", "model-b"]),
+        serde_json::to_value(fetched(&["model-a", "model-b"]).models).unwrap(),
         "selection persists the validated listing with its provider"
     );
 }
@@ -890,7 +911,10 @@ async fn stale_login_model_fetch_result_after_reopen_is_ignored() {
     app.handle_login_models_fetched(
         stale_request_id,
         Ok(crate::llm::connection::FetchedModels {
-            models: vec!["stale-model".to_string()],
+            models: vec![mimir_provider::DiscoveredModel {
+                id: "stale-model".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
             live: false,
         }),
     );
@@ -986,7 +1010,10 @@ async fn chatgpt_oauth_completion_returns_to_its_resolvable_models() {
         .expect("ChatGPT should use its projected catalog models")
         .models;
     assert_eq!(
-        models,
+        models
+            .iter()
+            .map(|model| model.id.clone())
+            .collect::<Vec<_>>(),
         vec![
             "gpt-5.5".to_string(),
             "gpt-5.6-luna".to_string(),
@@ -1432,7 +1459,10 @@ async fn back_during_saved_key_discovery_still_shows_the_provider_configured() {
     app.handle_login_models_fetched(
         request_id,
         Ok(crate::llm::connection::FetchedModels {
-            models: vec!["late-model".to_string()],
+            models: vec![mimir_provider::DiscoveredModel {
+                id: "late-model".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
             live: false,
         }),
     );
@@ -1644,9 +1674,29 @@ async fn submit_custom_edit(app: &mut App) -> u64 {
 
 fn fetched(models: &[&str]) -> crate::llm::connection::FetchedModels {
     crate::llm::connection::FetchedModels {
-        models: models.iter().map(ToString::to_string).collect(),
+        models: models
+            .iter()
+            .map(|id| mimir_provider::DiscoveredModel {
+                id: (*id).into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            })
+            .collect(),
         live: false,
     }
+}
+
+fn cached_provider_models(app: &App, provider_id: &str) -> serde_json::Value {
+    let cache: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(app.config_store().provider_discovery_cache_path()).unwrap(),
+    )
+    .unwrap();
+    cache["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["providerId"] == provider_id)
+        .unwrap()["models"]
+        .clone()
 }
 
 #[tokio::test]
@@ -1695,17 +1745,10 @@ async fn custom_edit_saves_after_validation_under_the_same_identity() {
     );
     assert_eq!(persisted(&app, project.path())[2], project_before);
     assert_ne!(unsaved[0], persisted(&app, project.path())[0]);
-    let cache: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(app.config_store().provider_discovery_cache_path()).unwrap(),
-    )
-    .unwrap();
-    let entry = cache["providers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["providerId"] == "custom-local")
-        .unwrap();
-    assert_eq!(entry["models"], serde_json::json!(["model-a", "model-c"]));
+    assert_eq!(
+        cached_provider_models(&app, "custom-local"),
+        serde_json::to_value(fetched(&["model-a", "model-c"]).models).unwrap()
+    );
 
     assert_eq!(
         app.session.config.default_provider.as_deref(),
@@ -2073,7 +2116,13 @@ async fn failed_definition_save_keeps_the_saved_and_loaded_key() {
         .unwrap()
         .clone();
     app.config_store()
-        .replace_discovered_provider_models(&provider, ["original-model".to_string()])
+        .replace_discovered_provider_models(
+            &provider,
+            [mimir_provider::DiscoveredModel {
+                id: "original-model".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
+        )
         .unwrap();
     let cache_before = std::fs::read(app.config_store().provider_discovery_cache_path()).ok();
     reconfigure(&mut app, "custom-local").await;
@@ -2089,7 +2138,10 @@ async fn failed_definition_save_keeps_the_saved_and_loaded_key() {
     app.handle_login_models_fetched(
         request_id,
         Ok(crate::llm::connection::FetchedModels {
-            models: vec!["model-a".to_string()],
+            models: vec![mimir_provider::DiscoveredModel {
+                id: "model-a".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
             live: true,
         }),
     );

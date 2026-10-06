@@ -241,6 +241,7 @@ fn apply_model_input_and_request_fields(
 ) -> Result<(), String> {
     if let Some(input) = model_input_value(model, source) {
         spec.capabilities.vision = input_supports_images(input, source)?;
+        spec.input_modalities = Some(parse_string_array(input, "input")?);
     }
     if let Some(body_params) = model.get("bodyParams") {
         spec.body_params = parse_body_params(body_params)?;

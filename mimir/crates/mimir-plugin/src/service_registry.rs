@@ -69,7 +69,7 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 }
 
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
-const IMPORT_REGISTRY: [ImportEntry; 28] = [
+const IMPORT_REGISTRY: [ImportEntry; 29] = [
     entry(
         "mimir:host/host-paths@2.0.0",
         HostImport::HostPaths,
@@ -137,6 +137,11 @@ const IMPORT_REGISTRY: [ImportEntry; 28] = [
     ),
     entry(
         "mimir:model/model-runtime@5.0.0",
+        HostImport::ModelRuntime,
+        "model_runtime",
+    ),
+    entry(
+        "mimir:model-configuration/model-configuration@1.0.0",
         HostImport::ModelRuntime,
         "model_runtime",
     ),
@@ -280,8 +285,8 @@ impl HostImport {
         linker: &mut component::Linker<GuestStore>,
     ) -> Result<(), String> {
         use bindings::mimir::{
-            agent, agents, bus, commands, host, mcp, model, model_provider, plugin_core, prompt,
-            services, sessions, state, tool_catalog, tools, tui, usage,
+            agent, agents, bus, commands, host, mcp, model, model_configuration, model_provider,
+            plugin_core, prompt, services, sessions, state, tool_catalog, tools, tui, usage,
         };
         // Generated implementations all share this store; each arm links only
         // the interface selected by the component's actual imports.
@@ -310,7 +315,10 @@ impl HostImport {
             Self::AgentInterception => link!(agent::agent_interception),
             Self::ToolInvocation => link!(tools::tool_invocation),
             Self::ToolCatalog => link!(tool_catalog::tool_catalog),
-            Self::ModelRuntime => link!(model::model_runtime),
+            Self::ModelRuntime => {
+                link!(model::model_runtime).map_err(|error| error.to_string())?;
+                link!(model_configuration::model_configuration)
+            }
             Self::ProviderCatalog => {
                 link!(model_provider::provider_handlers).map_err(|error| error.to_string())?;
                 link!(model_provider::provider_catalog)

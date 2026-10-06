@@ -20,6 +20,7 @@
 mod anthropic;
 mod body_params;
 pub mod catalog;
+mod discovery;
 mod gemini;
 mod openai;
 
@@ -48,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 /// remaining shorter than the harness's last-resort progress watchdog.
 pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
+pub use discovery::{DiscoveredModel, DiscoveredModelMetadata};
 pub use stream::StreamAccumulator;
 
 // ─── Provider trait ──────────────────────────────────────────────────────────
@@ -72,7 +74,7 @@ pub trait Provider: Send + Sync {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream>;
 
     /// List models exposed by the provider, when supported.
-    async fn list_models(&self) -> Result<Vec<String>> {
+    async fn list_models(&self) -> Result<Vec<DiscoveredModel>> {
         Err(MimirError::Provider(format!(
             "{} does not support model listing",
             self.name()
@@ -97,7 +99,7 @@ impl Provider for Box<dyn Provider> {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
         (**self).complete(request).await
     }
-    async fn list_models(&self) -> Result<Vec<String>> {
+    async fn list_models(&self) -> Result<Vec<DiscoveredModel>> {
         (**self).list_models().await
     }
 }

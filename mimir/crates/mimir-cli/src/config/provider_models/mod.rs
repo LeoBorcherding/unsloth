@@ -7,7 +7,7 @@ use mimir_provider::{
 use serde_json::{Map, Value};
 
 use super::{MimirSettings, json_io::read_optional_json, models_dev::ModelsDevCatalog};
-pub(super) use metadata::MetadataCatalog;
+pub(super) use metadata::{MetadataCatalog, apply_discovered_metadata, apply_local_model_patch};
 use provider::parse_provider_spec;
 
 #[cfg(test)]
@@ -46,6 +46,43 @@ pub(super) fn apply_models_file(
         warnings,
         metadata.as_ref(),
     );
+}
+
+/// Reapply only explicit model fields after exact gateway metadata. The raw
+/// document, not resolved values, is the authority for user precedence.
+pub(super) fn reapply_model_overrides(
+    models_path: &Path,
+    settings: &mut MimirSettings,
+    warnings: &mut Vec<String>,
+) {
+    let value = read_optional_json(models_path, &mut Vec::new());
+    let empty = serde_json::json!({});
+    for (provider_id, provider) in &mut settings.custom_providers {
+        let models = value
+            .as_ref()
+            .and_then(|value| value.get("providers"))
+            .and_then(|providers| providers.get(provider_id))
+            .and_then(|provider| provider.get("models"))
+            .and_then(Value::as_object);
+        for index in 0..provider.models.len() {
+            let id = &provider.models[index].id;
+            let patch = models
+                .and_then(|models| {
+                    models
+                        .iter()
+                        .rev()
+                        .find(|(key, _)| key.trim() == id)
+                        .map(|(_, value)| value)
+                })
+                .unwrap_or(&empty);
+            match apply_local_model_patch(provider, &provider.models[index], patch) {
+                Ok(model) => provider.models[index] = model,
+                Err(error) => {
+                    warnings.push(format!("provider '{provider_id}' model '{id}': {error}"));
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn apply_models_dev_providers(
@@ -122,6 +159,27 @@ fn apply_provider_entries(
             Err(error) => warnings.push(format!("{label} provider '{provider_id}': {error}")),
         }
     }
+}
+
+pub(super) fn validate_model_patch(
+    provider: &ProviderSpec,
+    model: &mimir_provider::registry::ModelSpec,
+    patch: &Value,
+    catalog: Option<&MetadataCatalog<'_>>,
+) -> Result<(), String> {
+    let base =
+        metadata::local_model_base(provider, Some((provider, model)), &model.id, patch, catalog)?;
+    model::parse_model_spec(
+        &model.id,
+        patch,
+        model::ModelParseContext {
+            source: CatalogSource::LocalModelsJson,
+            provider,
+            preserve_native_transport: false,
+        },
+        base.as_ref(),
+    )
+    .map(drop)
 }
 
 pub(super) fn empty_provider(provider_id: &str) -> ProviderSpec {

@@ -752,7 +752,7 @@ impl ModelOverlay {
         let models = login
             .models
             .iter()
-            .map(|model| ModelChoice::new(id.clone(), name.clone(), model.clone()))
+            .map(|model| ModelChoice::new(id.clone(), name.clone(), model.id.clone()))
             .collect();
         self.staged = Some(StagedProvider {
             login: Box::new(login),

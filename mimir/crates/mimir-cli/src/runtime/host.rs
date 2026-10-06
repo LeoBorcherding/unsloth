@@ -16,6 +16,7 @@ use agent_adapter::{guest_agent_profile_contribution, guest_agent_run_service};
 mod mcp;
 use mcp::mcp_runtime_service;
 mod model;
+mod model_configuration;
 use model::{model_catalog_source, model_runtime_service};
 pub(crate) mod observation;
 use observation::guest_observation;
@@ -701,6 +702,8 @@ impl SessionHost {
             Arc::clone(&memory),
             trace_recorder.clone(),
         );
+        let model_runtime_service =
+            model_configuration::attach(model_runtime_service, runtime.clone());
 
         let native_prompt_context =
             crate::skills::NativePromptContext::for_session(&request.session_config);

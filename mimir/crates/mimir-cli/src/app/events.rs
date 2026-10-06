@@ -101,7 +101,7 @@ pub enum AppEvent {
         request_id: u64,
         results: Vec<(
             mimir_provider::registry::ProviderSpec,
-            Result<Vec<String>, String>,
+            Result<Vec<mimir_provider::DiscoveredModel>, String>,
         )>,
     },
 

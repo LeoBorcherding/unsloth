@@ -53,7 +53,13 @@ fn discovered_custom_models_receive_portable_metadata_and_withdraw() {
     let provider = &settings.custom_providers["custom-router"];
     let id = "iroha/dashscope/deepseek-v4.1-flash";
     store
-        .replace_discovered_provider_models(provider, [id.to_string()])
+        .replace_discovered_provider_models(
+            provider,
+            [mimir_provider::DiscoveredModel {
+                id: id.to_string(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
+        )
         .unwrap();
     let (settings, warnings) = store.load_global_settings();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -78,6 +84,64 @@ fn discovered_custom_models_receive_portable_metadata_and_withdraw() {
             .model("manual")
             .is_some()
     );
+}
+
+#[test]
+fn catalog_provider_admits_new_metadata_rich_models_but_not_unknown_bare_ids() {
+    use mimir_provider::{DiscoveredModel, DiscoveredModelMetadata};
+
+    let (_dir, store) = fixture();
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let provider = &settings.custom_providers["endpoint"];
+    store
+        .replace_discovered_provider_models(
+            provider,
+            [
+                DiscoveredModel {
+                    id: "route/new-model".into(),
+                    metadata: DiscoveredModelMetadata {
+                        context_length: Some(262_144),
+                        max_output_tokens: Some(16_384),
+                        input_modalities: Some(vec!["text".into(), "image".into()]),
+                        output_modalities: Some(vec!["text".into()]),
+                        tool_call: Some(true),
+                        reasoning: Some(true),
+                        ..DiscoveredModelMetadata::default()
+                    },
+                },
+                DiscoveredModel {
+                    id: "unknown-bare".into(),
+                    ..DiscoveredModel::default()
+                },
+                DiscoveredModel {
+                    id: "image-generator".into(),
+                    metadata: DiscoveredModelMetadata {
+                        output_modalities: Some(vec!["image".into()]),
+                        tool_call: Some(true),
+                        ..DiscoveredModelMetadata::default()
+                    },
+                },
+            ],
+        )
+        .unwrap();
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let provider = &settings.custom_providers["endpoint"];
+    let model = provider
+        .model("route/new-model")
+        .expect("advertised text/tool model should be admitted");
+    assert_eq!(model.id, "route/new-model");
+    assert_eq!(model.context_window, Some(262_144));
+    assert_eq!(model.max_output_tokens, Some(16_384));
+    assert!(
+        model.capabilities.vision && model.capabilities.tool_use && model.capabilities.thinking
+    );
+    assert!(model.api_model_id.is_none());
+    assert!(model.thinking_level_map.is_none());
+    assert!(!model.thinking_toggle);
+    assert!(provider.model("unknown-bare").is_none());
+    assert!(provider.model("image-generator").is_none());
 }
 
 #[test]
@@ -214,6 +278,114 @@ fn canonical_match_preserves_namespace_and_version_variants() {
 }
 
 #[test]
+fn gateway_metadata_overrides_inherited_fields_then_sparse_user_fields_win() {
+    use mimir_provider::{DiscoveredModel, DiscoveredModelMetadata};
+    let (_dir, store) = fixture();
+    custom(
+        &store,
+        &json!({
+            "inherited": {"apiModel": "deepseek-v4.1-flash"},
+            "text-only": {"apiModel": "text-route", "catalogModel": "deepseek/deepseek-v4.1-flash"},
+            "absent": {"apiModel": "bare-route", "catalogModel": "deepseek/deepseek-v4.1-flash"},
+            " user ": {"apiModel": "deepseek-v4.1-flash", "limit": {"context": 42_000}, "input": ["text", "image"], "reasoning": true, "toolCall": true}
+        }),
+    );
+    let (settings, _) = store.load_global_settings();
+    store
+        .replace_discovered_provider_models(
+            &settings.custom_providers["custom-router"],
+            [
+                DiscoveredModel {
+                    id: "deepseek-v4.1-flash".into(),
+                    metadata: DiscoveredModelMetadata {
+                        context_length: Some(100_000),
+                        input_modalities: Some(vec!["text".into()]),
+                        reasoning: Some(false),
+                        tool_call: Some(false),
+                        ..Default::default()
+                    },
+                },
+                DiscoveredModel {
+                    id: "text-route".into(),
+                    metadata: DiscoveredModelMetadata {
+                        max_input_tokens: Some(120_000),
+                        input_modalities: Some(vec!["text".into()]),
+                        ..Default::default()
+                    },
+                },
+                DiscoveredModel {
+                    id: "bare-route".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+            ],
+        )
+        .unwrap();
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let provider = &settings.custom_providers["custom-router"];
+    let inherited = provider.model("inherited").unwrap();
+    assert_eq!(inherited.context_window, Some(100_000));
+    assert_eq!(inherited.max_output_tokens, Some(384_000));
+    assert!(
+        !inherited.capabilities.vision
+            && !inherited.capabilities.thinking
+            && !inherited.capabilities.tool_use
+    );
+    assert!(inherited.thinking_level_map.is_none());
+    let text = provider.model("text-only").unwrap();
+    assert_eq!(text.context_window, Some(120_000));
+    assert!(!text.capabilities.vision);
+    assert!(provider.model("absent").unwrap().capabilities.vision);
+    let user = provider.model("user").unwrap();
+    assert_eq!(user.context_window, Some(42_000));
+    assert_eq!(user.max_output_tokens, Some(384_000));
+    assert!(user.capabilities.vision && user.capabilities.thinking && user.capabilities.tool_use);
+    assert!(
+        user.thinking_level_map.is_none(),
+        "capability is not an accepted effort declaration"
+    );
+}
+
+#[test]
+fn verified_endpoint_canonical_reference_preserves_opaque_wire_id() {
+    let (_dir, store) = fixture();
+    let mut catalog: Value =
+        serde_json::from_slice(&fs::read(store.models_dev_cache_path()).unwrap()).unwrap();
+    catalog["providers"]["endpoint"]["models"]["deployment-123"] = json!({
+        "canonical_model_id": "deepseek/deepseek-v4.1-flash", "limit": {"output": 8192},
+        "reasoning_options": [{"type": "effort", "values": ["low", "high"]}]
+    });
+    fs::write(store.models_dev_cache_path(), catalog.to_string()).unwrap();
+    fs::write(store.models_path(), json!({"providers": {
+        "verified": {"baseUrl": "https://endpoint.test/v1", "api": "openai-chat-completions", "auth": "none", "models": {"friendly": {"apiModel": "deployment-123"}}},
+        "wrong-url": {"baseUrl": "https://other.test/v1", "api": "openai-chat-completions", "auth": "none", "models": {"deployment-123": {}}},
+        "wrong-api": {"baseUrl": "https://endpoint.test/v1", "api": "openai-responses", "auth": "none", "models": {"deployment-123": {}}}
+    }}).to_string()).unwrap();
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let model = settings.custom_providers["verified"]
+        .model("friendly")
+        .unwrap();
+    assert_eq!(model.api_model_id.as_deref(), Some("deployment-123"));
+    assert_eq!(
+        model.catalog_model_id.as_deref(),
+        Some("deepseek/deepseek-v4.1-flash")
+    );
+    assert_eq!(model.context_window, Some(1_000_000));
+    assert_eq!(model.max_output_tokens, Some(8192));
+    assert!(model.capabilities.vision);
+    assert!(model.thinking_level_map.is_some());
+    for id in ["wrong-url", "wrong-api"] {
+        let model = settings.custom_providers[id]
+            .model("deployment-123")
+            .unwrap();
+        assert_eq!(model.catalog_model_id, None);
+        assert_eq!(model.context_window, None);
+        assert!(model.thinking_level_map.is_none());
+    }
+}
+
+#[test]
 fn onboarding_does_not_copy_discovery_listing_into_user_models() {
     let (_dir, store) = fixture();
     store
@@ -224,8 +396,14 @@ fn onboarding_does_not_copy_discovery_listing_into_user_models() {
             AuthRequirement::None,
             Some("deepseek-v4.1-flash"),
             &[
-                "deepseek-v4.1-flash".to_string(),
-                "opaque-discovered".to_string(),
+                mimir_provider::DiscoveredModel {
+                    id: "deepseek-v4.1-flash".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+                mimir_provider::DiscoveredModel {
+                    id: "opaque-discovered".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
             ],
         )
         .unwrap();
@@ -303,7 +481,10 @@ fn onboarding_preserves_explicit_patches_and_manual_models() {
             "https://router.test/v1",
             AuthRequirement::None,
             Some("manual-only"),
-            &["discovered".to_string()],
+            &[mimir_provider::DiscoveredModel {
+                id: "discovered".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
         )
         .unwrap();
     let (settings, warnings) = store.load_global_settings();
@@ -347,7 +528,16 @@ fn custom_provider_ids_do_not_need_magic_prefix_for_discovery() {
             "https://router.test/v1",
             AuthRequirement::None,
             Some("deepseek-v4.1-flash"),
-            &["deepseek-v4.1-flash".to_string(), "unknown".to_string()],
+            &[
+                mimir_provider::DiscoveredModel {
+                    id: "deepseek-v4.1-flash".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+                mimir_provider::DiscoveredModel {
+                    id: "unknown".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+            ],
         )
         .unwrap();
     let (settings, warnings) = store.load_global_settings();
@@ -374,7 +564,10 @@ fn discovery_selected_default_survives_kept_explicit_models() {
             "https://router.test/v1",
             AuthRequirement::None,
             Some("discovered"),
-            &["discovered".to_string()],
+            &[mimir_provider::DiscoveredModel {
+                id: "discovered".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
         )
         .unwrap();
     let (settings, warnings) = store.load_global_settings();

@@ -387,7 +387,7 @@ impl App {
         request_id: u64,
         results: Vec<(
             mimir_provider::registry::ProviderSpec,
-            Result<Vec<String>, String>,
+            Result<Vec<mimir_provider::DiscoveredModel>, String>,
         )>,
     ) {
         let mut refreshed = 0;
@@ -1115,8 +1115,8 @@ impl App {
             .ok_or_else(|| "The custom provider draft was not validated".to_string())?
             .provider();
         let mut models = login.models.clone();
-        models.sort();
-        models.dedup();
+        models.sort_by(|left, right| left.id.cmp(&right.id));
+        models.dedup_by(|left, right| left.id == right.id);
         let store = self.config_store.config_store();
         store
             .save_custom_provider(

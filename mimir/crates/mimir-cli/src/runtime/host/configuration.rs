@@ -6,6 +6,19 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use std::sync::Arc;
 
 impl SessionHost {
+    fn install_model_configuration(
+        &mut self,
+        config: crate::session::SessionConfig,
+        registrations: Vec<mimir_provider::catalog::ProviderRegistration>,
+    ) {
+        self.session_config = config;
+        *self
+            .model_catalog_source
+            .write()
+            .expect("model catalog source poisoned") = self.session_config.model_catalog.0.clone();
+        self.model_provider_registrations = registrations;
+    }
+
     /// Applies request-only settings while preserving the connected agent generation.
     pub(crate) async fn update_request_configuration(
         &mut self,
@@ -69,7 +82,24 @@ impl SessionHost {
     ) -> Result<Vec<String>> {
         let session_id = self.config().id.clone();
         let mut next_config = settings.clone();
-        let (Some(provider), Some(model)) = (&effective.provider, &effective.model) else {
+        let selected = effective
+            .provider
+            .as_deref()
+            .zip(effective.model.as_deref());
+        if let Some((provider, model)) = selected {
+            next_config.default_provider = Some(provider.to_string());
+            next_config.default_model = Some(model.to_string());
+        }
+        next_config.thinking_effort = effective.reasoning;
+        let (credentials, _) = runtime.config_store().load_auth();
+        let next_model_provider_registrations = crate::llm::connection::prepare_session_catalog(
+            &mut next_config,
+            runtime.model_catalog.clone(),
+            &credentials,
+            selected,
+        )
+        .await?;
+        let Some((provider, model)) = selected else {
             if persist {
                 self.memory()
                     .append_entries(
@@ -84,25 +114,12 @@ impl SessionHost {
                 .set_max_concurrent(next_config.subagents.max_concurrent.max(1))
                 .await
                 .map_err(|error| eyre!(error))?;
-            self.session_config = next_config;
+            self.install_model_configuration(next_config, next_model_provider_registrations);
             self.mode = effective.mode;
             self.session.set_mode(effective.mode);
-            self.session_config.thinking_effort = effective.reasoning;
             self.refresh_persistence_context();
             return Ok(Vec::new());
         };
-        next_config.default_provider = Some(provider.clone());
-        next_config.default_model = Some(model.clone());
-        next_config.thinking_effort = effective.reasoning;
-
-        let (credentials, _) = runtime.config_store().load_auth();
-        let next_model_provider_registrations = crate::llm::connection::prepare_session_catalog(
-            &mut next_config,
-            runtime.model_catalog.clone(),
-            &credentials,
-            Some((provider, model)),
-        )
-        .await?;
         crate::llm::connection::connection_for_saved_model(
             provider,
             model,
@@ -152,14 +169,7 @@ impl SessionHost {
             .await
             .map_err(|error| eyre!(error))?;
 
-        self.session_config = next_config;
-
-        *self
-            .model_catalog_source
-            .write()
-            .expect("model catalog source poisoned") = self.session_config.model_catalog.0.clone();
-
-        self.model_provider_registrations = next_model_provider_registrations;
+        self.install_model_configuration(next_config, next_model_provider_registrations);
         self.mode = effective.mode;
         self.connected_credential = credentials.get(connection.provider_id()).cloned();
         self.connected_provider = Some(connection);

@@ -6,28 +6,45 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use mimir_provider::registry::{ModelSpec, ProviderRegistry, ProviderSpec};
+use mimir_provider::{
+    DiscoveredModel,
+    registry::{ModelSpec, ProviderRegistry, ProviderSpec},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{MimirSettings, json_io, models_dev::ModelsDevCatalog, provider_models};
+use super::{
+    MimirSettings, json_io,
+    models_dev::ModelsDevCatalog,
+    provider_models::{self, apply_discovered_metadata},
+};
 
 const DISCOVERY_TTL: Duration = Duration::from_mins(5);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProviderDiscoveryCache {
+    schema: u32,
     #[serde(default)]
     providers: Vec<ProviderDiscoveryEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl Default for ProviderDiscoveryCache {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            providers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProviderDiscoveryEntry {
     provider_id: String,
     fingerprint: String,
     refreshed_at: u64,
-    models: Vec<String>,
+    models: Vec<DiscoveredModel>,
 }
 
 pub(super) fn apply_cached_provider_discovery(
@@ -55,14 +72,22 @@ pub(super) fn apply_cached_provider_discovery(
         }
 
         let mut changed = false;
-        for model_id in entry.models {
-            if provider.model(&model_id).is_some() {
+        for existing in &mut provider.models {
+            let wire_id = existing.api_model_id.as_deref().unwrap_or(&existing.id);
+            if let Some(discovered) = entry.models.iter().find(|model| model.id == wire_id) {
+                apply_discovered_metadata(existing, &discovered.metadata);
+                changed = true;
+            }
+        }
+        for discovered in entry.models {
+            let model_id = &discovered.id;
+            if provider.model(model_id).is_some() {
                 continue;
             }
             let resolved = metadata
                 .as_ref()
                 .map(|catalog| {
-                    catalog.resolve(&provider, &model_id, &serde_json::Value::Null, true, None)
+                    catalog.resolve(&provider, model_id, &serde_json::Value::Null, true, None)
                 })
                 .transpose();
             let model = match resolved {
@@ -70,8 +95,14 @@ pub(super) fn apply_cached_provider_discovery(
                     let catalog_provider = metadata
                         .as_ref()
                         .is_some_and(|catalog| catalog.contains_provider(&provider.id));
-                    (!catalog_provider && builtin.provider(&provider.id).is_none())
-                        .then(|| ModelSpec::new(&model_id))
+                    let advertised_text_tools =
+                        discovered.metadata.tool_call == Some(true)
+                            && discovered.metadata.output_modalities.as_ref().is_some_and(
+                                |outputs| outputs.iter().any(|output| output == "text"),
+                            );
+                    (advertised_text_tools
+                        || (!catalog_provider && builtin.provider(&provider.id).is_none()))
+                    .then(|| ModelSpec::new(model_id))
                 }),
                 Err(error) => {
                     warnings.push(format!(
@@ -81,7 +112,8 @@ pub(super) fn apply_cached_provider_discovery(
                     None
                 }
             };
-            if let Some(model) = model {
+            if let Some(mut model) = model {
+                apply_discovered_metadata(&mut model, &discovered.metadata);
                 provider.models.push(model);
                 changed = true;
             }
@@ -122,7 +154,7 @@ pub(super) fn discovery_is_stale(path: &Path, provider: &ProviderSpec, now: Syst
 pub(super) fn replace_provider_models(
     path: &Path,
     provider: &ProviderSpec,
-    models: impl IntoIterator<Item = String>,
+    models: impl IntoIterator<Item = DiscoveredModel>,
     now: SystemTime,
 ) -> io::Result<()> {
     let _lock = lock_cache(path)?;
@@ -179,12 +211,19 @@ fn read_cache(path: &Path, warnings: &mut Vec<String>) -> Option<ProviderDiscove
 
 fn read_cache_for_update(path: &Path) -> io::Result<ProviderDiscoveryCache> {
     match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("failed to parse {}: {error}", path.display()),
-            )
-        }),
+        Ok(text) => {
+            let value: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("failed to parse {}: {error}", path.display()),
+                )
+            })?;
+            if value.get("schema").and_then(serde_json::Value::as_u64) != Some(1) {
+                return Ok(ProviderDiscoveryCache::default());
+            }
+            serde_json::from_value(value)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             Ok(ProviderDiscoveryCache::default())
         }
@@ -247,8 +286,16 @@ mod tests {
         let path = tempdir.path().join("provider-models.json");
         let original = provider("https://example.test/v1");
         let now = UNIX_EPOCH + Duration::from_secs(1_000);
-        replace_provider_models(&path, &original, ["model-a".to_string()], now)
-            .expect("cache should be written");
+        replace_provider_models(
+            &path,
+            &original,
+            [mimir_provider::DiscoveredModel {
+                id: "model-a".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
+            now,
+        )
+        .expect("cache should be written");
 
         assert!(!discovery_is_stale(&path, &original, now));
         let changed = provider("https://other.example.test/v1");
@@ -268,7 +315,10 @@ mod tests {
         let error = replace_provider_models(
             &path,
             &provider("https://example.test/v1"),
-            ["model-a".to_string()],
+            [mimir_provider::DiscoveredModel {
+                id: "model-a".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
             SystemTime::now(),
         )
         .expect_err("malformed cache must not be overwritten");
@@ -285,8 +335,16 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(2_000);
         let mut first = provider("https://first.example.test/v1");
         first.id = "provider-first".to_string();
-        replace_provider_models(&path, &first, ["model-first".to_string()], now)
-            .expect("first provider should be cached");
+        replace_provider_models(
+            &path,
+            &first,
+            [mimir_provider::DiscoveredModel {
+                id: "model-first".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
+            now,
+        )
+        .expect("first provider should be cached");
 
         let held_lock = lock_cache(&path).expect("test should hold the transaction lock");
         let mut second = provider("https://second.example.test/v1");
@@ -294,8 +352,15 @@ mod tests {
         let update_path = path.clone();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
         let update = std::thread::spawn(move || {
-            let result =
-                replace_provider_models(&update_path, &second, ["model-second".to_string()], now);
+            let result = replace_provider_models(
+                &update_path,
+                &second,
+                [mimir_provider::DiscoveredModel {
+                    id: "model-second".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                }],
+                now,
+            );
             finished_tx
                 .send(result)
                 .expect("test receiver should remain available");

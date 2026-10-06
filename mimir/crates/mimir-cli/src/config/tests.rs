@@ -1695,7 +1695,10 @@ fn save_custom_provider_writes_models_without_api_key() {
             "http://localhost:11434/v1",
             AuthRequirement::Required,
             Some("model-a"),
-            &["model-a".to_string()],
+            &[mimir_provider::DiscoveredModel {
+                id: "model-a".into(),
+                metadata: mimir_provider::DiscoveredModelMetadata::default(),
+            }],
         )
         .expect("custom provider should save");
     let (settings, warnings) = load_trusted_settings_for_test(&cwd);
@@ -1804,7 +1807,16 @@ fn provider_discovery_materializes_safe_canonical_models_and_replaces_listings()
     store
         .replace_discovered_provider_models(
             &provider,
-            ["deepseek-v4-pro".to_string(), "embed".to_string()],
+            [
+                mimir_provider::DiscoveredModel {
+                    id: "deepseek-v4-pro".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+                mimir_provider::DiscoveredModel {
+                    id: "embed".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                },
+            ],
         )
         .expect("listing should be cached");
     let (settings, warnings) = store.load_global_settings();

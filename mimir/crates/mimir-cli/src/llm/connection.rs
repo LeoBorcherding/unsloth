@@ -1,6 +1,7 @@
 use std::{collections::HashMap, hash::BuildHasher, sync::Arc, time::Duration};
 
 use mimir_provider::{
+    DiscoveredModel,
     catalog::{CatalogModel, ModelProviderCatalog},
     registry::{
         ApiFormat, AuthStore, ModelRow, ProviderCredential, ProviderRegistry, ProviderSpec,
@@ -33,7 +34,7 @@ enum ModelSource {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchedModels {
-    pub models: Vec<String>,
+    pub models: Vec<DiscoveredModel>,
     pub live: bool,
 }
 
@@ -684,7 +685,13 @@ pub async fn fetch_models_detailed(draft: ConnectionDraft) -> Result<FetchedMode
         Err(format!("No models registered for {}", draft.provider.name))
     } else {
         Ok(FetchedModels {
-            models,
+            models: models
+                .into_iter()
+                .map(|id| DiscoveredModel {
+                    id,
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                })
+                .collect(),
             live: false,
         })
     }
@@ -693,7 +700,7 @@ pub async fn fetch_models_detailed(draft: ConnectionDraft) -> Result<FetchedMode
 pub async fn fetch_listed_models_cancellable(
     draft: ConnectionDraft,
     cancellation: &CancellationToken,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<DiscoveredModel>, String> {
     if !supports_live_model_listing(draft.provider.api_format) {
         return Err(format!(
             "{} does not expose an OpenAI-compatible model listing",
@@ -708,7 +715,7 @@ pub async fn fetch_listed_models_cancellable(
 async fn bounded_list_provider_models(
     draft: &ConnectionDraft,
     cancellation: &CancellationToken,
-) -> mimir_types::Result<Vec<String>> {
+) -> mimir_types::Result<Vec<DiscoveredModel>> {
     tokio::select! {
         () = cancellation.cancelled() => Err(MimirError::Cancelled),
         result = tokio::time::timeout(MODEL_LIST_TIMEOUT, list_provider_models(draft)) => {
@@ -717,11 +724,13 @@ async fn bounded_list_provider_models(
     }
 }
 
-async fn list_provider_models(draft: &ConnectionDraft) -> mimir_types::Result<Vec<String>> {
+async fn list_provider_models(
+    draft: &ConnectionDraft,
+) -> mimir_types::Result<Vec<DiscoveredModel>> {
     let mut provider = draft.provider.clone();
     provider.api_format = ApiFormat::OpenAiChatCompletions;
     let listing = ProviderRegistry::build_provider_for_listing(&provider, &draft.auth)?;
-    listing.list_models().await.map(normalize_models)
+    listing.list_models().await
 }
 
 pub(crate) const fn supports_live_model_listing(api_format: ApiFormat) -> bool {
@@ -983,7 +992,13 @@ mod tests {
             .expect("live model listing should be used")
             .models;
 
-        assert_eq!(models, ["live-a", "live-b"]);
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            [" live-a ", "live-b"]
+        );
         server.await.expect("test server should finish");
     }
 
@@ -1003,6 +1018,43 @@ mod tests {
 
         assert!(error.contains("Could not authenticate"), "{error}");
         server.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
+    async fn public_model_listing_retains_sparse_gateway_metadata() {
+        let (address, server) = model_list_server("200 OK", r#"{"data":[
+            {"id":"bare"},
+            {"id":"text","architecture":{"input_modalities":["text"]},"reasoning":false,"tool_call":false},
+            {"id":"route/rich","context_length":200000,"max_input_tokens":190000,"top_provider":{"max_completion_tokens":8192},"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"reasoning":true,"supported_parameters":["reasoning"]}
+        ]}"#).await;
+        let mut provider = openai_proxy_provider();
+        provider.base_url = format!("http://{address}/v1");
+        let models = fetch_listed_models_cancellable(
+            ConnectionDraft::new(provider, AuthStore::no_credentials()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(models[0].id, "bare");
+        assert_eq!(
+            models[0].metadata,
+            mimir_provider::DiscoveredModelMetadata::default()
+        );
+        let rich = &models[1];
+        assert_eq!(rich.id, "route/rich");
+        assert_eq!(rich.metadata.context_length, Some(200_000));
+        assert_eq!(rich.metadata.max_input_tokens, Some(190_000));
+        assert_eq!(rich.metadata.max_output_tokens, Some(8192));
+        assert_eq!(
+            rich.metadata.input_modalities,
+            Some(vec!["text".into(), "image".into()])
+        );
+        assert_eq!(rich.metadata.reasoning, Some(true));
+        assert_eq!(rich.metadata.tool_call, None);
+        assert_eq!(models[2].metadata.vision(), Some(false));
+        assert_eq!(models[2].metadata.reasoning, Some(false));
+        assert_eq!(models[2].metadata.tool_call, Some(false));
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1105,7 +1157,13 @@ mod tests {
 
         let alibaba = settings.custom_providers["alibaba"].clone();
         store
-            .replace_discovered_provider_models(&alibaba, ["older-live-model".to_string()])
+            .replace_discovered_provider_models(
+                &alibaba,
+                [mimir_provider::DiscoveredModel {
+                    id: "older-live-model".into(),
+                    metadata: mimir_provider::DiscoveredModelMetadata::default(),
+                }],
+            )
             .expect("fresh prior discovery should be cached");
         let mut session = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
         session.apply_settings(settings);
