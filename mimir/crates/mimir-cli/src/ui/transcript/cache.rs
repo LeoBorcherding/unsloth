@@ -170,6 +170,7 @@ struct TranscriptLayoutKey {
     thinking_elapsed_secs: Option<u64>,
     has_live_parts: bool,
     splash_signature: u64,
+    workflow_signature: Option<u64>,
 
     theme_revision: u64,
 }
@@ -617,12 +618,19 @@ impl TranscriptRenderCache {
             );
             None
         };
+        let workflow = crate::ui::status_band::workflow_lines(&app.state.status, width);
+        let workflow = if workflow.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.blank_segment(1), workflow.into()]
+        };
         let layout = Arc::new(ChainedTranscriptLayout::new([
             Arc::new(TranscriptLayout::from_line_segments(prefix)),
             Arc::new(TranscriptLayout::from_live_line_segments(
                 tail,
                 active_thinking_segment,
             )),
+            Arc::new(TranscriptLayout::from_line_segments(workflow)),
         ]));
         self.current_layout = Some(CachedTranscriptLayout {
             key,
@@ -1356,9 +1364,23 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
             app.startup_splash_info(),
             app.footer_model_name(),
         ),
+        workflow_signature: (view == TranscriptLayoutView::LatestAssistant)
+            .then(|| workflow_signature(&app.state.status)),
 
         theme_revision: theme::theme_revision(),
     }
+}
+
+fn workflow_signature(state: &crate::state::StatusState) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    state.items().len().hash(&mut hasher);
+    for item in state.items() {
+        item.step.hash(&mut hasher);
+        item.active_form.hash(&mut hasher);
+        std::mem::discriminant(&item.status).hash(&mut hasher);
+        item.blocked_by.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn committed_layout_key(mut key: TranscriptLayoutKey) -> TranscriptLayoutKey {

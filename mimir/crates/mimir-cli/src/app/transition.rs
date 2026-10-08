@@ -356,8 +356,6 @@ impl App {
                 self.clear_stream_control();
                 self.pending_shell_command = None;
                 self.pending_turn_input_echo = None;
-                self.applied_steering_before_receipt.clear();
-                self.active_agent_turn_interruption = super::AgentTurnInterruption::None;
                 let previous = std::mem::replace(&mut self.attachment, attachment);
                 let sender = self.events.sender();
                 // The registry owns retirement; this task reports its outcome without blocking rendering.

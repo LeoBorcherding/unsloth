@@ -42,7 +42,8 @@ impl ProcessSandbox {
         fs::create_dir_all(&project).expect("create sandbox project");
         Self {
             home: root_path,
-            binary: PathBuf::from(env!("CARGO_BIN_EXE_mimir")),
+            binary: std::env::var_os("MIMIR_TEST_BINARY")
+                .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mimir")), PathBuf::from),
             root,
             project,
             agent,
@@ -100,7 +101,8 @@ impl ProcessSandbox {
         .expect("write isolated provider metadata");
         Self {
             home: root_path,
-            binary: PathBuf::from(env!("CARGO_BIN_EXE_mimir")),
+            binary: std::env::var_os("MIMIR_TEST_BINARY")
+                .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mimir")), PathBuf::from),
             root,
             project,
             agent,

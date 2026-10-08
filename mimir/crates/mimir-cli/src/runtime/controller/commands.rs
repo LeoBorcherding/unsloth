@@ -12,6 +12,9 @@ use tokio_util::sync::CancellationToken;
 use super::SessionController;
 use crate::commands::{AcceptedCommand, CommandOutcome};
 
+// Bound a user turn below common provider payload limits.
+pub(crate) const MAX_PROMPT_IMAGES: usize = 4;
+
 #[derive(Debug)]
 pub(crate) enum SessionCommandAction {
     ReloadPlugins,
@@ -59,7 +62,9 @@ pub(crate) fn lower_session_command(
             {
                 input.with_task_intent(mimir_agent::TaskIntent::Task)
             } else {
-                expanded
+                input
+                    .with_visible_text(expanded.visible_text())
+                    .with_task_intent(mimir_agent::TaskIntent::Task)
             };
             SessionCommandAction::Start {
                 mode: mimir_agent::SessionMode::Build,
@@ -137,6 +142,17 @@ impl RequestCompletion {
             .borrow()
             .as_ref()
             .is_some_and(|(settled, _)| settled.is_some_and(|settled| settled <= sequence))
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        let Some(controller) = self.controller.upgrade() else {
+            return self.receiver.borrow().is_some();
+        };
+        let _lifecycle = controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        self.receiver.borrow().is_some()
     }
 
     pub(crate) async fn outcome(&mut self) -> Result<RequestOutcome, String> {
@@ -253,7 +269,7 @@ impl SessionController {
             }
             if !accepted.is_native() || accepted.is_goal_control() || accepted.is_host_control() {
                 return self
-                    .execute_human_command(accepted, &token, None)
+                    .execute_human_command(accepted, &token, &[], None)
                     .await
                     .map(|outcome| match outcome {
                         CommandCompletion::Handled => api::CommandResult::Handled,
@@ -425,10 +441,45 @@ impl SessionController {
         }
     }
 
+    pub(crate) fn validate_command_images(
+        &self,
+        command: &AcceptedCommand,
+        images: &[RunImage],
+    ) -> Result<(), String> {
+        if !images.is_empty() && !command.accepts_arguments() {
+            return Err("This command takes no arguments and cannot accept images.".into());
+        }
+        self.validate_images(images)
+    }
+
+    fn validate_images(&self, images: &[RunImage]) -> Result<(), String> {
+        if images.is_empty() {
+            return Ok(());
+        }
+        if images.len() > MAX_PROMPT_IMAGES {
+            return Err(format!(
+                "A prompt accepts at most {MAX_PROMPT_IMAGES} images."
+            ));
+        }
+        let mut labels = std::collections::HashSet::new();
+        for image in images {
+            if !labels.insert(image.placeholder()) {
+                return Err(
+                    "Command images have conflicting labels. The images were not submitted.".into(),
+                );
+            }
+        }
+        if !self.input_context()?.1 {
+            return Err("selected model does not accept image input".into());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn execute_human_command(
         self: &Arc<Self>,
         command: AcceptedCommand,
         token: &CancellationToken,
+        images: &[RunImage],
         window: Option<mimir_agent::ExecutionWindow>,
     ) -> Result<CommandCompletion, String> {
         // Native session controls retain their action-specific admission rules.
@@ -441,6 +492,7 @@ impl SessionController {
             );
         }
 
+        self.validate_command_images(&command, images)?;
         let deadline = window.as_ref().map(mimir_agent::ExecutionWindow::deadline);
         let outcome = tokio::select! {
             biased;
@@ -454,17 +506,15 @@ impl SessionController {
             CommandOutcome::Handled => Ok(CommandCompletion::Handled),
             CommandOutcome::Display(message) => Ok(CommandCompletion::Display(message)),
             CommandOutcome::Submit { input, delivery } => {
-                let (_, supports_images) = self.input_context()?;
-                if !supports_images && !input.images().is_empty() {
-                    return Err("selected model does not accept image input".into());
-                }
+                let input = input.with_images(images.iter().cloned());
+                self.validate_images(input.images())?;
                 // Once admission starts, preserve durable session ownership even
                 // if the invoking frontend disappears before receiving the receipt.
                 let updates = self.subscribe();
                 let input = if let Some(window) = window {
                     input.with_execution_window(window)
                 } else {
-                    *input
+                    input
                 };
                 let receipt = self
                     .submit(input, delivery)
@@ -671,7 +721,12 @@ impl FrontendRequest {
         let run = async {
             let completion = self
                 .controller
-                .execute_human_command(command, &self.token, self.input.execution_window().cloned())
+                .execute_human_command(
+                    command,
+                    &self.token,
+                    self.input.images(),
+                    self.input.execution_window().cloned(),
+                )
                 .await;
             // Tool finalization queues observations. Settle their delivery before
             // the frontend drops its command-scoped subscription or shows display.
@@ -710,6 +765,13 @@ impl FrontendRequest {
             .clone()
             .expect("frontend request has a command or prompt lease");
         let completion = self.drive_command(command, &mut updates, &output).await;
+        if !self.input.images().is_empty()
+            && !matches!(completion, Ok(CommandCompletion::Submitted { .. }))
+        {
+            let _ = output.send(SessionUpdate::Display(
+                "The command did not submit the attached images. Retry with the original input to send them.".into(),
+            ));
+        }
         let (id, mut completion) = match completion {
             Ok(CommandCompletion::Submitted {
                 id,

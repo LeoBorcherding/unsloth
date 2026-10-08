@@ -3130,6 +3130,216 @@ async fn transcript_expansion_header_rule_uses_full_width() {
     assert_eq!(rendered[3], "─".repeat(32));
 }
 
+fn workflow_items() -> Vec<mimir_tools::status_update::StatusItem> {
+    use mimir_tools::status_update::{StatusItem, StatusItemStatus};
+
+    [
+        StatusItemStatus::Completed,
+        StatusItemStatus::InProgress,
+        StatusItemStatus::Pending,
+        StatusItemStatus::Failed,
+        StatusItemStatus::Cancelled,
+        StatusItemStatus::Pending,
+        StatusItemStatus::InProgress,
+        StatusItemStatus::Completed,
+        StatusItemStatus::Pending,
+        StatusItemStatus::Pending,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, status)| StatusItem {
+        step: format!("Task {} 界 café e\u{301} full label ending", index + 1),
+        active_form: format!("Working {} 界 café e\u{301} active label ending", index + 1),
+        status,
+        blocked_by: if index == 8 { vec![2, 7] } else { Vec::new() },
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn ctrl_t_current_workflow_is_complete_without_a_response_or_receipt() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    app.state.status = crate::state::StatusState::from_items(workflow_items());
+    assert!(app.state.transcript.turns.is_empty());
+    app.state.open_latest_assistant_transcript();
+
+    for width in [80, 40, 12, 2] {
+        let lines = all_viewport_lines(&app, width, &mut cache);
+        let text = rendered_text(&lines);
+        let collapsed = text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>();
+        let workflow = collapsed
+            .split_once("Currentworkflow")
+            .expect("workflow heading")
+            .1;
+        let mut previous = 0;
+        for (index, label) in [
+            "✓ #1 Task 1",
+            "▪ #2 Working 2",
+            "▫ #3 Task 3",
+            "✖ #4 Task 4",
+            "⊘ #5 Task 5",
+            "▫ #6 Task 6",
+            "▪ #7 Working 7",
+            "✓ #8 Task 8",
+            "▫ #9 Task 9",
+            "▫ #10 Task 10",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let label = label
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect::<String>();
+            let position = workflow
+                .find(&label)
+                .unwrap_or_else(|| panic!("missing item {} at width {width}: {text}", index + 1));
+            assert!(position >= previous, "source order changed: {text}");
+            previous = position;
+        }
+        assert!(workflow.contains("blockedby#2,#7"), "{text}");
+        assert_eq!(workflow.matches("界cafée\u{301}").count(), 10, "{text}");
+        assert_eq!(workflow.matches("labelending").count(), 10, "{text}");
+        let workflow_start = lines
+            .iter()
+            .position(|line| line_text(line).contains("Current workflow"));
+        if let Some(start) = workflow_start {
+            assert!(
+                lines[start..]
+                    .iter()
+                    .all(|line| line.width() <= usize::from(width)),
+                "width {width}: {lines:?}"
+            );
+        }
+        let viewport = prepare_transcript_viewport(&app, width, &mut cache, 0, 3);
+        let pages = (0..viewport.total_height)
+            .step_by(3)
+            .flat_map(|offset| {
+                prepare_transcript_viewport(&app, width, &mut cache, offset, 3)
+                    .visible_lines
+                    .into_iter()
+                    .take(3)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rendered_text(&pages), text);
+        assert!(
+            viewport.pending_headers.is_empty(),
+            "static task glyphs must not animate"
+        );
+    }
+
+    app.state.close_transcript_expansion();
+    assert!(!rendered_text(&all_viewport_lines(&app, 80, &mut cache)).contains("Current workflow"));
+    app.state.open_latest_assistant_transcript();
+    app.state.show_full_session_transcript();
+    assert!(!rendered_text(&all_viewport_lines(&app, 80, &mut cache)).contains("Current workflow"));
+}
+
+#[tokio::test]
+async fn ctrl_t_current_workflow_status_only_updates_and_removal_keep_response_caches() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    stream_text(&mut app, 0, "cached response remains");
+    app.state.commit_assistant();
+    let normal = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    let visits = cache.committed_segment_visits();
+    let generation = app.state.transcript_generation();
+    app.state.open_latest_assistant_transcript();
+    let empty = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(empty.contains("cached response remains"));
+    assert!(!empty.contains("Current workflow"));
+
+    app.state.status.set_items(workflow_items(), 0, 0);
+    let first = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(first.contains("Current workflow"), "{first}");
+    assert!(first.contains("Working 2"));
+    assert_eq!(app.state.transcript_generation(), generation);
+    let renders = cache.committed_full_render_count();
+    let mut changed = workflow_items();
+    changed[1].active_form = "Updated active label".into();
+    app.state.status.set_items(changed.clone(), 0, 0);
+    let updated = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(updated.contains("Updated active label"), "{updated}");
+    assert!(!updated.contains("Working 2"));
+    assert!(updated.contains("blocked by #2, #7"));
+
+    changed[8].blocked_by = vec![7];
+    app.state.status.set_items(changed.clone(), 0, 0);
+    let blocked = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(blocked.contains("blocked by #7"), "{blocked}");
+    assert!(!blocked.contains("blocked by #2"));
+
+    changed[1].status = mimir_tools::status_update::StatusItemStatus::Completed;
+    app.state.status.set_items(changed.clone(), 0, 0);
+    let completed = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(completed.contains("✓ #2 Task 2"), "{completed}");
+    assert!(!completed.contains("Updated active label"));
+    changed[1].step = "New completed label".into();
+    app.state.status = crate::state::StatusState::from_items(changed);
+    let replaced = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(replaced.contains("✓ #2 New completed label"), "{replaced}");
+    assert_eq!(cache.committed_full_render_count(), renders);
+    assert_eq!(app.state.transcript_generation(), generation);
+
+    app.state.status.set_items(Vec::new(), 0, 0);
+    let cleared = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(!cleared.contains("Current workflow"));
+    assert!(cleared.contains("cached response remains"));
+    app.state.close_transcript_expansion();
+    assert_eq!(
+        rendered_text(&all_viewport_lines(&app, 80, &mut cache)),
+        normal
+    );
+    assert_eq!(cache.committed_segment_visits(), visits);
+}
+
+#[tokio::test]
+async fn ctrl_t_current_workflow_survives_compaction_and_does_not_leak_across_sessions() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    stream_text(&mut app, 0, "before compression");
+    app.state.commit_assistant();
+    app.state.status.set_items(workflow_items(), 0, 0);
+    app.state.open_latest_assistant_transcript();
+    assert!(rendered_text(&all_viewport_lines(&app, 80, &mut cache)).contains("Working 7"));
+
+    app.state
+        .transcript
+        .replace_history(&[Message::assistant("retained summary")]);
+    app.state.transcript.turns.push(Turn {
+        role: TurnRole::System,
+        parts: vec![TurnPart::Checkpoint(compaction_outcome())],
+    });
+    app.state.open_latest_assistant_transcript();
+    let compacted = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(compacted.contains("Current workflow"), "{compacted}");
+    assert!(compacted.contains("Task 10"));
+    assert!(!compacted.contains("before compression"));
+
+    let mut second = App::new();
+    second.state.open_latest_assistant_transcript();
+    let fresh = rendered_text(&all_viewport_lines(&second, 80, &mut cache));
+    assert!(fresh.contains("No response transcript yet"));
+    assert!(!fresh.contains("Current workflow"));
+    second.state.status.set_items(
+        vec![mimir_tools::status_update::StatusItem {
+            step: "New session task".into(),
+            active_form: "New session working".into(),
+            status: mimir_tools::status_update::StatusItemStatus::InProgress,
+            blocked_by: vec![],
+        }],
+        0,
+        0,
+    );
+    let new = rendered_text(&all_viewport_lines(&second, 80, &mut cache));
+    assert!(new.contains("New session working"), "{new}");
+    assert!(!new.contains("Task 10"));
+}
+
 #[tokio::test]
 async fn latest_transcript_cache_reuses_committed_segments_until_source_changes() {
     let mut app = App::new();

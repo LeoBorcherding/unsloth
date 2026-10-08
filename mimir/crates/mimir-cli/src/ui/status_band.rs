@@ -18,7 +18,10 @@ use crate::state::{ActiveTaskMetrics, StatusState};
 
 use super::{
     status::compact_tokens,
-    text::width::truncate_to_width,
+    text::{
+        width::truncate_to_width,
+        wrap::{WrapOptions, adaptive_wrap_line},
+    },
     theme::{
         accent_color, app_bg, muted_color, shell_output_style, subtle_color, success_color,
         text_color, warning_color,
@@ -58,6 +61,28 @@ pub(super) fn scene_lines(
             .iter()
             .map(|row| status_row_line(row, metrics, usize::from(width))),
     );
+    lines
+}
+
+pub(super) fn workflow_lines(state: &StatusState, width: u16) -> Vec<Line<'static>> {
+    if state.is_empty() || width == 0 {
+        return Vec::new();
+    }
+    let options = WrapOptions::new(usize::from(width)).greedy();
+    let title = Line::from(Span::styled(
+        "Current workflow",
+        Style::default()
+            .fg(accent_color())
+            .bg(app_bg())
+            .add_modifier(Modifier::BOLD),
+    ));
+    let mut lines = adaptive_wrap_line(&title, &options);
+    lines.extend(adaptive_wrap_line(&task_header_line(state), &options));
+    let options = options.subsequent_indent(if width >= 12 { "  " } else { "" });
+    for (index, item) in state.items().iter().enumerate() {
+        let line = Line::from(task_spans(item, index + 1, None, false, false, true));
+        lines.extend(adaptive_wrap_line(&line, &options));
+    }
     lines
 }
 
@@ -496,6 +521,68 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    #[test]
+    fn workflow_wraps_complete_labels_and_blockers_at_terminal_cell_widths() {
+        let mut item = status(
+            "Inspect 界 café e\u{301} tail",
+            "Inspecting 界 café e\u{301} tail",
+            StatusItemStatus::Pending,
+        );
+        item.blocked_by = vec![1, 2];
+        let state = StatusState::from_items(vec![item]);
+        for width in [80, 40, 12, 2] {
+            let lines = workflow_lines(&state, width);
+            assert!(
+                lines.iter().all(|line| line.width() <= usize::from(width)),
+                "width {width}: {lines:?}"
+            );
+            let text = lines.iter().map(line_text).collect::<String>();
+            let collapsed = text
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect::<String>();
+            assert_eq!(
+                collapsed,
+                "Currentworkflow1task(0done,0inprogress,1open)▫#1Inspect界cafée\u{301}tail›blockedby#1,#2"
+            );
+        }
+        assert!(workflow_lines(&state, 0).is_empty());
+        assert!(workflow_lines(&StatusState::default(), 80).is_empty());
+        let ascii = StatusState::from_items(vec![status(
+            "Full ending",
+            "Working",
+            StatusItemStatus::Pending,
+        )]);
+        let tiny = workflow_lines(&ascii, 1);
+        assert!(tiny.iter().all(|line| line.width() <= 1));
+        assert!(
+            tiny.iter()
+                .map(line_text)
+                .collect::<String>()
+                .contains("Fullending")
+        );
+    }
+
+    #[test]
+    fn workflow_uses_static_glyphs_even_when_parent_metrics_are_running() {
+        let mut state = StatusState::from_items(vec![status(
+            "Inspect",
+            "Inspecting",
+            StatusItemStatus::InProgress,
+        )]);
+        let before = workflow_lines(&state, 80);
+        state.begin_parent_execution(0, 0);
+        assert_eq!(workflow_lines(&state, 80), before);
+        assert_eq!(
+            before.iter().map(line_text).collect::<Vec<_>>(),
+            vec![
+                "Current workflow",
+                "1 task (0 done, 1 in progress, 0 open)",
+                "▪ #1 Inspecting",
+            ]
+        );
     }
 
     #[test]

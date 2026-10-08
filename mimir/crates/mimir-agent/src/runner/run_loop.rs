@@ -549,55 +549,39 @@ async fn apply_pending_steering(
             signal.mark_consumed(generation);
         }
     };
-    let applied = apply_queued_steering(agent, event_tx, steering_rx, run_mode).await?;
-    let Some(source) = &agent.runtime.boundary_input_source else {
-        consume();
-        return Ok(applied);
-    };
     agent.flush_goal_changes().await?;
     // Check after awaits so an already-stopped run does not destructively claim work.
     if run_cancel.is_cancelled()
         || graceful_cancel.is_cancelled()
         || execution.snapshot().hard_deadline_reached
     {
-        return Ok(applied);
+        return Ok(false);
     }
-    let input = source();
-    consume();
-    let Some(input) = input else {
-        return Ok(applied);
-    };
-    append_boundary_input(agent, event_tx, &input, run_mode).await?;
-    Ok(true)
-}
-
-async fn apply_queued_steering(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
-    run_mode: SessionMode,
-) -> Result<bool> {
     let mut inputs = Vec::new();
     while let Ok(input) = steering_rx.try_recv() {
-        inputs.push(input);
+        inputs.push(input.realtime_follow_up());
     }
+    if let Some(source) = &agent.runtime.boundary_input_source {
+        inputs.extend(source());
+    }
+    consume();
     if inputs.is_empty() {
         return Ok(false);
     }
-    agent.flush_goal_changes().await?;
     emit_status(agent, event_tx, "applying guidance").await;
     for input in inputs {
-        let input = input.realtime_follow_up();
         append_boundary_input(agent, event_tx, &input, run_mode).await?;
-        emit_agent_event(
-            agent,
-            event_tx,
-            SessionEvent::Turn(crate::TurnEvent::SteeringApplied {
-                command_id: input.prompt_command_id().map(str::to_string),
-                visible_text: input.visible_text().to_string(),
-            }),
-        )
-        .await;
+        if input.prompt_intent() == PromptIntent::RealtimeFollowUp {
+            emit_agent_event(
+                agent,
+                event_tx,
+                SessionEvent::Turn(crate::TurnEvent::SteeringApplied {
+                    command_id: input.prompt_command_id().map(str::to_string),
+                    visible_text: input.visible_text().to_string(),
+                }),
+            )
+            .await;
+        }
     }
     Ok(true)
 }

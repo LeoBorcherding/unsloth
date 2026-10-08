@@ -428,9 +428,16 @@ impl MimirAgentBuilder {
                     .get::<crate::runtime::notices::SessionNotices>()
             })
             .flatten();
-        if subagents.is_some() || notices.is_some() {
+        let follow_ups = root
+            .then(|| self.tool_extensions.get::<crate::session::FollowUpQueue>())
+            .flatten();
+        if subagents.is_some() || notices.is_some() || follow_ups.is_some() {
             builder = builder.boundary_input_source(Arc::new(move || {
-                boundary_follow_up(subagents.as_ref(), notices.as_deref())
+                let mut inputs = follow_ups
+                    .as_ref()
+                    .map_or_else(Vec::new, |queue| queue.claim_realtime());
+                inputs.extend(boundary_follow_up(subagents.as_ref(), notices.as_deref()));
+                inputs
             }));
         }
 

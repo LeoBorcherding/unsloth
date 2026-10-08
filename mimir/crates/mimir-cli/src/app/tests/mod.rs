@@ -10,6 +10,7 @@ mod shell;
 mod stats;
 
 mod startup;
+mod steering;
 mod stream_control;
 
 mod subagents;

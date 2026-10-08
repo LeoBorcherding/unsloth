@@ -147,8 +147,18 @@ impl GoalRuntime {
         if self
             .record()
             .is_some_and(|record| record.phase == GoalPhase::Active)
+            && self.active.as_ref().is_some_and(|active| {
+                active
+                    .window
+                    .as_ref()
+                    .is_none_or(|window| !window.remaining().is_zero())
+            })
         {
             self.preserve(input)
+        } else if input.prompt_intent() == PromptIntent::RealtimeFollowUp
+            && matches!(input.task_intent(), TaskIntent::Goal { .. })
+        {
+            input.with_task_intent(TaskIntent::Task)
         } else {
             input
         }
@@ -243,7 +253,11 @@ impl GoalRuntime {
                 goal: active.context.clone(),
             })
             .with_prompt_intent(PromptIntent::RealtimeFollowUp);
-        if let Some(window) = &active.window {
+        if let Some(window) = &active.window
+            && input
+                .execution_window()
+                .is_none_or(|explicit| window.deadline() < explicit.deadline())
+        {
             input = input.with_execution_window(window.clone());
         }
         input

@@ -15,6 +15,8 @@ use crate::ui::clipboard::ClipboardImage;
 use crate::state::SubmittedPrompt;
 use mimir_provider::registry::ProviderCredential;
 
+mod paste_burst;
+
 const TERMINAL_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
@@ -36,6 +38,10 @@ pub enum AppEvent {
         result: Result<crate::runtime::controller::CommandCompletion, String>,
     },
     SubmitInput(SubmittedPrompt),
+    FollowUpSubmissionFinished {
+        id: String,
+        result: Result<(), String>,
+    },
 
     ClipboardPasteFinished {
         request_id: u64,
@@ -196,20 +202,25 @@ impl Default for EventHandler {
 }
 
 fn read_terminal_events(reader: &EventReader, sender: &mpsc::UnboundedSender<Event>) {
+    let mut burst = paste_burst::PasteBurst::default();
     while !sender.is_closed() {
-        match reader.poll(Some(TERMINAL_EVENT_POLL_TIMEOUT), |_| true) {
+        let events = match reader.poll(
+            Some(burst.poll_timeout(TERMINAL_EVENT_POLL_TIMEOUT)),
+            |_| true,
+        ) {
             Ok(true) => match reader.read(|_| true) {
-                Ok(event) => {
-                    if sender.send(Event::Terminal(event, Instant::now())).is_err() {
-                        break;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Ok(event) => burst.push(event, Instant::now()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             },
-            Ok(false) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Ok(false) => burst.flush(Instant::now()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
+        };
+        for (event, received_at) in events {
+            if sender.send(Event::Terminal(event, received_at)).is_err() {
+                return;
+            }
         }
     }
 }

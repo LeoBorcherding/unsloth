@@ -2,7 +2,7 @@ use mimir_agent::events::StreamEvent;
 use mimir_tools::{ToolDisplayKind, ToolPresentation};
 use mimir_types::ThinkingKind;
 
-use super::super::{AgentTurnInterruption, App};
+use super::super::App;
 use crate::events::{CumulativeUsage as EventCumulativeUsage, ToolStarted};
 use crate::session::ActiveStreamKind;
 use crate::state::{CumulativeUsage, InputMode, ToolStartedUpdate};
@@ -147,22 +147,13 @@ impl App {
     }
 
     pub(super) fn finish_agent_turn(&mut self) {
-        if self.active_agent_turn_interruption == AgentTurnInterruption::LiveSteering {
-            if self.state.transcript.commit_assistant() {
-                self.state.stats.record_assistant_turn();
-            }
-            return;
-        }
         self.state.end_parent_agent_execution();
         let work_duration = self.state.stream_elapsed();
-        let append_work_duration =
-            self.active_agent_turn_interruption == AgentTurnInterruption::None;
-        if self.state.commit_assistant() && append_work_duration {
+        if self.state.commit_assistant() {
             self.state
                 .transcript
                 .append_work_duration_to_latest_assistant(work_duration);
         }
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.handle_assistant_completion();
     }
 

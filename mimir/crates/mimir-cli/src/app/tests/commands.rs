@@ -1,3 +1,5 @@
+mod images;
+
 use super::super::*;
 use super::support::*;
 use crate::commands::{
@@ -386,6 +388,8 @@ async fn stalled_command_does_not_block_frontend_dispatch() {
         "commands must not cancel the parent turn"
     );
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    assert_eq!(app.pending_human_commands.len(), 1);
+    finish_one_command(&mut app).await;
     assert!(app.pending_human_commands.is_empty());
     assert!(
         app.controller().is_busy(),
@@ -437,8 +441,13 @@ async fn late_command_result_cannot_update_replacement_controller() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let old = std::sync::Arc::downgrade(app.controller());
     let token = app.controller().command_token();
-    app.pending_human_commands
-        .insert("late".into(), token.drop_guard());
+    app.pending_human_commands.insert(
+        "late".into(),
+        PendingHumanCommand {
+            cancellation: token,
+            prompt: None,
+        },
+    );
     let mut replacement = App::new_with_events(EventHandler::new_for_test());
     std::mem::swap(&mut app.attachment, &mut replacement.attachment);
     let before = app.state.transcript.turns.len();

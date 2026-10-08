@@ -480,6 +480,30 @@ async fn failed_session_resume_preserves_the_current_worker_result() {
     assert!(!app.controller().is_busy());
 }
 
+#[tokio::test]
+async fn realtime_preview_is_immediate_while_the_host_is_locked() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let controller = app.controller().clone();
+    let lease = controller.acquire_prompt().unwrap();
+    let host = controller.host_for_test_async().await;
+    app.enqueue_realtime_follow_up(prompt_submission("queued under lock"));
+    assert_eq!(
+        app.state
+            .transcript
+            .pending_inputs()
+            .iter()
+            .map(crate::state::PendingInput::text)
+            .collect::<Vec<_>>(),
+        vec!["queued under lock"]
+    );
+    drop(host);
+    app.cancel_pending_follow_ups().await;
+    app.drain_follow_up_submissions().await;
+    drop(lease);
+    controller.shutdown().await.unwrap();
+}
+
 fn assert_realtime_follow_up_schedule_owner() {
     let first_id = "prompt-first".to_string();
     let second_id = "prompt-second".to_string();
@@ -515,25 +539,56 @@ fn assert_realtime_follow_up_schedule_owner() {
     assert_eq!(second.input().visible_text(), "second steering");
 }
 
+struct GatedSteeringProvider(Arc<tokio::sync::Semaphore>);
+
+#[async_trait::async_trait]
+impl mimir_provider::Provider for GatedSteeringProvider {
+    fn name(&self) -> &'static str {
+        "gated-steering"
+    }
+    fn context_window(&self, _: &str) -> u64 {
+        128_000
+    }
+    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+        mimir_provider::ProviderCapabilities::default()
+    }
+    async fn complete(
+        &self,
+        _: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        self.0.acquire().await.unwrap().forget();
+        Ok(mimir_test_support::streaming_text_response_with_input(
+            StopReason::EndTurn,
+            10,
+        ))
+    }
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "single chronological integration scenario verifies cancellation, persistence, tree shape, restoration, and rendering"
+    reason = "single chronological integration scenario verifies application, persistence, tree shape, restoration, and rendering"
 )]
-async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
+async fn realtime_follow_up_persists_chronology_at_the_same_run_boundary() {
     assert_realtime_follow_up_schedule_owner();
 
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let queue = app.controller().follow_ups.clone();
+    let agent = mimir_agent::Agent::builder()
+        .provider(GatedSteeringProvider(release.clone()))
+        .shared_memory(Arc::new(memory.clone()))
+        .session_id(app.session.config.id.clone())
+        .boundary_input_source(Arc::new(move || queue.claim_realtime()))
+        .build()
+        .unwrap();
+    app.controller().attach_test_agent(Arc::new(agent));
+    app.session = app.controller().presentation().as_ref().clone();
 
     app.submit_prompt(prompt_submission("long task")).await;
     wait_for_active_session_entry(&mut app).await;
     assert!(app.controller().is_busy());
-    app.state.apply_stream_event(&StreamEvent::TextDelta {
-        index: 0,
-        text: "partial answer".to_string(),
-    });
     app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
 
     let mut observed = app.controller().subscribe();
@@ -550,14 +605,18 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         Some("steer this")
     );
 
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let (_, update) = observed.recv().await.unwrap();
-            if matches!(update, crate::runtime::controller::SessionUpdate::Finished(Ok(outcome)) if outcome.stop_reason == StopReason::Cancelled) { break; }
-        }
-    }).await.expect("old request should finish as cancelled");
+    release.add_permits(1);
     while !app.state.transcript.pending_inputs().is_empty() {
-        handle_next_session_event(&mut app, "follow-up should start").await;
+        handle_next_session_event(&mut app, "follow-up should apply at the boundary").await;
+    }
+    while let Ok((_, update)) = observed.try_recv() {
+        assert!(
+            !matches!(
+                update,
+                crate::runtime::controller::SessionUpdate::Finished(_)
+            ),
+            "steering must not end the active request"
+        );
     }
     assert!(
         app.state
@@ -571,8 +630,8 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         .transcript
         .turns
         .iter()
-        .find(|turn| turn.text_content().contains("partial answer"))
-        .expect("cancelled steered turn should keep visible partial progress");
+        .find(|turn| turn.text_content() == "answer")
+        .expect("the completed model answer should precede guidance");
     assert!(
         !steered_turn
             .parts
@@ -717,6 +776,9 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     assert_eq!(rendered.matches("steer this").count(), 1);
     assert!(rendered.contains("long task"));
     assert!(!rendered.contains("<real_time_follow_up>"));
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
+    app.drain_follow_up_submissions().await;
 }
 
 #[tokio::test]

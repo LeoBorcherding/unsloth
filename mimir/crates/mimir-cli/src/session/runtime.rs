@@ -61,7 +61,6 @@ impl MimirSession {
             &command,
             crate::commands::GoalCommand::Pause | crate::commands::GoalCommand::Clear
         );
-        let edits_root = matches!(&command, crate::commands::GoalCommand::Edit { .. });
         let action = crate::goal::lower(&mut self.goal, command, start_input, outer_timeout)?;
         let affected_goal = match &action {
             crate::goal::GoalAction::Changed(record) | crate::goal::GoalAction::Cleared(record) => {
@@ -73,15 +72,9 @@ impl MimirSession {
         };
         if let Some(record) = affected_goal
             && self.stream_goal.as_ref() == Some(&record.id)
+            && preempts_root
         {
-            if preempts_root {
-                self.hard_cancel_active_stream();
-            } else if edits_root {
-                self.steer_active(mimir_agent::RunInput::new(format!(
-                    "The user explicitly edited this Goal. Continue only with the new objective: {}",
-                    record.objective
-                )));
-            }
+            self.hard_cancel_active_stream();
         }
         Ok(action)
     }
@@ -162,12 +155,6 @@ impl MimirSession {
 
     pub(crate) fn stream_control(&self) -> Option<mimir_agent::AgentStreamControl> {
         self.stream_control.clone()
-    }
-
-    pub(crate) fn steer_active(&self, message: mimir_agent::RunInput) -> bool {
-        self.stream_control
-            .as_ref()
-            .is_some_and(|control| control.steer(message))
     }
 
     pub(crate) const fn active_stream_kind(&self) -> Option<ActiveStreamKind> {

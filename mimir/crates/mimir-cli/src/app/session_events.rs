@@ -95,16 +95,17 @@ impl App {
             }
             SessionUpdate::State => {
                 self.reconcile_live_session();
-                self.state.request_redraw();
+                self.reconcile_pending_guidance();
             }
-            SessionUpdate::FollowUpAccepted { input, steered } => {
-                self.handle_follow_up_accepted(&input, steered);
+            SessionUpdate::FollowUpAccepted { input } => {
+                let id = input.prompt_command_id().expect("accepted input has an id");
+                if self.controller().follow_ups.contains(id) {
+                    self.reconcile_pending_guidance();
+                } else {
+                    self.state.discard_pending_input(id);
+                }
             }
             SessionUpdate::Started(input) => {
-                let continuing = self.active_agent_turn_interruption
-                    == super::AgentTurnInterruption::LiveSteering;
-                let started_at = self.state.view.stream_started_at;
-                self.active_agent_turn_interruption = super::AgentTurnInterruption::None;
                 let promoted = input
                     .prompt_command_id()
                     .is_some_and(|id| self.state.promote_pending_input(id));
@@ -133,9 +134,6 @@ impl App {
                     self.state.view.begin_stream();
                 } else {
                     self.state.begin_stream();
-                }
-                if continuing {
-                    self.state.view.stream_started_at = started_at;
                 }
                 if cancelling {
                     self.state.cancel_stream();
@@ -249,11 +247,6 @@ impl App {
             return;
         }
         self.pending_turn_input_echo = None;
-        if result.is_ok()
-            && self.active_agent_turn_interruption == super::AgentTurnInterruption::LiveSteering
-        {
-            return;
-        }
         match result {
             Err(error) => self.state.fail_stream(error.to_string()),
             Ok(outcome)
@@ -268,6 +261,6 @@ impl App {
             }
             Ok(_) => {}
         }
-        self.state.request_redraw();
+        self.reconcile_pending_guidance();
     }
 }

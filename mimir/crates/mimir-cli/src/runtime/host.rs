@@ -666,6 +666,9 @@ impl SessionHost {
         request
             .tool_extensions
             .insert(super::notices::SessionNotices::new(boundary.clone()));
+        request
+            .tool_extensions
+            .insert(crate::session::FollowUpQueue::default());
         let subagents = SubagentRuns::new(
             request.session_config.id.clone(),
             request.session_config.subagents.max_concurrent,
@@ -1015,6 +1018,7 @@ impl SessionHost {
         let boundary = mimir_tools::BoundarySignal::default();
         tool_extensions.insert(boundary.clone());
         tool_extensions.insert(super::notices::SessionNotices::new(boundary.clone()));
+        tool_extensions.insert(crate::session::FollowUpQueue::default());
         let subagents = SubagentRuns::new(
             session_config.id.clone(),
             session_config.subagents.max_concurrent,

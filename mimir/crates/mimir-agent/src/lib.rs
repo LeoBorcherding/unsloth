@@ -450,7 +450,7 @@ struct RuntimeSettings {
     active_run_tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
-    boundary_input_source: Option<Arc<dyn Fn() -> Option<RunInput> + Send + Sync>>,
+    boundary_input_source: Option<Arc<dyn Fn() -> Vec<RunInput> + Send + Sync>>,
 }
 
 struct AgentIntegrations {

@@ -41,7 +41,7 @@ struct BuilderRuntimeSettings {
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
-    boundary_input_source: Option<Arc<dyn Fn() -> Option<crate::RunInput> + Send + Sync>>,
+    boundary_input_source: Option<Arc<dyn Fn() -> Vec<crate::RunInput> + Send + Sync>>,
 
     tool_extensions: mimir_tools::Extensions,
 }
@@ -109,15 +109,16 @@ impl Default for AgentBuilder {
 }
 
 impl AgentBuilder {
-    /// Supplies at most one input at each safe boundary of an active run.
+    /// Supplies a bounded batch of inputs at each safe boundary of an active run.
     ///
     /// The callback must be nonblocking and claim returned inputs exactly once.
+    /// The host retains claimed requests until `SteeringApplied` or run failure.
     /// Inputs retain their intent; this does not start or restart a run, interrupt
     /// model/tool execution, or preempt goal verification.
     #[must_use]
     pub fn boundary_input_source(
         mut self,
-        source: Arc<dyn Fn() -> Option<crate::RunInput> + Send + Sync>,
+        source: Arc<dyn Fn() -> Vec<crate::RunInput> + Send + Sync>,
     ) -> Self {
         self.runtime.boundary_input_source = Some(source);
         self

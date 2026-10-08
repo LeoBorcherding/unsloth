@@ -174,6 +174,8 @@ impl Harness {
             .tool_extensions(extensions)
             .boundary_input_source(Arc::new(move || {
                 crate::agent::boundary_follow_up(None, Some(&notices))
+                    .into_iter()
+                    .collect()
             }))
             .working_dir(temp.path().to_path_buf())
             .build()

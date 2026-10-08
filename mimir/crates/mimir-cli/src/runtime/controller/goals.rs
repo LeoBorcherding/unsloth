@@ -54,6 +54,11 @@ impl SessionController {
         };
         let mut locked = self.host.lock().await;
         let host = locked.as_mut().ok_or(GoalCommandError::Closed)?;
+        let steer_edit = matches!(command, GoalCommand::Edit { .. })
+            && host
+                .session()
+                .goal_record()
+                .is_some_and(|goal| host.session().active_stream_goal_id() == Some(&goal.id));
         let captured_cancel = if matches!(command, GoalCommand::Pause | GoalCommand::Clear)
             && host
                 .session()
@@ -78,10 +83,17 @@ impl SessionController {
             .lower_goal(command, input, None)
             .map_err(GoalCommandError::Invalid)?;
         self.publish_presentation(host);
-        drop(locked);
         if let Some(cancel) = captured_cancel {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            if let Some(goal_id) = host.session().active_stream_goal_id() {
+                self.follow_ups.cancel_goal_guidance(goal_id);
+            }
             cancel.cancel();
         }
+        drop(locked);
         let mut request_id = None;
         let record = match action {
             crate::goal::GoalAction::Start(goal) | crate::goal::GoalAction::Resume(goal) => {
@@ -100,12 +112,19 @@ impl SessionController {
             }
             crate::goal::GoalAction::Show(record) => record,
             crate::goal::GoalAction::Changed(record) | crate::goal::GoalAction::Cleared(record) => {
-                // Persistence failure must not skip withdrawal. Both operations
-                // remain owned by this command, without detached recovery work.
-                let (persistence, settlement) =
-                    tokio::join!(self.persist_goal_changes(), self.settle_goal_children());
+                // Persistence failure must not skip withdrawal. Recovery remains
+                // owned by this command, without detached work.
+                let (persistence, settlement, cancellation) = tokio::join!(
+                    self.persist_goal_changes(),
+                    self.settle_goal_children(),
+                    self.flush_cancelled_requests(),
+                );
                 settlement.map_err(GoalCommandError::Failed)?;
                 persistence.map_err(GoalCommandError::Failed)?;
+                cancellation.map_err(GoalCommandError::Failed)?;
+                if steer_edit {
+                    self.submit(RunInput::new(format!("The user explicitly edited this Goal. Continue only with the new objective: {}", record.objective)), super::InputDelivery::Realtime).await.map_err(|error| GoalCommandError::Failed(error.to_string()))?;
+                }
                 Some(record)
             }
         };

@@ -1,13 +1,11 @@
 use mimir_agent::ExecutionSnapshot;
 
-use super::super::{AgentTurnInterruption, App};
+use super::super::App;
 use crate::session::ActiveStreamKind;
 
 impl App {
     pub(super) fn handle_execution_finished(&mut self, stream_kind: Option<ActiveStreamKind>) {
-        if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
-            && self.active_agent_turn_interruption != AgentTurnInterruption::LiveSteering
-        {
+        if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn {
             self.state.end_parent_agent_execution();
         }
     }
@@ -28,7 +26,6 @@ impl App {
         }
 
         self.state.end_parent_agent_execution();
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         if self.continue_stream_rewind_after_cancel() || self.finish_agent_turn_cancel() {
             return;
         }
@@ -57,10 +54,10 @@ impl App {
             return;
         }
         self.finish_agent_turn();
-        if output.stop_reason != mimir_types::StopReason::Cancelled {
-            self.clear_stream_control();
-        } else if self.active_agent_turn_interruption != AgentTurnInterruption::LiveSteering {
+        if output.stop_reason == mimir_types::StopReason::Cancelled {
             self.mark_agent_turn_cancelled();
+        } else {
+            self.clear_stream_control();
         }
     }
 

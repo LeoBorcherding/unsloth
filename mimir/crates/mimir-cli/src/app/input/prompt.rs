@@ -11,8 +11,7 @@ use super::super::events::{AppEvent, Event};
 use super::super::ui_action::PromptInputAction;
 use super::super::{App, PendingComposerCompletion};
 
-// Keep a single user turn below common provider payload limits and avoid expensive JSON writes.
-const MAX_PROMPT_IMAGES: usize = 4;
+use crate::runtime::controller::MAX_PROMPT_IMAGES;
 
 impl App {
     pub(super) async fn handle_prompt_action(&mut self, action: PromptInputAction) {
@@ -87,14 +86,24 @@ impl App {
         if self.state.transcript.active_user_request().is_some() {
             return false;
         }
-        if self
+        if let Some(command) = self
             .controller()
             .command_snapshot()
             .expect("attached TUI session is active")
             .accept(prompt.text())
-            .is_some()
         {
-            return false;
+            let result = command
+                .map_err(|error| error.to_string())
+                .and_then(|command| {
+                    self.controller().validate_command_images(
+                        &command,
+                        prompt.clone().into_agent_input().images(),
+                    )
+                });
+            if let Err(error) = result {
+                self.state.push_system(error);
+                return false;
+            }
         }
         if self.session.runtime_state.is_none() {
             self.state

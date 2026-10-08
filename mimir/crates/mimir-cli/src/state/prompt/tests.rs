@@ -787,6 +787,46 @@ fn command_argument_lowering_preserves_reference_context() {
 }
 
 #[test]
+fn retained_image_draft_history_restores_payloads_and_current_draft() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("/workflow inspect ");
+    let original =
+        ImageSource::local_path("/owned/image.png", Some(mimir_types::ImageDetail::High));
+    prompt.insert_image(original.clone());
+    let submitted = prompt.submit().unwrap();
+    prompt.insert_str("newer draft ");
+    let newer = test_image_source("newer");
+    prompt.insert_image(newer.clone());
+    prompt.retain_submission(&submitted);
+    prompt.history_previous();
+    let restored = prompt.prepare_submission().unwrap().into_agent_input();
+    assert_eq!(restored.visible_text(), "/workflow inspect [Image #1]");
+    assert_eq!(restored.images()[0].source(), &original);
+    prompt.history_next();
+    let current = prompt.prepare_submission().unwrap().into_agent_input();
+    assert_eq!(current.visible_text(), "newer draft [Image #1]");
+    assert_eq!(current.images()[0].source(), &newer);
+}
+
+#[test]
+fn command_argument_lowering_preserves_image_source_and_detail() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("/plan inspect ");
+    let source = ImageSource::local_path("/owned/image.png", Some(mimir_types::ImageDetail::High));
+    prompt.insert_image(source.clone());
+    let input = prompt
+        .prepare_submission()
+        .unwrap()
+        .lower_command_argument("inspect [Image #1]", "Plan task\n")
+        .unwrap()
+        .into_agent_input();
+    assert_eq!(input.visible_text(), "Plan task\ninspect [Image #1]");
+    assert_eq!(input.images().len(), 1);
+    assert_eq!(input.images()[0].placeholder(), "[Image #1]");
+    assert_eq!(input.images()[0].source(), &source);
+}
+
+#[test]
 fn editing_selected_subagent_drops_metadata() {
     let mut prompt = PromptComposer::new();
     prompt.insert_str("ask @xpl");

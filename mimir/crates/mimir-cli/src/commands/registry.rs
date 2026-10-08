@@ -815,6 +815,10 @@ impl AcceptedCommand {
         self.entry.owner.namespace.is_none()
     }
 
+    pub(crate) fn accepts_arguments(&self) -> bool {
+        !matches!(self.entry.descriptor.argument, CommandArgument::None)
+    }
+
     pub(crate) fn is_terminal_only(&self) -> bool {
         self.entry.descriptor.terminal_only
     }

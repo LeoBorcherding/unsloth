@@ -1,7 +1,7 @@
 mod commands;
 pub(crate) use commands::{
-    CommandCompletion, RequestCompletion, SessionCommandCompletion, lower_session_command,
-    plugin_input,
+    CommandCompletion, MAX_PROMPT_IMAGES, RequestCompletion, SessionCommandCompletion,
+    lower_session_command, plugin_input,
 };
 mod extensions;
 mod goals;
@@ -49,7 +49,6 @@ pub(crate) enum SessionUpdate {
     Started(Arc<RunInput>),
     FollowUpAccepted {
         input: Arc<RunInput>,
-        steered: bool,
     },
     Finished(Result<PromptOutcome, PromptError>),
     ShellFinished(Arc<Result<mimir_agent::FinishedTool, String>>),
@@ -187,7 +186,6 @@ pub(crate) struct SessionController {
     cancelled_flush: Mutex<()>,
     keyed_admission: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
-    parent_preempt: StdMutex<CancellationToken>,
     command_lifetime: StdMutex<CancellationToken>,
     request_completions: StdMutex<commands::RequestCompletions>,
     config: StdMutex<crate::runtime::config::SessionConfiguration>,
@@ -308,6 +306,11 @@ impl SessionController {
         );
         let commands = host.commands.clone();
         let tool_extensions = host.tool_extensions.clone();
+        let follow_ups = tool_extensions
+            .get::<crate::session::FollowUpQueue>()
+            .expect("session hosts install their follow-up queue")
+            .as_ref()
+            .clone();
         let notices = tool_extensions
             .get::<crate::runtime::notices::SessionNotices>()
             .expect("session hosts install their plugin notice queue")
@@ -342,7 +345,6 @@ impl SessionController {
             cancelled_flush: Mutex::new(()),
             keyed_admission: Mutex::new(()),
             prompt_cancel,
-            parent_preempt: StdMutex::new(CancellationToken::new()),
             command_lifetime: StdMutex::new(CancellationToken::new()),
             request_completions: StdMutex::new(commands::RequestCompletions::default()),
             config_pending: StdMutex::new(None),
@@ -362,7 +364,7 @@ impl SessionController {
             commands,
             tool_extensions,
             mcp,
-            follow_ups: crate::session::FollowUpQueue::default(),
+            follow_ups,
             notices,
             completion_rx,
 
@@ -795,7 +797,6 @@ impl SessionController {
         self: &Arc<Self>,
         input: RunInput,
         token: &CancellationToken,
-        preempt: &CancellationToken,
         request_id: &str,
         prepared_goal: Option<crate::goal::PreparedGoal>,
     ) -> Result<PromptOutcome, PromptError> {
@@ -835,7 +836,7 @@ impl SessionController {
         // Guest commands can submit next-turn configuration while awaiting a
         // host capability. Release configuration admission before invoking them.
         drop(host_boundary);
-        let execution_window = input.execution_window().cloned();
+        let mut execution_window = input.execution_window().cloned();
         let mut use_outer_window = true;
         // Lowering a command replaces the input, not the request it answers.
         let submission_key = input.submission_key().map(str::to_owned);
@@ -996,6 +997,8 @@ impl SessionController {
                 .ok_or_else(|| String::from("session is closed"))?
                 .session()
                 .route_goal_prompt(input);
+            execution_window = input.execution_window().cloned();
+            use_outer_window = false;
         }
 
         if let Some(mode) = command_mode
@@ -1092,11 +1095,6 @@ impl SessionController {
                             cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
                             continue;
                         }
-                        () = preempt.cancelled() => {
-                            stream.control().cancel();
-                            cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
-                            continue;
-                        }
                         event = stream.next() => event,
                     }
                 };
@@ -1115,6 +1113,10 @@ impl SessionController {
                 {
                     host.observed_plan_document(id).await
                 } else { None };
+                if let SessionEvent::Turn(mimir_agent::TurnEvent::SteeringApplied { command_id: Some(id), .. }) = &event
+                    && let Err(error) = self.settle_steering(id).await {
+                    self.display(error);
+                }
                 self.publish_update(SessionUpdate::Event { event: Arc::new(event.clone()), kind: crate::session::ActiveStreamKind::AgentTurn, plan });
 
                 match event {
@@ -1163,8 +1165,8 @@ impl SessionController {
                                 () = token.cancelled() => {
                                     return Ok(PromptOutcome::new(StopReason::Cancelled));
                                 }
-                                () = preempt.cancelled() => {
-                                    return Ok(PromptOutcome::new(StopReason::Cancelled));
+                                () = self.follow_ups.realtime_ready() => {
+                                    return Ok(PromptOutcome::new(stop_reason));
                                 }
                                 follow_up = crate::runtime::host::next_subagent_follow_up_for(&subagents, &mut completions, &self.session_id, execution_window.as_ref()) => follow_up,
                                 () = self.notices.wake_pending() => SessionHostFollowUp::Ready(Vec::new()),
@@ -1329,6 +1331,8 @@ impl SessionController {
             }
             idle.await;
         }
+        self.settle_claimed_steering(&Ok(PromptOutcome::new(StopReason::Cancelled)))
+            .await?;
         self.flush_cancelled_requests().await?;
         let _host_operation = self.host_operation.lock().await;
         {

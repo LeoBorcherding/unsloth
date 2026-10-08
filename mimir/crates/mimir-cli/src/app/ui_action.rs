@@ -136,6 +136,7 @@ fn paste_shortcut_is_prompt_action(surface: InputSurface, key_event: KeyEvent) -
                 ..
             }
             | InputSurface::TreeOverlay
+            | InputSurface::CommandMenu
     )
 }
 
@@ -172,7 +173,7 @@ impl UiAction {
         }
 
         match surface {
-            InputSurface::Overlay => overlay_action(key_event),
+            InputSurface::Overlay | InputSurface::CommandMenu => overlay_action(key_event),
             InputSurface::UserRequest => user_request_action(key_event),
             InputSurface::TreeOverlay => tree_overlay_action(key_event),
             InputSurface::PlanReview {
@@ -655,6 +656,7 @@ mod tests {
                 focus: PlanControlFocus::Actions,
                 controls_visible: true,
             },
+            InputSurface::CommandMenu,
         ] {
             assert_eq!(
                 UiAction::from_key(
@@ -834,6 +836,18 @@ mod tests {
         assert_eq!(
             UiAction::from_key(InputSurface::TranscriptExpansion, key(KeyCode::BackTab)),
             UiAction::TranscriptExpansion(TranscriptExpansionInputAction::BackTab)
+        );
+    }
+
+    #[test]
+    fn command_menu_routes_regular_keys_like_overlay_but_keeps_local_escape() {
+        assert_eq!(
+            UiAction::from_key(InputSurface::CommandMenu, key(KeyCode::Escape)),
+            UiAction::Overlay(OverlayInputAction::Back)
+        );
+        assert_eq!(
+            UiAction::from_key(InputSurface::CommandMenu, key(KeyCode::Char('x'))),
+            UiAction::Overlay(OverlayInputAction::EditText(TextEdit::plain_char('x')))
         );
     }
 

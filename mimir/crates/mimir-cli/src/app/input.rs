@@ -15,7 +15,7 @@ use ratatui::termina::event::{
     KeyCode, KeyEvent, Modifiers as KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use super::ui_action::{GlobalAction, UiAction};
+use super::ui_action::{GlobalAction, PromptInputAction, UiAction};
 use super::{App, wheel::Direction};
 use std::time::Instant;
 
@@ -108,12 +108,11 @@ impl App {
         );
         let local_escape = key_event.code == KeyCode::Escape
             && match input_surface {
-                InputSurface::TranscriptExpansion => true,
+                InputSurface::TranscriptExpansion | InputSurface::CommandMenu => true,
                 InputSurface::Overlay => {
                     matches!(
                         self.state.view.overlay,
                         crate::state::Overlay::Commands(_)
-                            | crate::state::Overlay::CommandMenu(_)
                             | crate::state::Overlay::Stats(_)
                             | crate::state::Overlay::Extensions(_)
                             | crate::state::Overlay::Warnings(_)
@@ -242,6 +241,11 @@ impl App {
             UiAction::Prompt(action) => {
                 if self.state.plan.review_is_pending() || self.state.plan.is_view_open() {
                     self.state.plan.focus_control_prompt();
+                }
+                if matches!(action, PromptInputAction::PasteClipboard)
+                    && let Some((text, cursor)) = self.inline_command_handoff_snapshot()
+                {
+                    self.continue_inline_command(&text, cursor).await;
                 }
                 self.handle_prompt_action(action).await;
             }
@@ -533,9 +537,31 @@ impl App {
             self.set_input_mode(InputMode::Chat).await;
         }
         self.close_overlay();
-        self.state.restore_prompt_text(text);
+        if self.state.input_is_empty() {
+            self.state.restore_prompt_text(text);
+        } else {
+            self.state.prompt.move_cursor_to_byte_offset(0);
+            self.state.prompt.insert_str(text);
+            if !text.ends_with(char::is_whitespace) {
+                self.state.prompt.insert_str(" ");
+            }
+        }
         self.state.prompt.move_cursor_to_byte_offset(cursor);
     }
+
+    fn inline_command_handoff_snapshot(&self) -> Option<(String, usize)> {
+        let crate::state::Overlay::CommandMenu(commands) = &self.state.view.overlay else {
+            return None;
+        };
+        let mut text = commands.filter.text();
+        let mut cursor = commands.filter.cursor_byte_offset().unwrap_or(text.len());
+        if cursor == text.len() && !text.ends_with(char::is_whitespace) {
+            text.push(' ');
+            cursor += 1;
+        }
+        Some((text, cursor))
+    }
+
     pub(super) async fn handle_paste(&mut self, text: &str) {
         self.rewind_escape_at = None;
         if self
@@ -548,6 +574,24 @@ impl App {
         self.disarm_quit();
         if self.state.transcript.transcript_expansion_is_open() {
             return;
+        }
+
+        if let Some((handoff_text, cursor)) = self.inline_command_handoff_snapshot()
+            && let Some(path) = clipboard::normalize_pasted_path(text)
+        {
+            match clipboard::read_image_path(&path) {
+                Ok(image) => {
+                    self.continue_inline_command(&handoff_text, cursor).await;
+                    self.pending_clipboard_paste = None;
+                    self.insert_clipboard_image(image);
+                    return;
+                }
+                Err(clipboard::ImageReadError::NoImage(_)) => {}
+                Err(_) => {
+                    self.continue_inline_command(&handoff_text, cursor).await;
+                    return;
+                }
+            }
         }
 
         if self.state.view.overlay.is_open() {

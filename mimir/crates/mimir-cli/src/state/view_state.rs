@@ -10,6 +10,7 @@ use super::{PlanControlFocus, PlanState, TextSelection, TranscriptState};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputSurface {
     Overlay,
+    CommandMenu,
 
     UserRequest,
     TreeOverlay,
@@ -181,6 +182,9 @@ impl ViewState {
             HostFocus::Overlay if matches!(self.overlay, Overlay::Tree(_)) => {
                 InputSurface::TreeOverlay
             }
+            HostFocus::Overlay if matches!(self.overlay, Overlay::CommandMenu(_)) => {
+                InputSurface::CommandMenu
+            }
             HostFocus::Overlay => InputSurface::Overlay,
             HostFocus::UserRequest => InputSurface::UserRequest,
             HostFocus::PlanReview => InputSurface::PlanReview {
@@ -252,7 +256,7 @@ mod tests {
 
         assert_eq!(
             view.input_surface(&plan, &transcript, true),
-            InputSurface::Overlay
+            InputSurface::CommandMenu
         );
 
         view.overlay = Overlay::None;
@@ -263,6 +267,22 @@ mod tests {
                 prompt_empty: true,
                 focus: PlanControlFocus::Actions
             }
+        );
+    }
+
+    fn input_surface_treats_full_dialog_commands_as_generic_overlay() {
+        let view = ViewState {
+            overlay: Overlay::Commands(Box::new(CommandPalette::dialog(
+                crate::commands::test_command_snapshot(),
+            ))),
+            ..ViewState::default()
+        };
+        let plan = PlanState::default();
+        let transcript = TranscriptState::default();
+
+        assert_eq!(
+            view.input_surface(&plan, &transcript, true),
+            InputSurface::Overlay
         );
     }
 
@@ -394,7 +414,7 @@ mod tests {
 
     #[test]
     fn view_surface_priority_table() {
-        let cases: [(&str, fn()); 6] = [
+        let cases: [(&str, fn()); 7] = [
             (
                 "input_surface_defaults_to_prompt",
                 input_surface_defaults_to_prompt,
@@ -402,6 +422,10 @@ mod tests {
             (
                 "input_surface_prioritizes_overlay_over_plan_review",
                 input_surface_prioritizes_overlay_over_plan_review,
+            ),
+            (
+                "input_surface_treats_full_dialog_commands_as_generic_overlay",
+                input_surface_treats_full_dialog_commands_as_generic_overlay,
             ),
             (
                 "input_surface_prioritizes_user_request_over_plan_review",

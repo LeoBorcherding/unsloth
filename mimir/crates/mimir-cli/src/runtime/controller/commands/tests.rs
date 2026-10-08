@@ -1,4 +1,6 @@
 mod forwarding;
+mod image_outcomes;
+mod images;
 mod review;
 
 use super::*;
@@ -574,6 +576,11 @@ async fn session_command_api_rejects_unavailable_and_cancelled_invocations() {
 }
 
 impl SessionController {
+    pub(crate) fn enable_test_image_input(&self) {
+        self.supports_images
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub(crate) fn add_test_command(
         &self,
         name: &str,

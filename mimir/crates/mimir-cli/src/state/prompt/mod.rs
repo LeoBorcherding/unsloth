@@ -201,7 +201,7 @@ impl SubmittedPrompt {
             self.references,
             skills,
             subagents,
-            Vec::new(),
+            self.images,
             None,
         ))
     }
@@ -234,9 +234,9 @@ fn remap_command_argument_range(
 #[derive(Debug, Clone)]
 pub struct PromptComposer {
     editor: TextEditor,
-    history: Vec<String>,
+    history: Vec<PromptDraft>,
     history_index: Option<usize>,
-    draft_before_history: Option<String>,
+    draft_before_history: Option<PromptDraft>,
     atoms: Vec<PromptAtom>,
     revision: u64,
     visual_width: u16,
@@ -370,8 +370,11 @@ impl PromptComposer {
     }
 
     #[cfg(test)]
-    pub fn history(&self) -> &[String] {
-        &self.history
+    pub fn history(&self) -> Vec<&str> {
+        self.history
+            .iter()
+            .map(|draft| draft.text.as_str())
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -680,7 +683,10 @@ impl PromptComposer {
     pub fn commit_submission(&mut self, submitted: &SubmittedPrompt) {
         self.clear();
         if !submitted.has_images() {
-            self.history.push(submitted.text().to_string());
+            self.history.push(PromptDraft {
+                text: submitted.text().to_string(),
+                atoms: Vec::new(),
+            });
         }
     }
 
@@ -692,12 +698,26 @@ impl PromptComposer {
             self.replace_text(submitted.text());
             return true;
         };
-        self.editor.replace_text(&draft.text);
+        self.set_draft(draft);
         self.history_index = None;
         self.draft_before_history = None;
+        true
+    }
+
+    pub(crate) fn retain_submission(&mut self, submitted: &SubmittedPrompt) {
+        let draft = submitted.draft.clone().unwrap_or_else(|| PromptDraft {
+            text: submitted.text().to_string(),
+            atoms: Vec::new(),
+        });
+        if self.history.last() != Some(&draft) {
+            self.history.push(draft);
+        }
+    }
+
+    fn set_draft(&mut self, draft: &PromptDraft) {
+        self.editor.replace_text(&draft.text);
         self.atoms.clone_from(&draft.atoms);
         self.bump_revision();
-        true
     }
 
     #[cfg(test)]
@@ -713,14 +733,17 @@ impl PromptComposer {
         }
 
         if self.history_index.is_none() {
-            self.draft_before_history = Some(self.text());
+            self.draft_before_history = Some(PromptDraft {
+                text: self.text(),
+                atoms: self.atoms.clone(),
+            });
         }
 
         let index = self
             .history_index
             .map_or(self.history.len() - 1, |index| index.saturating_sub(1));
         self.history_index = Some(index);
-        self.set_text(&self.history[index].clone());
+        self.set_draft(&self.history[index].clone());
     }
 
     pub fn history_next(&mut self) {
@@ -731,11 +754,17 @@ impl PromptComposer {
         if index + 1 < self.history.len() {
             let next = index + 1;
             self.history_index = Some(next);
-            self.set_text(&self.history[next].clone());
+            self.set_draft(&self.history[next].clone());
         } else {
-            let draft = self.draft_before_history.take().unwrap_or_default();
+            let draft = self
+                .draft_before_history
+                .take()
+                .unwrap_or_else(|| PromptDraft {
+                    text: String::new(),
+                    atoms: Vec::new(),
+                });
             self.history_index = None;
-            self.set_text(&draft);
+            self.set_draft(&draft);
         }
     }
 

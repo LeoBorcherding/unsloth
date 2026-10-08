@@ -663,7 +663,7 @@ async fn failed_goal_start_does_not_commit_active_state() {
 }
 
 #[tokio::test]
-async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
+async fn active_goal_guidance_is_durable_and_queued_without_cancellation() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
@@ -683,7 +683,7 @@ async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
 
     enqueue_realtime_follow_up(&mut app, prompt_submission("also check the edge case")).await;
 
-    assert_eq!(app.controller().follow_ups.pending_count(), 0);
+    assert_eq!(app.controller().follow_ups.pending_count(), 1);
     assert!(app.controller().is_busy());
     assert!(
         app.controller()
@@ -695,10 +695,9 @@ async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
                 .snapshot()
                 .is_some_and(|record| record.phase == mimir_types::GoalPhase::Active))
     );
-    assert_eq!(
-        app.active_agent_turn_interruption,
-        AgentTurnInterruption::None
-    );
+    assert!(!app.state.view.is_cancelling_stream());
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
 }
 
 #[tokio::test]
@@ -822,6 +821,22 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
         )
         .await
         .unwrap();
+    let guidance_id = controller
+        .follow_ups
+        .front()
+        .expect("goal edit admits guidance")
+        .command_id()
+        .to_string();
+    let mut guidance = controller.observe_request_completion(&guidance_id);
+    loop {
+        let update = app.updates.recv().await.unwrap();
+        let accepted = matches!(&update.1, crate::runtime::controller::SessionUpdate::FollowUpAccepted { input } if input.prompt_command_id() == Some(guidance_id.as_str()));
+        app.apply_session_update(Ok(update)).await;
+        if accepted {
+            break;
+        }
+    }
+    assert_eq!(app.state.transcript.pending_inputs().len(), 1);
     assert_eq!(
         controller
             .host_for_test_async()
@@ -843,7 +858,15 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
         .execute_goal(crate::commands::GoalCommand::Pause, None)
         .await
         .unwrap();
+    app.apply_session_update(Ok((None, crate::runtime::controller::SessionUpdate::State)))
+        .await;
+    assert!(app.state.transcript.pending_inputs().is_empty());
     drain_until_idle(&mut app).await;
+    assert_eq!(
+        guidance.outcome().await.unwrap().unwrap().stop_reason,
+        mimir_types::StopReason::Cancelled
+    );
+    assert!(!controller.has_queued_inputs());
     assert_eq!(
         controller
             .host_for_test_async()
@@ -878,6 +901,15 @@ async fn blocked_submission_does_not_overwrite_newer_draft() {
 
     assert_eq!(app.state.prompt.text(), "newer draft");
     assert_eq!(app.state.prompt.image_count(), 0);
+    app.state.clear_input();
+    app.state.history_previous();
+    let recovered = app
+        .state
+        .prepare_input_submission()
+        .unwrap()
+        .into_agent_input();
+    assert_eq!(recovered.images().len(), 1);
+    assert_eq!(recovered.images()[0].source(), &test_image_source("abc123"));
 }
 
 #[tokio::test]
@@ -1136,6 +1168,175 @@ async fn pasted_inline_argument_command_handoffs_to_prompt() {
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(app.state.prompt.text(), "/plan @src");
+}
+
+#[tokio::test]
+async fn inline_command_menu_image_path_paste_hands_off_and_attaches() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in "mcp reconnect".chars() {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
+        panic!("a non-handoff command should keep the inline menu focused");
+    };
+    assert_eq!(commands.filter.text(), "/mcp reconnect");
+
+    app.handle_paste(&path.display().to_string()).await;
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "/mcp reconnect [Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+}
+
+#[tokio::test]
+async fn inline_command_menu_image_path_paste_preserves_moved_cursor() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in "mcp reconnect".chars() {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    let Overlay::CommandMenu(commands) = &mut app.state.view.overlay else {
+        panic!("expected inline command menu");
+    };
+    for _ in 0.."reconnect".len() {
+        commands.filter.apply_edit(crate::state::TextEdit::new(
+            crate::state::TextEditKey::Left,
+            crate::state::TextEditModifiers::new(false, false, false),
+        ));
+    }
+
+    app.handle_paste(&path.display().to_string()).await;
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "/mcp [Image #1]reconnect");
+}
+
+#[tokio::test]
+async fn ctrl_v_in_inline_command_menu_hands_off_before_requesting_clipboard_image() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+
+    for modifiers in [
+        KeyModifiers::CONTROL,
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        for character in "mcp reconnect".chars() {
+            app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+                .await
+                .unwrap();
+        }
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('v'), modifiers))
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(app.state.view.overlay, Overlay::None),
+            "{modifiers:?}"
+        );
+        assert_eq!(app.state.prompt.text(), "/mcp reconnect ", "{modifiers:?}");
+        let request_id = app
+            .pending_clipboard_paste
+            .expect("clipboard read should be pending");
+
+        let image = crate::ui::clipboard::read_image_path(&path)
+            .map_err(|error| error.to_string())
+            .expect("test png should decode");
+        app.handle_clipboard_paste_finished(request_id, Ok(image));
+
+        assert_eq!(app.state.prompt.text(), "/mcp reconnect [Image #1]");
+        assert_eq!(app.state.prompt.image_count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn inline_handoff_preserves_clipboard_image_received_while_menu_open() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    let request_id = app.pending_clipboard_paste.unwrap();
+    for character in "/mcp reconnect".chars() {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    let image = crate::ui::clipboard::read_image_path(&path).unwrap();
+    let source = image.clone().into_source();
+    app.handle_clipboard_paste_finished(request_id, Ok(image));
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "/mcp reconnect [Image #1]");
+    assert_eq!(app.state.prompt.image_count(), 1);
+    let input = app
+        .state
+        .prepare_input_submission()
+        .unwrap()
+        .into_agent_input();
+    assert_eq!(input.images()[0].source(), &source);
+}
+
+#[tokio::test]
+async fn full_dialog_commands_overlay_pastes_image_path_as_literal_text() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_commands();
+
+    app.handle_paste(&path.display().to_string()).await;
+
+    let Overlay::Commands(commands) = &app.state.view.overlay else {
+        panic!("expected full dialog commands overlay to stay open");
+    };
+    assert_eq!(commands.filter.text(), path.display().to_string());
+    assert_eq!(app.state.prompt.image_count(), 0);
+}
+
+#[tokio::test]
+async fn manual_shell_mode_image_paste_is_unaffected_and_blocked_at_submission() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let path = tempdir.path().join("screen.png");
+    write_test_png(&path);
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.enter_shell_mode();
+
+    app.handle_paste(&path.display().to_string()).await;
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.image_count(), 1);
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert_eq!(app.state.prompt.image_count(), 1);
 }
 
 #[tokio::test]

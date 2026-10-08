@@ -223,10 +223,10 @@ pub(crate) struct App {
     last_git_branch_refresh: Option<Instant>,
     retained_terminals: retained_terminals::RetainedTerminals,
     mention_file_search: Option<FileReferenceSearchSession>,
-    active_agent_turn_interruption: AgentTurnInterruption,
 
+    pending_follow_up_submissions: HashMap<String, prompt_flow::PendingFollowUp>,
+    failed_follow_ups: std::collections::VecDeque<(String, crate::state::SubmittedPrompt)>,
     pending_turn_input_echo: Option<crate::state::TextPart>,
-    applied_steering_before_receipt: std::collections::HashSet<String>,
     subagent_wait_eligible: bool,
     subagent_animation_active: bool,
 
@@ -255,7 +255,7 @@ pub(crate) struct App {
     pending_transition: Option<transition::PendingTransition>,
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
     pending_shell_command: Option<PendingShellCommand>,
-    pending_human_commands: std::collections::HashMap<String, tokio_util::sync::DropGuard>,
+    pending_human_commands: std::collections::HashMap<String, PendingHumanCommand>,
 
     pending_compression: Option<PendingCompression>,
 
@@ -276,6 +276,18 @@ impl std::fmt::Debug for App {
             .debug_struct("App")
             .field("session", &self.session)
             .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+struct PendingHumanCommand {
+    cancellation: CancellationToken,
+    prompt: Option<crate::state::SubmittedPrompt>,
+}
+
+impl Drop for PendingHumanCommand {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
     }
 }
 
@@ -399,12 +411,6 @@ impl StreamRewindTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AgentTurnInterruption {
-    None,
-    LiveSteering,
-}
-
 impl App {
     #[cfg(test)]
     pub fn new() -> Self {
@@ -478,10 +484,10 @@ impl App {
             last_git_branch_refresh: None,
             retained_terminals: retained_terminals::RetainedTerminals::default(),
             mention_file_search: None,
-            active_agent_turn_interruption: AgentTurnInterruption::None,
 
+            pending_follow_up_submissions: HashMap::new(),
+            failed_follow_ups: std::collections::VecDeque::new(),
             pending_turn_input_echo: None,
-            applied_steering_before_receipt: std::collections::HashSet::new(),
             subagent_wait_eligible: false,
             subagent_animation_active: false,
             goal_view: None,
@@ -729,7 +735,6 @@ impl App {
     }
 
     async fn begin_agent_turn_cancel(&mut self) {
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         let target = self.capture_stream_rewind_target().await;
         self.stream_control = StreamControl::Cancelling(target);
         self.cancel_pending_follow_ups().await;
@@ -743,7 +748,6 @@ impl App {
 
     async fn request_stream_rewind(&mut self, target: StreamRewindTarget) {
         self.cancel_pending_follow_ups().await;
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.stream_control = StreamControl::RewindPending(target);
         if self.controller().is_busy() {
             self.state.end_parent_agent_execution();
@@ -762,7 +766,6 @@ impl App {
         let Some(target) = self.stream_control.take_rewind_pending() else {
             return false;
         };
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         match target {
             StreamRewindTarget::Tree {
                 selected_entry_id,
@@ -839,6 +842,7 @@ impl App {
         self.drain_stats_tasks().await;
         self.drain_sessions_tasks().await;
         self.drain_extension_tasks().await;
+        self.drain_follow_up_submissions().await;
         self.controller().detach_tui().await;
         let shutdown = self
             .attachment
@@ -972,6 +976,7 @@ impl App {
                 self.state.request_redraw();
             }
         }
+        self.restore_failed_follow_up();
         self.sync_tui_composer();
         Ok(())
     }
@@ -993,6 +998,9 @@ impl App {
                 result,
             } => {
                 self.finish_human_command(&id, &session, result);
+            }
+            AppEvent::FollowUpSubmissionFinished { id, result } => {
+                self.finish_follow_up_submission(&id, result).await;
             }
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
@@ -1135,7 +1143,9 @@ impl App {
 
     async fn handle_cancel_app_event(&mut self) -> color_eyre::Result<()> {
         if !self.pending_human_commands.is_empty() {
-            self.pending_human_commands.clear();
+            for pending in self.pending_human_commands.values() {
+                pending.cancellation.cancel();
+            }
             return Ok(());
         }
         self.disarm_quit();
@@ -1155,7 +1165,6 @@ impl App {
         self.cancel_pending_follow_ups().await;
 
         let _ = self.controller().cancel_from_user().await;
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.state.end_parent_agent_execution();
         self.state.cancel_stream();
     }

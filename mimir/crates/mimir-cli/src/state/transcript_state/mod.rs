@@ -423,10 +423,21 @@ impl TranscriptState {
         command_id: impl Into<String>,
         content: impl Into<TextPart>,
     ) {
+        let command_id = command_id.into();
+        if self.pending_input_index(&command_id).is_some() {
+            return;
+        }
         self.pending_inputs.push(PendingInput {
-            command_id: command_id.into(),
+            command_id,
             text: content.into(),
         });
+    }
+
+    pub(crate) fn replace_pending_inputs(&mut self, inputs: Vec<(String, TextPart)>) {
+        self.pending_inputs.clear();
+        for (id, text) in inputs {
+            self.push_pending_input(id, text);
+        }
     }
 
     pub(crate) fn promote_pending_input(&mut self, command_id: &str) -> bool {

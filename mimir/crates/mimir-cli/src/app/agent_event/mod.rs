@@ -202,7 +202,6 @@ mod tests {
     use mimir_types::{StopReason, Usage};
 
     use super::super::events::EventHandler;
-    use crate::app::AgentTurnInterruption;
     use crate::state::ToolStartedUpdate;
 
     use super::*;
@@ -225,6 +224,17 @@ mod tests {
     }
     use crate::state::{TextPart, ToolCall, ToolStatus, TurnPart};
 
+    fn queue_guidance(app: &App, input: &mimir_agent::RunInput) {
+        let id = input.prompt_command_id().unwrap();
+        app.controller()
+            .follow_ups
+            .push(crate::session::QueuedFollowUp::new(
+                id.to_string(),
+                input.clone().realtime_follow_up(),
+            ));
+        app.controller().follow_ups.mark_persisted(id).unwrap();
+    }
+
     #[tokio::test]
     async fn goal_steering_commits_at_application_boundary_in_either_receipt_order() {
         for receipt_first in [true, false] {
@@ -234,14 +244,17 @@ mod tests {
             app.apply_text_delta(0, "work before guidance");
             let input =
                 mimir_agent::RunInput::new("correct the scope").with_prompt_command_id("steer-1");
+            queue_guidance(&app, &input);
             if receipt_first {
-                app.handle_follow_up_accepted(&input, true);
+                app.reconcile_pending_guidance();
                 assert_eq!(app.state.transcript.turns.len(), 1);
                 assert_eq!(app.state.transcript.pending_inputs().len(), 1);
             }
+            assert_eq!(app.controller().follow_ups.claim_realtime().len(), 1);
+            app.controller().follow_ups.mark_applied("steer-1").unwrap();
             app.handle_steering_applied(Some("steer-1"), input.visible_text());
             if !receipt_first {
-                app.handle_follow_up_accepted(&input, true);
+                app.reconcile_pending_guidance();
             }
             assert_eq!(app.state.transcript.turns.len(), 3);
             assert_eq!(
@@ -253,7 +266,7 @@ mod tests {
                 "correct the scope"
             );
             assert!(app.state.transcript.pending_inputs().is_empty());
-            assert!(app.applied_steering_before_receipt.is_empty());
+            assert!(app.controller().follow_ups.pending_guidance().is_empty());
             assert!(app.state.view.is_streaming);
         }
     }
@@ -287,8 +300,9 @@ mod tests {
             mimir_agent::RunInput::new("cancel this one").with_prompt_command_id("follow-1");
         let steering =
             mimir_agent::RunInput::new("correct the scope").with_prompt_command_id("steer-1");
-        app.handle_follow_up_accepted(&cancelled, true);
-        app.handle_follow_up_accepted(&steering, true);
+        queue_guidance(&app, &cancelled);
+        queue_guidance(&app, &steering);
+        app.reconcile_pending_guidance();
         let pending = screen_rows(&mut app);
         assert_eq!(app.state.view.messages_area, Some(messages));
         assert_eq!(pending[transcript.clone()], idle[transcript.clone()]);
@@ -297,7 +311,8 @@ mod tests {
             "{pending:#?}"
         );
 
-        assert!(app.state.discard_pending_input("follow-1"));
+        assert!(app.controller().follow_ups.remove("follow-1").is_some());
+        app.reconcile_pending_guidance();
         let after_cancel = screen_rows(&mut app);
         assert_eq!(after_cancel[transcript.clone()], idle[transcript.clone()]);
         assert!(after_cancel[transcript.end].contains("↳ queued · correct the scope"));
@@ -321,7 +336,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_steering_keeps_working_indicator_timer_and_cache_until_next_request() {
+    async fn live_steering_keeps_working_indicator_timer_and_cache_at_application() {
         let mut app = app();
         app.state.begin_stream();
         let started_at = app.state.view.stream_started_at;
@@ -330,39 +345,19 @@ mod tests {
             cache_read_tokens: 80,
             ..Usage::default()
         });
-        app.active_agent_turn_interruption = AgentTurnInterruption::LiveSteering;
         app.apply_text_delta(0, "partial work");
-        app.handle_turn_completed(&Usage::default());
-        app.handle_run_complete(
-            Some(ActiveStreamKind::AgentTurn),
-            &output(StopReason::Cancelled),
-        );
-        app.handle_execution_finished(Some(ActiveStreamKind::AgentTurn));
-        app.handle_session_update(Ok((
-            None,
-            crate::runtime::controller::SessionUpdate::Finished(Ok(
-                crate::runtime::controller::PromptOutcome {
-                    stop_reason: StopReason::Cancelled,
-                    interaction: None,
-                },
-            )),
-        )))
-        .await;
+        let input = mimir_agent::RunInput::new("corrected scope").with_prompt_command_id("steer-1");
+        queue_guidance(&app, &input);
+        app.reconcile_pending_guidance();
+        app.handle_steering_applied(Some("steer-1"), input.visible_text());
         assert!(app.state.view.is_streaming);
         assert!(!app.state.view.is_cancelling_stream());
         assert_eq!(app.state.view.stream_started_at, started_at);
         assert_eq!(app.state.stats.last_cache_read_tokens, 80);
-        let input = mimir_agent::RunInput::new("corrected scope");
-        app.handle_session_update(Ok((
-            None,
-            crate::runtime::controller::SessionUpdate::Started(std::sync::Arc::new(input)),
-        )))
-        .await;
-        assert!(app.state.view.is_streaming);
-        assert_eq!(app.state.view.stream_started_at, started_at);
+        assert!(app.state.transcript.pending_inputs().is_empty());
         assert_eq!(
-            app.active_agent_turn_interruption,
-            AgentTurnInterruption::None
+            app.state.transcript.turns.last().unwrap().text_content(),
+            "corrected scope"
         );
     }
 

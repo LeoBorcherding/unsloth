@@ -6,21 +6,34 @@ use crate::state::{InputMode, SubmittedPrompt, TextPart};
 
 use crate::session::ThinkingEffort;
 
-use super::{AgentTurnInterruption, App};
+use super::App;
+
+pub(super) struct PendingFollowUp {
+    prompt: SubmittedPrompt,
+    session_id: String,
+    cancellation: tokio_util::sync::CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+    completion: crate::runtime::controller::RequestCompletion,
+}
 
 impl App {
     pub(super) async fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
         if self.pending_compression.is_some() {
-            self.state.restore_prompt_submission(&prompt);
+            if !self.state.restore_prompt_submission(&prompt) {
+                self.restore_unused_images(Some(&prompt));
+            }
             return;
         }
 
         if self.pending_transition.is_some() {
-            self.state.restore_prompt_submission(&prompt);
+            if !self.state.restore_prompt_submission(&prompt) {
+                self.restore_unused_images(Some(&prompt));
+            }
             self.transition_pending();
             return;
         }
         if !self.prompt_images_supported(&prompt) {
+            self.restore_unused_images(Some(&prompt));
             return;
         }
 
@@ -34,12 +47,13 @@ impl App {
                 Ok(command) => self.execute_accepted_command(command, Some(prompt)).await,
                 Err(error) => {
                     self.state.push_system(error.to_string());
+                    self.restore_unused_images(Some(&prompt));
                 }
             }
             return;
         }
 
-        if self.controller().is_busy() {
+        if self.controller().is_busy() || self.controller().has_queued_inputs() {
             self.enqueue_realtime_follow_up(prompt);
         } else {
             self.start_agent_prompt(prompt);
@@ -105,7 +119,6 @@ impl App {
             }
         };
         lease.spawn(input, None, None);
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.subagent_wait_eligible = false;
         self.state.transcript.set_subagent_waiting(0);
         if self.state.is_plan_mode() {
@@ -117,49 +130,144 @@ impl App {
     }
 
     pub(super) fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
-        if self.should_reload_plan_before_prompt() {
-            let _ = self.reload_current_plan();
-        }
-        let input = prompt.into_agent_input();
+        let id = format!("prompt-{}", mimir_memory::new_session_id());
+        let input = prompt.clone().into_agent_input();
+        self.state.push_pending_input(
+            &id,
+            TextPart::new(
+                input.visible_text(),
+                input.selected_mention_ranges().cloned(),
+            ),
+        );
         let controller = self.controller().clone();
-        tokio::spawn(async move {
-            if let Err(error) = controller
-                .submit(input, crate::runtime::controller::InputDelivery::Realtime)
-                .await
-            {
-                controller.display(format!("Follow-up not saved: {error}"));
-            }
+        let completion = controller.observe_request_completion(&id);
+        let sender = self.events.sender();
+        let cancellation = controller.command_token();
+        let cancel = cancellation.clone();
+        let request_id = id.clone();
+        let task = tokio::spawn(async move {
+            let result = if cancel.is_cancelled() {
+                Err("follow-up cancelled before admission".to_string())
+            } else {
+                match controller
+                    .submit_identified(
+                        input,
+                        crate::runtime::controller::InputDelivery::Realtime,
+                        request_id.clone(),
+                    )
+                    .await
+                {
+                    Ok(_) if cancel.is_cancelled() => {
+                        controller.cancel_request(&request_id).await.map(|_| ())
+                    }
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                }
+            };
+            let _ = sender.send(crate::app::events::Event::App(
+                AppEvent::FollowUpSubmissionFinished {
+                    id: request_id,
+                    result,
+                },
+            ));
         });
+        self.pending_follow_up_submissions.insert(
+            id,
+            PendingFollowUp {
+                prompt,
+                session_id: self.session.config.id.clone(),
+                cancellation,
+                task,
+                completion,
+            },
+        );
     }
 
-    pub(super) fn handle_follow_up_accepted(
+    pub(super) async fn finish_follow_up_submission(
         &mut self,
-        input: &mimir_agent::RunInput,
-        steered: bool,
+        id: &str,
+        result: Result<(), String>,
     ) {
-        let text = TextPart::new(
-            input.visible_text(),
-            input.selected_mention_ranges().cloned(),
-        );
-        if steered {
-            let id = input.prompt_command_id().expect("accepted input has an id");
-            if !self.applied_steering_before_receipt.remove(id) {
-                self.state.push_pending_input(id, text);
+        let Some(pending) = self.pending_follow_up_submissions.remove(id) else {
+            return;
+        };
+        let _ = pending.task.await;
+        if let Err(error) = result {
+            self.state.discard_pending_input(id);
+            if !pending.cancellation.is_cancelled() {
+                self.failed_follow_ups
+                    .push_back((pending.session_id, pending.prompt));
+                self.state.push_system(format!("Follow-up not saved: {error}. The submitted draft will return when the composer is empty."));
+                self.restore_failed_follow_up();
             }
-        } else {
-            if self.session.stream_kind == Some(crate::session::ActiveStreamKind::AgentTurn) {
-                self.active_agent_turn_interruption = AgentTurnInterruption::LiveSteering;
-                self.state.clear_active_user_requests();
-                self.state.view.clear_model_retry();
-            }
-            self.state.push_pending_input(
-                input
-                    .prompt_command_id()
-                    .expect("accepted input has an id")
-                    .to_string(),
-                text,
-            );
         }
+        self.reconcile_pending_guidance();
+    }
+
+    pub(super) fn restore_failed_follow_up(&mut self) {
+        if !self.state.input_is_empty() {
+            return;
+        }
+        let Some(index) = self
+            .failed_follow_ups
+            .iter()
+            .position(|(session, _)| session == &self.session.config.id)
+        else {
+            return;
+        };
+        if self
+            .state
+            .restore_prompt_submission(&self.failed_follow_ups[index].1)
+        {
+            self.failed_follow_ups.remove(index);
+        }
+    }
+
+    pub(super) async fn drain_follow_up_submissions(&mut self) {
+        for (_, pending) in self.pending_follow_up_submissions.drain() {
+            pending.cancellation.cancel();
+            let _ = pending.task.await;
+        }
+    }
+
+    pub(super) fn reconcile_pending_guidance(&mut self) {
+        let controller = self.controller();
+        let mut inputs = controller
+            .follow_ups
+            .pending_guidance()
+            .into_iter()
+            .map(|input| {
+                (
+                    input
+                        .prompt_command_id()
+                        .expect("queued input has an id")
+                        .to_string(),
+                    TextPart::new(
+                        input.visible_text(),
+                        input.selected_mention_ranges().cloned(),
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (id, pending) in &self.pending_follow_up_submissions {
+            if pending.session_id == self.session.config.id
+                && !pending.cancellation.is_cancelled()
+                && !pending.completion.is_finished()
+                && !pending.task.is_finished()
+                && !controller.follow_ups.contains(id)
+            {
+                let input = pending.prompt.clone().into_agent_input();
+                inputs.push((
+                    id.clone(),
+                    TextPart::new(
+                        input.visible_text(),
+                        input.selected_mention_ranges().cloned(),
+                    ),
+                ));
+            }
+        }
+        self.state.transcript.replace_pending_inputs(inputs);
+        self.state.request_redraw();
     }
 
     pub(super) fn handle_steering_applied(&mut self, command_id: Option<&str>, visible_text: &str) {
@@ -172,11 +280,16 @@ impl App {
         }
         if !self.state.promote_pending_input(id) {
             self.state.push_user(visible_text);
-            self.applied_steering_before_receipt.insert(id.to_string());
         }
     }
 
     pub(super) async fn cancel_pending_follow_ups(&mut self) {
+        for (id, pending) in &self.pending_follow_up_submissions {
+            if pending.session_id == self.session.config.id {
+                pending.cancellation.cancel();
+                self.state.discard_pending_input(id);
+            }
+        }
         for id in self.controller().cancel_queued_inputs() {
             self.state.discard_pending_input(&id);
         }
@@ -284,21 +397,46 @@ impl App {
             self.state.push_system(
                 "This command requires an idle session. Finish or cancel the active task first.",
             );
+            self.restore_unused_images(prompt.as_ref());
             return;
         }
 
+        let images = prompt
+            .as_ref()
+            .map(|prompt| prompt.clone().into_agent_input());
+        if let Err(error) = self.controller().validate_command_images(
+            &command,
+            images.as_ref().map_or(&[], mimir_agent::RunInput::images),
+        ) {
+            self.state.push_system(error);
+            self.restore_unused_images(prompt.as_ref());
+            return;
+        }
+        if let Some(prompt) = prompt.as_ref().filter(|prompt| prompt.has_images()) {
+            self.state.prompt.retain_submission(prompt);
+        }
         self.sync_tui_input();
         if !command.is_native() {
             let controller = self.controller().clone();
             let session = std::sync::Arc::downgrade(&controller);
             let token = controller.command_token();
             let id = mimir_memory::new_session_id();
-            self.pending_human_commands
-                .insert(id.clone(), token.clone().drop_guard());
+            self.pending_human_commands.insert(
+                id.clone(),
+                super::PendingHumanCommand {
+                    cancellation: token.clone(),
+                    prompt,
+                },
+            );
             let sender = self.events.sender();
             tokio::spawn(async move {
                 let result = controller
-                    .execute_human_command(command, &token, None)
+                    .execute_human_command(
+                        command,
+                        &token,
+                        images.as_ref().map_or(&[], mimir_agent::RunInput::images),
+                        None,
+                    )
                     .await;
                 let _ = sender.send(super::Event::App(AppEvent::HumanCommandFinished {
                     id,
@@ -311,15 +449,29 @@ impl App {
 
         match command.dispatch().await {
             Ok(CommandOutcome::Native(command)) => {
+                if !matches!(
+                    &command,
+                    TuiCommand::Session(
+                        SessionCommand::Plan { task: Some(_) }
+                            | SessionCommand::Init { .. }
+                            | SessionCommand::Goal(crate::commands::GoalCommand::Start { .. })
+                    )
+                ) {
+                    self.restore_unused_images(prompt.as_ref());
+                }
                 self.execute_tui_command(command, prompt).await;
             }
             Ok(CommandOutcome::Display(message)) | Err(message) => {
                 self.state.push_system(message);
+                self.restore_unused_images(prompt.as_ref());
             }
-            Ok(CommandOutcome::Handled) => {}
+            Ok(CommandOutcome::Handled) => {
+                self.restore_unused_images(prompt.as_ref());
+            }
             Ok(CommandOutcome::Submit { .. }) => {
                 self.state
                     .push_system("Native command returned a guest submission");
+                self.restore_unused_images(prompt.as_ref());
             }
         }
     }
@@ -331,21 +483,38 @@ impl App {
         result: Result<crate::runtime::controller::CommandCompletion, String>,
     ) {
         use crate::runtime::controller::CommandCompletion;
-        let Some(guard) = self.pending_human_commands.remove(id) else {
+        let Some(pending) = self.pending_human_commands.remove(id) else {
             return;
         };
-        drop(guard);
         if !session
             .upgrade()
             .is_some_and(|session| std::sync::Arc::ptr_eq(&session, self.controller()))
         {
             return;
         }
+        if !matches!(result, Ok(CommandCompletion::Submitted { .. })) {
+            self.restore_unused_images(pending.prompt.as_ref());
+        }
         match result {
             Ok(CommandCompletion::Handled | CommandCompletion::Submitted { .. }) => {}
             Ok(CommandCompletion::Display(message)) | Err(message) => {
                 self.state.push_system(message);
             }
+        }
+    }
+
+    fn restore_unused_images(&mut self, prompt: Option<&SubmittedPrompt>) {
+        let Some(prompt) = prompt.filter(|prompt| prompt.has_images()) else {
+            return;
+        };
+        if self.state.restore_prompt_submission(prompt) {
+            self.state
+                .push_system("The images were not submitted. The draft was restored.");
+        } else {
+            self.state.prompt.retain_submission(prompt);
+            self.state.push_system(
+                "The images were not submitted. The image draft is saved in input history. When the composer is empty, press Up to recover it.",
+            );
         }
     }
 
@@ -380,6 +549,10 @@ impl App {
         command: SessionCommand,
         prompt: Option<SubmittedPrompt>,
     ) {
+        let image_draft = prompt
+            .as_ref()
+            .filter(|prompt| prompt.has_images())
+            .cloned();
         let input = match (&command, prompt) {
             (SessionCommand::Goal(command), Some(prompt)) => command
                 .start_objective()
@@ -462,9 +635,11 @@ impl App {
                 }
                 self.state
                     .push_system("No agent is connected yet. Type / and choose /model.");
+                self.restore_unused_images(image_draft.as_ref());
             }
             Err(error) => {
                 self.state.push_system(error);
+                self.restore_unused_images(image_draft.as_ref());
             }
         }
     }
@@ -495,7 +670,6 @@ impl App {
         if !streaming {
             return;
         }
-        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.subagent_wait_eligible = false;
         self.state.transcript.set_subagent_waiting(0);
         if self.state.is_plan_mode() {

@@ -588,6 +588,7 @@ impl App {
     pub(super) fn finish_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
         self.apply_projection_runtime_state(projection, true);
         self.reconcile_live_session();
+        self.reconcile_pending_guidance();
     }
 
     pub(super) fn apply_live_session_projection(
@@ -605,6 +606,7 @@ impl App {
             self.state.stats.context_window = context_window;
         }
         self.apply_projection_runtime_state(projection, false);
+        self.reconcile_pending_guidance();
         self.refresh_status_from_session();
     }
 
