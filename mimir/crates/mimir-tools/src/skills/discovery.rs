@@ -4,6 +4,7 @@ use super::{LoadedSkill, SkillMeta, bundled};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
+    ffi::OsString,
     fmt,
     path::{Path, PathBuf},
 };
@@ -16,6 +17,20 @@ pub const PROJECT_AGENTS_SKILLS_DIR: &str = ".agents/skills";
 const PROJECT_SKILL_DIRS: &[&str] = &[PROJECT_MIMIR_SKILLS_DIR, PROJECT_AGENTS_SKILLS_DIR];
 const GLOBAL_SKILL_DIRS: &[&str] = &[".mimir/skills", ".agents/skills"];
 const SKILL_FILE_NAME: &str = "SKILL.md";
+
+/// Optional additional native skill root for this process.
+/// Its children follow the same `<name>/SKILL.md` layout as other native roots.
+pub const MIMIR_SKILLS_DIR_ENV: &str = "MIMIR_SKILLS_DIR";
+
+/// Reads `MIMIR_SKILLS_DIR`, if set to a non-empty value.
+#[must_use]
+pub fn extra_skill_root() -> Option<PathBuf> {
+    parse_extra_skill_root(std::env::var_os(MIMIR_SKILLS_DIR_ENV))
+}
+
+fn parse_extra_skill_root(value: Option<OsString>) -> Option<PathBuf> {
+    value.filter(|value| !value.is_empty()).map(PathBuf::from)
+}
 
 /// Complete discovered Agent Skills catalog.
 #[derive(Debug, Clone, Default)]
@@ -35,6 +50,7 @@ pub struct SkillWarning {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SkillRootKind {
     Project,
+    Extra,
     Global,
 }
 
@@ -102,11 +118,16 @@ impl fmt::Display for SkillWarning {
     }
 }
 
-/// Discovers bundled skills, then project skills, then global skills.
+/// Discovers bundled skills, then project skills, then the extra skill root
+/// named by `MIMIR_SKILLS_DIR`, then global skills.
 ///
 /// Pass `None` for `project_root` when project skills are not trusted.
 #[must_use]
 pub fn discover_catalog(project_root: Option<&Path>) -> SkillCatalog {
+    discover_catalog_from(project_root, extra_skill_root().as_deref())
+}
+
+fn discover_catalog_from(project_root: Option<&Path>, extra_root: Option<&Path>) -> SkillCatalog {
     let mut catalog = SkillCatalog::default();
     let mut seen_names = HashSet::new();
 
@@ -115,20 +136,26 @@ pub fn discover_catalog(project_root: Option<&Path>) -> SkillCatalog {
         catalog.skills.push(bundled::load_bundled(skill));
     }
 
-    for root in build_skill_roots(project_root) {
+    for root in build_skill_roots(project_root, extra_root) {
         scan_skill_root(&root, &mut catalog, &mut seen_names);
     }
 
     catalog
 }
 
-fn build_skill_roots(project_root: Option<&Path>) -> Vec<SkillRoot> {
+fn build_skill_roots(project_root: Option<&Path>, extra_root: Option<&Path>) -> Vec<SkillRoot> {
     let mut roots = Vec::new();
     if let Some(project_root) = project_root {
         roots.extend(PROJECT_SKILL_DIRS.iter().map(|dir| SkillRoot {
             path: project_root.join(dir),
             kind: SkillRootKind::Project,
         }));
+    }
+    if let Some(extra_root) = extra_root {
+        roots.push(SkillRoot {
+            path: extra_root.to_path_buf(),
+            kind: SkillRootKind::Extra,
+        });
     }
     if let Some(home) = dirs::home_dir() {
         roots.extend(GLOBAL_SKILL_DIRS.iter().map(|dir| SkillRoot {
@@ -293,6 +320,7 @@ impl SkillRootKind {
     const fn label(self) -> &'static str {
         match self {
             Self::Project => "project",
+            Self::Extra => "extra",
             Self::Global => "global",
         }
     }
@@ -482,5 +510,128 @@ mod tests {
                 .iter()
                 .any(|warning| warning.message.contains("parent directory"))
         );
+    }
+
+    #[test]
+    fn parse_extra_skill_root_ignores_missing_and_empty_values() {
+        assert_eq!(parse_extra_skill_root(None), None);
+        assert_eq!(parse_extra_skill_root(Some(OsString::new())), None);
+        assert_eq!(
+            parse_extra_skill_root(Some(OsString::from("/tmp/extra"))),
+            Some(PathBuf::from("/tmp/extra"))
+        );
+    }
+
+    #[test]
+    fn extra_root_sits_between_trusted_project_and_home_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let extra = tmp.path().join("extra-skills");
+        let roots = build_skill_roots(Some(tmp.path()), Some(&extra));
+
+        let project_end = roots
+            .iter()
+            .position(|root| root.kind != SkillRootKind::Project)
+            .unwrap_or(roots.len());
+        assert!(project_end > 0, "expected at least one project root");
+        assert_eq!(roots[project_end].kind, SkillRootKind::Extra);
+        assert_eq!(roots[project_end].path, extra);
+        for root in &roots[project_end + 1..] {
+            assert_eq!(root.kind, SkillRootKind::Global);
+        }
+    }
+
+    #[test]
+    fn extra_root_skill_is_discovered_without_a_trusted_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let extra = tmp.path().join("extra-skills");
+        write_skill(&extra, "extra-skill", "From the wizard", "# Extra");
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "project-skill",
+            "Untrusted project",
+            "# Project",
+        );
+
+        let catalog = discover_catalog_from(None, Some(&extra));
+        assert!(
+            catalog
+                .skills()
+                .iter()
+                .any(|skill| skill.meta.name == "extra-skill"),
+            "extra root skill should be discovered even without a trusted project"
+        );
+        assert!(
+            !catalog
+                .skills()
+                .iter()
+                .any(|skill| skill.meta.name == "project-skill"),
+            "untrusted project skills must stay omitted"
+        );
+    }
+
+    #[test]
+    fn project_skill_takes_precedence_over_duplicate_extra_root_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let extra = tmp.path().join("extra-skills");
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "dup-skill",
+            "Project version",
+            "# Project",
+        );
+        write_skill(&extra, "dup-skill", "Extra version", "# Extra");
+
+        let catalog = discover_catalog_from(Some(tmp.path()), Some(&extra));
+        let dup = catalog.find("dup-skill").unwrap();
+        assert_eq!(dup.meta.description, "Project version");
+        assert!(
+            catalog
+                .warnings()
+                .iter()
+                .any(|warning| warning.message.contains("duplicate skill `dup-skill`"))
+        );
+    }
+
+    #[test]
+    fn missing_extra_root_is_silently_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("does-not-exist");
+        write_skill(
+            &tmp.path().join(".mimir/skills"),
+            "only-skill",
+            "Only",
+            "# Only",
+        );
+
+        let catalog = discover_catalog_from(Some(tmp.path()), Some(&missing));
+        assert!(
+            catalog
+                .skills()
+                .iter()
+                .any(|skill| skill.meta.name == "only-skill")
+        );
+        assert!(catalog.warnings().is_empty());
+    }
+
+    #[test]
+    fn extra_root_skill_respects_disable_model_invocation() {
+        use crate::prompt_context::SkillListing;
+        let tmp = tempfile::tempdir().unwrap();
+        let extra = tmp.path().join("extra-skills");
+        let skill_dir = extra.join("quiet-extra");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join(SKILL_FILE_NAME),
+            "---\nname: quiet-extra\ndescription: Quiet\ndisable-model-invocation: true\n---\n\nBody",
+        )
+        .unwrap();
+
+        let catalog = discover_catalog_from(None, Some(&extra));
+        let skill = catalog
+            .skills()
+            .iter()
+            .find(|skill| skill.meta.name == "quiet-extra")
+            .expect("extra root skill should be discovered");
+        assert_eq!(skill.listing, SkillListing::Unlisted);
     }
 }

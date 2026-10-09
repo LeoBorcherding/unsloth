@@ -1,12 +1,13 @@
 //! Editing a directory-backed native skill, `<root>/<name>/SKILL.md`, under the
-//! global or trusted-project `.mimir/skills` and `.agents/skills` roots.
+//! global or trusted-project `.mimir/skills` and `.agents/skills` roots, or the
+//! single extra root named by `MIMIR_SKILLS_DIR`.
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 
 use mimir_tools::skills::discovery::{
-    PROJECT_AGENTS_SKILLS_DIR, PROJECT_MIMIR_SKILLS_DIR, parse_disk_skill,
+    PROJECT_AGENTS_SKILLS_DIR, PROJECT_MIMIR_SKILLS_DIR, extra_skill_root, parse_disk_skill,
 };
 
 #[derive(Clone, Debug)]
@@ -18,7 +19,11 @@ pub(crate) struct SkillFile {
 impl SkillFile {
     /// Opens `path` if it is a `SKILL.md` directly inside a writable native root.
     pub(crate) fn open(path: &Path, cwd: &Path, trusted: bool) -> io::Result<Self> {
-        let inside_root = roots(cwd, trusted).iter().any(|root| {
+        Self::open_in(path, &roots(cwd, trusted))
+    }
+
+    fn open_in(path: &Path, roots: &[PathBuf]) -> io::Result<Self> {
+        let inside_root = roots.iter().any(|root| {
             path.strip_prefix(root).is_ok_and(|relative| {
                 relative.components().count() == 2 && relative.ends_with("SKILL.md")
             })
@@ -73,12 +78,14 @@ fn roots(cwd: &Path, trusted: bool) -> Vec<PathBuf> {
     if trusted {
         bases.push(cwd.to_path_buf());
     }
-    bases
+    let mut roots = bases
         .iter()
         .flat_map(|base| {
             [PROJECT_MIMIR_SKILLS_DIR, PROJECT_AGENTS_SKILLS_DIR].map(|root| base.join(root))
         })
-        .collect()
+        .collect::<Vec<_>>();
+    roots.extend(extra_skill_root());
+    roots
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -115,6 +122,25 @@ mod tests {
             .unwrap()
             .remove()
             .unwrap();
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn edits_and_removes_skills_under_an_injected_extra_root() {
+        let extra = tempfile::tempdir().unwrap();
+        let directory = extra.path().join("demo");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("SKILL.md");
+        fs::write(&path, SKILL).unwrap();
+
+        assert!(SkillFile::open_in(&path, &[]).is_err());
+        let roots = [extra.path().to_path_buf()];
+        let file = SkillFile::open_in(&path, &roots).unwrap();
+        let edited = SKILL.replace("Body.", "Edited.");
+        file.edit(&edited).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+        SkillFile::open_in(&path, &roots).unwrap().remove().unwrap();
         assert!(!directory.exists());
     }
 }

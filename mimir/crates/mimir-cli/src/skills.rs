@@ -338,6 +338,33 @@ mod tests {
         .expect("skill should be written");
     }
 
+    #[tokio::test]
+    async fn read_skill_document_reads_a_sibling_resource_under_any_root_shape() {
+        let extra = tempfile::tempdir().unwrap();
+        let skill_dir = extra.path().join("extra-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let skill_file = skill_dir.join("SKILL.md");
+        std::fs::write(
+            &skill_file,
+            "---\nname: extra-skill\ndescription: test\n---\nBody",
+        )
+        .unwrap();
+        std::fs::write(skill_dir.join("reference.md"), "resource body").unwrap();
+
+        let source_path = skill_file.display().to_string();
+        assert_eq!(
+            read_skill_document(Some(&source_path), "reference.md")
+                .await
+                .unwrap(),
+            "resource body"
+        );
+        assert!(
+            read_skill_document(Some(&source_path), "../outside.md")
+                .await
+                .is_err()
+        );
+    }
+
     fn guideline(
         snapshot: &mimir_tools::prompt_context::PromptContextSnapshot,
     ) -> mimir_tools::prompt_context::PinnedPromptSection<'_> {
