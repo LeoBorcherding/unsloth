@@ -30,10 +30,12 @@ enum Action {
         handle: String,
         cwd: String,
         configuration: api::ConfigurationChange,
+        project_trust: Option<bool>,
     },
     Open {
         handle: String,
         session: String,
+        project_trust: Option<bool>,
     },
     List {
         cwd: Option<String>,
@@ -41,6 +43,7 @@ enum Action {
     },
     Catalog {
         cwd: String,
+        project_trust: Option<bool>,
     },
     /// Public history at the latest saved cut, oversized entries rebuilt from chunks.
     History {
@@ -185,20 +188,21 @@ impl Fixture {
                     handle,
                     cwd,
                     configuration,
+                    project_trust,
                 } => {
                     self.attach(
                         context,
                         handle,
-                        api::create(context, cwd, configuration).await?,
+                        api::create(context, cwd, configuration, project_trust).await?,
                     )
                     .await?
                 }
-                Action::Open { handle, session } => {
-                    self.attach(context, handle, api::open(context, session).await?)
+                Action::Open { handle, session, project_trust } => {
+                    self.attach(context, handle, api::open(context, session, project_trust).await?)
                         .await?
                 }
                 Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
-                Action::Catalog { cwd } => json!(api::catalog(context, cwd).await?),
+                Action::Catalog { cwd, project_trust } => json!(api::catalog(context, cwd, project_trust).await?),
                 Action::History { handle } => self.history(context, &handle).await?,
                 Action::State { handle } => json!(self.session(&handle)?.state(context).await?),
                 Action::Children { handle } => {
@@ -291,7 +295,14 @@ impl Fixture {
 
 impl Frontend for Fixture {
     async fn run(&self, context: &CallContext) -> Result<(), String> {
-        let (mut input, input_done) = wasip3::cli::stdin::read_via_stream();
+        let (input, input_done) = wasip3::cli::stdin::read_via_stream();
+        // Retain the actual WASI read when a response/view wins selection:
+        // cancelling StreamRead can discard bytes it has already consumed.
+        let mut chunks = futures::stream::unfold(input, |mut input| async move {
+            let chunk = input.read(Vec::with_capacity(8192)).await;
+            Some((chunk, input))
+        })
+        .boxed_local();
         let (mut output, bytes) = wasip3::wit_stream::new();
         let output_done = wasip3::cli::stdout::write_via_stream(bytes);
         let mut pending = FuturesUnordered::new();
@@ -304,7 +315,9 @@ impl Frontend for Fixture {
             }
             let frame = futures::select! {
                 chunk = async {
-                    if eof { futures::future::pending().await } else { input.read(Vec::with_capacity(8192)).await }
+                    if eof { futures::future::pending().await } else {
+                        chunks.next().await.expect("retained stdin stream always yields a read result")
+                    }
                 }.fuse() => {
                     let (status, chunk) = chunk;
                     eof = matches!(status, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
@@ -333,6 +346,7 @@ impl Frontend for Fixture {
         }
         drop(events);
         self.0.borrow_mut().clear();
+        drop(chunks);
         drop(output);
         output_done
             .await

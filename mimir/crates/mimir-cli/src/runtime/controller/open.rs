@@ -10,6 +10,17 @@ use crate::runtime::{
 };
 use color_eyre::eyre::{Report, eyre};
 
+impl SessionController {
+    /// A live incarnation's trust is fixed until its last owner releases it.
+    pub(super) fn check_project_trust(&self, trusted: bool) -> Result<(), String> {
+        if self.configuration().settings.project_trusted == trusted {
+            Ok(())
+        } else {
+            Err("requested project trust conflicts with the live session".into())
+        }
+    }
+}
+
 impl RuntimeHost {
     pub(crate) async fn open_controller(
         &self,
@@ -23,6 +34,10 @@ impl RuntimeHost {
         ConfigurationError,
     > {
         if restore && let Some(attachment) = self.sessions.get(&request.session_config.id) {
+            attachment
+                .controller
+                .check_project_trust(request.session_config.project_trusted)
+                .map_err(ConfigurationError::InvalidSelection)?;
             return Ok((attachment, Vec::new()));
         }
         let opening = self
@@ -269,6 +284,13 @@ mod tests {
         let (owner, _) = frontend.open_controller(request(), false).await.unwrap();
         let journal = config.dir.join("handoff.jsonl");
         let saved = std::fs::read(&journal).unwrap();
+        let mut conflicting = request();
+        conflicting.session_config.project_trusted = !config.project_trusted;
+        assert!(matches!(
+            frontend.open_controller(conflicting, true).await,
+            Err(ConfigurationError::InvalidSelection(_))
+        ));
+        assert_eq!(std::fs::read(&journal).unwrap(), saved);
         let Err(ConfigurationError::InvalidState(message)) =
             tui.open_controller(request(), true).await
         else {

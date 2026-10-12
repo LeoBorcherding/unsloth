@@ -158,12 +158,12 @@ impl Commands for Probe {
                 self.attach(
                     context,
                     name,
-                    api::create(context, cwd, configuration).await?,
+                    api::create(context, cwd, configuration, None).await?,
                 )
                 .await?
             }
             Action::Open { name, id } => {
-                self.attach(context, name, api::open(context, id).await?)
+                self.attach(context, name, api::open(context, id, None).await?)
                     .await?
             }
             Action::Drop { name } => {

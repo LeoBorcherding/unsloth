@@ -258,6 +258,7 @@ impl crate::session_control::SessionControl for InheritedToolsOnly {
     async fn catalog(
         &self,
         _: String,
+        _: Option<bool>,
     ) -> Result<Vec<crate::session_control::ProviderChoice>, crate::session_control::SessionError>
     {
         Ok(Vec::new())
@@ -273,6 +274,7 @@ impl crate::session_control::SessionControl for InheritedToolsOnly {
         &self,
         _: String,
         _: crate::session_control::ConfigurationChange,
+        _: Option<bool>,
     ) -> Result<Arc<dyn crate::session_control::PluginSession>, crate::session_control::SessionError>
     {
         unreachable!("inherited tool callback")
@@ -280,6 +282,7 @@ impl crate::session_control::SessionControl for InheritedToolsOnly {
     async fn open(
         &self,
         _: String,
+        _: Option<bool>,
     ) -> Result<Arc<dyn crate::session_control::PluginSession>, crate::session_control::SessionError>
     {
         unreachable!("inherited tool callback")

@@ -1,0 +1,347 @@
+//! Single process frontend owning SDK conversations and ordered lifecycle views.
+use crate::{
+    projection,
+    protocol::{self, Command, ConfigurationChange, Error, Mode, Request},
+};
+use futures::{FutureExt as _, StreamExt as _, stream::LocalBoxStream};
+use mimir_plugin_sdk::{CallContext, Frontend, Plugin, raw::session_control as api};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+pub struct StudioFrontend;
+impl Plugin for StudioFrontend {
+    async fn activate(_: &CallContext) -> Result<Self, String> {
+        Ok(Self)
+    }
+}
+
+fn native_error(error: api::SessionError) -> Error {
+    // Never forward arbitrary diagnostics: they may contain credentials/settings.
+    let (code, message) = match error {
+        api::SessionError::Closed => ("closed", "Conversation has closed."),
+        api::SessionError::NotReady => (
+            "not_ready",
+            "Conversation is not ready. Retry after activation.",
+        ),
+        api::SessionError::NotFound(_) => ("not_found", "Project or conversation was not found."),
+        api::SessionError::Busy(_) => (
+            "busy",
+            "Conversation is in use by another process. Close that owner before reopening.",
+        ),
+        api::SessionError::Invalid(message)
+            if message == "requested project trust conflicts with the live session" =>
+        {
+            (
+                "trust_conflict",
+                "Conversation is already open with different project trust. Close it before reopening with the requested trust.",
+            )
+        }
+        api::SessionError::Invalid(message)
+            if message.starts_with(
+                "session directory must be an existing readable/searchable folder:",
+            ) && message.contains("(os error 2)") =>
+        {
+            (
+                "not_found",
+                "That host folder does not exist. Choose an existing folder.",
+            )
+        }
+        api::SessionError::Invalid(message)
+            if message.starts_with(
+                "session directory must be an existing readable/searchable folder:",
+            ) && message.contains("(os error 13)") =>
+        {
+            (
+                "denied",
+                "The host OS denies access to that folder. Choose another folder or ask its owner for access.",
+            )
+        }
+        api::SessionError::Invalid(message)
+            if message.starts_with("session directory is not an existing folder:") =>
+        {
+            ("invalid", "Choose a host directory, not a file.")
+        }
+        api::SessionError::Invalid(_) => (
+            "invalid",
+            "Project directory or configuration is invalid or inaccessible. Check host permissions and model choices.",
+        ),
+        api::SessionError::Cancelled => ("cancelled", "Operation was cancelled."),
+        api::SessionError::Failed(_) => (
+            "failed",
+            "Mimir could not complete the operation. Check the host runtime diagnostics.",
+        ),
+    };
+    Error { code, message }
+}
+
+impl From<ConfigurationChange> for api::ConfigurationChange {
+    fn from(change: ConfigurationChange) -> Self {
+        Self {
+            provider: change.provider,
+            model: change.model,
+            reasoning: change.reasoning,
+            mode: change.mode.map(|mode| match mode {
+                Mode::Build => api::Mode::Build,
+                Mode::Plan => api::Mode::Plan,
+            }),
+        }
+    }
+}
+
+struct View {
+    conversation: String,
+    reader: LocalBoxStream<'static, api::ViewEvent>,
+}
+#[derive(Default)]
+struct Runtime {
+    sessions: HashMap<String, api::Session>,
+    views: HashMap<String, View>,
+    next_subscription: u64,
+}
+
+impl Runtime {
+    fn session(&self, id: &str) -> Result<&api::Session, Error> {
+        self.sessions.get(id).ok_or_else(Error::not_found)
+    }
+    async fn next_event(&mut self) -> (String, Option<api::ViewEvent>) {
+        // Empty views must not spin/starve stdin. Pending reads live inside each
+        // retained stream; cancellation of this selection does not lose an item.
+        if self.views.is_empty() {
+            return futures::future::pending().await;
+        }
+        let reads = self
+            .views
+            .iter_mut()
+            .map(|(id, view)| {
+                let id = id.clone();
+                view.reader
+                    .next()
+                    .map(move |event| (id, event))
+                    .boxed_local()
+            })
+            .collect::<Vec<_>>();
+        futures::future::select_all(reads).await.0
+    }
+    async fn attach(
+        &mut self,
+        context: &CallContext,
+        session: api::Session,
+    ) -> Result<Value, Error> {
+        let state = match session.state(context).await {
+            Ok(state) => state,
+            Err(error) => {
+                let close = session.close(context).await;
+                return Err(native_error(close.err().unwrap_or(error)));
+            }
+        };
+        let id = state.info.id.clone();
+        if let std::collections::hash_map::Entry::Vacant(owner) = self.sessions.entry(id) {
+            owner.insert(session);
+        } else {
+            // Native open checked effective-trust compatibility. Keep the original
+            // owner and await release of this extra attachment rather than leak it.
+            session.close(context).await.map_err(native_error)?;
+        }
+        Ok(projection::state(&state))
+    }
+    async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
+        Ok(match command {
+            Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            Command::Catalog(cwd) => json!(
+                api::catalog(context, cwd, Some(true))
+                    .await
+                    .map_err(native_error)?
+            ),
+            Command::List { cwd, cursor } => json!(
+                api::list(context, cwd, cursor)
+                    .await
+                    .map_err(native_error)?
+            ),
+            Command::Create { cwd, configuration } => {
+                if self.sessions.len() >= protocol::MAX_SESSIONS {
+                    return Err(Error::limit());
+                }
+                // Studio's selection is the nonpersisting effective grant. Native
+                // owns canonicalization, OS checks, catalog/settings and trust.
+                let session = api::create(context, cwd, configuration.into(), Some(true))
+                    .await
+                    .map_err(native_error)?;
+                self.attach(context, session).await?
+            }
+            Command::Open(id) => {
+                if !self.sessions.contains_key(&id) && self.sessions.len() >= protocol::MAX_SESSIONS
+                {
+                    return Err(Error::limit());
+                }
+                // Always ask native, including for already-open IDs, to check trust.
+                let session = api::open(context, id, Some(true))
+                    .await
+                    .map_err(native_error)?;
+                self.attach(context, session).await?
+            }
+            Command::State(id) => projection::state(
+                &self
+                    .session(&id)?
+                    .state(context)
+                    .await
+                    .map_err(native_error)?,
+            ),
+            Command::View(id) => {
+                // A view never opens an owner or grants project trust.
+                if self.views.len() >= protocol::MAX_VIEWS {
+                    return Err(Error::limit());
+                }
+                let reader = self
+                    .session(&id)?
+                    .open_view(api::ViewDetail::Lifecycle)
+                    .map_err(native_error)?;
+                let mut reader = futures::stream::unfold(reader, |mut reader| async move {
+                    reader.next().await.map(|event| (event, reader))
+                })
+                .boxed_local();
+                let start = reader.next().await.ok_or(Error {
+                    code: "closed",
+                    message: "Native view ended before its initial capture.",
+                })?;
+                if !matches!(start.item, api::ViewItem::Start(_)) {
+                    return Err(Error {
+                        code: "failed",
+                        message: "Native view did not return its initial capture.",
+                    });
+                }
+                self.next_subscription = self
+                    .next_subscription
+                    .checked_add(1)
+                    .ok_or_else(Error::limit)?;
+                let subscription = format!("view-{}", self.next_subscription);
+                let event = projection::event(&start).expect("start has a safe projection");
+                self.views.insert(
+                    subscription.clone(),
+                    View {
+                        conversation: id,
+                        reader,
+                    },
+                );
+                json!({"subscription":subscription,"position":start.position,"event":event})
+            }
+            Command::CloseView(subscription) => {
+                self.views
+                    .remove(&subscription)
+                    .ok_or_else(Error::not_found)?;
+                json!({"closed":true})
+            }
+            Command::Close(id) => {
+                self.views.retain(|_, view| view.conversation != id);
+                self.session(&id)?
+                    .close(context)
+                    .await
+                    .map_err(native_error)?;
+                self.sessions.remove(&id);
+                json!({"closed":true})
+            }
+        })
+    }
+    async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
+        self.views.clear();
+        let mut failed = false;
+        for (_, session) in self.sessions.drain() {
+            // Attempt every owner even if one native close reports failure.
+            if session.close(context).await.is_err() {
+                failed = true;
+            }
+        }
+        if failed {
+            Err("conversation close failed; host recovery remains awaited".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Frontend for StudioFrontend {
+    async fn run(&self, context: &CallContext) -> Result<(), String> {
+        let (input, input_done) = wasip3::cli::stdin::read_via_stream();
+        // A WASI StreamRead can consume bytes even when dropped before yielding
+        // them. Keep the actual read inside this retained stream when a native
+        // view wins select; dropping only Next must never discard command bytes.
+        let mut chunks = futures::stream::unfold(input, |mut input| async move {
+            let chunk = input.read(Vec::with_capacity(8192)).await;
+            Some((chunk, input))
+        })
+        .boxed_local();
+        let (mut output, bytes) = wasip3::wit_stream::new();
+        let output_done = wasip3::cli::stdout::write_via_stream(bytes);
+        let mut runtime = Runtime::default();
+        let mut decoder = protocol::Decoder::default();
+        let mut eof = false;
+        let result = async {
+            loop {
+                if let Some(body) = decoder.take()? {
+                    let request: Request = serde_json::from_slice(&body).map_err(|_| "invalid frontend JSON request".to_string())?;
+                    let (id, result) = match request.command() {
+                        Ok((id, command)) => (id, runtime.command(context, command).await),
+                        Err((id, error)) => (id, Err(error)),
+                    };
+                    let response = match result {
+                        Ok(value) => json!({"id":id,"result":value}),
+                        Err(error) => json!({"id":id,"error":error}),
+                    };
+                    let frame = match protocol::encode(&response) {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            // Do not retain an unreachable subscription if its initial
+                            // capture cannot fit the response envelope.
+                            if let Some(subscription) = response.get("result").and_then(|value| value.get("subscription")).and_then(Value::as_str) {
+                                runtime.views.remove(subscription);
+                            }
+                            protocol::encode(&json!({"id":id,"error":error})).expect("bounded error frame")
+                        }
+                    };
+                    if !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
+                    continue;
+                }
+                if eof { decoder.finish()?; return Ok(()); }
+                futures::select! {
+                    chunk = chunks.next().fuse() => {
+                        let chunk = chunk.expect("retained stdin stream always yields a read result");
+                        eof = matches!(chunk.0, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
+                        decoder.push(&chunk.1)?;
+                    },
+                    event = runtime.next_event().fuse() => {
+                        let (subscription, event) = event;
+                        let frame = match event {
+                            Some(event) => {
+                                let Some(projected) = projection::event(&event) else { continue; };
+                                json!({"subscription":subscription,"position":event.position,"event":projected})
+                            },
+                            None => {
+                                runtime.views.remove(&subscription);
+                                json!({"subscription":subscription,"event":{"type":"closed"}})
+                            }
+                        };
+                        let frame = protocol::encode(&frame).map_err(|_| "frontend view exceeded frame bound".to_string())?;
+                        if !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
+                    },
+                }
+            }
+        }.await;
+        // Clean EOF and every normal protocol/transport return await every owner.
+        // On cancellation/trap the host performs awaited activation recovery.
+        let cleanup = runtime.close_all(context).await;
+        drop(chunks);
+        drop(output);
+        let flushed = output_done
+            .await
+            .map_err(|_| "frontend stdout failed".to_string());
+        // On protocol errors, dropping stdin closes admission and returning lets
+        // host recovery cancel pending OS reads instead of waiting on the peer.
+        if eof {
+            input_done
+                .await
+                .map_err(|_| "frontend stdin failed".to_string())?;
+        }
+        result.and(cleanup).and(flushed)
+    }
+}
+
+mimir_plugin_sdk::export!(StudioFrontend, frontend);

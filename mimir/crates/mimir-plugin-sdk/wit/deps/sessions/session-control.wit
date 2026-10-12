@@ -557,12 +557,21 @@ interface session-control {
     /// retargets a reopened ID; initial activation returns a not-ready error.
     current: func(context: borrow<call-context>) -> result<option<session>, session-error>;
 
-    /// Selectable providers and models under a folder's effective settings,
-    /// including its trusted project settings.
-    catalog: async func(context: borrow<call-context>, cwd: string) -> result<list<provider-choice>, session-error>;
+    /// Selectable providers and models under a folder's effective settings.
+    /// All catalog/create/open folders must exist and be readable/searchable
+    /// under native OS access policy, and are canonicalized by the host.
+    /// `project-trust` is effective trust for this call/session only: absent
+    /// resolves saved/global headless policy; present overrides even saved
+    /// path/ancestor distrust. It never writes trust records or settings.
+    /// Use the same trust for catalog and create/open to select usable choices.
+    catalog: async func(context: borrow<call-context>, cwd: string, project-trust: option<bool>) -> result<list<provider-choice>, session-error>;
     %list: async func(context: borrow<call-context>, cwd: option<string>, cursor: option<string>) -> result<session-page, session-error>;
-    create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change) -> result<session, session-error>;
-    /// Reuses the live owner when the session is already open in this process.
-    /// Busy when another Mimir process owns it.
-    open: async func(context: borrow<call-context>, id: string) -> result<session, session-error>;
+    /// Native children inherit this session's effective project trust.
+    create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change, project-trust: option<bool>) -> result<session, session-error>;
+    /// Reuses the live owner only when its effective trust matches the requested
+    /// trust (including policy resolved for an absent input); otherwise invalid.
+    /// A saved canonical folder that now resolves elsewhere is invalid, even
+    /// for live reuse; a saved conversation cannot be retargeted through a symlink.
+    /// Busy when another Mimir process owns it, regardless of trust.
+    open: async func(context: borrow<call-context>, id: string, project-trust: option<bool>) -> result<session, session-error>;
 }
