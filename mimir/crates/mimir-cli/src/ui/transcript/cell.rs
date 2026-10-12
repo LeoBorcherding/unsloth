@@ -9,8 +9,8 @@ use crate::ui::hyperlink::LinkedLine;
 use super::super::{
     markdown,
     text::{
-        width::usable_content_width,
-        wrap::{self, WrapOptions},
+        width::{truncate_to_width, usable_content_width},
+        wrap::WrapOptions,
     },
     theme,
 };
@@ -508,11 +508,22 @@ fn thinking_shimmer_intensity(animation_tick: u64, index: usize, track_width: us
 }
 
 fn thinking_header_lines(header: &Line<'_>, width: u16) -> Vec<Line<'static>> {
-    let Some(content_width) = usable_content_width(width, 0) else {
-        return vec![Line::from(Span::styled("∴︎", theme::thinking_label_style()))];
-    };
-
-    wrap::adaptive_wrap_line(header, &WrapOptions::new(content_width))
+    // A status header owns one row in both states, even when the timer grows or
+    // Thinking becomes Thought. Body markdown alone may wrap into more rows.
+    let mut remaining = usize::from(width);
+    let spans = header
+        .spans
+        .iter()
+        .map_while(|span| {
+            if remaining == 0 {
+                return None;
+            }
+            let clipped = Span::styled(truncate_to_width(&span.content, remaining), span.style);
+            remaining = remaining.saturating_sub(clipped.width());
+            Some(clipped)
+        })
+        .collect::<Vec<_>>();
+    vec![Line::from(spans)]
 }
 
 fn thinking_body_lines(content: &str, width: u16) -> Vec<LinkedLine> {

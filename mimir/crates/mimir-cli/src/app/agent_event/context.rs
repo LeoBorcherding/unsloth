@@ -33,8 +33,6 @@ impl App {
     }
 
     pub(super) fn handle_tree_navigation_finished(&mut self, outcome: &TreeNavigationOutcome) {
-        let stream_rewind_prompt = self.take_stream_rewind_prompt();
-        let was_stream_rewind = stream_rewind_prompt.is_some();
         match outcome {
             TreeNavigationOutcome::Succeeded {
                 projection,
@@ -44,14 +42,11 @@ impl App {
 
                 self.apply_session_projection(projection);
                 if self.state.input_is_empty()
-                    && let Some(editor_text) =
-                        editor_text.as_deref().or(stream_rewind_prompt.as_deref())
+                    && let Some(editor_text) = editor_text.as_deref()
                 {
                     self.state.restore_prompt_text(editor_text);
                 }
-                if !was_stream_rewind
-                    && matches!(self.state.view.overlay, crate::state::Overlay::Tree(_))
-                {
+                if matches!(self.state.view.overlay, crate::state::Overlay::Tree(_)) {
                     self.state.view.overlay = crate::state::Overlay::None;
                 }
                 self.state.view.finish_stream();

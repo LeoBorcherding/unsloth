@@ -123,20 +123,6 @@ impl super::SessionController {
         Ok(())
     }
 
-    pub(crate) async fn active_leaf_target(
-        &self,
-    ) -> Result<mimir_memory::SessionLeafTarget, String> {
-        self.host
-            .lock()
-            .await
-            .as_ref()
-            .ok_or("session is closed")?
-            .session()
-            .active_leaf_target()
-            .await
-            .map_err(|error| error.to_string())
-    }
-
     /// Navigation is what moves the active branch. Public views hold their
     /// state reads from before the journal can move until the move is
     /// published, and a navigation that moved it without reporting success

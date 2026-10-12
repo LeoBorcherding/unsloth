@@ -181,20 +181,31 @@ pub enum SubagentNotice {
 pub struct ThinkingPart {
     pub content: String,
     pub kind: ThinkingKind,
+    /// Accumulated reasoning duration, including time before observation.
     duration_ms: u64,
-    started_at: Option<Instant>,
+    observed_at: Option<Instant>,
     stopped: bool,
 }
 
 impl ThinkingPart {
-    /// A live part timed from `started_at`: the model request or the end of the
-    /// previous block, not this block's first delta.
-    pub fn streaming(content: impl Into<String>, kind: ThinkingKind, started_at: Instant) -> Self {
+    /// Retain reasoning before this part became visible (summaries arrive late),
+    /// but start its live display timer and animation at first observation.
+    pub fn streaming(
+        content: impl Into<String>,
+        kind: ThinkingKind,
+        reasoning_started_at: Instant,
+    ) -> Self {
+        let observed_at = Instant::now();
         Self {
             content: content.into(),
             kind,
-            duration_ms: 0,
-            started_at: Some(started_at),
+            duration_ms: u64::try_from(
+                observed_at
+                    .saturating_duration_since(reasoning_started_at)
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX),
+            observed_at: Some(observed_at),
             stopped: false,
         }
     }
@@ -204,27 +215,37 @@ impl ThinkingPart {
             content: content.into(),
             kind,
             duration_ms,
-            started_at: None,
+            observed_at: None,
             stopped: true,
         }
     }
 
     pub fn duration_ms(&self) -> u64 {
-        self.started_at.map_or(self.duration_ms, |started_at| {
-            u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
-        })
+        self.duration_ms.saturating_add(self.live_duration_ms())
     }
 
-    pub fn elapsed_secs(&self) -> u64 {
-        self.duration_ms() / 1_000
+    /// Live headers show time since observation; completed headers show the
+    /// entire reasoning duration, including time before a summary arrived.
+    pub fn display_elapsed_secs(&self) -> u64 {
+        if self.is_active() {
+            self.live_duration_ms() / 1_000
+        } else {
+            self.duration_ms / 1_000
+        }
     }
 
     pub fn animation_tick(&self) -> u64 {
-        self.duration_ms().saturating_mul(60) / 1_000
+        self.live_duration_ms().saturating_mul(60) / 1_000
+    }
+
+    fn live_duration_ms(&self) -> u64 {
+        self.observed_at.map_or(0, |observed_at| {
+            u64::try_from(observed_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+        })
     }
 
     pub const fn is_active(&self) -> bool {
-        self.started_at.is_some()
+        self.observed_at.is_some()
     }
 
     pub const fn is_stopped(&self) -> bool {
@@ -244,7 +265,7 @@ impl ThinkingPart {
 
     pub(crate) fn settle(&mut self) {
         self.duration_ms = self.duration_ms();
-        self.started_at = None;
+        self.observed_at = None;
     }
 }
 

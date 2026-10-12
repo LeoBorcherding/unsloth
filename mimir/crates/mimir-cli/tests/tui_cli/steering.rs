@@ -5,7 +5,7 @@ use super::{
 
 const ESC: &[u8] = b"\x1b";
 const STEERING: &str = "Steer toward the pending preview.";
-const PENDING_ROW: &str = "↳ queued · Steer toward the pending preview.";
+const PENDING_TITLE: &str = "Messages to be submitted";
 
 #[test]
 fn goal_steering_waits_beside_the_composer_and_commits_once() {
@@ -16,32 +16,29 @@ fn goal_steering_waits_beside_the_composer_and_commits_once() {
     tui.type_text("/goal 30m Finish the steering check.");
     tui.send(ENTER);
     let first = provider.request_showing(|| tui.screen());
-    let busy = tui.wait_until(|screen| screen.contains("Esc: interrupt"), "busy goal run");
+    tui.wait_until(|screen| screen.contains("Esc: interrupt"), "busy goal run");
 
     tui.type_text(STEERING);
     tui.send(ENTER);
     let pending = tui.wait_until(
-        |screen| screen.contains(PENDING_ROW),
+        |screen| screen.contains(STEERING) && screen.contains(PENDING_TITLE),
         "pending steering beside the composer",
     );
     assert_eq!(pending.matches(STEERING).count(), 1, "{pending}");
-    let pending_row = row_of(&pending, PENDING_ROW);
+    let pending_row = row_of(&pending, STEERING);
     let status_row = row_of(&pending, "Goal · Working");
     assert_eq!(pending_row + 1, status_row, "{pending}");
-    assert_eq!(
-        rows(&busy)[1..=pending_row],
-        rows(&pending)[1..pending_row]
-            .iter()
-            .copied()
-            .chain([""])
-            .collect::<Vec<_>>(),
-        "busy:\n{busy}\npending:\n{pending}"
+    assert!(pending.contains(PENDING_TITLE), "{pending}");
+    assert!(
+        pending.contains("Esc to interrupt and send now"),
+        "{pending}"
     );
+    assert!(!pending.contains(&format!("> {STEERING}")), "{pending}");
 
     first.text("First answer.");
     let second = provider.request_showing(|| tui.screen());
     let delivered = tui.wait_until(
-        |screen| screen.contains(&format!("> {STEERING}")) && !screen.contains("↳ queued"),
+        |screen| screen.contains(&format!("> {STEERING}")) && !screen.contains(PENDING_TITLE),
         "steering delivered into the transcript",
     );
     assert_eq!(delivered.matches(STEERING).count(), 1, "{delivered}");
@@ -55,7 +52,7 @@ fn goal_steering_waits_beside_the_composer_and_commits_once() {
         "interrupted goal run settles",
     );
     assert_eq!(settled.matches(STEERING).count(), 1, "{settled}");
-    assert!(!settled.contains("↳ queued"), "{settled}");
+    assert!(!settled.contains(PENDING_TITLE), "{settled}");
 
     tui.send(CTRL_C);
     tui.send(CTRL_C);
@@ -85,7 +82,7 @@ fn ordinary_steering_does_not_interrupt_a_running_tool() {
     tui.type_text(STEERING);
     tui.send(ENTER);
     let pending = tui.wait_until(
-        |screen| screen.contains(PENDING_ROW),
+        |screen| screen.contains(STEERING) && screen.contains(PENDING_TITLE),
         "pending ordinary steering",
     );
     println!("=== ordinary pending ===\n{pending}");
@@ -106,12 +103,108 @@ fn ordinary_steering_does_not_interrupt_a_running_tool() {
     );
     println!("=== ordinary settled ===\n{settled}");
     assert!(!settled.contains("Interrupted"), "{settled}");
-    assert!(!settled.contains("↳ queued"), "{settled}");
+    assert!(!settled.contains(PENDING_TITLE), "{settled}");
     tui.send(CTRL_C);
     tui.send(CTRL_C);
     let output = tui.finish();
     assert!(!output.contains("cleanup timed out"), "{output}");
     assert_durable_session_invariants(&sandbox);
+}
+
+#[test]
+fn tab_queues_and_edit_latest_restores_only_the_ordinary_follow_up() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    let mut tui = PtyProcess::spawn(&sandbox, &[], 24, 100);
+    tui.wait_for_screen("offline");
+    tui.type_text("Hold this turn.");
+    tui.send(ENTER);
+    let first = provider.request_showing(|| tui.screen());
+    tui.type_text("Ordinary queued message.");
+    tui.send(b"\t");
+    let queued = tui.wait_until(
+        |screen| {
+            screen.contains("Queued follow-up inputs")
+                && screen.contains("Ordinary queued message.")
+        },
+        "Tab creates an ordinary queue preview",
+    );
+    assert!(!queued.contains(PENDING_TITLE), "{queued}");
+    assert!(!queued.contains("> Ordinary queued message."), "{queued}");
+    tui.type_text(STEERING);
+    tui.send(ENTER);
+    let mixed = tui.wait_until(
+        |screen| screen.contains(PENDING_TITLE) && screen.contains("Queued follow-up inputs"),
+        "Enter steers without changing the ordinary queue",
+    );
+    assert!(mixed.contains(STEERING), "{mixed}");
+    tui.send(b"\x1b[1;3A");
+    let edited = tui.wait_until(
+        |screen| {
+            screen.contains("> Ordinary queued message.")
+                && !screen.contains("Queued follow-up inputs")
+        },
+        "Alt+Up restores the ordinary message to the composer",
+    );
+    assert!(edited.contains(PENDING_TITLE), "{edited}");
+    assert_eq!(edited.matches(STEERING).count(), 1, "{edited}");
+    println!("=== mixed pending ===\n{mixed}\n=== editing queued ===\n{edited}");
+    first.text("Held turn completed.");
+    let next = provider.request_showing(|| tui.screen());
+    let context = next.body["messages"].to_string();
+    assert_eq!(context.matches(STEERING).count(), 1, "{context}");
+    assert!(!context.contains("Ordinary queued message."), "{context}");
+    next.text("Live steering delivered.");
+    let settled = tui.wait_until(
+        |screen| screen.contains("Live steering delivered.") && !screen.contains("Esc: interrupt"),
+        "steering settles without submitting the withdrawn draft",
+    );
+    assert!(settled.contains("> Ordinary queued message."), "{settled}");
+    tui.send(b"\x15");
+    tui.wait_for_screen("Ask anything");
+    tui.send(CTRL_C);
+    tui.send(CTRL_C);
+    tui.finish();
+    assert_durable_session_invariants(&sandbox);
+    provider.assert_no_request();
+}
+
+#[test]
+fn escape_interrupts_and_sends_pending_steering_as_a_fresh_turn() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    let mut tui = PtyProcess::spawn(&sandbox, &[], 24, 100);
+    tui.wait_for_screen("offline");
+    tui.type_text("Hold the provider turn.");
+    tui.send(ENTER);
+    let first = provider.request_showing(|| tui.screen());
+    tui.type_text(STEERING);
+    tui.send(ENTER);
+    tui.wait_until(
+        |screen| screen.contains(PENDING_TITLE) && screen.contains(STEERING),
+        "uncommitted live steering",
+    );
+    tui.send(ESC);
+    // Replying to the older request after interruption must not paint a stale answer.
+    first.text("STALE_CANCELLED_ANSWER");
+    let next = provider.request_showing(|| tui.screen());
+    let context = next.body["messages"].to_string();
+    assert_eq!(context.matches(STEERING).count(), 1, "{context}");
+    assert!(!context.contains("STALE_CANCELLED_ANSWER"), "{context}");
+    next.text("Fresh steering answered.");
+    let settled = tui.wait_until(
+        |screen| screen.contains("Fresh steering answered.") && !screen.contains("Esc: interrupt"),
+        "interrupted run settles and fresh steering completes",
+    );
+    assert!(!settled.contains(PENDING_TITLE), "{settled}");
+    assert!(!settled.contains("STALE_CANCELLED_ANSWER"), "{settled}");
+    assert_eq!(settled.matches(STEERING).count(), 1, "{settled}");
+    println!("=== interrupt and send ===\n{settled}");
+    tui.send(CTRL_C);
+    tui.send(CTRL_C);
+    tui.finish();
+    assert_durable_session_invariants(&sandbox);
+    provider.assert_no_request();
 }
 
 #[test]
@@ -168,10 +261,6 @@ fn multiline_paste_stays_in_the_composer(bracketed: bool, text: &str) {
     tui.send(CTRL_C);
     tui.finish();
     assert_durable_session_invariants(&sandbox);
-}
-
-fn rows(screen: &str) -> Vec<&str> {
-    screen.lines().map(str::trim_end).collect()
 }
 
 fn row_of(screen: &str, needle: &str) -> usize {

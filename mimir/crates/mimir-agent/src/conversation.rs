@@ -27,9 +27,6 @@ pub(crate) fn normalize_cancelled_tool_call_artifacts(messages: &mut [Message]) 
             continue;
         };
         blocks.retain(|block| !matches!(block, ContentBlock::ToolCall { .. }));
-        if blocks.is_empty() {
-            assistant.content = MessageContent::Text(String::new());
-        }
     }
 }
 
@@ -74,6 +71,45 @@ mod tests {
         assert_eq!(usage.input_tokens, 17);
         assert_eq!(usage.output_tokens, 8);
         assert_eq!(usage.reasoning_tokens, 2);
+    }
+
+    #[test]
+    fn normalization_preserves_empty_cancelled_assistant_blocks_and_metadata() {
+        let metadata = MessageMetadata {
+            model: Some("test-model".into()),
+            usage: Some(Usage {
+                input_tokens: 11,
+                output_tokens: 3,
+                ..Usage::default()
+            }),
+            stop_reason: Some(StopReason::Cancelled),
+            ..MessageMetadata::default()
+        };
+        for blocks in [
+            Vec::new(),
+            vec![ContentBlock::ToolCall {
+                raw_arguments: None,
+                invocation: None,
+                id: "unexecuted-call".into(),
+                name: "shell".into(),
+                arguments: serde_json::json!({}),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+            }],
+        ] {
+            let mut messages = [Message::assistant_with_metadata(
+                MessageContent::Blocks(blocks),
+                metadata.clone(),
+            )];
+            normalize_cancelled_tool_call_artifacts(&mut messages);
+            assert_eq!(
+                messages[0],
+                Message::assistant_with_metadata(
+                    MessageContent::Blocks(Vec::new()),
+                    metadata.clone(),
+                )
+            );
+        }
     }
 
     #[test]

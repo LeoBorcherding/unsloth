@@ -37,6 +37,11 @@ pub enum AppEvent {
         session: std::sync::Weak<crate::runtime::controller::SessionController>,
         result: Result<crate::runtime::controller::CommandCompletion, String>,
     },
+    StreamCancellationFinished {
+        id: u64,
+        session: std::sync::Weak<crate::runtime::controller::SessionController>,
+        result: Result<(), crate::runtime::controller::UserCancellationFailure>,
+    },
     SubmitInput(SubmittedPrompt),
     FollowUpSubmissionFinished {
         id: String,

@@ -11,26 +11,18 @@ impl App {
     pub(super) fn handle_agent_stream_closed(&mut self, stream_kind: Option<ActiveStreamKind>) {
         let stream_kind = stream_kind.unwrap_or(ActiveStreamKind::AgentTurn);
 
-        if stream_kind == ActiveStreamKind::AgentTurn && self.continue_stream_rewind_after_cancel()
+        if !self.state.view.is_streaming
+            || (self.state.view.is_cancelling_stream() && self.controller().is_busy())
         {
-            return;
-        }
-        if !self.state.view.is_streaming {
             return;
         }
         match stream_kind {
             ActiveStreamKind::AgentTurn => {
                 self.finish_agent_turn();
-                self.mark_agent_turn_cancelled();
             }
             ActiveStreamKind::TreeNavigation => {
-                let status = if self.take_stream_rewind_prompt().is_some() {
-                    "Operation aborted"
-                } else {
-                    "Tree navigation stopped"
-                };
                 self.state.view.finish_stream();
-                self.restore_tree_overlay_after_operation(status);
+                self.restore_tree_overlay_after_operation("Tree navigation stopped");
             }
         }
     }

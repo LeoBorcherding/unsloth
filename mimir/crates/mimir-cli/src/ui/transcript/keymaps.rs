@@ -8,17 +8,19 @@ use crate::ui::{hyperlink::LinkedLine, text::wrap::WrapOptions, theme};
 
 // Keep this deliberately short. These are the composer/session bindings in
 // app/ui_action.rs, not a catalogue of editor, dialog or plugin shortcuts.
-const BINDINGS: [(&str, &str); 10] = [
+const BINDINGS: [(&str, &str); 12] = [
     ("Shift+Tab", "Chat and Plan"),
     ("Ctrl+K", "Commands"),
     ("@", "Add file"),
     ("!", "Shell mode"),
-    ("Enter", "Send"),
+    ("Enter", "Send / steer"),
     ("Ctrl+J", "New line"),
     ("Ctrl+U", "Clear draft"),
     ("Ctrl+P", "View plan"),
     ("Ctrl+T", "Expand response"),
-    ("Esc", "Interrupt"),
+    ("Tab", "Queue next turn"),
+    ("Shift+Left", "Edit queued"),
+    ("Esc", "Interrupt/send"),
 ];
 const MAX_WIDTH: usize = 64;
 const COLUMN_GAP: usize = 3;
@@ -87,8 +89,8 @@ mod tests {
 
     #[test]
     fn keymaps_stays_compact_and_fits_the_transcript() {
-        assert_eq!(lines(140).len(), 9);
-        assert_eq!(lines(36).len(), 14);
+        assert_eq!(lines(140).len(), 10);
+        assert_eq!(lines(36).len(), 16);
         for width in 0..=140 {
             assert!(
                 lines(width)

@@ -17,6 +17,7 @@ pub(crate) use transition::resolve_and_configure_connection;
 mod extensions_flow;
 mod shell_flow;
 mod stats_flow;
+mod stream_cancellation;
 #[cfg(test)]
 mod tests;
 mod ui_action;
@@ -34,11 +35,7 @@ use crate::ui::theme;
 
 use crate::ui::terminal::TerminalHost;
 
-use mimir_agent::{TreeNavigationRequest, TreeNavigationTarget, TreeSummaryMode};
-use mimir_memory::{
-    SessionLeafTarget,
-    instructions::{InstructionFileInfo, InstructionScope},
-};
+use mimir_memory::instructions::{InstructionFileInfo, InstructionScope};
 use ratatui::termina::event::{KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers};
 use std::collections::HashMap;
 use std::env;
@@ -235,8 +232,7 @@ pub(crate) struct App {
     resize_redraw: frame_schedule::ResizeRedraw,
     wheel: wheel::WheelScroll,
 
-    stream_control: StreamControl,
-    rewind_escape_at: Option<Instant>,
+    stream_cancellation_tasks: HashMap<u64, stream_cancellation::StreamCancellationTask>,
     pub events: EventHandler,
     next_background_request_id: u64,
     pending_sessions_request: Option<u64>,
@@ -330,87 +326,6 @@ struct CatalogRefreshTask {
     handle: tokio::task::JoinHandle<()>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-enum StreamControl {
-    #[default]
-    Idle,
-    Cancelling(StreamRewindTarget),
-    Cancelled(StreamRewindTarget),
-    RewindPending(StreamRewindTarget),
-    Rewinding(StreamRewindTarget),
-}
-
-impl StreamControl {
-    fn accepts_rewind_escape(&self) -> bool {
-        matches!(
-            self,
-            Self::Cancelling(_) | Self::Cancelled(_) | Self::RewindPending(_) | Self::Rewinding(_)
-        )
-    }
-
-    fn blocks_idle_work(&self) -> bool {
-        matches!(self, Self::RewindPending(_) | Self::Rewinding(_))
-    }
-
-    fn mark_cancelled_if_cancelling(&mut self) {
-        *self = match std::mem::take(self) {
-            Self::Cancelling(target) => Self::Cancelled(target),
-            state => state,
-        };
-    }
-
-    fn take_rewind_pending(&mut self) -> Option<StreamRewindTarget> {
-        match std::mem::take(self) {
-            Self::RewindPending(target) => Some(target),
-            state => {
-                *self = state;
-                None
-            }
-        }
-    }
-
-    fn take_rewinding(&mut self) -> Option<StreamRewindTarget> {
-        match std::mem::take(self) {
-            Self::Rewinding(target) => Some(target),
-            state => {
-                *self = state;
-                None
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum StreamRewindTarget {
-    Tree {
-        selected_entry_id: String,
-        from: SessionLeafTarget,
-        prompt: String,
-    },
-    PromptOnly {
-        prompt: String,
-    },
-}
-
-impl StreamRewindTarget {
-    fn from_active_leaf(active_leaf: SessionLeafTarget, prompt: String) -> Self {
-        match active_leaf {
-            SessionLeafTarget::Entry(id) => Self::Tree {
-                selected_entry_id: id.clone(),
-                from: SessionLeafTarget::Entry(id),
-                prompt,
-            },
-            SessionLeafTarget::Default | SessionLeafTarget::Root => Self::PromptOnly { prompt },
-        }
-    }
-
-    fn prompt(&self) -> &str {
-        match self {
-            Self::Tree { prompt, .. } | Self::PromptOnly { prompt } => prompt,
-        }
-    }
-}
-
 impl App {
     #[cfg(test)]
     pub fn new() -> Self {
@@ -493,8 +408,7 @@ impl App {
             goal_view: None,
             resize_redraw: frame_schedule::ResizeRedraw::default(),
             wheel: wheel::WheelScroll::default(),
-            stream_control: StreamControl::Idle,
-            rewind_escape_at: None,
+            stream_cancellation_tasks: HashMap::new(),
             events,
             next_background_request_id: 0,
             pending_sessions_request: None,
@@ -665,159 +579,6 @@ impl App {
                 != Some(crate::session::ActiveStreamKind::TreeNavigation)
     }
 
-    pub(super) fn stream_escape_is_available(&self) -> bool {
-        (self.stream_control.accepts_rewind_escape()
-            && (self.rewind_escape_at.is_some()
-                || !matches!(self.stream_control, StreamControl::Cancelled(_))))
-            || self.parent_request_is_active()
-    }
-
-    fn stream_control_blocks_idle_work(&self) -> bool {
-        self.stream_control.blocks_idle_work()
-    }
-
-    fn clear_stream_control(&mut self) {
-        self.stream_control = StreamControl::Idle;
-        self.rewind_escape_at = None;
-    }
-
-    async fn capture_stream_rewind_target(&mut self) -> StreamRewindTarget {
-        let prompt = self
-            .controller()
-            .presentation()
-            .last_prompt
-            .clone()
-            .or_else(|| {
-                self.pending_turn_input_echo
-                    .as_ref()
-                    .map(|text| text.content().to_string())
-            })
-            .unwrap_or_default();
-        self.controller()
-            .active_leaf_target()
-            .await
-            .map(|leaf| StreamRewindTarget::from_active_leaf(leaf, prompt.clone()))
-            .unwrap_or(StreamRewindTarget::PromptOnly { prompt })
-    }
-
-    pub(super) async fn handle_stream_escape(
-        &mut self,
-        received_at: Instant,
-    ) -> color_eyre::Result<()> {
-        self.disarm_quit();
-        match std::mem::take(&mut self.stream_control) {
-            StreamControl::Idle => {
-                if self.parent_request_is_active() {
-                    self.rewind_escape_at = Some(received_at);
-                    self.begin_agent_turn_cancel().await;
-                } else {
-                    self.stream_control = StreamControl::Idle;
-                    return Ok(());
-                }
-            }
-            state @ (StreamControl::Cancelling(_) | StreamControl::Cancelled(_))
-                if self.rewind_escape_at.is_none() =>
-            {
-                self.stream_control = state;
-            }
-            StreamControl::Cancelling(target) | StreamControl::Cancelled(target) => {
-                self.rewind_escape_at = None;
-                self.request_stream_rewind(target).await;
-            }
-            StreamControl::RewindPending(target) => {
-                self.stream_control = StreamControl::RewindPending(target);
-            }
-            StreamControl::Rewinding(target) => {
-                self.stream_control = StreamControl::Rewinding(target);
-            }
-        }
-        Ok(())
-    }
-
-    async fn begin_agent_turn_cancel(&mut self) {
-        let target = self.capture_stream_rewind_target().await;
-        self.stream_control = StreamControl::Cancelling(target);
-        self.cancel_pending_follow_ups().await;
-
-        if let Err(error) = self.controller().cancel_from_user().await {
-            self.state.push_system(error);
-        }
-        self.state.end_parent_agent_execution();
-        self.state.cancel_stream();
-    }
-
-    async fn request_stream_rewind(&mut self, target: StreamRewindTarget) {
-        self.cancel_pending_follow_ups().await;
-        self.stream_control = StreamControl::RewindPending(target);
-        if self.controller().is_busy() {
-            self.state.end_parent_agent_execution();
-
-            self.controller().cancel();
-            self.state.cancel_stream();
-        } else {
-            self.continue_stream_rewind_after_cancel();
-        }
-    }
-
-    pub(super) fn continue_stream_rewind_after_cancel(&mut self) -> bool {
-        if self.controller().is_busy() {
-            return false;
-        }
-        let Some(target) = self.stream_control.take_rewind_pending() else {
-            return false;
-        };
-        match target {
-            StreamRewindTarget::Tree {
-                selected_entry_id,
-                from,
-                prompt,
-            } => {
-                let request = TreeNavigationRequest {
-                    target: TreeNavigationTarget::ActiveRun(selected_entry_id.clone()),
-                    from: Some(from.clone()),
-                    summary: TreeSummaryMode::None,
-                };
-                if let Err(error) = self.controller().navigate_tree(request) {
-                    self.stream_control = StreamControl::Idle;
-                    self.state.fail_stream(error.clone());
-                    return true;
-                }
-                self.state.view.overlay = Overlay::None;
-                self.stream_control = StreamControl::Rewinding(StreamRewindTarget::Tree {
-                    selected_entry_id,
-                    from,
-                    prompt,
-                });
-                self.state.begin_tree_navigation();
-            }
-            StreamRewindTarget::PromptOnly { prompt } => {
-                self.stream_control = StreamControl::Idle;
-                self.state.finish_prompt_only_stream_rewind(&prompt);
-                self.state.restore_prompt_text(&prompt);
-            }
-        }
-        true
-    }
-
-    pub(super) fn finish_agent_turn_cancel(&mut self) -> bool {
-        if !matches!(self.stream_control, StreamControl::Cancelling(_)) {
-            return false;
-        }
-        self.state.abort_stream();
-        self.mark_agent_turn_cancelled();
-        true
-    }
-
-    pub(super) fn mark_agent_turn_cancelled(&mut self) {
-        self.stream_control.mark_cancelled_if_cancelling();
-    }
-
-    pub(super) fn take_stream_rewind_prompt(&mut self) -> Option<String> {
-        self.stream_control
-            .take_rewinding()
-            .map(|target| target.prompt().to_string())
-    }
-
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         self.controller().mcp.start_connecting();
         let result = tokio::select! {
@@ -842,6 +603,7 @@ impl App {
         self.drain_stats_tasks().await;
         self.drain_sessions_tasks().await;
         self.drain_extension_tasks().await;
+        self.drain_stream_cancellation_tasks().await;
         self.drain_follow_up_submissions().await;
         self.controller().detach_tui().await;
         let shutdown = self
@@ -947,7 +709,7 @@ impl App {
             // remember to, and an unchanged frame costs little.
             Event::Terminal(event, received_at) => match event {
                 ratatui::termina::Event::Key(key_event) if should_handle_key_event(key_event) => {
-                    self.handle_key_events_at(key_event, received_at).await?;
+                    self.handle_key_events(key_event).await?;
                     self.state.request_redraw();
                 }
                 ratatui::termina::Event::Paste(text) => {
@@ -1001,6 +763,13 @@ impl App {
             }
             AppEvent::FollowUpSubmissionFinished { id, result } => {
                 self.finish_follow_up_submission(&id, result).await;
+            }
+            AppEvent::StreamCancellationFinished {
+                id,
+                session,
+                result,
+            } => {
+                self.finish_stream_cancellation(id, &session, result).await;
             }
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
@@ -1130,7 +899,7 @@ impl App {
                 self.open_tree();
             }
             AppEvent::Cancel => {
-                self.handle_cancel_app_event().await?;
+                self.handle_cancel_app_event();
             }
             AppEvent::Quit => {
                 self.cancel_pending_compression();
@@ -1141,32 +910,22 @@ impl App {
         Ok(())
     }
 
-    async fn handle_cancel_app_event(&mut self) -> color_eyre::Result<()> {
+    fn handle_cancel_app_event(&mut self) {
         if !self.pending_human_commands.is_empty() {
             for pending in self.pending_human_commands.values() {
                 pending.cancellation.cancel();
             }
-            return Ok(());
+            return;
         }
         self.disarm_quit();
         if self.pending_compression.is_some() {
             self.cancel_pending_compression();
         } else if self.parent_request_is_active() {
-            self.handle_agent_turn_cancel_app_event().await;
+            self.begin_agent_turn_cancel();
         } else {
             self.controller().cancel();
             self.state.cancel_stream();
         }
-        Ok(())
-    }
-
-    async fn handle_agent_turn_cancel_app_event(&mut self) {
-        self.clear_stream_control();
-        self.cancel_pending_follow_ups().await;
-
-        let _ = self.controller().cancel_from_user().await;
-        self.state.end_parent_agent_execution();
-        self.state.cancel_stream();
     }
 
     pub(super) fn cancel_pending_compression(&mut self) {

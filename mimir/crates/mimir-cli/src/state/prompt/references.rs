@@ -52,6 +52,31 @@ pub(super) struct PromptReference {
 }
 
 impl PromptReference {
+    /// Recover the visible token as well as its selected path. Inputs without
+    /// a parseable token get an explicit canonical mention rather than losing
+    /// their reference or binding unrelated literal text.
+    pub(super) fn from_run_reference(reference: &RunReference) -> (String, Self) {
+        let (visible_text, visible_path) =
+            if let Some((path, _)) = parse_visible_reference(reference.visible_text()) {
+                (reference.visible_text().to_string(), path)
+            } else {
+                let path = visible_path_for_reference(reference.path(), reference.kind());
+                let suffix = reference.line_range().map_or_else(String::new, |range| {
+                    format!("{}-{}", range.start(), range.end())
+                });
+                (reference_text_for_path(&path, false, &suffix), path)
+            };
+        (
+            visible_text,
+            Self {
+                visible_path,
+                path: reference.path().to_path_buf(),
+                kind: reference.kind(),
+                line_range: reference.line_range(),
+            },
+        )
+    }
+
     pub(super) fn to_run_reference(
         &self,
         text: &str,

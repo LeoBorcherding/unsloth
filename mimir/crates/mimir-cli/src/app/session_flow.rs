@@ -412,7 +412,6 @@ impl App {
             return;
         }
 
-        self.clear_stream_control();
         let request = TreeNavigationRequest {
             target: TreeNavigationTarget::Selection(selection.selected_entry_id),
             from: None,
@@ -452,7 +451,6 @@ impl App {
             pending.cancellation.cancel();
         }
         self.cancel_pending_follow_ups().await;
-        self.clear_stream_control();
         self.state.end_parent_agent_execution();
         self.cancel_pending_compression();
 

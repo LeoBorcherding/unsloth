@@ -181,12 +181,21 @@ async fn controller_goal_errors_and_cancellation_reclaim_exited_children_without
         tokio::time::timeout(TEST_TIMEOUT, provider.entered.notified())
             .await
             .unwrap();
-        match exit {
-            "error" => provider.fail.cancel(),
-            "frontend-cancel" => cancel.cancel(),
-            "manual-cancel" => controller.cancel_from_user().await.unwrap(),
+        let cancellation_cleanup = match exit {
+            "error" => {
+                provider.fail.cancel();
+                None
+            }
+            "frontend-cancel" => {
+                cancel.cancel();
+                None
+            }
+            "manual-cancel" => {
+                let cancellation = controller.begin_user_cancel().unwrap();
+                Some(tokio::spawn(cancellation.settle()))
+            }
             _ => unreachable!(),
-        }
+        };
         let completion = tokio::time::timeout(TEST_TIMEOUT, completion)
             .await
             .unwrap()
@@ -220,6 +229,9 @@ async fn controller_goal_errors_and_cancellation_reclaim_exited_children_without
             Some("done")
         );
         drop(completion);
+        if let Some(cleanup) = cancellation_cleanup {
+            cleanup.await.unwrap().unwrap();
+        }
         controller.shutdown().await.unwrap();
     }
 }

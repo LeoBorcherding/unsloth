@@ -21,6 +21,14 @@ const SEND: HelpItem = HelpItem {
     key: "Enter",
     description: "send",
 };
+const STEER: HelpItem = HelpItem {
+    key: "Enter",
+    description: "steer",
+};
+const QUEUE: HelpItem = HelpItem {
+    key: "Tab",
+    description: "queue",
+};
 const MODE: HelpItem = HelpItem {
     key: "Shift+Tab",
     description: "mode",
@@ -147,7 +155,7 @@ fn help_line(streaming: bool, compressing: bool, width: u16) -> Line<'static> {
     let items: &[HelpItem] = if compressing {
         &[INTERRUPT]
     } else if streaming {
-        &[INTERRUPT, SEND, DETAILS]
+        &[INTERRUPT, STEER, QUEUE, DETAILS]
     } else {
         &[SEND, MODE, DETAILS]
     };
@@ -312,7 +320,7 @@ mod tests {
         );
         assert_eq!(
             help_line(true, false, 33).to_string(),
-            "Esc: interrupt | Enter: send"
+            "Esc: interrupt | Enter: steer"
         );
         for streaming in [false, true] {
             for compressing in [false, true] {

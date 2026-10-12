@@ -357,6 +357,20 @@ fn prepare_app_layout_at_width(
     let prompt_width = prompt_area_width(main_width, prompt_full_width);
     let prompt_height = prompt_area_height_cached(app, prompt_width, prompt_cache);
     let inline_menu_open = inline_menu_open(app);
+    let transcript_gap_height = if prompt_full_width || inline_menu_open {
+        TRANSCRIPT_BOTTOM_GAP_HEIGHT
+    } else {
+        u16::try_from(
+            prompt::pending_input_lines(
+                app.state.transcript.pending_inputs(),
+                main_width.saturating_sub(2),
+            )
+            .len(),
+        )
+        .unwrap_or(u16::MAX)
+        .min(area.height / 2)
+        .max(TRANSCRIPT_BOTTOM_GAP_HEIGHT)
+    };
     let composer_height = if prompt_full_width {
         prompt_height
     } else if inline_menu_open {
@@ -387,7 +401,7 @@ fn prepare_app_layout_at_width(
             composer_status_height: u16::from(!prompt_full_width && !inline_menu_open),
             footer_height: u16::from(!prompt_full_width),
             inline_menu_height,
-            transcript_gap_height: TRANSCRIPT_BOTTOM_GAP_HEIGHT,
+            transcript_gap_height,
             min_transcript_height: 1,
 
             transcript_turns: app.state.transcript.turns.len(),
@@ -427,7 +441,10 @@ fn render_composer(
     if let Some(area) = areas.composer_status {
         render_composer_status(app, area, buf);
     }
-    if let Some(area) = areas.pending_inputs {
+    if !prompt_area_uses_full_width(app)
+        && !inline_menu_open(app)
+        && let Some(area) = areas.pending_inputs
+    {
         render_pending_inputs(app.state.transcript.pending_inputs(), area, buf);
     }
     render_prompt_area_cached(app, areas.input, prompt_cache, buf);
@@ -462,15 +479,16 @@ fn app_areas(root: Rect, scene: &mimir_plugin::PreparedScene, full_width: bool) 
     } else {
         inset(frame.input)
     };
-    // Pending input uses the gap row, so it never resizes the transcript viewport.
+    // The host allocates the measured pending preview above the composer.
+    // It remains outside history and cannot consume the last transcript row.
     let gap_end = frame
         .above_composer
         .y
         .saturating_sub(scene.host_slots.below_transcript);
     let gap_start = frame.messages.y.saturating_add(frame.messages.height);
     let pending_inputs = mimir_plugin::SceneRect {
-        y: gap_end.saturating_sub(1).max(gap_start),
-        height: u16::from(gap_end > gap_start),
+        y: gap_start,
+        height: gap_end.saturating_sub(gap_start),
         ..frame.messages
     };
     AppAreas {
@@ -1361,7 +1379,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_input_row_keeps_transcript_docks_and_composer_geometry() {
+    async fn pending_previews_reserve_rows_without_overlapping_the_composer() {
         let mut app = App::new();
         app.state
             .set_status_items(vec![mimir_tools::status_update::StatusItem {
@@ -1375,15 +1393,7 @@ mod tests {
         for _ in 0..40 {
             app.state.push_system("earlier transcript row");
         }
-        let geometry = |areas: &AppAreas| {
-            (
-                areas.messages,
-                areas.above_composer,
-                areas.composer_status,
-                areas.input,
-                areas.pending_inputs,
-            )
-        };
+        let geometry = |areas: &AppAreas| (areas.composer_status, areas.input);
         for (width, height, has_gap) in [
             (80, 24, true),
             (40, 12, true),
@@ -1415,7 +1425,16 @@ mod tests {
                     "{area:?}"
                 );
                 let text = row_text(&buffer, area, row.y);
-                assert!(text.starts_with(" ↳ 2 queued · second"), "{text:?}");
+                assert!(text.trim_start().starts_with("Messages to"), "{text:?}");
+                assert!(pending.areas.messages.height <= idle.areas.messages.height);
+                if width == 80 {
+                    let preview = (row.y..row.bottom())
+                        .map(|y| row_text(&buffer, area, y))
+                        .collect::<String>();
+                    assert!(preview.contains("first pending input"), "{preview}");
+                    assert!(preview.contains("second"), "{preview}");
+                    assert!(preview.contains("Esc"), "{preview}");
+                }
             }
             let PreparedContent::Transcript(transcript) = &pending.content else {
                 panic!("transcript content");
@@ -1440,7 +1459,8 @@ mod tests {
             &mut buffer,
             &mut TranscriptRenderCache::default(),
         );
-        assert!(buffer_text(&buffer).contains("↳ queued · only pending input"));
+        assert!(buffer_text(&buffer).contains("only pending input"));
+        assert!(buffer_text(&buffer).contains("Esc to interrupt and send now"));
     }
 
     #[tokio::test]

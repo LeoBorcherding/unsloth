@@ -13,6 +13,7 @@ impl App {
             TranscriptExpansionInputAction::Interrupt => None,
             TranscriptExpansionInputAction::Back => {
                 self.disarm_quit();
+                self.state.view.text_selection.clear();
                 self.state.close_transcript_expansion();
                 None
             }
@@ -54,5 +55,34 @@ impl App {
             }
             TranscriptExpansionInputAction::BackTab => Some(PromptInputAction::BackTab),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::events::EventHandler, state::SelectionPoint};
+    use ratatui::termina::event::{KeyCode, KeyEvent, Modifiers};
+
+    #[tokio::test]
+    async fn escape_closes_scrolled_expansion_even_with_a_selection() {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        app.state.begin_stream();
+        app.state.open_latest_assistant_transcript();
+        app.state.update_transcript_scroll_dimensions(100, 10);
+        app.state.scroll_up(5);
+        app.state
+            .view
+            .text_selection
+            .begin(SelectionPoint::new(2, 2));
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Escape, Modifiers::NONE))
+            .await
+            .unwrap();
+
+        assert!(!app.state.transcript_expansion_is_open());
+        assert!(!app.state.view.text_selection.is_active());
+        assert!(app.state.view.is_streaming);
+        assert!(!app.state.view.is_cancelling_stream());
     }
 }

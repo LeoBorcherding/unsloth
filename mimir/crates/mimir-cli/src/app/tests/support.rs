@@ -594,7 +594,10 @@ pub(super) async fn wait_for_active_session_entry(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(1), async {
         while app.session.stream_kind != Some(crate::session::ActiveStreamKind::AgentTurn)
             || !matches!(
-                app.controller().active_leaf_target().await.unwrap(),
+                app.memory
+                    .active_leaf_target(&app.session.config.id)
+                    .await
+                    .unwrap(),
                 mimir_memory::SessionLeafTarget::Entry(_)
             )
         {
@@ -633,7 +636,7 @@ pub(super) async fn enqueue_realtime_follow_up(
     app: &mut App,
     prompt: crate::state::SubmittedPrompt,
 ) {
-    app.enqueue_realtime_follow_up(prompt);
+    app.enqueue_follow_up(prompt, crate::runtime::controller::InputDelivery::Realtime);
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let update = app.updates.recv().await.expect("follow-up update");

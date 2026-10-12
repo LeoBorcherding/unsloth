@@ -15,7 +15,6 @@ pub(crate) struct SessionPresentation {
     pub(crate) runtime_state: Option<mimir_tools::ToolRuntimeState>,
     pub(crate) stream_kind: Option<crate::session::ActiveStreamKind>,
     pub(crate) stream_goal: Option<mimir_types::GoalId>,
-    pub(crate) last_prompt: Option<String>,
     pub(crate) goal: Option<mimir_types::GoalContext>,
     pub(crate) goal_window: Option<mimir_agent::ExecutionWindow>,
 }
@@ -32,7 +31,6 @@ impl SessionPresentation {
             runtime_state: session.agent().map(|agent| agent.user_request_state()),
             stream_kind: session.active_stream_kind(),
             stream_goal: session.active_stream_goal_id().cloned(),
-            last_prompt: session.last_prompt().map(str::to_string),
             goal: session.goal_context(),
             goal_window: session.goal_window(),
         }
@@ -83,11 +81,20 @@ impl SessionController {
     }
 
     pub(crate) fn is_busy(&self) -> bool {
+        let lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        lifecycle.active_request.is_some() || lifecycle.user_cancellation.is_pending()
+    }
+
+    /// Failed recovery remains owned here after its frontend task has finished.
+    pub(crate) fn cancellation_is_pending(&self) -> bool {
         self.lifecycle
             .lock()
             .expect("session lifecycle mutex poisoned")
-            .active_request
-            .is_some()
+            .user_cancellation
+            .is_pending()
     }
 }
 

@@ -107,6 +107,7 @@ pub struct TranscriptState {
 pub struct PendingInput {
     command_id: String,
     text: TextPart,
+    intent: mimir_types::PromptIntent,
 }
 
 impl PendingInput {
@@ -117,6 +118,10 @@ impl PendingInput {
 
     pub fn text(&self) -> &str {
         self.text.content()
+    }
+
+    pub const fn intent(&self) -> mimir_types::PromptIntent {
+        self.intent
     }
 }
 
@@ -418,6 +423,7 @@ impl TranscriptState {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn push_pending_input(
         &mut self,
         command_id: impl Into<String>,
@@ -430,13 +436,23 @@ impl TranscriptState {
         self.pending_inputs.push(PendingInput {
             command_id,
             text: content.into(),
+            intent: mimir_types::PromptIntent::RealtimeFollowUp,
         });
     }
 
-    pub(crate) fn replace_pending_inputs(&mut self, inputs: Vec<(String, TextPart)>) {
+    pub(crate) fn replace_pending_inputs(
+        &mut self,
+        inputs: Vec<(String, TextPart, mimir_types::PromptIntent)>,
+    ) {
         self.pending_inputs.clear();
-        for (id, text) in inputs {
-            self.push_pending_input(id, text);
+        for (command_id, text, intent) in inputs {
+            if self.pending_input_index(&command_id).is_none() {
+                self.pending_inputs.push(PendingInput {
+                    command_id,
+                    text,
+                    intent,
+                });
+            }
         }
     }
 
@@ -1278,34 +1294,6 @@ impl TranscriptState {
         ));
     }
 
-    pub(crate) fn rewind_unpersisted_user_turn(&mut self, prompt: &str) {
-        let live_changed = self.has_live_parts() || !self.pending_inputs.is_empty();
-        self.progressing.clear();
-        self.pending_inputs.clear();
-        self.active_requests.clear();
-
-        let removed_user = self
-            .turns
-            .last()
-            .is_some_and(|turn| turn.role == TurnRole::User && turn.text_content() == prompt)
-            .then(|| {
-                self.turns.pop();
-                self.turn_render_versions.pop();
-            })
-            .is_some();
-
-        if removed_user {
-            self.mark_transcript_changed();
-        }
-        if live_changed {
-            self.mark_progressing_changed();
-        }
-        if removed_user || live_changed {
-            self.close_expansion();
-            self.reset_scrolls_to_bottom();
-        }
-    }
-
     fn replace_history_turns(&mut self, turns: Vec<Turn>) {
         self.turns = turns;
         self.supersede_earlier_plan_cards();
@@ -1483,7 +1471,8 @@ impl ProgressingTranscript {
     }
 
     fn active_thinking_elapsed_secs(&self) -> Option<u64> {
-        self.active_thinking().map(ThinkingPart::elapsed_secs)
+        self.active_thinking()
+            .map(ThinkingPart::display_elapsed_secs)
     }
 
     fn active_thinking(&self) -> Option<&ThinkingPart> {

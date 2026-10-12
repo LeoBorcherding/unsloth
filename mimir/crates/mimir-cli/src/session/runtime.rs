@@ -19,7 +19,6 @@ pub struct MimirSession {
 
     stream_goal: Option<mimir_types::GoalId>,
 
-    last_prompt: Option<String>,
     cancelling_stream: bool,
 
     goal: crate::goal::GoalRuntime,
@@ -136,14 +135,6 @@ impl MimirSession {
         self.goal.preserve(input)
     }
 
-    pub async fn active_leaf_target(&self) -> Result<mimir_memory::SessionLeafTarget> {
-        let agent = self
-            .agent
-            .as_ref()
-            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        Ok(agent.active_session_leaf_target().await?)
-    }
-
     pub const fn is_streaming(&self) -> bool {
         self.stream_kind.is_some()
     }
@@ -165,10 +156,6 @@ impl MimirSession {
         self.stream_goal.as_ref()
     }
 
-    pub fn last_prompt(&self) -> Option<&str> {
-        self.last_prompt.as_deref()
-    }
-
     pub fn start(&mut self, input: RunInput) -> Result<AgentStream> {
         if self.stream_kind.is_some() {
             return Err(eyre!("an agent stream is already active"));
@@ -184,7 +171,6 @@ impl MimirSession {
             .as_ref()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
 
-        self.last_prompt = Some(input.visible_text().to_string());
         let stream = agent.run_stream(input);
         self.stream_control = Some(stream.control().clone());
         self.stream_kind = Some(ActiveStreamKind::AgentTurn);
@@ -297,7 +283,6 @@ impl fmt::Debug for MimirSession {
             .field("is_streaming", &self.is_streaming())
             .field("stream_kind", &self.stream_kind)
             .field("stream_goal", &self.stream_goal)
-            .field("last_prompt", &self.last_prompt)
             .finish()
     }
 }
@@ -311,7 +296,6 @@ mod tests {
 
         assert!(!session.has_agent());
         assert!(!session.is_streaming());
-        assert_eq!(session.last_prompt(), None);
     }
 
     fn start_without_agent_returns_error() {

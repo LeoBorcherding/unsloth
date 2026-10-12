@@ -3,6 +3,129 @@ use super::{
     provider::ProviderServer,
 };
 use serde_json::json;
+use std::fmt::Write as _;
+
+#[test]
+fn thinking_to_thought_keeps_terminal_history_rows() {
+    for cols in [80, 40] {
+        let provider = ProviderServer::start();
+        let sandbox = ProcessSandbox::offline(provider.base_url());
+        let mut tui = PtyProcess::spawn(&sandbox, &[], 24, cols);
+        tui.wait_for_screen("offline");
+        tui.type_text("Remember these rows.");
+        tui.send(ENTER);
+        provider
+            .request_showing(|| tui.screen())
+            .text("History alpha\n\nHistory beta\n\nHistory gamma");
+        tui.wait_until(
+            |screen| screen.contains("History gamma") && !screen.contains("Esc: interrupt"),
+            "committed history fixture",
+        );
+        tui.type_text("Think about the fixture.");
+        tui.send(ENTER);
+        let stream = provider.request_showing(|| tui.screen()).begin_stream();
+        stream.send(format!(
+            "data: {}\n\n",
+            json!({"choices": [{"delta": {"reasoning_content": "Checking the fixture."}, "finish_reason": null}]})
+        )).unwrap();
+        let active = tui.wait_until(
+            |screen| screen.contains("Thinking..."),
+            "live thinking frame",
+        );
+        stream
+            .send(format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+            ))
+            .unwrap();
+        drop(stream);
+        let completed = tui.wait_until(
+            |screen| screen.contains("Thought for") && !screen.contains("Esc: interrupt"),
+            "settled thinking-only response",
+        );
+        let row_of =
+            |screen: &str, text: &str| screen.lines().position(|line| line.contains(text)).unwrap();
+        assert_eq!(
+            row_of(&active, "Thinking..."),
+            row_of(&completed, "Thought for")
+        );
+        for text in ["History alpha", "History beta", "History gamma"] {
+            assert_eq!(
+                row_of(&active, text),
+                row_of(&completed, text),
+                "{text} moved at {cols} columns\n{active}\n{completed}"
+            );
+        }
+        println!("=== thinking {cols}x24 ===\n{active}\n=== thought {cols}x24 ===\n{completed}");
+        tui.send(CTRL_C);
+        tui.send(CTRL_C);
+        tui.finish();
+        assert_durable_session_invariants(&sandbox);
+        provider.assert_no_request();
+    }
+}
+
+#[test]
+fn escape_closes_scrolled_transcripts_with_mouse_selection() {
+    let provider = ProviderServer::start();
+    let sandbox = ProcessSandbox::offline(provider.base_url());
+    let mut tui = PtyProcess::spawn(&sandbox, &[], 24, 80);
+    tui.wait_for_screen("offline");
+    tui.type_text("Show the scrolling fixture.");
+    tui.send(ENTER);
+    let mut answer = String::new();
+    for index in 0..70 {
+        writeln!(answer, "- Transcript line {index:02}").unwrap();
+    }
+    provider.request_showing(|| tui.screen()).text(&answer);
+    tui.wait_until(
+        |screen| screen.contains("Transcript line 69") && !screen.contains("Esc: interrupt"),
+        "settled scrolling fixture",
+    );
+
+    for cols in [80, 40] {
+        tui.resize(24, cols);
+        for full_session in [false, true] {
+            tui.send(b"\x14");
+            tui.wait_for_screen("Esc to exit");
+            if full_session {
+                tui.send(b"\x0e");
+            }
+            tui.send(b"\x1b[H");
+            let top = tui.wait_until(
+                |screen| {
+                    screen.contains("Transcript line 00")
+                        && screen.contains(if full_session {
+                            "Transcript for the current session"
+                        } else {
+                            "Transcript for the latest response"
+                        })
+                },
+                "expanded transcript header and first fixture line",
+            );
+            assert!(top.contains("Esc to exit"), "{top}");
+            // A mouse press leaves a selection active; paging still belongs to
+            // the transcript, and Escape must close it in one press.
+            tui.send(b"\x1b[<0;8;6M");
+            tui.send(b"\x1b[6~");
+            tui.wait_until(
+                |screen| !screen.contains("Transcript line 00"),
+                "scrolled expanded transcript",
+            );
+            tui.send(b"\x1b");
+            let closed = tui.wait_until(
+                |screen| screen.contains("Ask anything") && !screen.contains("Esc to exit"),
+                "one Escape closes the scrolled transcript and selection",
+            );
+            assert!(closed.contains("Transcript line 69"), "{closed}");
+        }
+    }
+    tui.send(CTRL_C);
+    tui.send(CTRL_C);
+    tui.finish();
+    assert_durable_session_invariants(&sandbox);
+    provider.assert_no_request();
+}
 
 #[test]
 fn ctrl_t_current_workflow_scrolls_inline_at_normal_and_narrow_widths() {

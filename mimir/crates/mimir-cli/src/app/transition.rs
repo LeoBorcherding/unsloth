@@ -14,6 +14,7 @@ use crate::{
 pub(super) struct PendingTransition {
     pub id: u64,
     pub task: tokio::task::JoinHandle<()>,
+    pub ready_result: Option<Result<TransitionResult, String>>,
 }
 
 pub(crate) enum TransitionResult {
@@ -118,9 +119,13 @@ impl App {
         // The loading task owns accepted management work until it settles;
         // rendering stays responsive and old-session teardown cannot race it.
         let extension_tasks = std::mem::take(&mut self.extension_tasks);
+        let stream_cancellations = std::mem::take(&mut self.stream_cancellation_tasks);
         let task = tokio::spawn(async move {
             for (_, task) in extension_tasks {
                 let _ = task.await;
+            }
+            for (_, cancellation) in stream_cancellations {
+                let _ = cancellation.handle.await;
             }
             let result = operation.await;
             let _ = sender.send(Event::App(AppEvent::TransitionFinished {
@@ -128,7 +133,11 @@ impl App {
                 result: Box::new(result),
             }));
         });
-        self.pending_transition = Some(PendingTransition { id, task });
+        self.pending_transition = Some(PendingTransition {
+            id,
+            task,
+            ready_result: None,
+        });
         Some(id)
     }
 
@@ -296,6 +305,21 @@ impl App {
         }
     }
 
+    pub(super) fn finish_deferred_transition(&mut self) {
+        if !self.stream_cancellation_tasks.is_empty() || self.controller().cancellation_is_pending()
+        {
+            return;
+        }
+        let Some(pending) = self.pending_transition.as_mut() else {
+            return;
+        };
+        let Some(result) = pending.ready_result.take() else {
+            return;
+        };
+        let id = pending.id;
+        self.finish_transition(id, result);
+    }
+
     pub(super) fn finish_transition(&mut self, id: u64, result: Result<TransitionResult, String>) {
         if self
             .pending_transition
@@ -304,7 +328,22 @@ impl App {
         {
             return;
         }
+        if !self.stream_cancellation_tasks.is_empty() || self.controller().cancellation_is_pending()
+        {
+            // Loading may finish after cancellation was accepted. Keep both the
+            // old attachment and loaded result owned until recovery has settled,
+            // without joining cleanup in the input/render event loop.
+            self.pending_transition
+                .as_mut()
+                .expect("matched transition")
+                .ready_result = Some(result);
+            return;
+        }
         self.pending_transition = None;
+        self.apply_transition_result(id, result);
+    }
+
+    fn apply_transition_result(&mut self, id: u64, result: Result<TransitionResult, String>) {
         match result {
             Err(error) => {
                 if !self.state.is_shell_mode() {
@@ -353,7 +392,6 @@ impl App {
             }) => {
                 self.cancel_stats();
                 self.cancel_sessions();
-                self.clear_stream_control();
                 self.pending_shell_command = None;
                 self.pending_turn_input_echo = None;
                 let previous = std::mem::replace(&mut self.attachment, attachment);

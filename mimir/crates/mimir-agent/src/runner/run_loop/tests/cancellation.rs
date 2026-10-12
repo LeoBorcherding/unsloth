@@ -82,6 +82,20 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
     assert_eq!(stored[0].display_text(), "cancel during retry");
     assert!(matches!(stored[1], Message::System(_)));
     assert_cancelled_assistant(stored[2], "");
+    let entry = transcript
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.message(), Some(Message::Assistant(_))))
+        .expect("cancelled assistant entry");
+    let wire = serde_json::to_value(entry).expect("serialize durable assistant");
+    assert_eq!(wire["type"], "message");
+    assert_eq!(wire["payload"]["role"], "assistant");
+    assert_eq!(wire["payload"]["stopReason"], "cancelled");
+    assert_eq!(
+        wire["payload"]["content"],
+        serde_json::json!([]),
+        "cancelled assistant journal payload: {wire}"
+    );
 }
 
 #[tokio::test]
@@ -586,7 +600,9 @@ async fn boundary_source_does_not_claim_after_cancellation() {
             Agent::builder()
                 .provider(provider.clone())
                 .tool(tool.clone())
-                .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take().into_iter().collect()))
+                .boundary_input_source(Arc::new(move || {
+                    source_pending.lock().unwrap().take().into_iter().collect()
+                }))
                 .build()
                 .unwrap(),
         );
@@ -669,32 +685,73 @@ async fn boundary_batch_at_last_turn_applies_each_command_once_after_history_ins
     let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
     let source_provider = provider.clone();
     let pending = Arc::new(Mutex::new(vec![
-        RunInput::new("guidance one").realtime_follow_up().with_prompt_command_id("steer-one"),
-        RunInput::new("guidance two").realtime_follow_up().with_prompt_command_id("steer-two"),
+        RunInput::new("guidance one")
+            .realtime_follow_up()
+            .with_prompt_command_id("steer-one"),
+        RunInput::new("guidance two")
+            .realtime_follow_up()
+            .with_prompt_command_id("steer-two"),
     ]));
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    let agent = Arc::new(Agent::builder().provider(provider.clone()).memory(memory.clone()).session_id("batch-boundary")
-        .boundary_input_source(Arc::new(move || if source_provider.requests().is_empty() { Vec::new() } else { std::mem::take(&mut *pending.lock().unwrap()) }))
-        .build().unwrap());
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .memory(memory.clone())
+            .session_id("batch-boundary")
+            .boundary_input_source(Arc::new(move || {
+                if source_provider.requests().is_empty() {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut *pending.lock().unwrap())
+                }
+            }))
+            .build()
+            .unwrap(),
+    );
     let mut stream = agent.run_stream(RunInput::new("initial"));
     let mut applied = Vec::new();
     loop {
         match stream.next().await.unwrap() {
-            SessionEvent::Turn(crate::TurnEvent::SteeringApplied { command_id, visible_text }) => {
+            SessionEvent::Turn(crate::TurnEvent::SteeringApplied {
+                command_id,
+                visible_text,
+            }) => {
                 let history = memory.load("batch-boundary").await.unwrap();
-                assert_eq!(history.iter().filter(|message| message.display_text() == visible_text).count(), 1);
+                assert_eq!(
+                    history
+                        .iter()
+                        .filter(|message| message.display_text() == visible_text)
+                        .count(),
+                    1
+                );
                 applied.push((command_id.unwrap(), visible_text));
             }
-            SessionEvent::Run(RunEvent::Complete(output)) => { assert_eq!(output.turns, 2); break; }
+            SessionEvent::Run(RunEvent::Complete(output)) => {
+                assert_eq!(output.turns, 2);
+                break;
+            }
             SessionEvent::Run(RunEvent::Error { message, .. }) => panic!("{message}"),
             _ => {}
         }
     }
-    assert_eq!(applied, vec![("steer-one".into(), "guidance one".into()), ("steer-two".into(), "guidance two".into())]);
+    assert_eq!(
+        applied,
+        vec![
+            ("steer-one".into(), "guidance one".into()),
+            ("steer-two".into(), "guidance two".into())
+        ]
+    );
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
     for text in ["guidance one", "guidance two"] {
-        assert_eq!(requests[1].messages.iter().filter(|message| message.display_text() == text).count(), 1);
+        assert_eq!(
+            requests[1]
+                .messages
+                .iter()
+                .filter(|message| message.display_text() == text)
+                .count(),
+            1
+        );
     }
 }
 
@@ -717,7 +774,9 @@ async fn boundary_input_waits_for_the_goal_review_and_joins_the_report_request()
         Agent::builder()
             .provider(provider.clone())
             .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
-            .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take().into_iter().collect()))
+            .boundary_input_source(Arc::new(move || {
+                source_pending.lock().unwrap().take().into_iter().collect()
+            }))
             .build()
             .unwrap(),
     );
@@ -765,7 +824,9 @@ async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
             .tool(tool.clone())
             .memory(memory.clone())
             .session_id("automatic-boundary")
-            .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take().into_iter().collect()))
+            .boundary_input_source(Arc::new(move || {
+                source_pending.lock().unwrap().take().into_iter().collect()
+            }))
             .build()
             .unwrap(),
     );

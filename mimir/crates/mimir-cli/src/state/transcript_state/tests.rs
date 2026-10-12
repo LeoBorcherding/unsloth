@@ -8,6 +8,35 @@ use crate::state::ToolStatus;
 use super::*;
 
 #[test]
+fn pending_inputs_preserve_delivery_intent_and_default_to_realtime_follow_up() {
+    use mimir_types::PromptIntent;
+    let mut transcript = TranscriptState::default();
+    transcript.push_pending_input("steer", "live steer");
+    assert_eq!(
+        transcript.pending_inputs()[0].intent(),
+        PromptIntent::RealtimeFollowUp
+    );
+    transcript.replace_pending_inputs(vec![
+        ("fresh".into(), "next turn".into(), PromptIntent::Fresh),
+        (
+            "steer".into(),
+            "live steer".into(),
+            PromptIntent::RealtimeFollowUp,
+        ),
+        ("fresh".into(), "duplicate".into(), PromptIntent::Ask),
+    ]);
+    let pending = transcript.pending_inputs();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].intent(), PromptIntent::Fresh);
+    assert_eq!(pending[0].text(), "next turn");
+    assert_eq!(pending[1].intent(), PromptIntent::RealtimeFollowUp);
+    assert!(transcript.promote_pending_input("fresh"));
+    assert_eq!(transcript.turns[0].text_content(), "next turn");
+    assert_eq!(transcript.pending_inputs().len(), 1);
+    assert_eq!(transcript.pending_inputs()[0].command_id(), "steer");
+}
+
+#[test]
 fn pending_inspection_keeps_runtime_supplied_command() {
     use mimir_tools::Tool;
     let mut transcript = TranscriptState::default();
@@ -254,6 +283,46 @@ fn commit_drops_brief_empty_thinking_and_unfinished_placeholder() {
     });
     assert!(!unfinished.commit_assistant());
     assert!(unfinished.turns.is_empty());
+}
+
+#[test]
+fn late_thinking_starts_its_visible_timer_at_zero_without_losing_reasoning_time() {
+    for kind in [ThinkingKind::Hidden, ThinkingKind::Summary] {
+        for explicit_start in [false, true] {
+            let mut transcript = TranscriptState::default();
+            transcript.begin_model_request();
+            transcript.progressing.clock_origin =
+                Instant::now().checked_sub(Duration::from_secs(10));
+            if explicit_start {
+                transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+                    index: 0,
+                    block_type: "thinking".into(),
+                    id: None,
+                    name: None,
+                    presentation: None,
+                    provider_data: serde_json::Value::Null,
+                });
+            }
+            transcript.apply_stream_event(&StreamEvent::ThinkingDelta {
+                index: 0,
+                thinking: "reasoning arrives late".into(),
+                kind,
+            });
+            assert_eq!(
+                transcript.active_thinking_elapsed_secs(),
+                Some(0),
+                "the newly visible {kind:?} header must not start ten seconds old"
+            );
+            transcript.apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 });
+            assert!(transcript.commit_assistant());
+            let TurnPart::Thinking(thinking) = &transcript.turns[0].parts[0] else {
+                panic!("committed reasoning");
+            };
+            assert!(thinking.duration_ms() >= 10_000);
+            assert_eq!(thinking.kind, kind);
+            assert_eq!(thinking.content, "reasoning arrives late");
+        }
+    }
 }
 
 #[test]

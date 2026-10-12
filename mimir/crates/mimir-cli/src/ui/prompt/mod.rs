@@ -20,7 +20,7 @@ pub(super) use input::prompt_navigation_width;
 pub(super) use input::prompt_selection_area;
 use input::{prompt_input_line_count_cached, render_prompt_input_cached};
 use layout::prompt_height_for_text_rows;
-pub(super) use pending::render_pending_inputs;
+pub(super) use pending::{pending_input_lines, render_pending_inputs};
 use plan_controls::{
     plan_action_chooser_is_visible, plan_review_area_height, plan_view_control_area_height,
     plan_view_control_is_visible, render_plan_review_area, render_plan_view_control_area,

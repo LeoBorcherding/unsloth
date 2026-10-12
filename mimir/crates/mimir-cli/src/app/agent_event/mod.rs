@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_steering_stays_beside_composer_without_moving_transcript_rows() {
+    async fn pending_steering_lists_inputs_beside_composer_and_promotes_once() {
         fn screen_rows(app: &mut App) -> Vec<String> {
             let area = ratatui::layout::Rect::new(0, 0, 80, 20);
             let mut buffer = ratatui::buffer::Buffer::empty(area);
@@ -292,9 +292,9 @@ mod tests {
         }
         app.state.begin_stream();
         app.apply_text_delta(0, "work before guidance");
-        let idle = screen_rows(&mut app);
+        screen_rows(&mut app);
         let messages = app.state.view.messages_area.expect("transcript area");
-        let transcript = usize::from(messages.top())..usize::from(messages.bottom());
+        let composer = app.state.view.input_area;
 
         let cancelled =
             mimir_agent::RunInput::new("cancel this one").with_prompt_command_id("follow-1");
@@ -304,24 +304,50 @@ mod tests {
         queue_guidance(&app, &steering);
         app.reconcile_pending_guidance();
         let pending = screen_rows(&mut app);
-        assert_eq!(app.state.view.messages_area, Some(messages));
-        assert_eq!(pending[transcript.clone()], idle[transcript.clone()]);
+        assert_eq!(app.state.view.input_area, composer);
+        for text in [
+            "cancel this one",
+            "correct the scope",
+            "Esc to interrupt and send now",
+        ] {
+            assert_eq!(
+                pending.iter().filter(|row| row.contains(text)).count(),
+                1,
+                "{pending:#?}"
+            );
+        }
         assert!(
-            pending[transcript.end].contains("↳ 2 queued · correct the scope"),
-            "{pending:#?}"
+            app.state
+                .transcript
+                .turns
+                .iter()
+                .all(|turn| !turn.text_content().contains("correct the scope"))
         );
 
         assert!(app.controller().follow_ups.remove("follow-1").is_some());
         app.reconcile_pending_guidance();
         let after_cancel = screen_rows(&mut app);
-        assert_eq!(after_cancel[transcript.clone()], idle[transcript.clone()]);
-        assert!(after_cancel[transcript.end].contains("↳ queued · correct the scope"));
+        assert_eq!(app.state.view.input_area, composer);
+        assert!(
+            !after_cancel
+                .iter()
+                .any(|row| row.contains("cancel this one"))
+        );
+        assert_eq!(
+            after_cancel
+                .iter()
+                .filter(|row| row.contains("correct the scope"))
+                .count(),
+            1
+        );
 
         app.handle_steering_applied(Some("steer-1"), steering.visible_text());
         let applied = screen_rows(&mut app);
         assert_eq!(app.state.view.messages_area, Some(messages));
         assert!(
-            !applied.iter().any(|row| row.contains("queued")),
+            !applied
+                .iter()
+                .any(|row| row.contains("Esc to interrupt and send now")),
             "{applied:#?}"
         );
         assert_eq!(

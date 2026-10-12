@@ -128,7 +128,10 @@ impl App {
                     }
                     self.pending_turn_input_echo = Some(text);
                 }
-                let cancelling = self.state.view.is_cancelling_stream();
+                let cancelling = self.state.view.is_cancelling_stream()
+                    && self
+                        .controller()
+                        .request_is_cancelled(input.prompt_command_id());
                 self.state.begin_parent_agent_execution();
                 if automatic {
                     self.state.view.begin_stream();
@@ -243,9 +246,6 @@ impl App {
         if self.pending_compression.is_some() || self.pending_shell_command.is_some() {
             return;
         }
-        if self.continue_stream_rewind_after_cancel() {
-            return;
-        }
         self.pending_turn_input_echo = None;
         match result {
             Err(error) => self.state.fail_stream(error.to_string()),
@@ -254,7 +254,6 @@ impl App {
                     && self.state.view.is_streaming =>
             {
                 self.state.abort_stream();
-                self.mark_agent_turn_cancelled();
             }
             Ok(_) if self.session.stream_kind.is_none() && self.state.view.is_streaming => {
                 self.state.view.finish_stream();

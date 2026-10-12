@@ -74,6 +74,19 @@ impl SessionController {
         delivery: InputDelivery,
         id: String,
     ) -> Result<InputReceipt, SessionError> {
+        self.prepare_submission(input, delivery, id)?
+            .persist()
+            .await
+    }
+
+    /// Register an input before yielding to persistence. Frontends use this at
+    /// their acceptance boundary so interruption can never miss accepted input.
+    pub(crate) fn prepare_submission(
+        self: &Arc<Self>,
+        input: RunInput,
+        delivery: InputDelivery,
+        id: String,
+    ) -> Result<InputSubmission, SessionError> {
         let completion = self.observe_request_completion(&id);
         let mut input = input.with_prompt_command_id(&id);
         if delivery == InputDelivery::Realtime {
@@ -96,7 +109,17 @@ impl SessionController {
             lifecycle
                 .ensure_active()
                 .map_err(|_| SessionError::Closed)?;
-            if lifecycle.active_request.is_some() || self.follow_ups.has_pending() {
+            // Inputs accepted after interruption belong to a successor, never
+            // to the root currently draining cancellation.
+            if lifecycle.user_cancellation.is_pending() && delivery == InputDelivery::Realtime {
+                input = input
+                    .with_prompt_intent(mimir_types::PromptIntent::Fresh)
+                    .with_task_intent(mimir_types::TaskIntent::Task);
+            }
+            if lifecycle.active_request.is_some()
+                || lifecycle.user_cancellation.is_pending()
+                || self.follow_ups.has_pending()
+            {
                 if matches!(delivery, InputDelivery::Start) {
                     return Err(SessionError::Busy(
                         "a prompt is already active for this session; queue a follow-up or steer it"
@@ -113,33 +136,15 @@ impl SessionController {
                 Some(self.prompt_lease(id.clone()))
             }
         };
-        let mut acceptance = QueuedAcceptance {
+        Ok(InputSubmission {
             actor: self.clone(),
-            id: id.clone(),
+            id,
+            input,
+            delivery,
+            completion,
             pending: lease.is_none(),
-        };
-        if let Err(error) = self
-            .persist_request(&input, PromptCommandStatus::Queued)
-            .await
-        {
-            self.follow_ups.remove(&id);
-            return Err(SessionError::Failed(error));
-        }
-        if delivery == InputDelivery::Realtime {
-            self.publish_update(SessionUpdate::FollowUpAccepted {
-                input: Arc::new(input.clone()),
-            });
-        } else if lease.is_none() {
-            self.publish_update(SessionUpdate::State);
-        }
-        if let Some(lease) = lease {
-            lease.spawn(input, None, None);
-        } else {
-            acceptance.pending = false;
-            self.queue_persisted_follow_up(&id).await?;
-        }
-        acceptance.pending = false;
-        Ok(InputReceipt { id, completion })
+            lease,
+        })
     }
 
     /// Admits the built input, unless a request saved anywhere in this
@@ -176,10 +181,14 @@ impl SessionController {
     /// while it was being persisted.
     async fn queue_persisted_follow_up(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
         match self.follow_ups.mark_persisted(id) {
-            Some(QueuedFollowUpPersistence::CancelAfterPersist) => self
-                .flush_cancelled_requests()
-                .await
-                .map_err(SessionError::Failed),
+            Some(QueuedFollowUpPersistence::CancelAfterPersist) => {
+                let result = self
+                    .flush_cancelled_requests()
+                    .await
+                    .map_err(SessionError::Failed);
+                self.start_next();
+                result
+            }
             Some(QueuedFollowUpPersistence::Queued) => {
                 self.start_next();
                 Ok(())
@@ -213,6 +222,40 @@ impl SessionController {
         outcome: &Result<PromptOutcome, PromptError>,
     ) -> Result<(), String> {
         for input in self.follow_ups.delivering() {
+            let user_interrupted = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned")
+                .user_cancellation
+                .is_pending();
+            // A hard cancellation can end observation after journal insertion
+            // but before SteeringApplied is consumed. The durable Started receipt
+            // is authoritative too; never replay guidance already inserted.
+            let return_unapplied = if user_interrupted && !input.applied() {
+                if let Some(replay) = input.replay_on_interrupt() {
+                    replay
+                } else {
+                    let replay = !self
+                        .projection()
+                        .await?
+                        .prompt_commands
+                        .iter()
+                        .any(|command| {
+                            command.command_id == input.command_id()
+                                && matches!(
+                                    command.status,
+                                    PromptCommandStatus::Started | PromptCommandStatus::Completed
+                                )
+                        });
+                    // Retain the classification before a fallible terminal append
+                    // can replace Started in the journal's reduced projection.
+                    self.follow_ups
+                        .classify_interrupted_claim(input.command_id(), replay);
+                    replay
+                }
+            } else {
+                false
+            };
             let failed = if input.applied() {
                 Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn))
             } else {
@@ -227,7 +270,12 @@ impl SessionController {
                 }
             };
             self.settle_request(input.input(), &failed).await?;
-            self.follow_ups.finish_delivery(input.command_id());
+            if let Some(finished) = self.follow_ups.finish_delivery(input.command_id())
+                && return_unapplied
+            {
+                self.follow_ups
+                    .return_interrupted_claim(finished.into_input());
+            }
             self.publish_completion(input.command_id(), &failed, None);
         }
         Ok(())
@@ -241,7 +289,10 @@ impl SessionController {
                 .lifecycle
                 .lock()
                 .expect("session lifecycle mutex poisoned");
-            if lifecycle.retiring || lifecycle.active_request.is_some() {
+            if lifecycle.retiring
+                || lifecycle.active_request.is_some()
+                || lifecycle.user_cancellation.is_pending()
+            {
                 return;
             }
             if let Some(follow_up) = self.follow_ups.pop_ready() {
@@ -266,6 +317,22 @@ impl SessionController {
 
     pub(crate) fn has_queued_inputs(&self) -> bool {
         self.follow_ups.has_pending()
+    }
+
+    /// Atomically withdraw the newest ordinary queued input for composer editing.
+    /// The owner must await `flush_cancelled_requests` after returning it to the composer.
+    pub(crate) fn withdraw_latest_follow_up(self: &Arc<Self>) -> Option<RunInput> {
+        let input = {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            self.follow_ups.withdraw_latest_follow_up()
+        };
+        if input.is_some() {
+            self.start_next();
+        }
+        input
     }
 
     pub(crate) fn cancel_queued_inputs(&self) -> Vec<String> {
@@ -651,14 +718,46 @@ impl Drop for PromptLease {
     }
 }
 
-// Cancelling acceptance cannot leave an unpersisted queue head blocking later work.
-struct QueuedAcceptance {
+/// Owns synchronous admission through the durable acceptance append.
+#[must_use = "retain and persist an accepted submission"]
+pub(crate) struct InputSubmission {
     actor: Arc<SessionController>,
     id: String,
+    input: RunInput,
+    delivery: InputDelivery,
+    completion: super::commands::RequestCompletion,
+    lease: Option<PromptLease>,
     pending: bool,
 }
 
-impl Drop for QueuedAcceptance {
+impl InputSubmission {
+    pub(crate) async fn persist(mut self) -> Result<InputReceipt, SessionError> {
+        self.actor
+            .persist_request(&self.input, PromptCommandStatus::Queued)
+            .await
+            .map_err(SessionError::Failed)?;
+        if self.delivery == InputDelivery::Realtime {
+            self.actor.publish_update(SessionUpdate::FollowUpAccepted {
+                input: Arc::new(self.input.clone()),
+            });
+        } else if self.lease.is_none() {
+            self.actor.publish_update(SessionUpdate::State);
+        }
+        if let Some(lease) = self.lease.take() {
+            lease.spawn(self.input.clone(), None, None);
+        } else {
+            self.pending = false;
+            self.actor.queue_persisted_follow_up(&self.id).await?;
+        }
+        self.pending = false;
+        Ok(InputReceipt {
+            id: self.id.clone(),
+            completion: self.completion.clone(),
+        })
+    }
+}
+
+impl Drop for InputSubmission {
     fn drop(&mut self) {
         if self.pending {
             self.actor.follow_ups.remove(&self.id);
@@ -1515,6 +1614,682 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario checks admission, cancellation, recovery, durable receipts and successor ordering"
+    )]
+    async fn interrupt_replay_after_child_settlement(claim_steer: bool) {
+        use crate::subagents::runs::CleanupBarrier;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let temp = tempfile::tempdir().unwrap();
+            let (controller, runtime) = child_drain_controller(temp.path());
+            let (entered, mut requests) = tokio::sync::mpsc::unbounded_channel();
+            let release = Arc::new(tokio::sync::Semaphore::new(0));
+            let queue = controller.follow_ups.clone();
+            controller.attach_test_agent(Arc::new(
+                mimir_agent::Agent::builder()
+                    .boundary_input_source(Arc::new(move || queue.claim_realtime()))
+                    .provider(GatedAnswerProvider {
+                        entered,
+                        release: release.clone(),
+                        drained: CancellationToken::new(),
+                    })
+                    .session_id(&controller.session_id)
+                    .shared_memory(Arc::new(controller.memory.clone()))
+                    .build()
+                    .unwrap(),
+            ));
+            let mut root = controller
+                .submit(RunInput::new("root"), InputDelivery::Start)
+                .await
+                .unwrap();
+            requests.recv().await.unwrap();
+            let runs = controller.subagents();
+            let child_started = Arc::new(tokio::sync::Notify::new());
+            let started = child_started.clone();
+            runs.set_builder(move |_| {
+                let started = started.clone();
+                async move {
+                    mimir_agent::Agent::builder()
+                        .provider(mimir_test_support::PendingProvider::signalling(started))
+                        .build()
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string())
+                }
+            });
+            let barrier = CleanupBarrier::default();
+            let _release_on_failure = barrier.release.clone().drop_guard();
+            let child = runs.launch_with_cleanup_barrier(barrier.clone());
+            child_started.notified().await;
+            // Synchronous frontend admission is visible before persistence is even polled.
+            let mut steer = Some(
+                controller
+                    .prepare_submission(
+                        RunInput::new("fresh steer"),
+                        InputDelivery::Realtime,
+                        "old-steer".into(),
+                    )
+                    .unwrap(),
+            );
+            let mut saved_steer = None;
+            if claim_steer {
+                saved_steer = Some(steer.take().unwrap().persist().await.unwrap());
+                assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+            }
+            let ordinary = controller
+                .prepare_submission(
+                    RunInput::new("restore ordinary"),
+                    InputDelivery::FollowUp,
+                    "old-ordinary".into(),
+                )
+                .unwrap();
+            assert_eq!(controller.follow_ups.pending_inputs().len(), 2);
+            let mut cancellation = controller.begin_user_cancel().unwrap();
+            assert_eq!(
+                cancellation.take_queued_inputs()[0].visible_text(),
+                "restore ordinary"
+            );
+            assert!(controller.follow_ups.claim_realtime().is_empty());
+            let settling = tokio::spawn(cancellation.settle());
+            barrier.entered.cancelled().await;
+            let mut original_steer = if let Some(submission) = steer {
+                submission.persist().await.unwrap()
+            } else {
+                saved_steer.unwrap()
+            };
+            let mut original_ordinary = ordinary.persist().await.unwrap();
+            assert!(!settling.is_finished());
+            assert!(
+                requests.try_recv().is_err(),
+                "no replacement model request before recovery"
+            );
+            assert!(futures::poll!(Box::pin(root.completion.outcome())).is_pending());
+            barrier.release.cancel();
+            settling.await.unwrap().unwrap();
+            runs.claim_completion(&child);
+            assert_eq!(
+                root.completion
+                    .outcome()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            let fresh = requests.recv().await.unwrap();
+            let text = fresh
+                .messages
+                .iter()
+                .map(mimir_types::Message::model_text)
+                .collect::<String>();
+            assert!(
+                text.contains("<issue_description>\nfresh steer\n</issue_description>"),
+                "{text}"
+            );
+            assert!(!text.contains("restore ordinary"));
+            assert_eq!(
+                original_steer
+                    .completion
+                    .outcome()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            assert_eq!(
+                original_ordinary
+                    .completion
+                    .outcome()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            release.add_permits(1);
+            while controller.is_busy() {
+                tokio::task::yield_now().await;
+            }
+            let projection = controller.projection().await.unwrap();
+            let replay = projection
+                .prompt_commands
+                .iter()
+                .find(|command| command.text == "fresh steer" && command.command_id != "old-steer")
+                .unwrap();
+            assert_eq!(replay.prompt_intent, mimir_types::PromptIntent::Fresh);
+            assert!(
+                !controller.cancel_request(&root.id).await.unwrap(),
+                "old IDs cannot cancel replay"
+            );
+            controller.shutdown().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        })
+        .await
+        .expect("interruption and replay must settle");
+    }
+
+    #[tokio::test]
+    async fn user_interrupt_replays_unclaimed_steers_after_authoritative_child_settlement() {
+        interrupt_replay_after_child_settlement(false).await;
+    }
+
+    #[tokio::test]
+    async fn user_interrupt_replays_claimed_unapplied_steers_after_authoritative_child_settlement()
+    {
+        interrupt_replay_after_child_settlement(true).await;
+    }
+
+    #[tokio::test]
+    async fn user_interrupt_never_replays_a_journal_started_claim_without_applied_event() {
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let root = controller.acquire_prompt().unwrap();
+        let receipt = controller
+            .submit_identified(
+                RunInput::new("already inserted"),
+                InputDelivery::Realtime,
+                "inserted".into(),
+            )
+            .await
+            .unwrap();
+        let claimed = controller.follow_ups.claim_realtime();
+        assert_eq!(claimed.len(), 1);
+        controller
+            .persist_request(&claimed[0], PromptCommandStatus::Started)
+            .await
+            .unwrap();
+        let cancellation = controller.begin_user_cancel().unwrap();
+        controller
+            .settle_claimed_steering(&Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled)))
+            .await
+            .unwrap();
+        assert!(controller.follow_ups.take_interrupted_claims().is_empty());
+        drop(root);
+        cancellation.settle().await.unwrap();
+        assert!(controller.follow_ups.pending_inputs().is_empty());
+        assert!(!controller.cancel_request(&receipt.id).await.unwrap());
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one lifecycle regression covers storage failure, retained claims, recovery and exactly-once replay"
+    )]
+    async fn interrupted_claim_storage_recovery(append_only: bool) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let temp = tempfile::tempdir().unwrap();
+            let (controller, runtime) = child_drain_controller(temp.path());
+            let (entered, mut requests) = tokio::sync::mpsc::unbounded_channel();
+            let release = Arc::new(tokio::sync::Semaphore::new(0));
+            controller.attach_test_agent(Arc::new(
+                mimir_agent::Agent::builder()
+                    .provider(GatedAnswerProvider {
+                        entered,
+                        release: release.clone(),
+                        drained: CancellationToken::new(),
+                    })
+                    .session_id(&controller.session_id)
+                    .shared_memory(Arc::new(controller.memory.clone()))
+                    .build()
+                    .unwrap(),
+            ));
+            let mut root = controller
+                .submit(RunInput::new("root"), InputDelivery::Start)
+                .await
+                .unwrap();
+            requests.recv().await.unwrap();
+            let mut inserted = controller
+                .submit_identified(
+                    RunInput::new("inserted steer"),
+                    InputDelivery::Realtime,
+                    "inserted-steer".into(),
+                )
+                .await
+                .unwrap();
+            let mut unapplied = controller
+                .submit_identified(
+                    RunInput::new("unapplied steer"),
+                    InputDelivery::Realtime,
+                    "unapplied-steer".into(),
+                )
+                .await
+                .unwrap();
+            let claims = controller.follow_ups.claim_realtime();
+            assert_eq!(claims.len(), 2);
+            controller
+                .persist_request(&claims[0], PromptCommandStatus::Started)
+                .await
+                .unwrap();
+            controller
+                .memory
+                .append_entries(
+                    &controller.session_id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::Message(mimir_types::Message::user(
+                        "inserted steer",
+                    ))],
+                )
+                .await
+                .unwrap();
+            let sessions = temp.path().join("sessions");
+            let saved = temp.path().join("saved-sessions");
+            let path = controller.memory.session_path(&controller.session_id);
+            let permissions = std::fs::metadata(&path).unwrap().permissions();
+            if append_only {
+                let mut readonly = permissions.clone();
+                readonly.set_readonly(true);
+                std::fs::set_permissions(&path, readonly).unwrap();
+                assert!(controller.projection().await.is_ok());
+            } else {
+                std::fs::rename(&sessions, &saved).unwrap();
+                std::fs::write(&sessions, "not a directory").unwrap();
+                assert!(controller.projection().await.is_err());
+            }
+            let cancellation = controller.begin_user_cancel().unwrap();
+            let failed = cancellation.settle().await;
+            let retained = controller.follow_ups.delivering();
+            if append_only {
+                std::fs::set_permissions(&path, permissions).unwrap();
+            } else {
+                std::fs::remove_file(&sessions).unwrap();
+                std::fs::rename(saved, &sessions).unwrap();
+            }
+            if append_only {
+                // An append can commit before reporting a later storage failure.
+                // Its terminal record replaces Started in the reduced projection;
+                // the retained claim must remember that delivery was established.
+                controller
+                    .persist_request(&claims[0], PromptCommandStatus::Cancelled)
+                    .await
+                    .unwrap();
+            }
+            let failure = failed.expect_err("unsettled claims must fail cancellation cleanup");
+            assert!(
+                failure.inputs.is_empty(),
+                "unknown journal delivery must not be restored"
+            );
+            assert_eq!(retained.len(), 2);
+            assert_eq!(retained[0].command_id(), inserted.id);
+            assert_eq!(retained[1].command_id(), unapplied.id);
+            assert!(controller.is_busy(), "unclassified claims retain admission");
+            assert!(controller.acquire_prompt().is_err());
+            assert!(root.completion.outcome().await.unwrap().is_err());
+            assert!(futures::poll!(Box::pin(unapplied.completion.outcome())).is_pending());
+            controller
+                .begin_user_cancel()
+                .expect("failed cancellation is retryable without an active root")
+                .settle()
+                .await
+                .unwrap();
+            assert!(controller.follow_ups.delivering().is_empty());
+            let fresh = requests.recv().await.unwrap();
+            let context = fresh
+                .messages
+                .iter()
+                .map(mimir_types::Message::model_text)
+                .collect::<String>();
+            assert_eq!(context.matches("unapplied steer").count(), 1, "{context}");
+            release.add_permits(1);
+            while controller.is_busy() {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                unapplied
+                    .completion
+                    .outcome()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            assert_eq!(
+                inserted
+                    .completion
+                    .outcome()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            let projection = controller.projection().await.unwrap();
+            // The Started claim was inserted directly into the journal, without
+            // a SteeringApplied event. Verify the durable boundary, not the
+            // test agent's independent in-memory conversation cache.
+            for text in ["unapplied steer", "inserted steer"] {
+                assert_eq!(
+                    projection
+                        .model_messages
+                        .iter()
+                        .filter(|message| message.display_text() == text)
+                        .count(),
+                    1,
+                    "{text} must be durable exactly once",
+                );
+            }
+            let transcript = controller
+                .memory
+                .load_transcript(&controller.session_id)
+                .await
+                .unwrap();
+            for id in [&unapplied.id, &inserted.id] {
+                assert_eq!(
+                    transcript
+                        .entries
+                        .iter()
+                        .filter_map(mimir_memory::SessionEntry::prompt_command)
+                        .filter(|command| &command.command_id == id
+                            && command.status == PromptCommandStatus::Cancelled)
+                        .count(),
+                    1,
+                    "one durable terminal append for {id}",
+                );
+            }
+            assert_eq!(
+                projection
+                    .prompt_commands
+                    .iter()
+                    .filter(|command| command.text == "unapplied steer"
+                        && command.command_id != unapplied.id
+                        && command.status == PromptCommandStatus::Completed)
+                    .count(),
+                1
+            );
+            assert!(
+                !projection
+                    .prompt_commands
+                    .iter()
+                    .any(|command| command.text == "inserted steer"
+                        && command.command_id != inserted.id)
+            );
+            assert!(requests.try_recv().is_err());
+            controller.shutdown().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        })
+        .await
+        .expect("interrupted claim recovery must settle");
+    }
+
+    #[tokio::test]
+    async fn interrupted_claim_projection_failure_retains_owner_until_recovery() {
+        interrupted_claim_storage_recovery(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn interrupted_claim_terminal_append_failure_retains_owner_until_recovery() {
+        interrupted_claim_storage_recovery(true).await;
+    }
+
+    async fn saved_successor_after_unpersisted_head_withdrawal(persist_before_wake: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let (entered, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Semaphore::new(1));
+        controller.attach_test_agent(Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(GatedAnswerProvider {
+                    entered,
+                    release,
+                    drained: CancellationToken::new(),
+                })
+                .session_id(&controller.session_id)
+                .shared_memory(Arc::new(controller.memory.clone()))
+                .build()
+                .unwrap(),
+        ));
+        let root = controller.acquire_prompt().unwrap();
+        let head = controller
+            .prepare_submission(
+                RunInput::new("ordinary head"),
+                InputDelivery::FollowUp,
+                "head".into(),
+            )
+            .unwrap();
+        let mut successor = controller
+            .submit_identified(
+                RunInput::new("saved steer"),
+                InputDelivery::Realtime,
+                "successor".into(),
+            )
+            .await
+            .unwrap();
+        drop(root);
+        assert!(!controller.is_busy());
+        let mut head = Some(head);
+        let mut persisted_head = None;
+        if persist_before_wake {
+            // Exercise late acceptance's wakeup independently of the frontend
+            // withdrawal wrapper: no executor is waiting on the queue notify.
+            assert_eq!(
+                controller
+                    .follow_ups
+                    .withdraw_latest_follow_up()
+                    .unwrap()
+                    .visible_text(),
+                "ordinary head"
+            );
+            persisted_head = Some(head.take().unwrap().persist().await.unwrap());
+        } else {
+            assert_eq!(
+                controller
+                    .withdraw_latest_follow_up()
+                    .unwrap()
+                    .visible_text(),
+                "ordinary head"
+            );
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(1), requests.recv())
+            .await
+            .expect("withdrawal must admit the saved successor")
+            .unwrap();
+        assert_eq!(
+            successor
+                .completion
+                .outcome()
+                .await
+                .unwrap()
+                .unwrap()
+                .stop_reason,
+            mimir_types::StopReason::EndTurn
+        );
+        let mut head = match persisted_head {
+            Some(receipt) => receipt,
+            None => head.take().unwrap().persist().await.unwrap(),
+        };
+        assert_eq!(
+            head.completion
+                .outcome()
+                .await
+                .unwrap()
+                .unwrap()
+                .stop_reason,
+            mimir_types::StopReason::Cancelled
+        );
+        assert!(requests.try_recv().is_err());
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn withdrawing_unpersisted_head_admits_saved_successor_before_late_persistence() {
+        saved_successor_after_unpersisted_head_withdrawal(false).await;
+    }
+
+    #[tokio::test]
+    async fn late_withdrawn_head_persistence_rechecks_saved_successor_admission() {
+        saved_successor_after_unpersisted_head_withdrawal(true).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_interruption_owner_retains_barrier_and_replay_until_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let (entered, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        controller.attach_test_agent(Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(GatedAnswerProvider {
+                    entered,
+                    release: Arc::new(tokio::sync::Semaphore::new(1)),
+                    drained: CancellationToken::new(),
+                })
+                .session_id(&controller.session_id)
+                .shared_memory(Arc::new(controller.memory.clone()))
+                .build()
+                .unwrap(),
+        ));
+        let root = controller.acquire_prompt().unwrap();
+        let original = controller
+            .submit_identified(
+                RunInput::new("keep replay"),
+                InputDelivery::Realtime,
+                "old-steer".into(),
+            )
+            .await
+            .unwrap();
+        let cancellation = controller.begin_user_cancel().unwrap();
+        drop(cancellation);
+        drop(root);
+        assert!(controller.is_busy());
+        assert!(controller.acquire_prompt().is_err());
+        controller
+            .begin_user_cancel()
+            .unwrap()
+            .settle()
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while controller.is_busy() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let projection = controller.projection().await.unwrap();
+        assert_eq!(
+            projection
+                .prompt_commands
+                .iter()
+                .filter(|command| command.text == "keep replay"
+                    && command.command_id != original.id
+                    && command.status == PromptCommandStatus::Completed)
+                .count(),
+            1
+        );
+        let request = requests.try_recv().unwrap();
+        assert!(
+            request
+                .messages
+                .iter()
+                .any(|message| message.model_text().contains("keep replay"))
+        );
+        assert!(requests.try_recv().is_err());
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_retries_failed_interruption_classification_without_replaying() {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let temp = tempfile::tempdir().unwrap();
+            let (controller, runtime) = child_drain_controller(temp.path());
+            let root = controller.acquire_prompt().unwrap();
+            let mut steer = controller
+                .submit_identified(
+                    RunInput::new("retained claim"),
+                    InputDelivery::Realtime,
+                    "claim".into(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+            let cancellation = controller.begin_user_cancel().unwrap();
+            let sessions = temp.path().join("sessions");
+            let saved = temp.path().join("saved-sessions");
+            std::fs::rename(&sessions, &saved).unwrap();
+            std::fs::write(&sessions, "not a directory").unwrap();
+            drop(root);
+            assert!(cancellation.settle().await.is_err());
+            assert!(controller.shutdown().await.is_err());
+            assert!(
+                controller.begin_user_cancel().is_none(),
+                "retirement retains exclusive recovery ownership"
+            );
+            assert_eq!(controller.follow_ups.delivering().len(), 1);
+            assert!(controller.host.lock().await.is_some());
+            std::fs::remove_file(&sessions).unwrap();
+            std::fs::rename(saved, &sessions).unwrap();
+            controller.shutdown().await.unwrap();
+            assert!(!controller.is_busy());
+            assert!(controller.follow_ups.delivering().is_empty());
+            assert!(controller.host.lock().await.is_none());
+            assert_eq!(
+                steer
+                    .completion
+                    .outcome()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            let projection = controller.projection().await.unwrap();
+            assert_eq!(
+                projection
+                    .prompt_commands
+                    .iter()
+                    .filter(|command| command.text == "retained claim"
+                        && command.command_id == "claim"
+                        && command.status == PromptCommandStatus::Cancelled)
+                    .count(),
+                1
+            );
+            assert!(
+                !projection.prompt_commands.iter().any(
+                    |command| command.text == "retained claim" && command.command_id != "claim"
+                )
+            );
+            runtime.shutdown().await.unwrap();
+        })
+        .await
+        .expect("shutdown must report or settle retained recovery, not hang");
+    }
+
+    #[tokio::test]
+    async fn interrupted_replay_persistence_failure_returns_owned_payload() {
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let root = controller.acquire_prompt().unwrap();
+        let input = RunInput::new("keep @review").with_skill(mimir_agent::RunSkill::new(
+            "@review",
+            "review",
+            None,
+            Some(5..12),
+        ));
+        let pending = controller
+            .prepare_submission(
+                input.clone(),
+                InputDelivery::Realtime,
+                "saving-steer".into(),
+            )
+            .unwrap();
+        let cancellation = controller.begin_user_cancel().unwrap();
+        std::fs::write(temp.path().join("sessions"), "not a directory").unwrap();
+        assert!(pending.persist().await.is_err());
+        drop(root);
+        let failure = cancellation.settle().await.unwrap_err();
+        assert_eq!(failure.inputs.len(), 1);
+        assert_eq!(failure.inputs[0].visible_text(), input.visible_text());
+        assert_eq!(failure.inputs[0].skills(), input.skills());
+        assert!(!controller.is_busy());
+        std::fs::remove_file(temp.path().join("sessions")).unwrap();
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]

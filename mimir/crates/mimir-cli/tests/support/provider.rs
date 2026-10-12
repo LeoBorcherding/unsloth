@@ -28,7 +28,12 @@ pub(crate) struct ProviderRequest {
 struct ProviderResponse {
     status: &'static str,
     content_type: &'static str,
-    body: String,
+    body: ProviderBody,
+}
+
+enum ProviderBody {
+    Complete(String),
+    Streaming(Receiver<String>),
 }
 
 impl ProviderRequest {
@@ -37,13 +42,27 @@ impl ProviderRequest {
             .send(ProviderResponse {
                 status,
                 content_type,
-                body: body.to_string(),
+                body: ProviderBody::Complete(body.to_string()),
             })
             .expect("provider request is still active");
     }
 
     pub(crate) fn respond(self, body: &str) {
         self.reply("200 OK", "text/event-stream", body);
+    }
+
+    /// Hold a real SSE connection open between test-controlled frames.
+    /// Dropping the sender closes the response; the socket retains its deadline.
+    pub(crate) fn begin_stream(self) -> Sender<String> {
+        let (send, receive) = mpsc::channel();
+        self.response
+            .send(ProviderResponse {
+                status: "200 OK",
+                content_type: "text/event-stream",
+                body: ProviderBody::Streaming(receive),
+            })
+            .expect("provider request is still active");
+        send
     }
 
     pub(crate) fn fail(self, body: &str) {
@@ -167,12 +186,32 @@ fn serve_provider_connection(mut stream: TcpStream, requests: &Sender<ProviderRe
     let response = receive
         .recv_timeout(IO_DEADLINE)
         .expect("test must answer provider request before deadline");
-    write_http_response(
-        &mut stream,
-        response.status,
-        response.content_type,
-        &response.body,
-    );
+    match response.body {
+        ProviderBody::Complete(body) => {
+            write_http_response(&mut stream, response.status, response.content_type, &body);
+        }
+        ProviderBody::Streaming(chunks) => {
+            stream.set_write_timeout(Some(IO_DEADLINE)).unwrap();
+            if write!(
+                stream,
+                "HTTP/1.1 {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
+                response.status, response.content_type
+            )
+            .is_err()
+            {
+                return;
+            }
+            while let Ok(chunk) = chunks.recv_timeout(IO_DEADLINE) {
+                if stream
+                    .write_all(chunk.as_bytes())
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {

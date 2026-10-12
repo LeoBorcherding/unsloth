@@ -98,6 +98,8 @@ pub(crate) enum PromptInputAction {
     PageUp,
     Previous,
     Submit,
+    Queue,
+    EditQueued,
 }
 
 fn ctrl_c_is_global(surface: InputSurface, key_event: KeyEvent) -> bool {
@@ -417,6 +419,11 @@ fn prompt_action(key_event: KeyEvent) -> UiAction {
         }
         _ if is_newline_key(key_event) => PromptInputAction::InsertNewline,
         (_, KeyCode::Enter) => PromptInputAction::Submit,
+        (modifiers, KeyCode::Tab) if modifiers.is_empty() => PromptInputAction::Queue,
+        (modifiers, KeyCode::Left) if modifiers == KeyModifiers::SHIFT => {
+            PromptInputAction::EditQueued
+        }
+        (modifiers, KeyCode::Up) if modifiers == KeyModifiers::ALT => PromptInputAction::EditQueued,
         (_, KeyCode::BackTab) => PromptInputAction::BackTab,
         (_, KeyCode::Escape) => PromptInputAction::Back,
         (_, KeyCode::Up) => PromptInputAction::Previous,

@@ -14,6 +14,7 @@ use references::{
 };
 
 mod references;
+mod restoration;
 pub(crate) use references::ReferenceToken;
 
 /// Threshold for hiding large pasted text behind a placeholder.
@@ -694,20 +695,19 @@ impl PromptComposer {
         if !self.is_empty() {
             return false;
         }
-        let Some(draft) = submitted.draft.as_ref() else {
-            self.replace_text(submitted.text());
-            return true;
-        };
-        self.set_draft(draft);
+        if let Some(draft) = submitted.draft.as_ref() {
+            self.set_draft(draft);
+        } else {
+            self.prepend_run_input(&submitted.clone().into_agent_input());
+        }
         self.history_index = None;
         self.draft_before_history = None;
         true
     }
 
     pub(crate) fn retain_submission(&mut self, submitted: &SubmittedPrompt) {
-        let draft = submitted.draft.clone().unwrap_or_else(|| PromptDraft {
-            text: submitted.text().to_string(),
-            atoms: Vec::new(),
+        let draft = submitted.draft.clone().unwrap_or_else(|| {
+            restoration::restore_draft(&submitted.clone().into_agent_input(), "")
         });
         if self.history.last() != Some(&draft) {
             self.history.push(draft);

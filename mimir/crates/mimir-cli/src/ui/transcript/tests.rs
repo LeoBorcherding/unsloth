@@ -1528,8 +1528,9 @@ async fn transcript_viewport_renders_streaming_thinking_disclosure() {
         .position(|line| line.contains("Thinking"))
         .expect("streaming thinking disclosure should render");
     assert_eq!(
-        rendered.get(thinking_index + 1).map(String::as_str),
-        Some("")
+        rendered.len(),
+        thinking_index + 1,
+        "the thinking cell must not add a trailing row that disappears on stop"
     );
 }
 
@@ -1703,6 +1704,151 @@ fn live_empty_subsecond_thinking_renders_nothing() {
     .collect::<Vec<_>>();
 
     assert_eq!(rendered, ["answer"]);
+}
+
+#[tokio::test]
+async fn thinking_stop_keeps_transcript_height_and_viewport_anchor() {
+    for width in [80, 24, 16] {
+        for details in [false, true] {
+            let mut app = App::new();
+            app.state.transcript.replace_history(&[Message::user(
+                "A stable history row\nAnother stable history row\nOne more history row",
+            )]);
+            app.state.view.begin_stream();
+            stream_thinking(
+                &mut app,
+                0,
+                "**Checking context**\n\nReasoning stays expanded when requested.",
+                ThinkingKind::Summary,
+            );
+            if details {
+                app.state.toggle_details();
+            }
+            let mut cache = TranscriptRenderCache::default();
+            let height = super::transcript_total_height(&app, width, &mut cache);
+            let active =
+                prepare_transcript_viewport(&app, width, &mut cache, height.saturating_sub(4), 4);
+            app.state
+                .apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 });
+            let height = super::transcript_total_height(&app, width, &mut cache);
+            let stopped =
+                prepare_transcript_viewport(&app, width, &mut cache, height.saturating_sub(4), 4);
+            assert_eq!(
+                active.total_height, stopped.total_height,
+                "stopping thinking must not remove a transcript row: width={width}, details={details}"
+            );
+            assert_eq!(active.first_line, stopped.first_line);
+            assert_eq!(active.visible_lines.len(), stopped.visible_lines.len());
+            assert!(app.state.commit_assistant());
+            app.state.view.finish_stream();
+            let committed =
+                prepare_transcript_viewport(&app, width, &mut cache, stopped.first_line, 4);
+            assert_eq!(stopped.total_height, committed.total_height);
+            assert_eq!(stopped.first_line, committed.first_line);
+        }
+    }
+}
+
+#[tokio::test]
+async fn rendered_thinking_stop_preserves_history_rows() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    for (width, height) in [(80, 24), (40, 24), (24, 18)] {
+        let mut app = App::new();
+        app.state
+            .transcript
+            .replace_history(&[Message::user("history alpha\nhistory beta\nhistory gamma")]);
+        app.state.view.begin_stream();
+        stream_thinking(&mut app, 0, "late summary", ThinkingKind::Summary);
+        let area = Rect::new(0, 0, width, height);
+        let mut active = Buffer::empty(area);
+        crate::ui::render_app_for_test(&mut app, area, &mut active);
+        app.state
+            .apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 });
+        let mut stopped = Buffer::empty(area);
+        crate::ui::render_app_for_test(&mut app, area, &mut stopped);
+        let rows = |buffer: &Buffer| {
+            (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let active = rows(&active);
+        let stopped = rows(&stopped);
+        let thinking_row = active
+            .iter()
+            .position(|row| row.contains("Thinking"))
+            .unwrap();
+        let thought_row = stopped
+            .iter()
+            .position(|row| row.contains("Thought"))
+            .unwrap();
+        assert_eq!(thinking_row, thought_row, "width={width}");
+        for text in ["history alpha", "history beta", "history gamma"] {
+            let before = active.iter().position(|row| row.contains(text)).unwrap();
+            let after = stopped.iter().position(|row| row.contains(text)).unwrap();
+            assert_eq!(before, after, "{text} moved at width={width}");
+        }
+        println!("THINKING_FRAME {width}x{height}\n{}", active.join("\n"));
+        println!("THOUGHT_FRAME {width}x{height}\n{}", stopped.join("\n"));
+    }
+}
+
+#[test]
+fn late_thinking_header_shows_visible_time_then_total_reasoning_duration() {
+    let mut thinking = ThinkingPart::streaming(
+        "summary",
+        ThinkingKind::Summary,
+        Instant::now().checked_sub(Duration::from_secs(10)).unwrap(),
+    );
+    let mut parts = vec![TurnPart::Thinking(thinking.clone())];
+    let mut cache = PartsRenderCache::default();
+    let (live, _) = render_live_parts_segments_with_cache(
+        &parts,
+        80,
+        ToolOutputMode::Preview,
+        false,
+        ThinkingState::Streaming,
+        &mut cache,
+    );
+    assert_eq!(line_text(&live[0].lines[0]), "∴︎ Thinking... (0s)");
+    let refreshed = super::turn::render_active_thinking_segment(&parts, 80).unwrap();
+    assert_eq!(line_text(&refreshed[0]), "∴︎ Thinking... (0s)");
+    thinking.finish();
+    parts[0] = TurnPart::Thinking(thinking);
+    let (stopped, _) = render_live_parts_segments_with_cache(
+        &parts,
+        80,
+        ToolOutputMode::Preview,
+        false,
+        ThinkingState::Streaming,
+        &mut cache,
+    );
+    assert_eq!(line_text(&stopped[0].lines[0]), "∴︎ Thought for 10s");
+}
+
+#[test]
+fn thinking_header_is_one_row_at_narrow_widths_in_both_states() {
+    for width in [1, 8, 16, 24, 80] {
+        for state in [ThinkingState::Streaming, ThinkingState::Complete] {
+            let lines = TranscriptCell::Thinking {
+                content: "private reasoning",
+                state,
+                expanded: false,
+                elapsed_secs: 600,
+                animation_tick: 0,
+            }
+            .display_lines(width);
+            assert_eq!(
+                lines.len(),
+                1,
+                "thinking is a compact status row: width={width}"
+            );
+            assert!(lines[0].line.width() <= usize::from(width));
+        }
+    }
 }
 
 #[test]

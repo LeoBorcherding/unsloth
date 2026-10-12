@@ -368,7 +368,7 @@ pub(super) fn render_active_thinking_segment(
     thinking.is_active().then(|| {
         Arc::from(active_thinking_header_lines(
             width,
-            thinking.duration_ms() / 1_000,
+            thinking.display_elapsed_secs(),
             thinking.animation_tick(),
         ))
     })
@@ -504,7 +504,7 @@ fn render_part_segments(
                 TurnPart::Thinking(thinking) if render_active_thinking => active_thinking_segments(
                     &thinking.content,
                     details,
-                    thinking.duration_ms(),
+                    thinking.display_elapsed_secs(),
                     thinking.animation_tick(),
                     width,
                 ),
@@ -513,7 +513,7 @@ fn render_part_segments(
                         &thinking.content,
                         thinking.is_active(),
                         details,
-                        thinking.duration_ms(),
+                        thinking.display_elapsed_secs(),
                         thinking.animation_tick(),
                         width,
                     ))]
@@ -551,16 +551,11 @@ fn render_part_segments(
         if is_tool {
             fold_thought(&mut part_segments, &mut folded_thought_ms, width);
         }
-        let rendered_active_thinking =
-            render_active_thinking && part_segments_have_lines(&part_segments);
         if part_segments_have_lines(&part_segments) {
             let part_start = push_part_segments(&mut segments, &mut rendered_part, part_segments);
             if render_active_thinking {
                 active_thinking_segment = part_start;
             }
-        }
-        if rendered_active_thinking {
-            push_segment_gap_if_needed(&mut segments);
         }
         index = index.saturating_add(1);
     }
@@ -608,7 +603,7 @@ fn thought_placement(
 }
 
 fn thought_row(duration_ms: u64, width: u16) -> RenderedSegment {
-    thinking_lines("", false, false, duration_ms, 0, width).into()
+    thinking_lines("", false, false, duration_ms / 1_000, 0, width).into()
 }
 
 /// Right-aligns folded thinking time, `∴ 5s`, on the first rendered row when it fits.
@@ -640,12 +635,12 @@ fn fold_thought(segments: &mut [RenderedSegment], folded_ms: &mut Option<u64>, w
 fn active_thinking_segments(
     content: &str,
     expanded: bool,
-    duration_ms: u64,
+    elapsed_secs: u64,
     animation_tick: u64,
     width: u16,
 ) -> Vec<RenderedSegment> {
-    let header = active_thinking_header_lines(width, duration_ms / 1_000, animation_tick);
-    let mut lines = thinking_lines(content, true, expanded, duration_ms, animation_tick, width);
+    let header = active_thinking_header_lines(width, elapsed_secs, animation_tick);
+    let mut lines = thinking_lines(content, true, expanded, elapsed_secs, animation_tick, width);
     let body = lines.split_off(header.len().min(lines.len()));
     let mut segments = vec![RenderedSegment::from(header)];
     if !body.is_empty() {
@@ -658,7 +653,7 @@ fn thinking_lines(
     content: &str,
     is_active: bool,
     expanded: bool,
-    duration_ms: u64,
+    elapsed_secs: u64,
     animation_tick: u64,
     width: u16,
 ) -> Vec<LinkedLine> {
@@ -670,7 +665,7 @@ fn thinking_lines(
             ThinkingState::Complete
         },
         expanded,
-        elapsed_secs: duration_ms / 1_000,
+        elapsed_secs,
         animation_tick,
     }
     .display_lines(width)

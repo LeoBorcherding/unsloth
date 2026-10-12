@@ -2,6 +2,65 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
+async fn accepted_follow_ups_are_registered_before_the_persistence_task_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = crate::session::SessionConfig::with_id(temp.path(), "synchronous-follow-ups");
+    config.dir = temp.path().join("sessions");
+    config.agent_dir = temp.path().join("agent");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    let controller = app.controller().clone();
+    let lease = controller.acquire_prompt().unwrap();
+    app.enqueue_follow_up(
+        prompt_submission("ordinary input"),
+        crate::runtime::controller::InputDelivery::FollowUp,
+    );
+    app.enqueue_follow_up(
+        prompt_submission("live input"),
+        crate::runtime::controller::InputDelivery::Realtime,
+    );
+    // No await: neither spawned persistence task can have been polled yet.
+    assert_eq!(controller.follow_ups.pending_inputs().len(), 2);
+    let withdrawn = controller.withdraw_latest_follow_up().unwrap();
+    assert_eq!(withdrawn.visible_text(), "ordinary input");
+    assert_eq!(
+        controller.follow_ups.pending_guidance()[0].visible_text(),
+        "live input"
+    );
+    app.cancel_pending_follow_ups().await;
+    app.drain_follow_up_submissions().await;
+    assert!(controller.follow_ups.pending_inputs().is_empty());
+    drop(lease);
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejected_admission_preserves_the_rich_submission_and_newer_draft() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = crate::session::SessionConfig::with_id(temp.path(), "closed-follow-up");
+    config.dir = temp.path().join("sessions");
+    config.agent_dir = temp.path().join("agent");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    app.controller().shutdown().await.unwrap();
+    app.state.insert_str("rejected input ");
+    app.state.insert_image(test_image_source("rejected-image"));
+    let original = app.state.prompt.submit().unwrap();
+    app.state.insert_str("newer draft");
+    app.enqueue_follow_up(
+        original.clone(),
+        crate::runtime::controller::InputDelivery::Realtime,
+    );
+    assert_eq!(app.state.prompt.text(), "newer draft");
+    assert!(app.pending_follow_up_submissions.is_empty());
+    assert!(app.state.transcript.pending_inputs().is_empty());
+    assert_eq!(app.failed_follow_ups[0].1, original);
+    app.state.prompt.clear();
+    app.restore_failed_follow_up();
+    assert_eq!(app.state.prompt.prepare_submission().unwrap(), original);
+    assert_eq!(app.state.prompt.image_count(), 1);
+    assert!(app.failed_follow_ups.is_empty());
+}
+
+#[tokio::test]
 async fn steering_submission_releases_ownership_in_either_receipt_order() {
     for (receipt_first, apply_before_receipt) in [(true, false), (false, false), (false, true)] {
         let temp = tempfile::tempdir().unwrap();
@@ -11,7 +70,10 @@ async fn steering_submission_releases_ownership_in_either_receipt_order() {
         let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
         let controller = app.controller().clone();
         let lease = controller.acquire_prompt().unwrap();
-        app.enqueue_realtime_follow_up(prompt_submission("receipt order guidance"));
+        app.enqueue_follow_up(
+            prompt_submission("receipt order guidance"),
+            crate::runtime::controller::InputDelivery::Realtime,
+        );
         let id = app
             .pending_follow_up_submissions
             .keys()
@@ -85,7 +147,10 @@ async fn lost_acceptance_does_not_retain_submission_or_lose_queued_preview() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
     let controller = app.controller().clone();
     let lease = controller.acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("keep this exact queued guidance"));
+    app.enqueue_follow_up(
+        prompt_submission("keep this exact queued guidance"),
+        crate::runtime::controller::InputDelivery::Realtime,
+    );
     let id = app
         .pending_follow_up_submissions
         .keys()
@@ -157,7 +222,7 @@ async fn failed_steering_preserves_attachments_and_does_not_replace_a_newer_draf
     let saved = temp.path().join("saved");
     std::fs::rename(temp.path().join("sessions"), &saved).unwrap();
     std::fs::write(temp.path().join("sessions"), "not a directory").unwrap();
-    app.enqueue_realtime_follow_up(prompt);
+    app.enqueue_follow_up(prompt, crate::runtime::controller::InputDelivery::Realtime);
     app.state.insert_str("newer draft");
     tokio::time::timeout(Duration::from_secs(2), async {
         while !app.pending_follow_up_submissions.is_empty() {

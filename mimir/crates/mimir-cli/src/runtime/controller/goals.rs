@@ -4,6 +4,198 @@ use super::SessionController;
 use crate::commands::GoalCommand;
 use mimir_agent::RunInput;
 
+/// Owns the gap between an immediate interrupt and settled root/child cleanup.
+/// Admission remains closed while its cancelled receipts and replacement turns save.
+#[must_use = "retain cancellation and await settle before releasing its owner"]
+pub(crate) struct UserCancellation {
+    controller: Arc<SessionController>,
+    interruption: Option<InterruptedTurn>,
+}
+
+pub(super) struct InterruptedTurn {
+    request_id: String,
+    goal_id: Option<mimir_types::GoalId>,
+    steers: Vec<RunInput>,
+    queued_inputs: Vec<RunInput>,
+    replay: std::collections::VecDeque<RunInput>,
+    completion: Option<super::commands::RequestCompletion>,
+}
+
+#[derive(Default)]
+pub(super) enum UserCancellationState {
+    #[default]
+    Idle,
+    Settling,
+    /// Storage failed before a claimed input's delivery could be classified.
+    /// Keep its owner and admission barrier until retry or awaited shutdown.
+    Recovery(InterruptedTurn),
+}
+
+impl UserCancellationState {
+    pub(super) fn is_pending(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    pub(super) fn is_settling(&self) -> bool {
+        matches!(self, Self::Settling)
+    }
+}
+
+impl InterruptedTurn {
+    async fn settle_root(&mut self, controller: &SessionController) -> Vec<String> {
+        let pause = async {
+            let locked = controller.host.lock().await;
+            let Some(host) = locked.as_ref() else {
+                return Ok(());
+            };
+            if self.goal_id.as_ref().is_some_and(|id| {
+                host.session()
+                    .goal_record()
+                    .is_some_and(|record| &record.id == id)
+            }) {
+                host.session()
+                    .pause_goal_for_manual_cancel()
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            controller.publish_presentation(host);
+            Ok::<_, String>(())
+        }
+        .await;
+        // Persistence errors cannot skip child withdrawal or root settlement.
+        let (persistence, children) = tokio::join!(
+            controller.flush_cancelled_requests(),
+            controller.settle_goal_children(),
+        );
+        loop {
+            let idle = controller.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if controller
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned")
+                .active_request
+                .as_deref()
+                != Some(self.request_id.as_str())
+            {
+                break;
+            }
+            idle.await;
+        }
+        // The driver may have failed before classifying or settling a claim.
+        // Retry under the same interruption barrier, never under a successor.
+        let claims = controller
+            .settle_claimed_steering(&Ok(super::PromptOutcome::new(
+                mimir_types::StopReason::Cancelled,
+            )))
+            .await;
+        let root_error = if let Some(mut completion) = self.completion.take()
+            && completion.is_finished()
+        {
+            match completion.outcome().await {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+        [
+            pause.err(),
+            persistence.err(),
+            children.err(),
+            claims.err(),
+            root_error,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct UserCancellationFailure {
+    pub(crate) message: String,
+    pub(crate) inputs: Vec<RunInput>,
+}
+
+impl UserCancellation {
+    pub(crate) fn take_queued_inputs(&mut self) -> Vec<RunInput> {
+        std::mem::take(
+            &mut self
+                .interruption
+                .as_mut()
+                .expect("owned interruption")
+                .queued_inputs,
+        )
+    }
+
+    pub(crate) async fn settle(mut self) -> Result<(), UserCancellationFailure> {
+        let interruption = self.interruption.as_mut().expect("owned interruption");
+        let errors = interruption.settle_root(&self.controller).await;
+        interruption.replay.extend(
+            self.controller
+                .follow_ups
+                .take_interrupted_claims()
+                .into_iter()
+                .chain(std::mem::take(&mut interruption.steers))
+                .map(|input| {
+                    input
+                        .with_prompt_intent(mimir_types::PromptIntent::Fresh)
+                        .with_task_intent(mimir_types::TaskIntent::Task)
+                })
+                .chain(std::mem::take(&mut interruption.queued_inputs)),
+        );
+        if !errors.is_empty() {
+            // Unknown claims keep their original IDs and owner for retry. Only
+            // inputs already classified as unapplied may return to the composer.
+            let inputs = std::mem::take(&mut interruption.replay).into();
+            if self.controller.follow_ups.delivering().is_empty() {
+                self.interruption.take();
+            }
+            return Err(UserCancellationFailure {
+                message: errors.join("; "),
+                inputs,
+            });
+        }
+        // Keep unsaved replay in the owner even if this wait is dropped. Root
+        // completion preceded this barrier; fresh IDs isolate late callbacks.
+        while let Some(input) = interruption.replay.front().cloned() {
+            if let Err(error) = self
+                .controller
+                .submit(input, super::InputDelivery::FollowUp)
+                .await
+            {
+                let inputs = std::mem::take(&mut interruption.replay).into();
+                self.interruption.take();
+                return Err(UserCancellationFailure {
+                    message: error.to_string(),
+                    inputs,
+                });
+            }
+            interruption.replay.pop_front();
+        }
+        self.interruption.take();
+        Ok(())
+    }
+}
+
+impl Drop for UserCancellation {
+    fn drop(&mut self) {
+        self.controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .user_cancellation = self
+            .interruption
+            .take()
+            .map_or(UserCancellationState::Idle, UserCancellationState::Recovery);
+        self.controller.idle.notify_waiters();
+        self.controller.start_next();
+    }
+}
+
 pub(crate) struct GoalCommandResult {
     pub(super) record: Option<mimir_types::GoalRecord>,
     pub(super) request_id: Option<String>,
@@ -156,21 +348,82 @@ impl SessionController {
         result
     }
 
-    pub(crate) async fn cancel_from_user(&self) -> Result<(), String> {
-        let result = if let Some(host) = self.host.lock().await.as_ref() {
-            if host.session().active_stream_goal_id().is_some() {
-                host.session()
-                    .pause_goal_for_manual_cancel()
-                    .await
-                    .map_err(|error| error.to_string())
-            } else {
-                Ok(())
-            }
-        } else {
-            Ok(())
-        };
-        self.cancel();
-        self.settle_goal_children().await?;
-        result
+    /// Request cancellation without executor/journal awaits. The returned owner
+    /// must be retained and settled before transition or shutdown.
+    pub(crate) fn begin_user_cancel(self: &Arc<Self>) -> Option<UserCancellation> {
+        let subagents = self
+            .subagents
+            .lock()
+            .expect("Session subagent mutex poisoned");
+        let mut lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        if lifecycle.retiring || lifecycle.user_cancellation.is_settling() {
+            return None;
+        }
+        if let UserCancellationState::Recovery(interruption) =
+            std::mem::take(&mut lifecycle.user_cancellation)
+        {
+            lifecycle.user_cancellation = UserCancellationState::Settling;
+            return Some(UserCancellation {
+                controller: self.clone(),
+                interruption: Some(interruption),
+            });
+        }
+        let request_id = lifecycle.active_request.clone()?;
+        let completion = Some(self.observe_request_completion(&request_id));
+        let goal_id = self.presentation().stream_goal.clone();
+        lifecycle.user_cancellation = UserCancellationState::Settling;
+        {
+            let mut commands = self
+                .command_lifetime
+                .lock()
+                .expect("command lifetime mutex poisoned");
+            commands.cancel();
+            *commands = tokio_util::sync::CancellationToken::new();
+        }
+        subagents.stop_all();
+        let token = self
+            .prompt_cancel
+            .lock()
+            .expect("prompt cancellation mutex poisoned");
+        let inputs = self.follow_ups.interrupt_pending(&token);
+        if let Some(stream) = self
+            .stream_control
+            .lock()
+            .expect("session stream control mutex poisoned")
+            .as_ref()
+        {
+            stream.cancel();
+        }
+        let (steers, queued_inputs) = inputs.into_iter().partition(|input| {
+            input.prompt_intent() == mimir_types::PromptIntent::RealtimeFollowUp
+        });
+        Some(UserCancellation {
+            controller: self.clone(),
+            interruption: Some(InterruptedTurn {
+                request_id,
+                goal_id,
+                steers,
+                queued_inputs,
+                replay: std::collections::VecDeque::new(),
+                completion,
+            }),
+        })
+    }
+
+    pub(crate) fn request_is_cancelled(&self, request_id: Option<&str>) -> bool {
+        let lifecycle = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        request_id.is_some()
+            && lifecycle.active_request.as_deref() == request_id
+            && self
+                .prompt_cancel
+                .lock()
+                .expect("prompt cancellation mutex poisoned")
+                .is_cancelled()
     }
 }

@@ -236,7 +236,8 @@ impl StreamAccumulator {
         }
     }
 
-    /// Build the final completion response.
+    /// Build the final completion response with block content, including an empty
+    /// block list when no output arrived. Journals retain this assistant shape.
     ///
     /// # Errors
     ///
@@ -256,11 +257,7 @@ impl StreamAccumulator {
                 self.stop_reason = Some(StopReason::Error);
             }
         }
-        let content = if content_blocks.is_empty() {
-            MessageContent::Text(String::new())
-        } else {
-            MessageContent::Blocks(content_blocks)
-        };
+        let content = MessageContent::Blocks(content_blocks);
         let mut provider_data = serde_json::Map::new();
         if let Some(id) = self.message_id.filter(|id| !id.is_empty()) {
             provider_data.insert("providerMessageId".to_string(), id.into());
@@ -544,6 +541,27 @@ mod tests {
                 "partial JSON: {partial_json}"
             );
         }
+    }
+
+    #[test]
+    fn empty_cancelled_response_serializes_as_assistant_blocks() {
+        let response = StreamAccumulator::new()
+            .into_cancelled_response("test-model")
+            .unwrap();
+        assert_eq!(response.stop_reason, StopReason::Cancelled);
+        let wire = serde_json::to_value(&response.message).unwrap();
+        assert_eq!(wire["role"], "assistant");
+        assert_eq!(wire["model"], "test-model");
+        assert_eq!(wire["stopReason"], "cancelled");
+        assert_eq!(
+            wire["usage"],
+            serde_json::to_value(&response.usage).unwrap()
+        );
+        assert_eq!(
+            wire["content"],
+            serde_json::json!([]),
+            "cancelled assistant payload: {wire}"
+        );
     }
 
     #[test]

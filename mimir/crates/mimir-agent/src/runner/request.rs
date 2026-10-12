@@ -459,7 +459,7 @@ pub(super) fn cancelled_response(model: &str) -> CompletionResponse {
     let usage = Usage::default();
     CompletionResponse {
         message: Message::assistant_with_metadata(
-            MessageContent::Text(String::new()),
+            MessageContent::Blocks(Vec::new()),
             MessageMetadata {
                 model: Some(model.to_string()),
                 usage: Some(usage.clone()),

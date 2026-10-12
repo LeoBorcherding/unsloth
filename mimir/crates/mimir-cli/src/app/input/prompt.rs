@@ -37,8 +37,15 @@ impl App {
         self.apply_prompt_effect(effect).await;
     }
 
-    async fn submit_current_input(&mut self) {
+    async fn submit_current_input(&mut self, queue: bool) {
         self.disarm_quit();
+        if queue && self.state.is_shell_mode() {
+            self.state.apply_prompt_edit(TextEdit::new(
+                crate::state::TextEditKey::Tab,
+                crate::state::TextEditModifiers::new(false, false, false),
+            ));
+            return;
+        }
         if self.state.view.is_streaming && self.state.plan.review_finalization_pending() {
             return;
         }
@@ -62,7 +69,20 @@ impl App {
                 self.run_user_shell(prompt.text());
             } else {
                 self.state.commit_input_submission(&prompt);
-                if self.controller().is_busy() {
+                if queue
+                    && (self.controller().is_busy() || self.controller().has_queued_inputs())
+                    && self
+                        .controller()
+                        .command_snapshot()
+                        .ok()
+                        .and_then(|catalog| catalog.accept(prompt.text()))
+                        .is_none()
+                {
+                    self.enqueue_follow_up(
+                        prompt,
+                        crate::runtime::controller::InputDelivery::FollowUp,
+                    );
+                } else if self.controller().is_busy() {
                     self.submit_prompt(prompt).await;
                 } else {
                     self.events.send(AppEvent::SubmitInput(prompt));
@@ -159,7 +179,9 @@ impl App {
                 self.state.insert_prompt_newline();
                 self.state.mentions.close();
             }
-            Effect::Submit => self.submit_current_input().await,
+            Effect::Submit => self.submit_current_input(false).await,
+            Effect::Queue => self.submit_current_input(true).await,
+            Effect::EditQueued => self.edit_latest_follow_up().await,
 
             Effect::PasteClipboard => self.paste_from_clipboard(),
             Effect::HistoryPrevious => {
@@ -256,7 +278,7 @@ impl App {
             PromptInputAction::Previous | PromptInputAction::BackTab => {
                 self.state.mentions.select_previous();
             }
-            PromptInputAction::Submit => self.accept_mention_selection(),
+            PromptInputAction::Submit | PromptInputAction::Queue => self.accept_mention_selection(),
             PromptInputAction::Back => self.state.mentions.close(),
             PromptInputAction::OpenCommandMenu => {
                 self.state.apply_prompt_edit(TextEdit::plain_char('/'));
@@ -295,6 +317,7 @@ impl App {
                 self.state.mentions.close();
             }
             PromptInputAction::Interrupt
+            | PromptInputAction::EditQueued
             | PromptInputAction::OpenLatestTranscript
             | PromptInputAction::PasteClipboard
             | PromptInputAction::PageDown
@@ -663,6 +686,8 @@ enum Effect {
     ScrollToTop,
     ScrollUp(u16),
     Submit,
+    Queue,
+    EditQueued,
 }
 
 fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
@@ -694,6 +719,8 @@ fn prompt_effect(state: DispatchState, action: PromptInputAction) -> Effect {
 
         PromptInputAction::InsertNewline => Effect::InsertNewline,
         PromptInputAction::Submit => Effect::Submit,
+        PromptInputAction::Queue => Effect::Queue,
+        PromptInputAction::EditQueued => Effect::EditQueued,
         PromptInputAction::Previous if state.can_browse_history() => Effect::HistoryPrevious,
         PromptInputAction::Next if state.is_browsing_history() => Effect::HistoryNext,
         PromptInputAction::Previous if state.scrolls_with_line_navigation() => Effect::ScrollUp(1),

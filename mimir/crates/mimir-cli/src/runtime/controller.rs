@@ -5,6 +5,7 @@ pub(crate) use commands::{
 };
 mod extensions;
 mod goals;
+pub(crate) use goals::UserCancellationFailure;
 mod open;
 mod plan;
 mod plugin;
@@ -136,6 +137,8 @@ struct ControllerLifecycle {
     retiring: bool,
     configuring: bool,
     active_request: Option<String>,
+    /// User interruption owns a cleanup/replay barrier independent of root execution.
+    user_cancellation: goals::UserCancellationState,
 }
 
 impl ControllerLifecycle {
@@ -146,7 +149,7 @@ impl ControllerLifecycle {
         if self.configuring {
             return Err("extensions are being applied; retry when application finishes".into());
         }
-        if self.active_request.is_some() {
+        if self.active_request.is_some() || self.user_cancellation.is_pending() {
             return Err(String::from("a prompt is already active for this session"));
         }
         self.active_request = Some(id);
@@ -164,7 +167,7 @@ impl ControllerLifecycle {
         if self.retiring {
             Err(String::from("session is retiring"))
         } else {
-            Ok(self.active_request.is_some())
+            Ok(self.active_request.is_some() || self.user_cancellation.is_pending())
         }
     }
 
@@ -1320,14 +1323,15 @@ impl SessionController {
             let idle = self.idle.notified();
             tokio::pin!(idle);
             idle.as_mut().enable();
-            if self
-                .lifecycle
-                .lock()
-                .expect("session lifecycle mutex poisoned")
-                .active_request
-                .is_none()
             {
-                break;
+                let lifecycle = self
+                    .lifecycle
+                    .lock()
+                    .expect("session lifecycle mutex poisoned");
+                if lifecycle.active_request.is_none() && !lifecycle.user_cancellation.is_settling()
+                {
+                    break;
+                }
             }
             idle.await;
         }
@@ -1351,6 +1355,12 @@ impl SessionController {
             .lock()
             .expect("session lease mutex poisoned")
             .take();
+        // Failed interruption recovery is owned by the controller too. Its
+        // claims were classified and settled above before resources closed.
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .user_cancellation = goals::UserCancellationState::Idle;
         Ok(())
     }
 }

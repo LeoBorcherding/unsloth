@@ -97,6 +97,7 @@ impl AppState {
         changed
     }
 
+    #[cfg(test)]
     pub fn push_pending_input(
         &mut self,
         command_id: impl Into<String>,
@@ -312,12 +313,6 @@ impl AppState {
         self.clear_active_user_requests();
         self.commit_assistant();
         self.view.finish_stream();
-    }
-
-    pub fn finish_prompt_only_stream_rewind(&mut self, prompt: &str) {
-        self.transcript.rewind_unpersisted_user_turn(prompt);
-        self.view.finish_stream();
-        self.scroll_to_bottom();
     }
 
     #[cfg(test)]

@@ -38,25 +38,11 @@ impl App {
             .map(str::to_owned)
     }
 
-    #[cfg(test)]
-    pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
-        self.handle_key_events_at(key_event, std::time::Instant::now())
-            .await
-    }
-
-    pub(super) async fn handle_key_events_at(
+    pub(super) async fn handle_key_events(
         &mut self,
         key_event: KeyEvent,
-        received_at: std::time::Instant,
     ) -> color_eyre::Result<()> {
         self.refresh_command_availability();
-        if key_event.code != KeyCode::Escape
-            || self.rewind_escape_at.is_some_and(|first| {
-                received_at.saturating_duration_since(first) > std::time::Duration::from_millis(300)
-            })
-        {
-            self.rewind_escape_at = None;
-        }
         let Some(input) = broker::key_input(key_event) else {
             return Ok(());
         };
@@ -79,7 +65,6 @@ impl App {
         }
         let shortcut = self.tui_broker().shortcut_command(&input);
         let Some(target) = self.route_tui_input(input).await else {
-            self.rewind_escape_at = None;
             return Ok(());
         };
         if target == mimir_plugin::HostFocus::Composer
@@ -97,7 +82,6 @@ impl App {
             return Ok(());
         }
         if target == mimir_plugin::HostFocus::Goal && self.handle_goal_view_key(key_event).await {
-            self.rewind_escape_at = None;
             return Ok(());
         }
 
@@ -123,17 +107,18 @@ impl App {
                     .transcript
                     .active_user_request()
                     .is_some_and(crate::state::ActiveRequest::notes_visible),
+                InputSurface::Prompt => self.state.mentions.is_active(),
                 _ => false,
             };
 
-        if local_escape {
-            self.rewind_escape_at = None;
-        }
         if key_event.code == KeyCode::Escape && !local_escape && self.stream_escape_is_available() {
-            self.handle_stream_escape(received_at).await?;
+            self.handle_stream_escape();
             return Ok(());
         }
-        if key_event.code == KeyCode::Escape && self.state.view.text_selection.clear() {
+        if key_event.code == KeyCode::Escape
+            && !local_escape
+            && self.state.view.text_selection.clear()
+        {
             self.state.request_redraw();
             return Ok(());
         }
@@ -281,15 +266,6 @@ impl App {
     }
 
     async fn route_mouse_event(&mut self, mouse_event: MouseEvent, received_at: Instant) {
-        if matches!(
-            mouse_event.kind,
-            MouseEventKind::Down(_)
-                | MouseEventKind::Drag(_)
-                | MouseEventKind::ScrollUp
-                | MouseEventKind::ScrollDown
-        ) {
-            self.rewind_escape_at = None;
-        }
         if self
             .route_tui_input(broker::pointer_input(mouse_event))
             .await
@@ -563,7 +539,6 @@ impl App {
     }
 
     pub(super) async fn handle_paste(&mut self, text: &str) {
-        self.rewind_escape_at = None;
         if self
             .route_tui_input(mimir_plugin::TuiInput::Paste(text.to_string()))
             .await

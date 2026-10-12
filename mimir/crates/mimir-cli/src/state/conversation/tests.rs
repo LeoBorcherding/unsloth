@@ -685,6 +685,36 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
 }
 
 #[test]
+fn thinking_display_clock_advances_and_settles_without_losing_prelude() {
+    let mut thinking = ThinkingPart::streaming(
+        "late summary",
+        ThinkingKind::Summary,
+        Instant::now()
+            .checked_sub(std::time::Duration::from_secs(10))
+            .unwrap(),
+    );
+    assert_eq!(thinking.display_elapsed_secs(), 0);
+    assert!(thinking.duration_ms() >= 10_000);
+    thinking.observed_at = Instant::now().checked_sub(std::time::Duration::from_secs(3));
+    assert_eq!(thinking.display_elapsed_secs(), 3);
+    assert!(thinking.animation_tick() >= 180);
+    assert!(thinking.duration_ms() >= 13_000);
+    thinking.finish();
+    let duration_ms = thinking.duration_ms();
+    assert!(!thinking.is_active());
+    assert!(thinking.is_stopped());
+    assert_eq!(thinking.display_elapsed_secs(), 13);
+    assert_eq!(thinking.animation_tick(), 0);
+    thinking.settle();
+    thinking.finish();
+    assert_eq!(
+        thinking.duration_ms(),
+        duration_ms,
+        "settling is idempotent"
+    );
+}
+
+#[test]
 fn empty_subsecond_thinking_is_hidden() {
     let signed_thinking = |duration_ms| ContentBlock::Thinking {
         thinking: String::new(),

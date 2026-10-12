@@ -465,6 +465,7 @@ async fn failed_session_resume_preserves_the_current_worker_result() {
     app.pending_transition = Some(transition::PendingTransition {
         id: request_id,
         task: tokio::spawn(async {}),
+        ready_result: None,
     });
     app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot(
@@ -487,7 +488,10 @@ async fn realtime_preview_is_immediate_while_the_host_is_locked() {
     let controller = app.controller().clone();
     let lease = controller.acquire_prompt().unwrap();
     let host = controller.host_for_test_async().await;
-    app.enqueue_realtime_follow_up(prompt_submission("queued under lock"));
+    app.enqueue_follow_up(
+        prompt_submission("queued under lock"),
+        crate::runtime::controller::InputDelivery::Realtime,
+    );
     assert_eq!(
         app.state
             .transcript
@@ -822,6 +826,7 @@ async fn session_picker_does_not_own_accepted_follow_up_execution() {
     app.pending_transition = Some(transition::PendingTransition {
         id: 1,
         task: tokio::spawn(async {}),
+        ready_result: None,
     });
     drop(occupied);
     drain_until_idle(&mut app).await;

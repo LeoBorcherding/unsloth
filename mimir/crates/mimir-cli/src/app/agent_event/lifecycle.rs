@@ -26,10 +26,9 @@ impl App {
         }
 
         self.state.end_parent_agent_execution();
-        if self.continue_stream_rewind_after_cancel() || self.finish_agent_turn_cancel() {
+        if self.state.view.is_cancelling_stream() && self.controller().is_busy() {
             return;
         }
-        self.mark_agent_turn_cancelled();
         self.state.plan.restore_review_after_revision();
         self.subagent_wait_eligible = false;
         self.state.transcript.set_subagent_waiting(0);
@@ -49,16 +48,10 @@ impl App {
 
     fn complete_agent_run(&mut self, output: &mimir_agent::AgentOutput) {
         self.subagent_wait_eligible = output.stop_reason == mimir_types::StopReason::EndTurn;
-
-        if self.continue_stream_rewind_after_cancel() {
+        if self.state.view.is_cancelling_stream() && self.controller().is_busy() {
             return;
         }
         self.finish_agent_turn();
-        if output.stop_reason == mimir_types::StopReason::Cancelled {
-            self.mark_agent_turn_cancelled();
-        } else {
-            self.clear_stream_control();
-        }
     }
 
     fn complete_tree_navigation_run(&mut self, output: &mimir_agent::AgentOutput) {

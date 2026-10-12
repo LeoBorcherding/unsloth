@@ -237,223 +237,406 @@ async fn escape_while_non_agent_streaming_queues_cancel() {
 }
 
 #[tokio::test]
-async fn rapid_double_escape_rewinds_after_cancel_barrier() {
+async fn escape_acknowledges_and_requests_cancellation_while_host_is_blocked() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session.config.id.clone();
+    let controller = app.controller().clone();
+    let lease = controller.acquire_prompt().unwrap();
+    let cancellation = lease.cancellation_token();
+    app.state.begin_stream();
+    app.state.insert_str("unsent draft");
+    let host = controller.host_for_test_async().await;
 
-    app.submit_prompt(prompt_submission("cancel me")).await;
-    wait_for_active_session_entry(&mut app).await;
+    tokio::time::timeout(
+        Duration::from_millis(50),
+        app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE)),
+    )
+    .await
+    .expect("Escape must not await the executor host")
+    .unwrap();
 
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
+    assert!(
+        cancellation.is_cancelled(),
+        "request cancellation immediately"
+    );
     assert!(app.state.view.is_cancelling_stream());
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-    assert!(matches!(
-        app.stream_control,
-        StreamControl::RewindPending(_)
-    ));
-    assert!(app.controller().is_busy());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), app.events.next())
-            .await
-            .is_err()
+    assert_eq!(app.state.prompt.text(), "unsent draft");
+    assert!(controller.is_busy(), "cleanup has not settled");
+    let mut drain = Box::pin(app.drain_stream_cancellation_tasks());
+    assert!(futures::poll!(drain.as_mut()).is_pending());
+    drop(drain);
+    assert_eq!(
+        app.stream_cancellation_tasks.len(),
+        1,
+        "a cancelled join keeps ownership"
     );
-
-    drain_until_idle(&mut app).await;
-
-    assert_eq!(app.state.prompt.text(), "cancel me");
-    assert!(!app.state.view.is_streaming);
-    let target = memory.active_leaf_target(&session_id).await.unwrap();
-    assert!(
-        memory
-            .project_session(&session_id, target)
-            .await
-            .unwrap()
-            .model_messages
-            .is_empty()
-    );
+    drop(host);
+    drop(lease);
+    app.drain_stream_cancellation_tasks().await;
+    assert!(!controller.is_busy());
+    controller.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn double_escape_rewinds_stream_to_submitted_prompt() {
+async fn cancel_event_acknowledges_before_blocked_goal_cleanup() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let controller = app.controller().clone();
+    let lease = controller.acquire_prompt().unwrap();
+    let cancellation = lease.cancellation_token();
+    app.state.begin_stream();
+    let host = controller.host_for_test_async().await;
+
+    tokio::time::timeout(
+        Duration::from_millis(50),
+        app.handle_app_event(AppEvent::Cancel),
+    )
+    .await
+    .expect("Cancel must not await goal/child cleanup")
+    .unwrap();
+
+    assert!(cancellation.is_cancelled());
+    assert!(app.state.view.is_cancelling_stream());
+    assert!(controller.is_busy(), "cleanup remains owned");
+    drop(host);
+    drop(lease);
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn escape_remains_responsive_and_owned_through_blocked_child_cleanup() {
+    use crate::subagents::runs::{CleanupBarrier, SubagentRunStatus};
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session.config.id.clone();
-
-    app.submit_prompt(prompt_submission("rewrite this")).await;
-    wait_for_active_session_entry(&mut app).await;
-    app.state.apply_stream_event(&StreamEvent::TextDelta {
-        index: 0,
-        text: "partial".to_string(),
-    });
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    drain_until_idle(&mut app).await;
-
-    assert_eq!(app.state.prompt.text(), "rewrite this");
-    assert!(!app.state.view.is_streaming);
-    assert!(app.state.transcript.turns.is_empty());
-    let target = memory.active_leaf_target(&session_id).await.unwrap();
-    assert!(
-        memory
-            .project_session(&session_id, target)
-            .await
-            .unwrap()
-            .model_messages
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = &app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session.config.id.clone();
-
-    app.submit_prompt(prompt_submission("rerun the checks"))
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.submit_prompt(prompt_submission("interrupt parent"))
         .await;
     wait_for_active_session_entry(&mut app).await;
-
-    let lifecycle_deadline = std::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        let projection = memory
-            .project_session(&session_id, mimir_memory::SessionLeafTarget::Default)
-            .await
-            .expect("active run projection should load");
-        if projection
-            .run_lifecycle
-            .as_ref()
-            .is_some_and(|lifecycle| lifecycle.status == mimir_memory::RunLifecycleStatus::Started)
-        {
-            break;
+    let child_started = Arc::new(tokio::sync::Notify::new());
+    let started = child_started.clone();
+    let runs = app.controller().subagents();
+    runs.set_builder(move |_| {
+        let started = started.clone();
+        async move {
+            mimir_agent::Agent::builder()
+                .provider(mimir_test_support::PendingProvider::signalling(started))
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
         }
-        assert!(
-            std::time::Instant::now() < lifecycle_deadline,
-            "run lifecycle should start before appending tool-loop output"
-        );
-        tokio::task::yield_now().await;
+    });
+    let barrier = CleanupBarrier::default();
+    let _release_on_failure = barrier.release.clone().drop_guard();
+    let child = runs.launch_with_cleanup_barrier(barrier.clone());
+    tokio::time::timeout(Duration::from_secs(2), child_started.notified())
+        .await
+        .unwrap();
+    let escape = KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE);
+    tokio::time::timeout(Duration::from_millis(50), app.handle_key_events(escape))
+        .await
+        .expect("Escape must only request cleanup")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), barrier.entered.cancelled())
+        .await
+        .unwrap();
+    // Drain immediately available root events without waiting for recovery.
+    while let Ok(update) = app.updates.try_recv() {
+        app.apply_session_update(Ok(update)).await;
     }
-    let persisted = memory
-        .append_entries(
-            &session_id,
-            mimir_memory::SessionAppendParent::Active,
-            &[
-                mimir_memory::SessionAppendItem::Message(Message::assistant("running checks")),
-                mimir_memory::SessionAppendItem::Message(Message::tool_result(
-                    "call-1",
-                    "shell",
-                    "tests passed",
-                    false,
-                )),
-            ],
-        )
-        .await
-        .expect("active tool-loop output should persist");
-    assert_eq!(
-        memory.active_leaf_target(&session_id).await.unwrap(),
-        mimir_memory::SessionLeafTarget::Entry(persisted.entry_ids[1].clone())
-    );
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-    drain_until_idle(&mut app).await;
-
-    assert_eq!(app.state.prompt.text(), "rerun the checks");
-    assert!(app.state.transcript.turns.is_empty());
-    let target = memory.active_leaf_target(&session_id).await.unwrap();
+    assert!(app.state.view.is_cancelling_stream());
+    assert!(app.controller().is_busy());
+    assert_eq!(app.stream_cancellation_tasks.len(), 1);
     assert!(
-        memory
-            .project_session(&session_id, target)
-            .await
+        !app.stream_cancellation_tasks
+            .values()
+            .next()
             .unwrap()
-            .model_messages
-            .is_empty()
+            .handle
+            .is_finished()
     );
+    assert!(!runs.snapshot(&child).unwrap().status.is_terminal());
+    tokio::time::timeout(Duration::from_millis(50), app.handle_key_events(escape))
+        .await
+        .expect("repeated Escape must not join child recovery")
+        .unwrap();
+    assert_eq!(app.stream_cancellation_tasks.len(), 1);
+    barrier.release.cancel();
+    drain_until_idle(&mut app).await;
+    app.drain_stream_cancellation_tasks().await;
+    assert_eq!(
+        runs.snapshot(&child).unwrap().status,
+        SubagentRunStatus::Stopped
+    );
+    assert!(app.stream_cancellation_tasks.is_empty());
+    app.controller().shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn rewind_requires_a_rapid_uninterrupted_pair_even_when_input_was_queued() {
-    for (elapsed_ms, cancellation_finished, intervening_key) in [
-        (299, false, false),
-        (300, true, false),
-        (301, false, false),
-        (1_000, true, false),
-        (100, false, true),
-        (100, true, true),
-    ] {
-        let mut app = App::new_with_events(EventHandler::new_for_test());
-        let memory = app.memory.clone();
-        attach_pending_agent_with_memory(&mut app, memory.clone());
-        let session_id = app.session.config.id.clone();
-        app.submit_prompt(prompt_submission("rewrite this")).await;
-        wait_for_active_session_entry(&mut app).await;
-        app.state.apply_stream_event(&StreamEvent::TextDelta {
-            index: 0,
-            text: "partial".to_string(),
-        });
+async fn cancellation_cleanup_is_joined_before_transition() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let controller = app.controller().clone();
+    let lease = controller.acquire_prompt().unwrap();
+    app.state.begin_stream();
+    let host = controller.host_for_test_async().await;
+    app.handle_stream_escape();
+    app.start_transition(async {
+        Ok(transition::TransitionResult::Configured {
+            message: String::new(),
+            warnings: Vec::new(),
+            model: false,
+            feedback: false,
+        })
+    })
+    .unwrap();
+    tokio::task::yield_now().await;
+    assert!(!app.pending_transition.as_ref().unwrap().task.is_finished());
+    assert!(
+        app.stream_cancellation_tasks.is_empty(),
+        "transition now owns the join"
+    );
+    drop(host);
+    drop(lease);
+    finish_loading(&mut app).await;
+    assert!(!controller.is_busy());
+    controller.shutdown().await.unwrap();
+}
 
-        // Both events can be processed long after their arrival. The gesture uses arrival time.
-        let first = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
-        let escape = KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE);
-        app.handle_event(Event::Terminal(ratatui::termina::Event::Key(escape), first))
-            .await
-            .unwrap();
-        if cancellation_finished {
-            drain_until_stream_cancelled(&mut app).await;
-        }
-        if intervening_key {
-            app.handle_key_events_at(
-                KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
-                first + Duration::from_millis(50),
-            )
-            .await
-            .unwrap();
-        }
-        app.handle_event(Event::Terminal(
-            ratatui::termina::Event::Key(escape),
-            first + Duration::from_millis(elapsed_ms),
-        ))
+#[tokio::test]
+async fn cancellation_accepted_during_loading_defers_transition_completion_without_blocking_ui() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let controller = app.controller().clone();
+    let loading = tokio_util::sync::CancellationToken::new();
+    let ready = loading.clone();
+    app.start_transition(async move {
+        ready.cancelled().await;
+        Ok(transition::TransitionResult::Configured {
+            message: "loading completed after recovery".into(),
+            warnings: Vec::new(),
+            model: false,
+            feedback: true,
+        })
+    })
+    .unwrap();
+    // Shared Session Control can admit old-session work after loading starts.
+    let lease = controller.acquire_prompt().unwrap();
+    app.state.begin_stream();
+    let host = controller.host_for_test_async().await;
+    app.handle_stream_escape();
+    assert_eq!(app.stream_cancellation_tasks.len(), 1);
+    loading.cancel();
+    let event = tokio::time::timeout(Duration::from_secs(2), app.events.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        event,
+        Event::App(AppEvent::TransitionFinished { .. })
+    ));
+    tokio::time::timeout(Duration::from_millis(50), app.handle_event(event))
+        .await
+        .expect("loading completion must not block input while recovery waits")
+        .unwrap();
+    assert!(
+        app.transition_pending(),
+        "late cancellation still owns the old session"
+    );
+    assert!(!app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("loading completed after recovery")
+    }));
+    drop(host);
+    drop(lease);
+    finish_loading(&mut app).await;
+    assert!(!controller.is_busy());
+    assert!(app.stream_cancellation_tasks.is_empty());
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        turn.text_content()
+            .contains("loading completed after recovery")
+    }));
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_replacement_waits_for_failed_claim_recovery_and_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = crate::session::SessionConfig::with_id(temp.path(), "late-recovery");
+    config.dir = temp.path().join("sessions");
+    config.agent_dir = temp.path().join("agent");
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    let controller = app.controller().clone();
+    let previous_id = app.session_id().to_string();
+    app.start_new_session();
+    controller
+        .submit(
+            mimir_agent::RunInput::new("old-session root"),
+            crate::runtime::controller::InputDelivery::Start,
+        )
         .await
         .unwrap();
-        drain_until_idle(&mut app).await;
+    wait_for_active_session_entry(&mut app).await;
+    let steer = controller
+        .submit_identified(
+            mimir_agent::RunInput::new("recover this exact steer"),
+            crate::runtime::controller::InputDelivery::Realtime,
+            "late-claimed-steer".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(controller.follow_ups.claim_realtime().len(), 1);
+    let loaded = tokio::time::timeout(Duration::from_secs(2), app.events.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&loaded, Event::App(AppEvent::TransitionFinished {
+        result, ..
+    }) if matches!(result.as_ref(), Ok(transition::TransitionResult::Session { .. }))));
+    let sessions = temp.path().join("sessions");
+    let saved = temp.path().join("saved-sessions");
+    std::fs::rename(&sessions, &saved).unwrap();
+    std::fs::write(&sessions, "not a directory").unwrap();
+    app.handle_stream_escape();
+    app.handle_event(loaded).await.unwrap();
+    let failed = tokio::time::timeout(Duration::from_secs(2), app.events.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        &failed,
+        Event::App(AppEvent::StreamCancellationFinished { result: Err(_), .. })
+    ));
+    app.handle_event(failed).await.unwrap();
+    std::fs::remove_file(&sessions).unwrap();
+    std::fs::rename(saved, &sessions).unwrap();
+    assert!(
+        app.transition_pending(),
+        "controller-owned recovery still owns the old attachment"
+    );
+    assert!(Arc::ptr_eq(app.controller(), &controller));
+    assert_eq!(app.session_id(), previous_id);
+    assert!(
+        app.stream_cancellation_tasks.is_empty(),
+        "the failed task settled, but its host owner did not"
+    );
+    assert!(controller.is_busy());
+    assert_eq!(controller.follow_ups.delivering().len(), 1);
+    attach_noop_agent(&mut app);
+    app.handle_stream_escape();
+    // Let the fresh replay finish before consuming its cancellation completion.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while controller.is_busy() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let projection = controller.projection().await.unwrap();
+    assert_eq!(
+        projection
+            .model_messages
+            .iter()
+            .filter(|message| message.display_text() == "recover this exact steer")
+            .count(),
+        1
+    );
+    assert!(controller.follow_ups.delivering().is_empty());
+    let mut completion = steer.completion;
+    assert_eq!(
+        completion.outcome().await.unwrap().unwrap().stop_reason,
+        mimir_types::StopReason::Cancelled
+    );
+    finish_loading(&mut app).await;
+    assert!(!Arc::ptr_eq(app.controller(), &controller));
+    assert_ne!(app.session_id(), previous_id);
+    assert!(app.stream_cancellation_tasks.is_empty());
+    app.controller().shutdown().await.unwrap();
+}
 
-        let rewound = elapsed_ms <= 300 && !intervening_key;
-        let target = memory.active_leaf_target(&session_id).await.unwrap();
-        let projection = memory.project_session(&session_id, target).await.unwrap();
-        assert_eq!(
-            projection.model_messages.is_empty(),
-            rewound,
-            "{elapsed_ms}ms, finished={cancellation_finished}, intervening={intervening_key}"
-        );
-        assert_eq!(
-            app.state.prompt.text(),
-            if rewound {
-                "rewrite this"
-            } else if intervening_key {
-                "x"
-            } else {
-                ""
-            }
-        );
+#[tokio::test]
+async fn interruption_restores_unpersisted_ordinary_queue_in_order_ahead_of_rich_draft() {
+    use crate::runtime::controller::InputDelivery;
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let controller = app.controller().clone();
+    let root = controller.acquire_prompt().unwrap();
+    app.state.begin_stream();
+    app.state.insert_str("existing draft");
+    let first = controller
+        .prepare_submission(
+            mimir_agent::RunInput::new("first @review").with_skill(mimir_agent::RunSkill::new(
+                "@review",
+                "review",
+                None,
+                Some(6..13),
+            )),
+            InputDelivery::FollowUp,
+            "first-ordinary".into(),
+        )
+        .unwrap();
+    let second = controller
+        .prepare_submission(
+            mimir_agent::RunInput::new("second [image]").with_image(mimir_agent::RunImage::new(
+                "[image]",
+                test_image_source("eA=="),
+            )),
+            InputDelivery::FollowUp,
+            "second-ordinary".into(),
+        )
+        .unwrap();
+    app.handle_stream_escape();
+    let text = app.state.prompt.text();
+    assert!(text.find("first @review").unwrap() < text.find("second ").unwrap());
+    assert!(text.find("second ").unwrap() < text.find("existing draft").unwrap());
+    assert!(app.state.view.is_cancelling_stream());
+    assert!(controller.follow_ups.pending_inputs().is_empty());
+    let mut first = first.persist().await.unwrap();
+    let mut second = second.persist().await.unwrap();
+    assert_eq!(
+        first
+            .completion
+            .outcome()
+            .await
+            .unwrap()
+            .unwrap()
+            .stop_reason,
+        StopReason::Cancelled
+    );
+    assert_eq!(
+        second
+            .completion
+            .outcome()
+            .await
+            .unwrap()
+            .unwrap()
+            .stop_reason,
+        StopReason::Cancelled
+    );
+    drop(root);
+    app.drain_stream_cancellation_tasks().await;
+    controller.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn repeated_escape_preserves_interrupted_history_and_draft() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory.clone());
+    let session_id = app.session.config.id.clone();
+    app.submit_prompt(prompt_submission("keep this history"))
+        .await;
+    wait_for_active_session_entry(&mut app).await;
+    app.state.insert_str("unsent draft");
+    for _ in 0..2 {
+        app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+            .await
+            .unwrap();
     }
+    drain_until_idle(&mut app).await;
+    app.drain_stream_cancellation_tasks().await;
+    assert_eq!(app.state.prompt.text(), "unsent draft");
+    let projection = memory
+        .project_session(&session_id, mimir_memory::SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    assert!(!projection.model_messages.is_empty());
 }
 
 #[tokio::test]

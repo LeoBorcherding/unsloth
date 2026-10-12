@@ -14,6 +14,7 @@ pub(super) struct PendingFollowUp {
     cancellation: tokio_util::sync::CancellationToken,
     task: tokio::task::JoinHandle<()>,
     completion: crate::runtime::controller::RequestCompletion,
+    delivery: crate::runtime::controller::InputDelivery,
 }
 
 impl App {
@@ -54,7 +55,7 @@ impl App {
         }
 
         if self.controller().is_busy() || self.controller().has_queued_inputs() {
-            self.enqueue_realtime_follow_up(prompt);
+            self.enqueue_follow_up(prompt, crate::runtime::controller::InputDelivery::Realtime);
         } else {
             self.start_agent_prompt(prompt);
         }
@@ -97,7 +98,6 @@ impl App {
         input: mimir_agent::RunInput,
         echo_user: bool,
     ) -> bool {
-        self.clear_stream_control();
         if echo_user {
             let prompt = TextPart::new(
                 input.visible_text(),
@@ -129,40 +129,56 @@ impl App {
         true
     }
 
-    pub(super) fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
+    pub(super) fn restore_follow_up_input(&mut self, input: &mimir_agent::RunInput) {
+        self.state.prompt.prepend_run_input(input);
+        self.cancel_composer_completion();
+        self.state.mentions.close();
+        self.state.request_redraw();
+    }
+
+    pub(super) async fn edit_latest_follow_up(&mut self) {
+        let Some(input) = self.controller().withdraw_latest_follow_up() else {
+            return;
+        };
+        self.restore_follow_up_input(&input);
+        self.reconcile_pending_guidance();
+        if let Err(error) = self.controller().flush_cancelled_requests().await {
+            self.state.push_system(error);
+        }
+    }
+
+    pub(super) fn enqueue_follow_up(
+        &mut self,
+        prompt: SubmittedPrompt,
+        delivery: crate::runtime::controller::InputDelivery,
+    ) {
         let id = format!("prompt-{}", mimir_memory::new_session_id());
         let input = prompt.clone().into_agent_input();
-        self.state.push_pending_input(
-            &id,
-            TextPart::new(
-                input.visible_text(),
-                input.selected_mention_ranges().cloned(),
-            ),
-        );
         let controller = self.controller().clone();
+        let submission = match controller.prepare_submission(input, delivery, id.clone()) {
+            Ok(submission) => submission,
+            Err(error) => {
+                self.failed_follow_ups
+                    .push_back((self.session.config.id.clone(), prompt));
+                self.state.push_system(format!("Follow-up not accepted: {error}. The submitted draft will return when the composer is empty."));
+                self.restore_failed_follow_up();
+                return;
+            }
+        };
         let completion = controller.observe_request_completion(&id);
         let sender = self.events.sender();
         let cancellation = controller.command_token();
         let cancel = cancellation.clone();
         let request_id = id.clone();
         let task = tokio::spawn(async move {
-            let result = if cancel.is_cancelled() {
-                Err("follow-up cancelled before admission".to_string())
-            } else {
-                match controller
-                    .submit_identified(
-                        input,
-                        crate::runtime::controller::InputDelivery::Realtime,
-                        request_id.clone(),
-                    )
-                    .await
-                {
-                    Ok(_) if cancel.is_cancelled() => {
-                        controller.cancel_request(&request_id).await.map(|_| ())
-                    }
-                    Ok(_) => Ok(()),
-                    Err(error) => Err(error.to_string()),
+            // Accepted input must finish persistence even when interrupted before
+            // this task is first polled; the host owns its cancellation/replay.
+            let result = match submission.persist().await {
+                Ok(_) if cancel.is_cancelled() => {
+                    controller.cancel_request(&request_id).await.map(|_| ())
                 }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error.to_string()),
             };
             let _ = sender.send(crate::app::events::Event::App(
                 AppEvent::FollowUpSubmissionFinished {
@@ -179,8 +195,10 @@ impl App {
                 cancellation,
                 task,
                 completion,
+                delivery,
             },
         );
+        self.reconcile_pending_guidance();
     }
 
     pub(super) async fn finish_follow_up_submission(
@@ -234,7 +252,7 @@ impl App {
         let controller = self.controller();
         let mut inputs = controller
             .follow_ups
-            .pending_guidance()
+            .pending_inputs()
             .into_iter()
             .map(|input| {
                 (
@@ -246,6 +264,7 @@ impl App {
                         input.visible_text(),
                         input.selected_mention_ranges().cloned(),
                     ),
+                    input.prompt_intent(),
                 )
             })
             .collect::<Vec<_>>();
@@ -263,6 +282,11 @@ impl App {
                         input.visible_text(),
                         input.selected_mention_ranges().cloned(),
                     ),
+                    if pending.delivery == crate::runtime::controller::InputDelivery::Realtime {
+                        mimir_types::PromptIntent::RealtimeFollowUp
+                    } else {
+                        input.prompt_intent()
+                    },
                 ));
             }
         }
@@ -305,7 +329,6 @@ impl App {
             && self.session.runtime_state.is_some()
             && self.pending_transition.is_none()
             && self.pending_compression.is_none()
-            && !self.stream_control_blocks_idle_work()
             && !self.controller().has_queued_inputs()
             && self
                 .goal_record()
@@ -660,7 +683,6 @@ impl App {
     }
 
     fn present_submitted_input(&mut self, input: &mimir_agent::RunInput, streaming: bool) {
-        self.clear_stream_control();
         let prompt = TextPart::new(
             input.visible_text(),
             input.selected_mention_ranges().cloned(),

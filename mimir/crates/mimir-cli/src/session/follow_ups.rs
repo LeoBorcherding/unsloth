@@ -9,6 +9,9 @@ pub(crate) struct QueuedFollowUp {
     input: RunInput,
     persisted: bool,
     applied: bool,
+    /// Classification survives a terminal append that commits before reporting
+    /// failure, replacing Started in the journal's latest-command projection.
+    replay_on_interrupt: Option<bool>,
 }
 
 impl QueuedFollowUp {
@@ -19,6 +22,7 @@ impl QueuedFollowUp {
             input,
             persisted: false,
             applied: false,
+            replay_on_interrupt: None,
         }
     }
 
@@ -41,6 +45,10 @@ impl QueuedFollowUp {
     pub(crate) const fn applied(&self) -> bool {
         self.applied
     }
+
+    pub(crate) const fn replay_on_interrupt(&self) -> Option<bool> {
+        self.replay_on_interrupt
+    }
 }
 #[derive(Debug, Clone)]
 pub(crate) enum QueuedFollowUpPersistence {
@@ -59,6 +67,8 @@ struct QueueState {
     pending: VecDeque<QueuedFollowUp>,
     delivering: VecDeque<QueuedFollowUp>,
     late_cancelled: VecDeque<QueuedFollowUp>,
+    /// Claims returned by the settled interrupted driver, never by an Escape snapshot.
+    interrupted_claims: VecDeque<RunInput>,
 }
 
 impl FollowUpQueue {
@@ -76,6 +86,49 @@ impl FollowUpQueue {
             .collect()
     }
 
+    /// Current uncommitted input, including ordinary queued turns and claimed steering.
+    pub(crate) fn pending_inputs(&self) -> Vec<RunInput> {
+        let state = self.state.lock();
+        state
+            .pending
+            .iter()
+            .chain(&state.delivering)
+            .filter(|item| !item.applied)
+            .map(|item| item.input.clone())
+            .collect()
+    }
+
+    /// Take pending inputs and cancel the root at one claim boundary. Claimed
+    /// inputs stay with the driver: even an unapplied claim may already be in
+    /// the journal, so it must never be replayed by a frontend.
+    pub(crate) fn interrupt_pending(
+        &self,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Vec<RunInput> {
+        let mut state = self.state.lock();
+        let pending = state.pending.drain(..).collect::<Vec<_>>();
+        let inputs = pending.iter().map(|item| item.input.clone()).collect();
+        state.late_cancelled.extend(pending);
+        cancellation.cancel();
+        self.ready.notify_waiters();
+        inputs
+    }
+
+    /// Withdrawal and executor admission share this lock. Keep the cancelled
+    /// receipt until its original acceptance and cancellation are both durable.
+    pub(crate) fn withdraw_latest_follow_up(&self) -> Option<RunInput> {
+        let mut state = self.state.lock();
+        let index = state.pending.iter().rposition(|item| {
+            item.input.prompt_intent() != mimir_types::PromptIntent::RealtimeFollowUp
+        })?;
+        let item = state.pending.remove(index).expect("known queue index");
+        let input = item.input.clone();
+        state.late_cancelled.push_back(item);
+        self.ready.notify_waiters();
+        Some(input)
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_guidance(&self) -> Vec<RunInput> {
         let state = self.state.lock();
         state
@@ -219,8 +272,23 @@ impl FollowUpQueue {
         Some(state.delivering[index].clone())
     }
 
+    pub(crate) fn classify_interrupted_claim(&self, command_id: &str, replay: bool) {
+        let mut state = self.state.lock();
+        if let Some(index) = follow_up_index(&state.delivering, command_id) {
+            state.delivering[index].replay_on_interrupt = Some(replay);
+        }
+    }
+
     pub(crate) fn finish_delivery(&self, command_id: &str) -> Option<QueuedFollowUp> {
         remove_follow_up(&mut self.state.lock().delivering, command_id)
+    }
+
+    pub(crate) fn return_interrupted_claim(&self, input: RunInput) {
+        self.state.lock().interrupted_claims.push_back(input);
+    }
+
+    pub(crate) fn take_interrupted_claims(&self) -> Vec<RunInput> {
+        self.state.lock().interrupted_claims.drain(..).collect()
     }
 
     pub(crate) async fn realtime_ready(&self) {
@@ -270,6 +338,125 @@ fn follow_up_index(follow_ups: &VecDeque<QueuedFollowUp>, command_id: &str) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interruption_never_takes_claimed_or_applied_steers() {
+        let queue = FollowUpQueue::default();
+        for id in ["claimed", "applied"] {
+            queue.push(QueuedFollowUp::new(
+                id.into(),
+                RunInput::new(id)
+                    .with_prompt_command_id(id)
+                    .realtime_follow_up(),
+            ));
+            queue.mark_persisted(id);
+        }
+        assert_eq!(queue.claim_realtime().len(), 2);
+        queue.mark_applied("applied").unwrap();
+        for (id, steer) in [("ordinary", false), ("pending", true)] {
+            let mut input = RunInput::new(id).with_prompt_command_id(id);
+            if steer {
+                input = input.realtime_follow_up();
+            }
+            queue.push(QueuedFollowUp::new(id.into(), input));
+        }
+        assert_eq!(
+            queue.pending_inputs().len(),
+            3,
+            "applied inputs leave the preview"
+        );
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let taken = queue.interrupt_pending(&cancellation);
+        assert!(cancellation.is_cancelled());
+        assert_eq!(
+            taken.iter().map(RunInput::visible_text).collect::<Vec<_>>(),
+            ["ordinary", "pending"]
+        );
+        assert_eq!(queue.delivering().len(), 2);
+        assert!(queue.claim_realtime().is_empty());
+        assert!(
+            queue.mark_applied("claimed").is_some(),
+            "a late application still settles its original claim"
+        );
+        assert!(queue.cancelled_ready().is_empty());
+        assert!(matches!(
+            queue.mark_persisted("pending"),
+            Some(QueuedFollowUpPersistence::CancelAfterPersist)
+        ));
+        assert_eq!(queue.cancelled_ready().len(), 1);
+    }
+
+    #[test]
+    fn claim_and_interrupt_have_exactly_one_payload_owner() {
+        for _ in 0..100 {
+            let queue = FollowUpQueue::default();
+            queue.push(QueuedFollowUp::new(
+                "steer".into(),
+                RunInput::new("steer")
+                    .with_prompt_command_id("steer")
+                    .realtime_follow_up(),
+            ));
+            queue.mark_persisted("steer");
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let claim_queue = queue.clone();
+            let claim_start = start.clone();
+            let claim = std::thread::spawn(move || {
+                claim_start.wait();
+                claim_queue.claim_realtime()
+            });
+            start.wait();
+            let taken = queue.interrupt_pending(&tokio_util::sync::CancellationToken::new());
+            let claimed = claim.join().unwrap();
+            assert_eq!(claimed.len() + taken.len(), 1);
+            assert_eq!(queue.delivering().len(), claimed.len());
+            assert_eq!(queue.cancelled_ready().len(), taken.len());
+        }
+    }
+
+    #[test]
+    fn withdrawal_takes_latest_ordinary_input_with_all_metadata() {
+        let queue = FollowUpQueue::default();
+        let selected = RunInput::new("@review [image]")
+            .with_prompt_command_id("latest")
+            .with_skill(mimir_agent::RunSkill::new(
+                "@review",
+                "review",
+                None,
+                Some(0..7),
+            ))
+            .with_image(mimir_agent::RunImage::new(
+                "[image]",
+                mimir_types::ImageSource::base64("image/png", "eA==", None),
+            ));
+        for (id, input) in [
+            (
+                "first",
+                RunInput::new("first").with_prompt_command_id("first"),
+            ),
+            ("latest", selected.clone()),
+            (
+                "steer",
+                RunInput::new("steer")
+                    .with_prompt_command_id("steer")
+                    .realtime_follow_up(),
+            ),
+        ] {
+            queue.push(QueuedFollowUp::new(id.into(), input));
+        }
+        let taken = queue.withdraw_latest_follow_up().unwrap();
+        assert_eq!(taken.visible_text(), selected.visible_text());
+        assert_eq!(taken.images(), selected.images());
+        assert_eq!(taken.skills(), selected.skills());
+        assert_eq!(queue.ids(), ["first", "steer"]);
+        assert!(matches!(
+            queue.mark_persisted("latest"),
+            Some(QueuedFollowUpPersistence::CancelAfterPersist)
+        ));
+        assert_eq!(
+            queue.cancelled_ready()[0].input().images(),
+            selected.images()
+        );
+    }
 
     #[tokio::test]
     async fn removing_an_unpersisted_head_wakes_ready_guidance() {
