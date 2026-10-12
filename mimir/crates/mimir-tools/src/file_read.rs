@@ -64,7 +64,7 @@ impl Tool for ReadFileTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page (about 16,000 characters) shows only its start and length; view or change such lines with shell. Directory paths are invalid. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
+            "Read regular text files as numbered rows, `N<TAB>line`; the number and tab are not file content. A line too long for one page (about 16,000 characters) shows only its start and length; view or change such lines with shell. Directory paths are invalid. If a path is uncertain, locate it with search_paths_by_glob first instead of guessing a filename from a symbol. Batch failures retain successful files and report failed paths; retry only failed or unattempted paths. Large results are returned in bounded pages; use start_line and end_line for the next page.",
         )
     }
 
@@ -99,7 +99,7 @@ impl Tool for ReadFileTool {
         let mut sections = Vec::with_capacity(input.paths.len());
         let mut remaining_chars = source_rows::MAX_PREVIEW_CHARS;
         let mut entries = Vec::with_capacity(input.paths.len());
-        let mut failed = false;
+        let mut failed_paths = Vec::new();
         for (index, requested_path) in input.paths.iter().enumerate() {
             if remaining_chars < 512 {
                 sections.push(format!("Output budget reached: {} paths not attempted, starting at paths[{}]. Read those paths separately.", input.paths.len() - index, index));
@@ -111,7 +111,10 @@ impl Tool for ReadFileTool {
                     entries.push(read.entry);
                 }
                 Err(error) => {
-                    failed = true;
+                    failed_paths.push(format!(
+                        "{requested_path} ({})",
+                        error.lines().next().unwrap_or("read failed")
+                    ));
                     let mut section = format!("Failed path: {requested_path}\n{error}");
                     if section.len() > remaining_chars {
                         let end = section.floor_char_boundary(remaining_chars.saturating_sub(64));
@@ -125,10 +128,32 @@ impl Tool for ReadFileTool {
         }
 
         let content = sections.join("\n\n");
-        let result = if failed {
-            ToolResult::error(content)
-        } else {
+        let result = if failed_paths.is_empty() {
             ToolResult::success(content)
+        } else {
+            let mut summary = format!(
+                "{} read, {} failed: {}",
+                entries.len(),
+                failed_paths.len(),
+                failed_paths
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if failed_paths.len() > 3 {
+                let _ = write!(summary, ", {} more", failed_paths.len() - 3);
+            }
+            let unattempted = input.paths.len() - entries.len() - failed_paths.len();
+            if unattempted > 0 {
+                let _ = write!(summary, "; {unattempted} not attempted");
+            }
+            ToolResult::error(content).with_presentation(crate::ToolPresentationOverride {
+                title: Some("Read files".into()),
+                summary: Some(summary),
+                ..crate::ToolPresentationOverride::default()
+            })
         };
         if entries.is_empty() {
             result
@@ -427,6 +452,14 @@ mod tests {
         assert!(result.content.contains("Failed path: binary"));
         assert!(result.content.contains("Failed path: ."));
         assert!(result.content.contains("good contents"));
+        let presentation = result.presentation.as_ref().expect("failed batch summary");
+        assert_eq!(presentation.title.as_deref(), Some("Read files"));
+        let summary = presentation.summary.as_deref().unwrap();
+        assert!(
+            summary.starts_with("1 read, 2 failed: binary ("),
+            "{summary}"
+        );
+        assert!(summary.contains(", . ("), "{summary}");
         assert_eq!(ctx.tool_runtime.drain_file_context_records().len(), 1);
     }
 

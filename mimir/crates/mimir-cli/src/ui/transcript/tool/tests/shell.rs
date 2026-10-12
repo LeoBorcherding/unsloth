@@ -401,10 +401,7 @@ fn shell_exploration_summaries_cover_commands_and_states() {
             "rg missing src",
             Some(""),
             ToolStatus::Error,
-            vec![
-                "◆︎ Explored · 1 failed",
-                "  └ Search missing in src (exit 1)",
-            ],
+            vec!["◆︎ Explored", "  └ Search missing in src (no matches)"],
         ),
     ] {
         let mut tool = tool_with_kind(
@@ -423,11 +420,32 @@ fn shell_exploration_summaries_cover_commands_and_states() {
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
         assert_eq!(rendered, expected, "command: {command}");
         if status == ToolStatus::Error {
-            // A search exiting 1 found nothing: muted, not alarming.
-            assert_eq!(span_fg(&lines[0], "1 failed"), theme::muted_style().fg);
-            assert_eq!(span_fg(&lines[1], " (exit 1)"), theme::muted_style().fg);
+            // No matches is a neutral outcome, while the raw exit remains in details.
+            assert_eq!(span_fg(&lines[1], " (no matches)"), theme::muted_style().fg);
+            let full = super::support::rendered(&tool, 80, ToolOutputMode::Full);
+            assert!(full.contains("✗ (1)"), "{full}");
             assert_eq!(span_fg(&lines[1], "Search"), theme::tool_name_style().fg);
         }
+    }
+}
+
+#[test]
+fn search_exit_one_does_not_hide_diagnostics_or_compound_failures() {
+    for (command, output, exit) in [
+        ("rg absent src", "permission denied", 1),
+        ("rg absent src", "invalid regex", 2),
+        ("rg -q found src; rg -q absent src", "", 1),
+        ("cat missing.rs", "file not found", 1),
+    ] {
+        let mut tool = tool_with_kind("shell", ToolDisplayKind::Shell, command, Some(output));
+        tool.status = ToolStatus::Error;
+        let shell = tool.shell_execution.as_mut().unwrap();
+        shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
+        shell.exit_code = Some(exit);
+        let text = rendered(&tool, 100, ToolOutputMode::Preview);
+        assert!(text.contains("failed"), "{command}: {text}");
+        assert!(text.contains(&format!("exit {exit}")), "{command}: {text}");
+        assert!(!text.contains("no matches"), "{command}: {text}");
     }
 }
 

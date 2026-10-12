@@ -216,6 +216,53 @@ fn web_tools_get_specific_titles() {
 }
 
 #[test]
+fn grouped_skill_reads_preserve_the_authored_subject_and_resource() {
+    let skill_tool = mimir_tools::skill_tool::SkillTool::new();
+    let input = json!({ "name": "how", "path": "references/explorer-prompt.md" });
+    let tool = tool_with_input_presentation(
+        skill_tool.name(),
+        skill_tool.presentation(&input),
+        input,
+        Some("# Explorer instructions"),
+    );
+    for width in [60, 100] {
+        let rows = part_rows(
+            &[crate::state::TurnPart::Tool(tool.clone())],
+            width,
+            ToolOutputMode::Preview,
+            false,
+        );
+        let text = rows.join("\n");
+        assert!(text.contains("Read skill: how"), "{text}");
+        assert!(text.contains("references/explorer-prompt.md"), "{text}");
+        assert!(!text.contains("Explorer instructions"), "{text}");
+    }
+}
+
+#[test]
+fn grouped_native_search_no_matches_is_an_outcome_not_a_failure() {
+    let tool = no_match_tool(
+        tool_with_input_kind(
+            "search_contents_by_grep",
+            ToolDisplayKind::FileContentSearch,
+            json!({ "pattern": "absent", "path": "src" }),
+            Some("No matches found."),
+        ),
+        "Search file contents: src",
+    );
+    let rows = part_rows(
+        &[crate::state::TurnPart::Tool(tool)],
+        100,
+        ToolOutputMode::Preview,
+        false,
+    );
+    assert_eq!(
+        rows,
+        ["◆︎ Explored", "  └ Search absent in src (no matches)"]
+    );
+}
+
+#[test]
 fn read_skill_uses_semantic_label_and_compact_preview() {
     let skill_tool = mimir_tools::skill_tool::SkillTool::new();
     let tool = tool_with_input_presentation(

@@ -217,29 +217,26 @@ pub(super) fn grouped_exploration_lines(
         .flat_map(|tool| {
             let kind = tool_display_kind(tool);
             let activities = tool_activities(tool, kind);
-            let Some(failure) = shell::failure(tool) else {
-                return activity_summaries(&activities, tool.status);
+            let no_matches = shell_search_has_no_matches(tool, &activities);
+            let failure = shell::failure(tool).filter(|_| !no_matches);
+            let status = if no_matches || failure.is_some() {
+                ToolStatus::Done
+            } else {
+                tool.status
             };
-            // A search exiting 1 found no matches; report the code without alarm.
-            let no_matches = tool
-                .shell_execution
-                .as_ref()
-                .is_some_and(|shell| shell.exit_code == Some(1))
-                && activities
-                    .iter()
-                    .any(|activity| matches!(activity, ToolActivity::Search { .. }));
-            failed += 1;
-            alarming |= !no_matches;
-            let mut summaries = activity_summaries(&activities, ToolStatus::Done);
-            if let Some(last) = summaries.last_mut() {
-                last.summary.outcome = Some(Span::styled(
-                    format!(" ({failure})"),
-                    if no_matches {
-                        crate::ui::theme::muted_style()
-                    } else {
-                        crate::ui::theme::error_style()
-                    },
-                ));
+            let mut summaries = activity_summaries(&activities, status);
+            let outcome = if let Some(failure) = failure {
+                failed += 1;
+                alarming = true;
+                Some((failure, crate::ui::theme::error_style()))
+            } else {
+                exploration_outcome(tool, no_matches)
+                    .map(|outcome| (outcome, crate::ui::theme::muted_style()))
+            };
+            if let Some((outcome, style)) = outcome
+                && let Some(last) = summaries.last_mut()
+            {
+                last.summary.outcome = Some(Span::styled(format!(" ({outcome})"), style));
             }
             summaries
         })
@@ -521,6 +518,72 @@ fn append_activity_summaries(
         preview_activity_summaries(summaries)
     };
     lines.extend(tool_activity_lines(visible, width));
+}
+
+// Exit 1 means no matches only for a sole search with no diagnostics. A
+// compound command's exit cannot be attributed to one of its parsed actions.
+fn shell_search_has_no_matches(tool: &ToolCall, activities: &[ToolActivity]) -> bool {
+    matches!(activities, [ToolActivity::Search { .. }])
+        && tool.status != ToolStatus::Interrupted
+        && tool.shell_execution.as_ref().is_some_and(|shell| {
+            shell.exit_code == Some(1)
+                && shell.output_empty == Some(true)
+                && !shell.timed_out
+                && shell.status == Some(mimir_tools::RetainedTerminalStatus::Failed)
+                && shell.wait_outcome != Some(mimir_tools::ShellWaitOutcome::Cancelled)
+        })
+}
+
+fn exploration_outcome(tool: &ToolCall, shell_no_matches: bool) -> Option<String> {
+    if shell_no_matches {
+        return Some("no matches".into());
+    }
+    if tool.presentation.result_state == mimir_types::ToolResultState::NoMatches {
+        return Some(
+            tool.presentation
+                .summary
+                .as_deref()
+                .filter(|summary| Some(*summary) != tool.input.pattern.as_deref())
+                .filter(|summary| !summary.trim().is_empty())
+                .unwrap_or("no matches")
+                .to_string(),
+        );
+    }
+    match tool.output_profile.as_ref()? {
+        mimir_tools::ToolOutputProfile::FileRead(profile) => {
+            let partial = profile.files.iter().any(|file| {
+                file.lines_returned > 0
+                    && file.end_line.unwrap_or(0)
+                        < file
+                            .requested_end_line
+                            .unwrap_or(file.total_lines)
+                            .min(file.total_lines)
+            });
+            let not_read = tool
+                .input
+                .file_paths
+                .len()
+                .saturating_sub(profile.files.len());
+            let mut notes = Vec::new();
+            if partial {
+                notes.push("partial read".to_string());
+            }
+            if not_read > 0 {
+                let noun = if not_read == 1 { "file" } else { "files" };
+                notes.push(format!("{not_read} {noun} not read"));
+            }
+            (!notes.is_empty()).then(|| notes.join("; "))
+        }
+        mimir_tools::ToolOutputProfile::Retrieval(profile) => {
+            let (shown, total) = (profile.shown?, profile.total?);
+            // Routine successful searches stay quiet; only a bounded result
+            // needs a qualifier so the preview does not imply completeness.
+            (shown < total).then(|| format!("{shown}/{total} shown"))
+        }
+        mimir_tools::ToolOutputProfile::Generic | mimir_tools::ToolOutputProfile::FileChange(_) => {
+            None
+        }
+    }
 }
 
 fn activity_summaries(

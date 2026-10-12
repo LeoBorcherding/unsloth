@@ -21,6 +21,9 @@ mod steering;
 #[path = "tui_cli/progress.rs"]
 mod progress;
 
+#[path = "tui_cli/exploration.rs"]
+mod exploration;
+
 #[cfg(unix)]
 #[path = "tui_cli/shell.rs"]
 mod shell;

@@ -13,7 +13,7 @@
 //! let hunks = diff::hunked_line_diff(&old_text, &new_text, 3);
 //!
 //! // Search files
-//! let request = search::GrepRequest { pattern: "TODO".into(), case_sensitive: None, glob: None, keep: 100 };
+//! let request = search::GrepRequest { pattern: "TODO".into(), case_sensitive: None, glob: None, include_ignored: false, keep: 100 };
 //! let found = search::grep(request, path, workspace, &cancel).await?;
 //!
 //! // Fetch a URL

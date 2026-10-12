@@ -76,6 +76,30 @@ fn update_status_completed_output_is_compact() {
 }
 
 #[test]
+fn grouped_read_budget_limits_are_visible_without_expanding_file_content() {
+    let mut tool = tool_with_input_kind(
+        "read_file",
+        ToolDisplayKind::FileRead,
+        json!({ "paths": ["large.rs", "later.rs"], "end_line": 500 }),
+        Some("fn kept() {}"),
+    );
+    let mut entry = file_read_entry("large.rs", 1, 240, 600);
+    entry.requested_end_line = Some(500);
+    tool.output_profile = Some(multi_file_read_profile(vec![entry]));
+    let text = part_rows(
+        &[crate::state::TurnPart::Tool(tool)],
+        100,
+        ToolOutputMode::Preview,
+        false,
+    )
+    .join("\n");
+    assert!(text.contains("Read large.rs:1-240"), "{text}");
+    assert!(text.contains("partial read"), "{text}");
+    assert!(text.contains("1 file not read"), "{text}");
+    assert!(!text.contains("kept"), "{text}");
+}
+
+#[test]
 fn read_file_full_output_preserves_plain_text_and_highlighting() {
     let mut tool = tool_with_input_kind(
         "read_file",

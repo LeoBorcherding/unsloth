@@ -46,8 +46,9 @@ impl Tool for GlobTool {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "pattern": { "type": "string", "description": "Glob matched against file paths relative to path or the workspace, or file names, for example **/*.rs, src/**/Test*, **/{README,AGENTS}.md, or *.md." },
+                "pattern": { "type": "string", "description": "Glob matched against file paths relative to path or the workspace, or file names, for example **/*.rs, src/**/Test*, **/{README,AGENTS}.md, or *.md. Use {a,b} for alternatives, not regex a|b; | is literal." },
                 "path": { "type": "string", "description": crate::path_guidance::DIRECTORY_PATH_DESCRIPTION },
+                "include_ignored": { "type": "boolean", "description": "Include files excluded by .gitignore, .ignore, and git excludes; .git is still skipped (default false).", "default": false },
                 "limit": { "type": "integer", "minimum": 1, "description": "Max paths to show (default 200)." },
                 "case_sensitive": { "type": "boolean", "description": "Whether glob matching is case-sensitive (default false).", "default": false }
             },
@@ -58,7 +59,7 @@ impl Tool for GlobTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Find sorted file paths by glob. Respects .gitignore, includes hidden files, and skips .git.",
+            "Find sorted file paths by glob. Respects ignore files unless include_ignored is true, includes hidden files, and always skips .git.",
         )
     }
 
@@ -68,6 +69,8 @@ impl Tool for GlobTool {
         struct Input {
             pattern: String,
             path: Option<String>,
+            #[serde(default)]
+            include_ignored: bool,
             limit: Option<usize>,
             case_sensitive: Option<bool>,
         }
@@ -107,6 +110,7 @@ impl Tool for GlobTool {
         let found = match psearch::glob(
             &input.pattern,
             case_sensitive,
+            input.include_ignored,
             &base_dir,
             &ctx.working_dir,
             &ctx.cancel_token,
@@ -167,6 +171,12 @@ fn no_match_hint(pattern: &str, requested_path: &str) -> String {
     let pattern = pattern.trim_end_matches('/');
     let last = pattern.rsplit('/').next().unwrap_or(pattern);
     let mut hints = Vec::new();
+    if pattern.contains('|') {
+        hints.push(
+            "`|` is literal in globs, not regex alternation; use `{a,b}` for alternatives."
+                .to_string(),
+        );
+    }
     if !last.contains(['*', '?', '[', '{', '.']) {
         hints.push(format!(
             "Patterns match files, not directories; `{pattern}/**` lists the files under a directory."
@@ -273,6 +283,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn include_ignored_is_explicit_and_preserves_git_exclusion() {
+        let schema = GlobTool.input_schema();
+        assert_eq!(schema["properties"]["include_ignored"]["type"], "boolean");
+        assert_eq!(schema["properties"]["include_ignored"]["default"], false);
+        let temp = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            (".gitignore", "target/\n"),
+            (".ignore", "cache/\n"),
+            (".hidden.rs", ""),
+            ("src/lib.rs", ""),
+            ("target/out.rs", ""),
+            ("cache/out.rs", ""),
+            (".git/config.rs", ""),
+        ] {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        for input in [
+            serde_json::json!({"pattern": "*.rs"}),
+            serde_json::json!({"pattern": "*.rs", "include_ignored": false}),
+        ] {
+            let result = GlobTool.execute(input, &ctx).await;
+            assert!(!result.is_error, "{}", result.content);
+            assert!(result.content.contains("Results 2/2"), "{}", result.content);
+            assert!(result.content.contains(".hidden.rs"));
+            assert!(!result.content.contains("target/out.rs"));
+            assert!(!result.content.contains("cache/out.rs"));
+        }
+        let result = GlobTool
+            .execute(
+                serde_json::json!({"pattern": "*.rs", "include_ignored": true}),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("Results 4/4"), "{}", result.content);
+        assert!(result.content.contains("target/out.rs"));
+        assert!(result.content.contains("cache/out.rs"));
+        assert!(!result.content.contains(".git/config.rs"));
+    }
+
+    #[tokio::test]
     async fn relative_search_path_resolves_from_working_dir() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let src = temp.path().join("src");
@@ -326,6 +380,58 @@ mod tests {
         assert_eq!(resolved.summary.as_deref(), Some("*.rs"));
         assert_eq!(resolved.locations, start.locations);
         assert!(result.content.contains("`**/*.rs` matches at any depth"));
+    }
+
+    #[tokio::test]
+    async fn pipe_is_literal_and_no_match_guidance_does_not_rewrite_it() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("a.rs"), "").unwrap();
+        std::fs::write(temp.path().join("b.rs"), "").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = GlobTool
+            .execute(serde_json::json!({"pattern": "a.rs|b.rs"}), &ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("No files matched `a.rs|b.rs`"));
+        assert!(result.content.contains("`|` is literal in globs"));
+        assert!(result.content.contains("`{a,b}` for alternatives"));
+        let result = GlobTool
+            .execute(serde_json::json!({"pattern": "{a,b}.rs"}), &ctx)
+            .await;
+        assert!(result.content.contains("Results 2/2"), "{}", result.content);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_name_containing_pipe_remains_searchable() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("a|b.rs"), "").unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = GlobTool
+            .execute(serde_json::json!({"pattern": "a|b.rs"}), &ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("Results 1/1"));
+        assert!(result.content.contains("a|b.rs"));
+        assert!(!result.content.contains("alternatives"));
+    }
+
+    #[tokio::test]
+    async fn invalid_glob_remains_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        let result = GlobTool
+            .execute(
+                serde_json::json!({"pattern": "[", "include_ignored": true}),
+                &ctx,
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("invalid pattern"),
+            "{}",
+            result.content
+        );
     }
 
     #[tokio::test]

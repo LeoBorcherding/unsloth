@@ -1,8 +1,9 @@
 //! In-process file search shared by grep and glob.
 //!
 //! Both walk with one policy: `.gitignore`, `.ignore`, and git excludes are
-//! respected, hidden files are included, `.git` is always skipped, and symlinks
-//! are not followed. Walks are sorted, bounded, and stop at the next file once
+//! respected unless `include_ignored` is set, hidden files are included,
+//! `.git` is always skipped, and directory symlinks are not followed.
+//! Walks are sorted, bounded, and stop at the next file once
 //! the caller's cancellation token fires. Grep numbers lines exactly as
 //! `read_file` does.
 
@@ -35,7 +36,10 @@ pub struct GrepRequest {
     pub pattern: String,
     /// `None` selects smart case: insensitive unless the pattern has an uppercase letter.
     pub case_sensitive: Option<bool>,
+    /// Empty or whitespace-only filters mean no file filter.
     pub glob: Option<String>,
+    /// Include files excluded by ignore files and git excludes.
+    pub include_ignored: bool,
     /// Matches kept with their line content; the rest are only counted.
     pub keep: usize,
 }
@@ -160,10 +164,16 @@ impl PathFilter {
     }
 }
 
+/// Normalizes an optional content-search file filter for matching and display.
+pub(crate) fn nonblank_glob(pattern: Option<&str>) -> Option<&str> {
+    pattern.map(str::trim).filter(|pattern| !pattern.is_empty())
+}
+
 /// Walks the regular files under `root` (or `root` itself) in path order and
 /// returns how many entries could not be read.
 fn walk_files(
     root: &Path,
+    include_ignored: bool,
     cancel: &CancellationToken,
     mut visit: impl FnMut(&Path) -> bool,
 ) -> Result<usize, SearchError> {
@@ -171,12 +181,12 @@ fn walk_files(
         .map_err(|error| SearchError::Traversal(format!("{}: {error}", root.display())))?;
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
-        .ignore(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
+        .ignore(!include_ignored)
+        .git_ignore(!include_ignored)
+        .git_global(!include_ignored)
+        .git_exclude(!include_ignored)
         .require_git(false)
-        .parents(true)
+        .parents(!include_ignored)
         .follow_links(false)
         .sort_by_file_path(Path::cmp)
         .filter_entry(|entry| entry.file_name() != ".git")
@@ -212,7 +222,7 @@ pub(crate) async fn find_by_name(
     run_blocking(cancel, move |cancel| {
         let mut found = Vec::new();
         let mut examined = 0;
-        walk_files(&root, &cancel, |path| {
+        walk_files(&root, false, &cancel, |path| {
             examined += 1;
             if path.file_name() == Some(name.as_os_str()) {
                 found.push(path.to_path_buf());
@@ -313,9 +323,7 @@ pub async fn grep(
             .then(|| build(&source, true).ok())
             .flatten();
         // File names are matched without regard to case, whatever the pattern's case.
-        let filter = request
-            .glob
-            .as_deref()
+        let filter = nonblank_glob(request.glob.as_deref())
             .map(|glob| PathFilter::new(glob, true, &root, &workspace))
             .transpose()?;
         let mut result = GrepMatches {
@@ -325,7 +333,7 @@ pub async fn grep(
         };
         let mut per_file = BTreeMap::new();
         let mut skipped = Skipped::default();
-        let unreadable = walk_files(&root, &cancel, |path| {
+        let unreadable = walk_files(&root, request.include_ignored, &cancel, |path| {
             if filter.as_ref().is_some_and(|filter| !filter.matches(path)) {
                 return true;
             }
@@ -413,6 +421,7 @@ fn read_text(path: &Path) -> Result<String, Skip> {
 pub async fn glob(
     pattern: &str,
     case_sensitive: bool,
+    include_ignored: bool,
     root: &Path,
     workspace: &Path,
     cancel: &CancellationToken,
@@ -421,7 +430,7 @@ pub async fn glob(
     let root = root.to_path_buf();
     run_blocking(cancel, move |cancel| {
         let mut result = GlobMatches::default();
-        result.unreadable = walk_files(&root, &cancel, |path| {
+        result.unreadable = walk_files(&root, include_ignored, &cancel, |path| {
             if filter.matches(path) {
                 result.paths.push(path.to_path_buf());
                 result.capped = result.paths.len() >= MAX_GLOB_PATHS;
@@ -453,6 +462,7 @@ mod tests {
                 pattern: pattern.into(),
                 case_sensitive: None,
                 glob: glob.map(Into::into),
+                include_ignored: false,
                 keep: 100,
             },
             &dir.join(root),
@@ -489,6 +499,120 @@ mod tests {
             explicit.total, 1,
             "an explicitly named ignored directory is searched"
         );
+    }
+
+    #[tokio::test]
+    async fn blank_glob_is_absent_for_directories_and_explicit_files() {
+        let dir = tree(&[("src/lib.rs", "needle")]);
+        for root in [".", "src/lib.rs"] {
+            for glob in ["", " \t\n "] {
+                let found = grep_in(dir.path(), root, "needle", Some(glob)).await;
+                assert_eq!(found.total, 1, "root={root}, glob={glob:?}");
+                assert_eq!(found.files_searched, 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_walk_can_include_ignored_without_changing_recovery_policy() {
+        let dir = tree(&[
+            (".gitignore", "target/\nsrc/parent-ignored.txt\n"),
+            (".ignore", "cache/\n"),
+            (".git/info/exclude", "excluded.txt\n"),
+            (".git/config", "needle"),
+            (".hidden.txt", "needle"),
+            ("src/lib.txt", "needle"),
+            ("src/parent-ignored.txt", "needle"),
+            ("target/out.txt", "needle"),
+            ("cache/out.txt", "needle"),
+            ("excluded.txt", "needle"),
+        ]);
+        let cancel = CancellationToken::new();
+        for include_ignored in [false, true] {
+            let expected = if include_ignored {
+                vec![
+                    ".hidden.txt",
+                    "cache/out.txt",
+                    "excluded.txt",
+                    "src/lib.txt",
+                    "src/parent-ignored.txt",
+                    "target/out.txt",
+                ]
+            } else {
+                vec![".hidden.txt", "src/lib.txt"]
+            };
+            let found = grep(
+                GrepRequest {
+                    pattern: "needle".into(),
+                    case_sensitive: None,
+                    glob: None,
+                    include_ignored,
+                    keep: 100,
+                },
+                dir.path(),
+                dir.path(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                names(dir.path(), found.matches.into_iter().map(|m| m.file)),
+                expected
+            );
+            let found = glob(
+                "*.txt",
+                false,
+                include_ignored,
+                dir.path(),
+                dir.path(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+            assert_eq!(names(dir.path(), found.paths), expected);
+            let found = glob(
+                "*.txt",
+                false,
+                include_ignored,
+                &dir.path().join("src"),
+                dir.path(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+            assert_eq!(found.paths.len(), if include_ignored { 2 } else { 1 });
+        }
+        let found = find_by_name(dir.path(), "out.txt".into(), 100, &cancel).await;
+        assert!(
+            found.is_empty(),
+            "missing-path recovery still respects ignore rules"
+        );
+        let found = find_by_name(dir.path(), "lib.txt".into(), 100, &cancel).await;
+        assert_eq!(names(dir.path(), found), ["src/lib.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn including_ignored_does_not_follow_directory_symlinks() {
+        let dir = tree(&[("src/lib.txt", "needle")]);
+        std::os::unix::fs::symlink("src", dir.path().join("linked-dir")).unwrap();
+        std::os::unix::fs::symlink("src/lib.txt", dir.path().join("linked-file.txt")).unwrap();
+        for include_ignored in [false, true] {
+            let found = glob(
+                "*.txt",
+                false,
+                include_ignored,
+                dir.path(),
+                dir.path(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                names(dir.path(), found.paths),
+                ["linked-file.txt", "src/lib.txt"]
+            );
+        }
     }
 
     #[tokio::test]
@@ -584,6 +708,7 @@ mod tests {
                 pattern: "x".into(),
                 case_sensitive: None,
                 glob: None,
+                include_ignored: false,
                 keep: 2,
             },
             dir.path(),
@@ -609,6 +734,7 @@ mod tests {
         let found = glob(
             "**/{GUIDES,AGENTS}.md",
             false,
+            false,
             dir.path(),
             dir.path(),
             &cancel,
@@ -619,7 +745,7 @@ mod tests {
             names(dir.path(), found.paths),
             ["AGENTS.md", "docs/GUIDES.md"]
         );
-        let found = glob("other.md", false, dir.path(), dir.path(), &cancel)
+        let found = glob("other.md", false, false, dir.path(), dir.path(), &cancel)
             .await
             .unwrap();
         assert_eq!(names(dir.path(), found.paths), ["docs/other.md"]);
@@ -630,10 +756,28 @@ mod tests {
         let dir = tree(&[("a.txt", "x")]);
         let cancel = CancellationToken::new();
         cancel.cancel();
-        assert!(matches!(
-            glob("*", false, dir.path(), dir.path(), &cancel).await,
-            Err(SearchError::Cancelled)
-        ));
+        for include_ignored in [false, true] {
+            assert!(matches!(
+                glob("*", false, include_ignored, dir.path(), dir.path(), &cancel).await,
+                Err(SearchError::Cancelled)
+            ));
+            assert!(matches!(
+                grep(
+                    GrepRequest {
+                        pattern: "x".into(),
+                        case_sensitive: None,
+                        glob: None,
+                        include_ignored,
+                        keep: 100,
+                    },
+                    dir.path(),
+                    dir.path(),
+                    &cancel,
+                )
+                .await,
+                Err(SearchError::Cancelled)
+            ));
+        }
     }
 
     #[tokio::test]
@@ -641,6 +785,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let error = glob(
             "*",
+            false,
             false,
             &dir.path().join("missing"),
             dir.path(),

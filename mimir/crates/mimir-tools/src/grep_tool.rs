@@ -57,7 +57,8 @@ impl Tool for GrepTool {
             "properties": {
                 "pattern": { "type": "string", "description": "Rust regex matched per line. A pattern that is not a valid regex is searched as literal text." },
                 "path": { "type": "string", "description": crate::path_guidance::SEARCH_PATH_DESCRIPTION },
-                "glob": { "type": "string", "description": "File filter matched against paths relative to path or the workspace, or file names, for example *.rs, **/*.{ts,tsx}, or crates/*/src/**/*.rs." },
+                "glob": { "type": "string", "description": "Optional file filter; empty or whitespace-only means no filter. Matched against paths relative to path or the workspace, or file names, for example *.rs, **/*.{ts,tsx}, or crates/*/src/**/*.rs. Use {a,b} for alternatives, not regex a|b." },
+                "include_ignored": { "type": "boolean", "description": "Include files excluded by .gitignore, .ignore, and git excludes; .git is still skipped (default false).", "default": false },
                 "limit": { "type": "integer", "minimum": 1, "description": "Max matches to show (default 100)." },
                 "case_sensitive": { "type": "boolean", "description": "Default: smart case, which ignores case unless the pattern has an uppercase letter." },
                 "context_lines": {
@@ -74,7 +75,7 @@ impl Tool for GrepTool {
     fn contract(&self) -> crate::ToolContract {
         crate::compact_contract(
             self,
-            "Search file contents with a regex. Matches return as N:line rows grouped by file, like grep -n (context rows use N-); the number and marker are not file content. A line longer than 2000 characters shows only its start and length; view or change such lines with shell. Respects .gitignore, includes hidden files, and skips .git and binary files.",
+            "Search file contents with a regex. Matches return as N:line rows grouped by file, like grep -n (context rows use N-); the number and marker are not file content. A line longer than 2000 characters shows only its start and length; view or change such lines with shell. Respects ignore files unless include_ignored is true, includes hidden files, and always skips .git and binary files.",
         )
     }
 
@@ -85,6 +86,8 @@ impl Tool for GrepTool {
             pattern: String,
             path: Option<String>,
             glob: Option<String>,
+            #[serde(default)]
+            include_ignored: bool,
             limit: Option<usize>,
             case_sensitive: Option<bool>,
             context_lines: Option<usize>,
@@ -124,10 +127,12 @@ impl Tool for GrepTool {
         }
 
         let limit = input.limit.unwrap_or(DEFAULT_LIMIT).max(1);
+        let glob = psearch::nonblank_glob(input.glob.as_deref());
         let request = psearch::GrepRequest {
             pattern: input.pattern.clone(),
             case_sensitive: input.case_sensitive,
-            glob: input.glob.clone(),
+            glob: glob.map(str::to_owned),
+            include_ignored: input.include_ignored,
             keep: limit,
         };
         let found =
@@ -143,17 +148,11 @@ impl Tool for GrepTool {
         let header = SearchHeader {
             pattern: &input.pattern,
             path: requested_path,
-            glob: input.glob.as_deref(),
+            glob,
             found: &found,
         };
         if found.total == 0 {
-            return ToolResult::success(no_matches(&header)).with_presentation(
-                ToolPresentationOverride {
-                    result_state: Some(ToolResultState::NoMatches),
-                    summary: Some(input.pattern),
-                    ..ToolPresentationOverride::default()
-                },
-            );
+            return no_matches(&header);
         }
 
         let context_lines = input
@@ -230,15 +229,16 @@ impl SearchHeader<'_> {
     }
 }
 
-fn no_matches(header: &SearchHeader<'_>) -> String {
+fn no_matches(header: &SearchHeader<'_>) -> ToolResult {
     let mut output = header.render(0);
     let found = header.found;
-    if found.files_searched == 0 && found.skipped.total() > 0 {
+    let summary = if found.files_searched == 0 && found.skipped.total() > 0 {
         let _ = write!(
             output,
             "\nNo files were searched as text: every candidate was skipped ({}). Use shell tools for binary or very large files.",
             found.skipped
         );
+        "no text files searched"
     } else if found.files_searched == 0 {
         let _ = write!(
             output,
@@ -247,13 +247,19 @@ fn no_matches(header: &SearchHeader<'_>) -> String {
                 .glob
                 .map_or_else(|| "the path".to_string(), |glob| format!("glob `{glob}`"))
         );
+        "no files searched"
     } else {
         let _ = write!(
             output,
             "\nNo matches found. Try a broader regex, a different case, or search_paths_by_glob to locate candidate files."
         );
-    }
-    output
+        header.pattern
+    };
+    ToolResult::success(output).with_presentation(ToolPresentationOverride {
+        result_state: Some(ToolResultState::NoMatches),
+        summary: Some(summary.to_string()),
+        ..ToolPresentationOverride::default()
+    })
 }
 
 fn hidden_summary(
@@ -488,6 +494,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blank_glob_is_absent_for_directories_and_explicit_files() {
+        let (_temp, ctx) = fixture(&[("src/lib.rs", "needle\n")]);
+        for path in [".", "src/lib.rs"] {
+            let expected = grep(&ctx, serde_json::json!({"pattern": "needle", "path": path})).await;
+            for glob in ["", " \t\n "] {
+                let result = grep(
+                    &ctx,
+                    serde_json::json!({"pattern": "needle", "path": path, "glob": glob}),
+                )
+                .await;
+                assert!(!result.is_error, "{}", result.content);
+                assert_eq!(
+                    result.content, expected.content,
+                    "path={path}, glob={glob:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn include_ignored_is_explicit_and_preserves_git_exclusion() {
+        let schema = GrepTool.input_schema();
+        assert_eq!(schema["properties"]["include_ignored"]["type"], "boolean");
+        assert_eq!(schema["properties"]["include_ignored"]["default"], false);
+        let (_temp, ctx) = fixture(&[
+            (".gitignore", "target/\n"),
+            (".ignore", "cache/\n"),
+            (".hidden.txt", "needle"),
+            ("src/lib.rs", "needle"),
+            ("target/out.rs", "needle"),
+            ("cache/out.rs", "needle"),
+            (".git/config", "needle"),
+        ]);
+        for input in [
+            serde_json::json!({"pattern": "needle"}),
+            serde_json::json!({"pattern": "needle", "include_ignored": false}),
+        ] {
+            let result = grep(&ctx, input).await;
+            assert!(!result.is_error, "{}", result.content);
+            assert!(result.content.contains("Results 2/2"), "{}", result.content);
+            assert!(result.content.contains(".hidden.txt"));
+            assert!(!result.content.contains("target/out.rs"));
+            assert!(!result.content.contains("cache/out.rs"));
+        }
+        let result = grep(
+            &ctx,
+            serde_json::json!({"pattern": "needle", "include_ignored": true}),
+        )
+        .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("Results 4/4"), "{}", result.content);
+        assert!(result.content.contains("target/out.rs"));
+        assert!(result.content.contains("cache/out.rs"));
+        assert!(!result.content.contains(".git/config"));
+    }
+
+    #[tokio::test]
     async fn context_rows_are_marked_and_feed_edits() {
         let (temp, ctx) = fixture(&[(
             "a.txt",
@@ -562,6 +625,10 @@ mod tests {
             "{}",
             result.content
         );
+        assert!(!result.is_error);
+        let presentation = result.presentation.as_ref().unwrap();
+        assert_eq!(presentation.result_state, Some(ToolResultState::NoMatches));
+        assert_eq!(presentation.summary.as_deref(), Some("no files searched"));
     }
 
     #[tokio::test]
@@ -605,6 +672,13 @@ mod tests {
                 .contains("every candidate was skipped (1 binary)"),
             "{}",
             result.content
+        );
+        assert!(!result.is_error);
+        let presentation = result.presentation.as_ref().unwrap();
+        assert_eq!(presentation.result_state, Some(ToolResultState::NoMatches));
+        assert_eq!(
+            presentation.summary.as_deref(),
+            Some("no text files searched")
         );
     }
 

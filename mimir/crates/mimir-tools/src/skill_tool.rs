@@ -28,9 +28,23 @@ impl Tool for SkillTool {
     }
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
-        crate::tool_presentation::subject(ToolDisplayKind::FileRead, "Read skill", input, "name")
-            .with_running_title("Reading skill")
-            .with_preview(ToolPreviewPolicy::Compact)
+        let mut presentation = crate::tool_presentation::subject(
+            ToolDisplayKind::FileRead,
+            "Read skill",
+            input,
+            "name",
+        )
+        .with_running_title("Reading skill")
+        .with_preview(ToolPreviewPolicy::Compact);
+        if let Some(path) = input
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.trim().is_empty())
+        {
+            presentation.title.push_str(" / ");
+            presentation.title.push_str(path);
+        }
+        presentation
     }
 
     fn permission_level(&self) -> PermissionLevel {

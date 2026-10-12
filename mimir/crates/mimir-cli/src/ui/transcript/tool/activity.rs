@@ -7,6 +7,7 @@ use super::metadata::file_read_path;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ToolActivity {
     Read { files: Vec<ReadTarget> },
+    ReadSubject { title: String },
     ViewImage { path: String },
     Search { query: String, paths: Vec<String> },
     List { paths: Vec<String> },
@@ -47,6 +48,7 @@ impl ToolActivity {
     pub(super) fn summaries(&self) -> Vec<String> {
         match self {
             Self::Read { files } => vec![format!("Read {}", read_targets_summary(files))],
+            Self::ReadSubject { title } => vec![title.clone()],
             Self::ViewImage { path } => vec![format!("View {}", display_path(path))],
 
             Self::Search { query, paths } => vec![search_summary(query, paths)],
@@ -61,6 +63,7 @@ impl ToolActivity {
     pub(super) fn is_exploration(&self) -> bool {
         match self {
             Self::Read { files, .. } => !files.is_empty(),
+            Self::ReadSubject { title } => !title.is_empty(),
             Self::ViewImage { path } => !path.is_empty(),
             Self::Search { query, .. } | Self::WebSearch { query } => !query.is_empty(),
             Self::List { paths } => !paths.is_empty(),
@@ -111,6 +114,18 @@ fn read_activity(tool: &ToolCall) -> ToolActivity {
         };
     }
 
+    // Non-filesystem reads (skills, history, plugin subjects) keep the owner's
+    // semantic title rather than interpreting a resource path as a source file.
+    if tool.input.file_paths.is_empty() && tool.presentation.locations.is_empty() {
+        return ToolActivity::ReadSubject {
+            title: tool
+                .presentation
+                .title
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+    }
     let files = if tool.input.file_paths.is_empty() {
         file_read_path(tool)
             .map(ReadTarget::path)
