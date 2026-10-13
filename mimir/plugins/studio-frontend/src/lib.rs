@@ -1,5 +1,7 @@
 //! Production Mimir process frontend for the private Studio coding bridge.
 #[cfg(any(target_os = "wasi", test))]
+mod admission;
+#[cfg(any(target_os = "wasi", test))]
 mod projection;
 #[cfg(any(target_os = "wasi", test))]
 mod protocol;

@@ -23,7 +23,7 @@ world component {
     import mimir:agents/agent-runtime@2.0.0;
     import mimir:tool-catalog/tool-catalog@6.0.0;
     import mimir:tools/tool-invocation@8.0.0;
-    import mimir:sessions/session-control@10.0.0;
+    import mimir:sessions/session-control@10.1.0;
     import mimir:observations/session-observation@8.0.0;
     import mimir:model/model-runtime@5.0.0;
     import mimir:model-configuration/model-configuration@1.0.0;

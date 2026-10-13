@@ -260,7 +260,7 @@ fn prepare_command(
 ) -> Result<(u32, PreparedShellCommand, PathBuf, std::fs::File), Box<ToolResult>> {
     let Some(session_id) = ctx.tool_runtime.allocate_terminal_session_id() else {
         return Err(Box::new(ToolResult::error(
-            "Retained terminal capacity reached",
+            "Retained terminal capacity reached. Wait for a running shell session to finish or terminate its exact session_id, then retry.",
         )));
     };
     let prepared = PreparedShellCommand::new(input, ctx, session_id)
@@ -1198,6 +1198,92 @@ mod tests {
             session_id: name.to_string(),
             ..crate::test_support::tool_context(std::env::temp_dir())
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_terminal_capacity_refuses_before_launch_without_blocking_another_conversation()
+    {
+        struct Gate(PathBuf);
+        impl Drop for Gate {
+            fn drop(&mut self) {
+                let _ = std::fs::write(&self.0, []);
+            }
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let mut full = test_ctx("native-capacity-full");
+        full.working_dir = workspace.path().to_path_buf();
+        let gate = Gate(workspace.path().join("release"));
+        let mut ids = Vec::new();
+        // Exercise the actual native limit (MAX_RETAINED_TERMINALS = 32) with
+        // real running processes, not a frontend scheduler or mocked refusal.
+        for _ in 0..32 {
+            let result = ShellTool
+                .execute(
+                    serde_json::json!({
+                        "command":"while [ ! -f release ]; do sleep 0.05; done",
+                        "timeout_seconds":90,"yield_time_ms":250
+                    }),
+                    &full,
+                )
+                .await;
+            assert!(!result.is_error, "{}", result.content);
+            assert_eq!(result.metadata.as_ref().unwrap()["status"], "running");
+            ids.push(
+                result.metadata.as_ref().unwrap()["sessionId"]
+                    .as_u64()
+                    .unwrap(),
+            );
+        }
+        assert_eq!(full.tool_runtime.retained_terminals().len(), 32);
+        let refusal = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command":"touch must-not-launch","yield_time_ms":250
+                }),
+                &full,
+            )
+            .await;
+        assert!(refusal.is_error);
+        assert!(
+            refusal
+                .content
+                .contains("Retained terminal capacity reached")
+        );
+        assert!(refusal.content.contains("terminate its exact session_id"));
+        assert!(!workspace.path().join("must-not-launch").exists());
+        assert_eq!(full.tool_runtime.retained_terminals().len(), 32);
+
+        let mut independent = test_ctx("native-capacity-independent");
+        independent.working_dir = workspace.path().to_path_buf();
+        let completed = ShellTool
+            .execute(
+                serde_json::json!({
+                    "command":"printf independent-capacity-ok","yield_time_ms":5000
+                }),
+                &independent,
+            )
+            .await;
+        assert!(!completed.is_error, "{}", completed.content);
+        assert!(completed.content.contains("independent-capacity-ok"));
+        assert_eq!(completed.metadata.as_ref().unwrap()["status"], "completed");
+        drop(gate);
+        for id in ids {
+            let result = ShellTool
+                .execute(
+                    serde_json::json!({
+                        "action":"inspect","session_id":id,"yield_time_ms":5000
+                    }),
+                    &full,
+                )
+                .await;
+            assert!(!result.is_error, "{}", result.content);
+            assert_eq!(result.metadata.as_ref().unwrap()["status"], "completed");
+        }
+        full.tool_runtime.settle_shell().await;
+        independent.tool_runtime.settle_shell().await;
+        assert!(full.tool_runtime.retained_terminals().is_empty());
+        assert!(independent.tool_runtime.retained_terminals().is_empty());
     }
 
     #[cfg(unix)]

@@ -106,7 +106,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@10.0.0",
+        "mimir:sessions/session-control@10.1.0",
         HostImport::SessionControl,
         "session_control",
     ),
@@ -524,7 +524,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@10.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@10.1.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -624,7 +624,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@10.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@10.1.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -737,7 +737,7 @@ mod tests {
             ),
             (
                 "mimir:sessions/session-control@9.0.0",
-                "mimir:sessions/session-control@10.0.0",
+                "mimir:sessions/session-control@10.1.0",
             ),
             (
                 "mimir:tools/tool-invocation@7.0.0",

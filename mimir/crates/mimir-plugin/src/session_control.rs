@@ -94,6 +94,11 @@ pub trait PluginSession: Send + Sync {
     fn skills(&self) -> Result<Vec<SkillDescription>, SessionError>;
     /// The current plan and its Markdown.
     async fn plan(&self) -> Result<Option<PlanArtifact>, SessionError>;
+    /// Read the request saved with this key anywhere in the journal, without admission.
+    async fn submitted_request(
+        &self,
+        submission_key: String,
+    ) -> Result<Option<String>, SessionError>;
     /// Admit a prompt. A saved submission key returns its original request.
     async fn prompt(
         &self,
