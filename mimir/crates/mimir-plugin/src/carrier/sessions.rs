@@ -612,6 +612,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
         context: CallContext,
+        revision: String,
         change: wit::GoalChange,
     ) -> Result<Option<String>, SessionError> {
         let session = accessor.with(|mut access| {
@@ -619,7 +620,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             operation(store, &context)?;
             session(store, &handle)
         })?;
-        session.change_goal(change).await
+        session.change_goal(revision, change).await
     }
     async fn state(
         accessor: &Accessor<GuestStore>,

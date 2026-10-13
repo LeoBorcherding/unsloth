@@ -75,10 +75,111 @@ pub(super) fn native_state() -> api::ViewState {
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
         "plan":{"id":"plan","name":"PRIVATE_PLAN_NAME","status":"completed"},
-        "goal":null,"user_request":null
+        "goal":null,"goal_controls":{"revision":"native-controls","actions":[]},"user_request":null
     }))
     .unwrap()
 }
+#[test]
+fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
+    let mut native = native_state();
+    native.goal = Some(serde_json::from_value(json!({
+        "id":"goal-1","revision":8,"objective":"Export CSV","requested_duration_seconds":1800,
+        "phase":"complete","cause":"review_accepted","reason":null,"review_gap":null,
+        "work_turns":3,"started_at":"2026-10-13T05:00:00Z",
+        "completion":{"checklist":[{"requirement":"CSV exported","evidence":"shell test observed header and 3 rows"}],"limitations":null,"completed_at":"2026-10-13T05:10:00Z"}
+    })).unwrap());
+    native.goal_controls =
+        serde_json::from_value(json!({"revision":"opaque-owner-state","actions":[
+            {"action":"start","admitted":false,"reason":"A request is active or stopping"},
+            {"action":"clear","admitted":true,"reason":null}
+        ]}))
+        .unwrap();
+    let projected = state(&native);
+    assert_eq!(projected["goal"]["objective"], "Export CSV");
+    assert_eq!(projected["goal"]["revision"], 8);
+    assert_eq!(projected["goal"]["requested_duration_seconds"], 1800);
+    assert_eq!(
+        projected["goal"]["completion"]["checklist"][0]["requirement"],
+        "CSV exported"
+    );
+    assert_eq!(projected["goal_controls"]["revision"], "opaque-owner-state");
+    assert_eq!(projected["goal_controls"]["actions"][0]["admitted"], false);
+    assert!(
+        projected.get("goal_checklist").is_none(),
+        "work-status is not another goal store"
+    );
+    native.goal.as_mut().unwrap().completion = None;
+    native.goal.as_mut().unwrap().phase = api::GoalPhase::Paused;
+    native.goal.as_mut().unwrap().cause = api::GoalCause::Restart;
+    let reopened = state(&native);
+    assert_eq!(reopened["goal"]["phase"], "paused");
+    assert_eq!(reopened["goal"]["cause"], "restart");
+    assert!(reopened["goal"]["completion"].is_null());
+}
+
+#[test]
+fn oversized_goal_display_fits_frames_without_changing_native_admission_or_completion() {
+    let mut native = native_state();
+    let escaped = "\u{1}".repeat(400_000);
+    let mut checklist = (0..1000)
+        .map(|_| json!({"requirement":"delivered","evidence":"observed"}))
+        .collect::<Vec<_>>();
+    checklist[0]["evidence"] = json!(escaped);
+    native.goal = Some(serde_json::from_value(json!({
+        "id":"goal-exact","revision":42,"objective":"🦀".repeat(100_000),
+        "requested_duration_seconds":1800,"phase":"complete","cause":"review_accepted",
+        "reason":escaped,"review_gap":escaped,"work_turns":3,"started_at":"2026-10-13T05:00:00Z",
+        "completion":{"checklist":checklist,"limitations":escaped,"completed_at":"2026-10-13T05:10:00Z"}
+    })).unwrap());
+    let raw = serde_json::to_value(&native).unwrap();
+    assert!(
+        crate::protocol::encode(&raw).is_err(),
+        "raw native evidence exceeds MAX_FRAME"
+    );
+    let shown = state(&native);
+    assert_eq!(shown["goal_controls"], raw["goal_controls"]);
+    for field in [
+        "id",
+        "revision",
+        "phase",
+        "cause",
+        "requested_duration_seconds",
+        "work_turns",
+        "started_at",
+    ] {
+        assert_eq!(shown["goal"][field], raw["goal"][field]);
+    }
+    assert_eq!(shown["goal"]["display_clipped"], true);
+    assert_eq!(
+        shown["goal"]["completion"]["omitted_checklist_entries"],
+        872
+    );
+    assert_eq!(
+        shown["goal"]["completion"]["completed_at"],
+        raw["goal"]["completion"]["completed_at"]
+    );
+    assert_eq!(shown["goal"]["objective"], "🦀".repeat(MAX_TEXT / 4));
+    for kind in ["start", "reset", "state"] {
+        let frame =
+            json!({"subscription":"view-1","position":42,"event":{"type":kind,"state":shown}});
+        assert!(crate::protocol::encode(&frame).is_ok());
+    }
+    assert!(crate::protocol::encode(&json!({"id":42,"result":shown})).is_ok());
+    // Display truncation never writes back to the host-owned record.
+    assert_eq!(
+        native
+            .goal
+            .as_ref()
+            .unwrap()
+            .completion
+            .as_ref()
+            .unwrap()
+            .checklist
+            .len(),
+        1000
+    );
+}
+
 pub(super) fn live(event: observed::Event, position: u64) -> api::ViewEvent {
     api::ViewEvent {
         position,
