@@ -561,6 +561,19 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         StreamReader::new(&mut access, super::stream::Views::new(view))
             .map_err(|error| SessionError::Failed(error.to_string()))
     }
+    async fn submitted_request(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        submission_key: String,
+    ) -> Result<Option<String>, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.submitted_request(submission_key).await
+    }
     async fn prompt(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

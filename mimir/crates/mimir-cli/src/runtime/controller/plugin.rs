@@ -457,6 +457,19 @@ impl PluginSession for SessionAccess {
         children::stop(&*self.controller()?, handle, attempt)
     }
 
+    async fn submitted_request(
+        &self,
+        submission_key: String,
+    ) -> Result<Option<String>, SessionError> {
+        let controller = self.controller()?;
+        validate_submission_key(&submission_key)?;
+        controller
+            .memory
+            .submitted_request(&controller.session_id, &submission_key)
+            .await
+            .map_err(|error| SessionError::Failed(format!("failed to read requests: {error}")))
+    }
+
     async fn prompt(
         &self,
         input: api::Input,
@@ -464,12 +477,8 @@ impl PluginSession for SessionAccess {
         submission_key: Option<String>,
     ) -> Result<String, SessionError> {
         let controller = self.controller()?;
-        if let Some(key) = &submission_key
-            && (key.is_empty() || key.len() > MAX_SUBMISSION_KEY_BYTES)
-        {
-            return Err(SessionError::Invalid(format!(
-                "submission key must be 1..={MAX_SUBMISSION_KEY_BYTES} bytes"
-            )));
+        if let Some(key) = &submission_key {
+            validate_submission_key(key)?;
         }
         let delivery = match delivery {
             api::Delivery::Start => super::InputDelivery::Start,
@@ -573,6 +582,16 @@ impl PluginSession for SessionAccess {
 }
 
 const MAX_SUBMISSION_KEY_BYTES: usize = 256;
+
+fn validate_submission_key(key: &str) -> Result<(), SessionError> {
+    if key.is_empty() || key.len() > MAX_SUBMISSION_KEY_BYTES {
+        Err(SessionError::Invalid(format!(
+            "submission key must be 1..={MAX_SUBMISSION_KEY_BYTES} bytes"
+        )))
+    } else {
+        Ok(())
+    }
+}
 
 /// Host-confirmed state from one saved projection plus live admission state.
 pub(super) fn view_state(

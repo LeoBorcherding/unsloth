@@ -1,5 +1,6 @@
 //! Single process frontend owning SDK conversations and ordered lifecycle views.
 use crate::{
+    admission::Overlap,
     projection,
     protocol::{self, Command, ConfigurationChange, Error, Mode, Request},
 };
@@ -82,6 +83,7 @@ fn native_error(error: api::SessionError) -> Error {
     Error {
         code,
         message: message.into(),
+        overlap: None,
     }
 }
 
@@ -96,7 +98,22 @@ fn mcp_error(error: api::McpError) -> Error {
         api::McpError::Busy(message) => ("busy", message),
         api::McpError::Failed(message) => ("failed", message),
     };
-    Error { code, message }
+    Error {
+        code,
+        message,
+        overlap: None,
+    }
+}
+
+fn prompt_error(error: api::SessionError) -> Error {
+    match error {
+        api::SessionError::Busy(_) => Error {
+            code: "busy",
+            message: "Conversation cannot accept another prompt while native work is active. Wait for it to finish or stop its exact request, then retry.".into(),
+            overlap: None,
+        },
+        error => native_error(error),
+    }
 }
 fn draft(id: &str, draft: api::McpDraft, json: String) -> Value {
     json!({"edit_id":id,"source":draft.source,"name":draft.name,"revision":draft.revision,"json":json})
@@ -179,6 +196,25 @@ impl Runtime {
         }
         Ok(projection::state(&state))
     }
+    async fn overlap(
+        &self,
+        context: &CallContext,
+        target: &api::ViewState,
+    ) -> Result<Overlap, Error> {
+        let mut overlap = Overlap::new(target);
+        // Query native state, never infer activity from a connected view or owner.
+        // Commands are admitted sequentially by this one frontend, while native
+        // workloads run independently. No scheduler or reservation is introduced.
+        for (id, session) in &self.sessions {
+            if id != &target.info.id {
+                let state = session.state(context).await.map_err(native_error)?;
+                overlap.include(&target.info.id, &state);
+            }
+        }
+        overlap.conversations.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(overlap)
+    }
+
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
@@ -221,9 +257,22 @@ impl Runtime {
                 conversation_id,
                 submission_key,
                 input,
+                overlap_confirmed,
             } => {
-                let request_id = self
-                    .session(&conversation_id)?
+                let session = self.session(&conversation_id)?;
+                if !overlap_confirmed
+                    && session
+                        .submitted_request(context, submission_key.clone())
+                        .await
+                        .map_err(native_error)?
+                        .is_none()
+                {
+                    // Native checks the whole journal, including inactive branches.
+                    // A retry is not new work; never infer keys from view history.
+                    let state = session.state(context).await.map_err(native_error)?;
+                    self.overlap(context, &state).await?.check()?;
+                }
+                let request_id = session
                     .prompt(
                         context,
                         input,
@@ -231,7 +280,7 @@ impl Runtime {
                         Some(submission_key.clone()),
                     )
                     .await
-                    .map_err(native_error)?;
+                    .map_err(prompt_error)?;
                 json!({"conversation_id":conversation_id,"submission_key":submission_key,"request_id":request_id})
             }
             Command::Cancel {
@@ -340,6 +389,14 @@ impl Runtime {
                     json!(inventory),
                 )
             }
+            Command::Overlap(id) => {
+                let target = self
+                    .session(&id)?
+                    .state(context)
+                    .await
+                    .map_err(native_error)?;
+                json!(self.overlap(context, &target).await?)
+            }
             Command::View(id) => {
                 // A view never opens an owner or grants project trust.
                 if self.views.len() >= protocol::MAX_VIEWS {
@@ -356,11 +413,13 @@ impl Runtime {
                 let start = reader.next().await.ok_or(Error {
                     code: "closed",
                     message: "Native view ended before its initial capture.".into(),
+                    overlap: None,
                 })?;
                 if !matches!(start.item, api::ViewItem::Start(_)) {
                     return Err(Error {
                         code: "failed",
                         message: "Native view did not return its initial capture.".into(),
+                        overlap: None,
                     });
                 }
                 self.next_subscription = self
@@ -453,6 +512,7 @@ impl Runtime {
                             return Err(Error {
                                 code: "failed",
                                 message: "Native saved entry read was inconsistent.".into(),
+                                overlap: None,
                             });
                         }
                         buffer.extend(chunk.bytes);
@@ -461,6 +521,7 @@ impl Runtime {
                         serde_json::from_slice(&buffer).map_err(|_| Error {
                             code: "failed",
                             message: "Native saved entry could not be projected.".into(),
+                            overlap: None,
                         })?;
                     if entry.id != header.id {
                         return Err(Error::invalid());

@@ -244,12 +244,20 @@ fn rich_input_stays_with_exact_conversation_key_and_fits_frame() {
             conversation_id,
             submission_key,
             input,
+            overlap_confirmed,
         },
     ) = request.command().unwrap()
     else {
         panic!("expected rich prompt");
     };
     assert_eq!(id, 7);
+    assert!(!overlap_confirmed);
+    let mut confirmed = wire.clone();
+    confirmed["params"]["overlap_confirmed"] = json!(true);
+    let request: Request = serde_json::from_value(confirmed).unwrap();
+    assert!(
+        matches!(request.command().unwrap().1, Command::Prompt { overlap_confirmed: true, input, .. } if input.images[0].data == padded && input.skills[0].name == "review")
+    );
     assert_eq!(conversation_id, "conversation-one");
     assert_eq!(submission_key, "key-one");
     assert_eq!(input.text, "é @review");

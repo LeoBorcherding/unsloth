@@ -33,6 +33,7 @@ fn skill_error() -> Error {
     Error {
         code: "invalid_skill",
         message: "Skill mentions must retain canonical identity and nonoverlapping UTF-8 byte ranges matching the visible @name.".into(),
+        overlap: None,
     }
 }
 
@@ -40,6 +41,7 @@ fn image_error() -> Error {
     Error {
         code: "invalid_image",
         message: "Images must be valid base64 PNG, JPEG, GIF or WebP matching their MIME type, at most 4096 pixels per dimension.".into(),
+        overlap: None,
     }
 }
 
@@ -47,6 +49,7 @@ fn image_limit() -> Error {
     Error {
         code: "image_limit",
         message: "Attach at most four images totaling at most 512 KiB of decoded image data. The entire request must also fit the 1 MiB frame limit.".into(),
+        overlap: None,
     }
 }
 
