@@ -355,6 +355,9 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         let cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
         let command = session.command(name, tail, cancel.clone());
+        // In-flight callbacks pin only execution, not attachment ownership. Close
+        // must be able to release the last owner and cancel this same command.
+        drop(session);
         tokio::pin!(command);
         tokio::select! {
             result = &mut command => result,

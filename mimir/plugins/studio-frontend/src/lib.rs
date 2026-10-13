@@ -2,6 +2,8 @@
 #[cfg(any(target_os = "wasi", test))]
 mod admission;
 #[cfg(any(target_os = "wasi", test))]
+mod control;
+#[cfg(any(target_os = "wasi", test))]
 mod inputs;
 #[cfg(any(target_os = "wasi", test))]
 mod projection;

@@ -85,6 +85,21 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    Commands(String),
+    Invoke {
+        conversation_id: String,
+        operation_id: String,
+        name: String,
+        tail: String,
+    },
+    Receipt {
+        conversation_id: String,
+        operation_id: String,
+    },
+    Diagnostics {
+        conversation_id: String,
+        kind: DiagnosticKind,
+    },
     Configure {
         conversation_id: String,
         configuration: ConfigurationChange,
@@ -165,6 +180,35 @@ struct Subscription {
     subscription: String,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticKind {
+    Context,
+    Tokens,
+    Retry,
+    Execution,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Diagnostics {
+    conversation_id: String,
+    kind: DiagnosticKind,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeCommand {
+    conversation_id: String,
+    operation_id: String,
+    name: String,
+    #[serde(default)]
+    tail: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandReceipt {
+    conversation_id: String,
+    operation_id: String,
+}
 #[cfg(feature = "retirement-fixtures")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -312,7 +356,43 @@ impl Request {
                         cursor: params.cursor,
                     }
                 }
-                "open" | "state" | "overlap" | "skills" | "view" | "close" => {
+                "command" => {
+                    let params: NativeCommand = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.operation_id, MAX_ID)?;
+                    bounded(&params.name, 256)?;
+                    if params.name.starts_with('/')
+                        || params.name.contains(char::is_whitespace)
+                        || params.tail.len() > 16 * 1024
+                        || params.tail.contains('\0')
+                    {
+                        return Err(Error::invalid());
+                    }
+                    Command::Invoke {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
+                        name: params.name,
+                        tail: params.tail,
+                    }
+                }
+                "command_receipt" => {
+                    let params: CommandReceipt = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.operation_id, MAX_ID)?;
+                    Command::Receipt {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
+                    }
+                }
+                "diagnostics" => {
+                    let params: Diagnostics = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    Command::Diagnostics {
+                        conversation_id: params.conversation_id,
+                        kind: params.kind,
+                    }
+                }
+                "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
@@ -321,6 +401,7 @@ impl Request {
                         "overlap" => Command::Overlap(params.conversation_id),
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
+                        "commands" => Command::Commands(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
                     }
                 }
@@ -369,6 +450,13 @@ impl Request {
                     bounded(&params.text, 64 * 1024)?;
                     if params.text.trim().is_empty() {
                         return Err(Error::invalid());
+                    }
+                    if params.text.trim_start().starts_with('/') {
+                        return Err(Error {
+                            code: "command_required",
+                            message: "Slash commands must use native command dispatch, not model prompts.",
+                            overlap: None,
+                        });
                     }
                     Command::Prompt {
                         conversation_id: params.conversation_id,
@@ -598,6 +686,93 @@ mod tests {
         );
     }
     #[test]
+    fn native_commands_and_diagnostics_have_exact_bounded_inputs() {
+        for (method, params) in [
+            ("commands", json!({"conversation_id":"c"})),
+            (
+                "command_receipt",
+                json!({"conversation_id":"c","operation_id":"operation"}),
+            ),
+            (
+                "command",
+                json!({"conversation_id":"c","operation_id":"operation","name":"qualified:command","tail":"arguments"}),
+            ),
+            (
+                "diagnostics",
+                json!({"conversation_id":"c","kind":"context"}),
+            ),
+            (
+                "diagnostics",
+                json!({"conversation_id":"c","kind":"tokens"}),
+            ),
+            ("diagnostics", json!({"conversation_id":"c","kind":"retry"})),
+            (
+                "diagnostics",
+                json!({"conversation_id":"c","kind":"execution"}),
+            ),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            match request.command().unwrap().1 {
+                Command::Commands(id) => assert_eq!(id, "c"),
+                Command::Invoke {
+                    conversation_id,
+                    operation_id,
+                    name,
+                    tail,
+                } => {
+                    assert_eq!(conversation_id, "c");
+                    assert_eq!(operation_id, "operation");
+                    assert_eq!(name, "qualified:command");
+                    assert_eq!(tail, "arguments");
+                }
+                Command::Diagnostics {
+                    conversation_id,
+                    kind,
+                } => {
+                    assert_eq!(conversation_id, "c");
+                    assert!(matches!(
+                        kind,
+                        DiagnosticKind::Context
+                            | DiagnosticKind::Tokens
+                            | DiagnosticKind::Retry
+                            | DiagnosticKind::Execution
+                    ));
+                }
+                Command::Receipt {
+                    conversation_id,
+                    operation_id,
+                } => {
+                    assert_eq!(conversation_id, "c");
+                    assert_eq!(operation_id, "operation");
+                }
+                _ => panic!("expected a control method"),
+            }
+        }
+        for params in [
+            json!({"conversation_id":"c","operation_id":"operation","name":"/compress"}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"two words"}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"compress","tail":"x".repeat(16385)}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"compress","tail":"\0"}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"compress","retry":true}),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"command","params":params})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+        for text in ["/unknown", "  /quit", "\n/compress"] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":text}})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "command_required");
+        }
+        for kind in ["history", "settings", "raw_context"] {
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"diagnostics","params":{"conversation_id":"c","kind":kind}}),
+            )
+            .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+    #[test]
     fn maintenance_commands_have_exact_scope_and_canonical_operation_identity() {
         let operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37";
         for params in [
@@ -730,7 +905,12 @@ mod tests {
                 assert_eq!(selection.max_entries, 32);
                 assert_eq!(selection.max_bytes, 128 * 1024);
             }
-            Command::Ping | Command::ChildDetail { .. } => panic!("unexpected method"),
+            Command::Ping
+            | Command::Commands(_)
+            | Command::Invoke { .. }
+            | Command::Receipt { .. }
+            | Command::Diagnostics { .. }
+            | Command::ChildDetail { .. } => panic!("unexpected method"),
             #[cfg(feature = "retirement-fixtures")]
             Command::RetentionFixture { .. } => panic!("fixture is not a public command"),
         }
