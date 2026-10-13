@@ -821,7 +821,12 @@ fn format_success(
     let _ = write!(
         output,
         " (+{}, -{} lines).",
-        change.additions, change.deletions
+        change
+            .additions
+            .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+        change
+            .deletions
+            .map_or_else(|| "unknown".to_string(), |n| n.to_string())
     );
     if !edit.notes.is_empty() {
         output.push_str("\n\nCorrections:");

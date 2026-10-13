@@ -10,6 +10,8 @@ const MAX_LIVE_BLOCKS: usize = 128;
 const MAX_ENTRY_ROWS: usize = 16;
 const MAX_ENTRY_BYTES: usize = 4096;
 
+mod output_profile;
+
 fn prefix(text: &str, limit: usize) -> (&str, bool) {
     let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
@@ -59,7 +61,8 @@ pub fn state(state: &api::ViewState) -> Value {
 }
 
 // Public display_content is authoritative even if it contains only binary metadata.
-// No fallback to model_output/details/output_profile when public content exists.
+// No fallback to model_output/details when public content exists.
+// Typed output profiles are a separate immutable inspection record, not public text.
 fn output(content: &[presentation::DisplayContent], fallback: &str) -> Text {
     let mut text = Text::default();
     if content.is_empty() {
@@ -125,6 +128,7 @@ fn tool_row(
     json!({"id":id,"entry_id":entry,"request_id":request,"kind":"tool","tool":{
         "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
         "status":status,"output":output.value,"clipped":output.clipped,
+        "historical":entry.is_some(),"output_profile":null,
         "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
         "semantic_content":style.and_then(|p| p.semantic_content),
         "display_kind":style.map(|p| p.display_kind)
@@ -244,7 +248,7 @@ fn message(
             } else {
                 output(&value.display_content, "")
             };
-            vec![tool_row(
+            let mut row = tool_row(
                 id,
                 entry,
                 request,
@@ -260,7 +264,9 @@ fn message(
                     "completed"
                 },
                 public,
-            )]
+            );
+            output_profile::finish(&mut row, value.output_profile.as_ref());
+            vec![row]
         }
         agent::Message::System(_) => Vec::new(),
     }
@@ -279,6 +285,11 @@ pub fn oversized(id: &str) -> Vec<Value> {
 }
 pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     let id = &entry.id;
+    // Completed results already use the shared live/history budget. Never apply
+    // a second history-only fallback that discards their identities or effects.
+    if let api::DisplayItem::Message(value @ agent::Message::ToolResult(_)) = &entry.item {
+        return message(id, Some(id), None, value);
+    }
     let mut rows = match &entry.item {
         api::DisplayItem::Message(value) => message(id, Some(id), None, value),
         api::DisplayItem::BranchSummary(value) => vec![row(id, "notice", value, Some(id), None)],
@@ -477,7 +488,7 @@ impl Projection {
             }
             observed::Event::ToolFinished(value) => {
                 self.tools.remove(&tool_key(source, &value.id));
-                vec![tool_row(
+                let mut row = tool_row(
                     &format!("tool:{}", value.invocation_id),
                     None,
                     request,
@@ -493,7 +504,9 @@ impl Projection {
                         "completed"
                     },
                     output(&value.display_content, &value.output),
-                )]
+                );
+                output_profile::finish(&mut row, Some(&value.output_profile));
+                vec![row]
             }
             observed::Event::ToolStyled(value) => {
                 let (row, base_title) = self.tools.get_mut(&tool_key(source, &value.id))?;
@@ -531,5 +544,7 @@ fn row_with_clipping(id: &str, text: &Text, entry: Option<&str>, request: Option
     row
 }
 
+#[cfg(test)]
+mod output_profile_tests;
 #[cfg(test)]
 mod tests;

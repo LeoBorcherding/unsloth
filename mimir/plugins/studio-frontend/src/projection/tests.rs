@@ -1,6 +1,6 @@
 use super::*;
 
-fn style() -> presentation::ToolPresentation {
+pub(super) fn style() -> presentation::ToolPresentation {
     serde_json::from_value(json!({"title":"Execute","running_title":"Writing file","display_kind":"shell","summary":null,
         "locations":[],"result_state":"normal","preview":"full","subagent":null,"semantic_content":"report_markdown",
         "quiet":true,"group":{"key":"changes","label":"Writes","item":"file"}})).unwrap()
@@ -16,7 +16,7 @@ fn native_state() -> api::ViewState {
     }))
     .unwrap()
 }
-fn live(event: observed::Event, position: u64) -> api::ViewEvent {
+pub(super) fn live(event: observed::Event, position: u64) -> api::ViewEvent {
     api::ViewEvent {
         position,
         item: api::ViewItem::Observation(api::ViewObservation {
@@ -156,7 +156,7 @@ fn public_content_order_binary_metadata_and_no_model_fallback() {
     assert_eq!(output(&[], "fallback").value, "fallback");
 }
 #[test]
-fn actual_tool_result_and_identity_not_model_report_or_private_profiles() {
+fn actual_tool_result_and_identity_not_model_report_or_private_details() {
     let event = observed::Event::ToolFinished(observed::ToolFinished {
         name: "shell".into(),
         id: "call".into(),
@@ -402,6 +402,7 @@ fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
     let item = api::DisplayEntry {
         id: "result".into(),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
+            output_profile: None,
             invocation_id: Some("invocation".into()),
             presentation: Some(style()),
             display_content: vec![],
