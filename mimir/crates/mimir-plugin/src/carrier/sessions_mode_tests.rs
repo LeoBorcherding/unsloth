@@ -143,6 +143,7 @@ impl InspectionSession {
                 live: true,
             },
             configuration: self.queued.clone(),
+            running_configuration: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
             plan: None,
@@ -185,12 +186,12 @@ impl PluginSession for InspectionSession {
     fn commands(&self) -> Result<Vec<crate::human_commands::Descriptor>, SessionError> {
         unreachable!("not exercised")
     }
-    async fn command(
+    fn command(
         &self,
         _: String,
         _: String,
         _: tokio_util::sync::CancellationToken,
-    ) -> Result<wit::CommandResult, SessionError> {
+    ) -> futures::future::BoxFuture<'static, Result<wit::CommandResult, SessionError>> {
         unreachable!("not exercised")
     }
     async fn tools(

@@ -75,12 +75,14 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired or its command registry is unavailable.
     fn commands(&self) -> Result<Vec<crate::human_commands::Descriptor>, SessionError>;
-    async fn command(
+    /// Pin execution to the controller, not this owning attachment. A pending
+    /// callback must not keep last-owner close from cancelling and draining it.
+    fn command(
         &self,
         name: String,
         tail: String,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<CommandResult, SessionError>;
+    ) -> futures::future::BoxFuture<'static, Result<CommandResult, SessionError>>;
     /// Pins tools and execution state without starting a model turn.
     async fn tools(
         self: Arc<Self>,
