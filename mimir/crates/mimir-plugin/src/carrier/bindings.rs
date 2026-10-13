@@ -2,6 +2,7 @@ wasmtime::component::bindgen!({
     path: "../mimir-plugin-sdk/wit",
     world: "component-full",
     imports: {
+        "mimir:sessions/session-control.drain": store,
         "mimir:sessions/session-control.catalog": store,
         "mimir:sessions/session-control.list": store,
         "mimir:sessions/session-control.create": store,

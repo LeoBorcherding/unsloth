@@ -69,6 +69,9 @@ pub enum Mode {
 #[derive(Debug)]
 pub enum Command {
     Ping,
+    PrepareRestart,
+    Shutdown,
+    MaintenanceStatus,
     Catalog(String),
     Create {
         cwd: String,
@@ -182,6 +185,18 @@ impl Request {
                 "ping" => {
                     decode::<Empty>(self.params)?;
                     Command::Ping
+                }
+                "maintenance_status" => {
+                    decode::<Empty>(self.params)?;
+                    Command::MaintenanceStatus
+                }
+                "prepare_restart" | "shutdown" => {
+                    decode::<Empty>(self.params)?;
+                    if self.method == "prepare_restart" {
+                        Command::PrepareRestart
+                    } else {
+                        Command::Shutdown
+                    }
                 }
                 "catalog" => {
                     let params: Folder = decode(self.params)?;
@@ -426,6 +441,22 @@ mod tests {
         );
     }
     #[test]
+    fn maintenance_is_explicit_whole_runtime_and_has_no_per_conversation_params() {
+        for method in ["prepare_restart", "shutdown", "maintenance_status"] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":method})).unwrap();
+            assert!(matches!(
+                request.command().unwrap().1,
+                Command::PrepareRestart | Command::Shutdown | Command::MaintenanceStatus
+            ));
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":method,"params":{"conversation_id":"c"}}),
+            )
+            .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
     fn create_without_configuration_uses_native_defaults() {
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
@@ -511,7 +542,12 @@ mod tests {
                     assert_eq!(selection.max_entries, 32);
                     assert_eq!(selection.max_bytes, 128 * 1024);
                 }
-                Command::Ping => panic!("unexpected ping"),
+                Command::Ping
+                | Command::PrepareRestart
+                | Command::Shutdown
+                | Command::MaintenanceStatus => {
+                    panic!("unexpected empty command")
+                }
             }
         }
         for id in [json!("1"), json!(-1), json!(1.5), json!(null), json!(true)] {

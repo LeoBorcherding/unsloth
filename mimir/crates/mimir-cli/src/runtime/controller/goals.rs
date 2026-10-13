@@ -83,8 +83,9 @@ impl InterruptedTurn {
             }
             idle.await;
         }
-        // The driver may have failed before classifying or settling a claim.
-        // Retry under the same interruption barrier, never under a successor.
+        // The driver may have failed before classifying the root or a claim.
+        // Retry only persistence under this interruption barrier, never execution.
+        let terminal = controller.retry_failed_terminal_settlement().await;
         let claims = controller
             .settle_claimed_steering(&Ok(super::PromptOutcome::new(
                 mimir_types::StopReason::Cancelled,
@@ -105,6 +106,7 @@ impl InterruptedTurn {
             pause.err(),
             persistence.err(),
             children.err(),
+            terminal.err(),
             claims.err(),
             root_error,
         ]
@@ -151,7 +153,15 @@ impl UserCancellation {
             // Unknown claims keep their original IDs and owner for retry. Only
             // inputs already classified as unapplied may return to the composer.
             let inputs = std::mem::take(&mut interruption.replay).into();
-            if self.controller.follow_ups.delivering().is_empty() {
+            if self.controller.follow_ups.delivering().is_empty()
+                && self
+                    .controller
+                    .lifecycle
+                    .lock()
+                    .expect("session lifecycle mutex poisoned")
+                    .failed_terminal_settlement
+                    .is_none()
+            {
                 self.interruption.take();
             }
             return Err(UserCancellationFailure {

@@ -28,6 +28,10 @@ fn native_error(error: api::SessionError) -> Error {
             "busy",
             "Conversation is in use by another process. Close that owner before reopening.",
         ),
+        api::SessionError::Invalid(message) if message.starts_with("saved model unavailable:") => (
+            "model_unavailable",
+            "The saved provider/model is unavailable. Restore that exact model's configuration or credentials before reopening; saved identity and history were not changed.",
+        ),
         api::SessionError::Invalid(message)
             if message == "requested project trust conflicts with the live session" =>
         {
@@ -98,6 +102,8 @@ struct Runtime {
     sessions: HashMap<String, api::Session>,
     views: HashMap<String, View>,
     next_subscription: u64,
+    maintenance_admitted: bool,
+    cleanup_failed: bool,
 }
 
 impl Runtime {
@@ -146,8 +152,44 @@ impl Runtime {
         Ok(projection::state(&state))
     }
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
+        if self.maintenance_admitted
+            && !matches!(command, Command::Ping | Command::MaintenanceStatus)
+        {
+            return Err(Error {
+                code: "closed",
+                message: "Runtime admission is closed for maintenance. Await process cleanup before reopening.",
+            });
+        }
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            Command::MaintenanceStatus => {
+                json!({"admitted":self.maintenance_admitted,"cleanup_failed":self.cleanup_failed})
+            }
+            Command::PrepareRestart | Command::Shutdown => {
+                let idle_only = matches!(command, Command::PrepareRestart);
+                let ids = match api::drain(context, idle_only).await {
+                    Ok(ids) => ids,
+                    Err(api::SessionError::Busy(_)) => {
+                        return Err(Error {
+                            code: "busy",
+                            message: "Whole-runtime restart refused: a hosted conversation has active, queued, question, child, tool, MCP, opening or cleanup work. Stop it explicitly and await cleanup first.",
+                        });
+                    }
+                    Err(api::SessionError::Failed(_)) => {
+                        self.maintenance_admitted = true;
+                        self.cleanup_failed = true;
+                        return Err(Error {
+                            code: "cleanup_failed",
+                            message: "Native conversation cleanup is incomplete. Runtime admission is closed; do not replace this process or report clean shutdown.",
+                        });
+                    }
+                    Err(error) => return Err(native_error(error)),
+                };
+                self.maintenance_admitted = true;
+                self.views.clear();
+                self.sessions.clear();
+                json!({"cleanup_confirmed":true,"scope":"all_hosted_conversations","conversation_ids":ids,"runtime_cleanup":"pending_process_exit"})
+            }
             Command::Catalog(cwd) => json!(
                 api::catalog(context, cwd, Some(true))
                     .await
@@ -446,6 +488,11 @@ impl Frontend for StudioFrontend {
         // Clean EOF and every normal protocol/transport return await every owner.
         // On cancellation/trap the host performs awaited activation recovery.
         let cleanup = runtime.close_all(context).await;
+        let cleanup = if runtime.cleanup_failed {
+            Err("native maintenance cleanup failed; shutdown was not clean".into())
+        } else {
+            cleanup
+        };
         drop(chunks);
         drop(output);
         let flushed = output_done

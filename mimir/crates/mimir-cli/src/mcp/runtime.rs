@@ -360,9 +360,15 @@ impl McpRuntime {
         Ok(servers.into_iter().map(|server| server.status()).collect())
     }
 
-    pub(crate) async fn shutdown(&self) -> bool {
-        let _configuration = self.inner.configuration.lock().await;
+    /// Permanently seal direct admission, independently of temporary configuration
+    /// guards. Transport retirement still belongs to awaited shutdown.
+    pub(crate) fn close_admission(&self) {
         self.inner.closed.store(true, Ordering::Release);
+    }
+
+    pub(crate) async fn shutdown(&self) -> bool {
+        self.close_admission();
+        let _configuration = self.inner.configuration.lock().await;
         let servers = read_lock(&self.inner.servers)
             .values()
             .cloned()

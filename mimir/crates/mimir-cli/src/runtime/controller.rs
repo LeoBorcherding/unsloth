@@ -26,6 +26,10 @@ mod native_provider_vcr_tests;
 #[path = "controller/reload_tests.rs"]
 mod reload_tests;
 
+#[cfg(test)]
+#[path = "controller/maintenance_tests.rs"]
+mod maintenance_tests;
+
 use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
@@ -137,6 +141,9 @@ struct ControllerLifecycle {
     retiring: bool,
     configuring: bool,
     active_request: Option<String>,
+    active_commands: usize,
+    /// An ended root whose terminal journal classification still needs recovery.
+    failed_terminal_settlement: Option<(RunInput, String)>,
     /// User interruption owns a cleanup/replay barrier independent of root execution.
     user_cancellation: goals::UserCancellationState,
 }
@@ -149,8 +156,13 @@ impl ControllerLifecycle {
         if self.configuring {
             return Err("extensions are being applied; retry when application finishes".into());
         }
-        if self.active_request.is_some() || self.user_cancellation.is_pending() {
-            return Err(String::from("a prompt is already active for this session"));
+        if self.active_request.is_some()
+            || self.user_cancellation.is_pending()
+            || self.failed_terminal_settlement.is_some()
+        {
+            return Err(String::from(
+                "a prompt or terminal persistence recovery is active for this session",
+            ));
         }
         self.active_request = Some(id);
         Ok(())
@@ -167,7 +179,9 @@ impl ControllerLifecycle {
         if self.retiring {
             Err(String::from("session is retiring"))
         } else {
-            Ok(self.active_request.is_some() || self.user_cancellation.is_pending())
+            Ok(self.active_request.is_some()
+                || self.user_cancellation.is_pending()
+                || self.failed_terminal_settlement.is_some())
         }
     }
 
@@ -1263,11 +1277,22 @@ impl SessionController {
         *self.lease.lock().expect("session lease mutex poisoned") = Some(lease);
     }
 
-    pub(crate) fn retire(&self) {
+    pub(crate) fn seal_runtime_admission(&self) {
         self.lifecycle
             .lock()
             .expect("Session lifecycle mutex poisoned")
             .retire();
+        // Idle restart retains every independent configuration guard here. Seal
+        // those owners permanently before the guards drop; retained SDK snapshots
+        // and direct child/MCP handles must not reopen admission during cleanup.
+        // Lifecycle is released before acquiring the outer subagents mutex.
+        self.tool_runtime.close_admission();
+        self.mcp.close_admission();
+        self.subagents().close_admission();
+    }
+
+    pub(crate) fn retire(&self) {
+        self.seal_runtime_admission();
         self.entry_cache.clear();
         self.updates.close_view();
         self.cancel();
@@ -1323,13 +1348,16 @@ impl SessionController {
                     .lifecycle
                     .lock()
                     .expect("session lifecycle mutex poisoned");
-                if lifecycle.active_request.is_none() && !lifecycle.user_cancellation.is_settling()
+                if lifecycle.active_request.is_none()
+                    && lifecycle.active_commands == 0
+                    && !lifecycle.user_cancellation.is_settling()
                 {
                     break;
                 }
             }
             idle.await;
         }
+        self.retry_failed_terminal_settlement().await?;
         self.settle_claimed_steering(&Ok(PromptOutcome::new(StopReason::Cancelled)))
             .await?;
         self.flush_cancelled_requests().await?;

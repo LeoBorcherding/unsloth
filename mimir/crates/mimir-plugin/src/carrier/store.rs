@@ -212,6 +212,7 @@ impl GuestStore {
         memory_account: Arc<PluginMemory>,
         stdio: Option<crate::FrontendStdio>,
     ) -> Self {
+        let process_frontend = stdio.is_some();
         let host_system = activation
             .as_ref()
             .and_then(|activation| {
@@ -226,6 +227,7 @@ impl GuestStore {
 
         Self {
             host_system,
+            process_frontend,
             next_session_rep: 0,
             session_handles: HashMap::new(),
             mcp_attachments: HashMap::new(),
@@ -395,6 +397,7 @@ pub(super) enum SessionHandle {
 }
 
 pub(crate) struct GuestStore {
+    pub(super) process_frontend: bool,
     pub(super) next_session_rep: u32,
     pub(super) session_handles: HashMap<u32, SessionHandle>,
     pub(super) mcp_attachments: HashMap<u32, Arc<dyn crate::session_control::PluginMcpAttachment>>,

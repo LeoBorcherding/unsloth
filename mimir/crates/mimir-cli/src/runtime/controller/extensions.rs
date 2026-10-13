@@ -13,12 +13,21 @@ use crate::extensions::{
 
 /// The one configuration boundary: prompts, tool calls, direct MCP requests and
 /// subagent runs are all refused (never cancelled) until this is dropped.
-pub(super) struct ExtensionApplication<'a> {
+pub(crate) struct ExtensionApplication<'a> {
     controller: &'a SessionController,
     _tools: tokio::sync::OwnedRwLockWriteGuard<()>,
     _mcp: tokio::sync::OwnedRwLockWriteGuard<()>,
     _children: crate::subagents::runs::SubagentConfigurationGuard,
 }
+impl ExtensionApplication<'_> {
+    /// Commit this idle reservation to permanent root and independent admission
+    /// closure. All execution gates remain reserved here; awaited shutdown drains
+    /// resources afterward, outside the registry lock.
+    pub(crate) fn seal(&self) {
+        self.controller.seal_runtime_admission();
+    }
+}
+
 impl Drop for ExtensionApplication<'_> {
     fn drop(&mut self) {
         self.controller
@@ -30,7 +39,45 @@ impl Drop for ExtensionApplication<'_> {
 }
 
 impl SessionController {
-    pub(super) fn begin_extension_application(&self) -> Result<ExtensionApplication<'_>, String> {
+    pub(crate) fn reserve_runtime_idle(
+        &self,
+    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, ExtensionApplication<'_>), String> {
+        let operation = self
+            .host_operation
+            .try_lock()
+            .map_err(|_| "session host operation is active".to_string())?;
+        let guard = self.begin_extension_application()?;
+        if self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .active_commands
+            > 0
+        {
+            return Err("session command is active".into());
+        }
+        if self
+            .user_requests
+            .lock()
+            .expect("session question state mutex poisoned")
+            .as_ref()
+            .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
+            .is_some()
+        {
+            return Err("session question is pending".into());
+        }
+        Ok((operation, guard))
+    }
+
+    pub(crate) fn begin_extension_application(&self) -> Result<ExtensionApplication<'_>, String> {
+        // Exact cancellation and root settlement take subagents before lifecycle.
+        // Retain that same order when reserving independent child admission.
+        #[cfg(test)]
+        tests::before_subagents_lock();
+        let subagents = self
+            .subagents
+            .lock()
+            .expect("Session subagent mutex poisoned");
         let mut lifecycle = self
             .lifecycle
             .lock()
@@ -40,7 +87,7 @@ impl SessionController {
         }
         let tools = self.tool_runtime.try_configuration_guard()?;
         let mcp = self.mcp.try_configuration_guard()?;
-        let children = self.subagents().try_configuration_guard()?;
+        let children = subagents.try_configuration_guard()?;
         lifecycle.configuring = true;
         Ok(ExtensionApplication {
             controller: self,

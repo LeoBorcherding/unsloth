@@ -58,9 +58,14 @@ impl RuntimeHost {
                     .resume_session(&request.session_config.id)
                     .await
                     .map_err(|error| ConfigurationError::from(Report::new(error)))?;
+                let (credentials, _) = runtime.config_store().load_auth();
                 request
-                    .restore_selection(&projection)
-                    .map_err(ConfigurationError::InvalidSelection)?;
+                    .restore_selection(&projection, &credentials)
+                    .map_err(|error| {
+                        ConfigurationError::InvalidSelection(format!(
+                            "saved model unavailable: {error}"
+                        ))
+                    })?;
                 Some(projection)
             } else {
                 None
@@ -75,33 +80,27 @@ impl RuntimeHost {
                     return Err(abandon(opening, controller, error.into()).await);
                 }
             };
-            let id = host.config().id.clone();
-            let initialized = if let Some(projection) = &projection {
-                if let Some(agent) = host.session().agent() {
-                    agent.restore_session_projection(projection);
-                }
-                host.session_mut()
-                    .restore_goal_projection(projection.goal.clone());
-                Ok(())
-            } else {
-                let entries = SessionConfiguration::from_host(&host, host.mode)
-                    .effective()
-                    .persistence_entries();
-                let persisted = async {
-                    host.memory().checkpoint(&id, &[], &[]).await?;
-                    host.memory()
-                        .append_entries(&id, mimir_memory::SessionAppendParent::Active, &entries)
-                        .await?;
-                    Ok::<_, mimir_types::MimirError>(())
-                }
-                .await;
-                if persisted.is_err()
-                    && let Err(error) = host.memory().delete_session(&id).await
-                {
-                    tracing::warn!(%error, "failed to remove partial session creation");
-                }
-                persisted.map_err(|error| ConfigurationError::from(Report::new(error)))
-            };
+            if let Some(saved) = projection
+                .as_ref()
+                .and_then(|projection| projection.branch_state.as_ref())
+                && host.connected_provider.as_ref().is_none_or(|connection| {
+                    connection.provider_id() != saved.provider || connection.model() != saved.model
+                })
+            {
+                // Composition must retain the exact restored connection. Never
+                // publish an incarnation under a different saved model identity.
+                let controller = controller(&runtime, host, lease);
+                return Err(abandon(
+                    opening,
+                    controller,
+                    ConfigurationError::InvalidSelection(
+                        "saved model unavailable: exact saved provider/model did not connect"
+                            .into(),
+                    ),
+                )
+                .await);
+            }
+            let initialized = initialize_session(&mut host, projection.as_deref()).await;
             // The restored model/goal state is installed. Frontend attachment
             // reads its own exact delivery cut; do not retain another history copy.
             drop(projection);
@@ -136,6 +135,38 @@ impl RuntimeHost {
         .await
         .map_err(|error| ConfigurationError::from(Report::new(error)))?
     }
+}
+
+async fn initialize_session(
+    host: &mut SessionHost,
+    projection: Option<&mimir_memory::SessionProjectionSnapshot>,
+) -> Result<(), ConfigurationError> {
+    if let Some(projection) = projection {
+        if let Some(agent) = host.session().agent() {
+            agent.restore_session_projection(projection);
+        }
+        host.session_mut()
+            .restore_goal_projection(projection.goal.clone());
+        return Ok(());
+    }
+    let id = &host.config().id;
+    let entries = SessionConfiguration::from_host(host, host.mode)
+        .effective()
+        .persistence_entries();
+    let persisted = async {
+        host.memory().checkpoint(id, &[], &[]).await?;
+        host.memory()
+            .append_entries(id, mimir_memory::SessionAppendParent::Active, &entries)
+            .await?;
+        Ok::<_, mimir_types::MimirError>(())
+    }
+    .await;
+    if persisted.is_err()
+        && let Err(error) = host.memory().delete_session(id).await
+    {
+        tracing::warn!(%error, "failed to remove partial session creation");
+    }
+    persisted.map_err(|error| ConfigurationError::from(Report::new(error)))
 }
 
 fn controller(
@@ -183,6 +214,10 @@ impl SessionHostOpen {
     fn restore_selection(
         &mut self,
         projection: &mimir_memory::SessionProjectionSnapshot,
+        credentials: &std::collections::HashMap<
+            String,
+            mimir_provider::registry::ProviderCredential,
+        >,
     ) -> Result<(), String> {
         let mut selected = SessionConfiguration {
             providers: crate::runtime::config::provider_choices(&self.session_config),
@@ -211,9 +246,19 @@ impl SessionHostOpen {
             if self.connection.as_ref().is_none_or(|connection| {
                 connection.provider_id() != provider || connection.model() != model
             }) {
-                self.connection = None;
-                self.resolve_default = true;
+                self.connection = Some(
+                    crate::llm::connection::connection_for_saved_model(
+                        provider,
+                        model,
+                        &self.session_config,
+                        credentials,
+                    )
+                    .map_err(|error| error.to_string())?,
+                );
             }
+            // Exact restore never asks current-default discovery to pick a
+            // fallback or mutate shared model metadata while reopening history.
+            self.resolve_default = false;
         }
         Ok(())
     }

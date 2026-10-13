@@ -125,6 +125,39 @@ impl Guest {
 }
 
 #[tokio::test]
+async fn ordinary_sdk_plugin_cannot_drain_other_native_session_owners() {
+    let fixture = Fixture::new();
+    let owner = fixture
+        .runtime
+        .sessions
+        .reserve(&fixture.controller.session_id)
+        .unwrap()
+        .attach(fixture.controller.clone());
+    let guest = Guest::new(&fixture).await;
+    for idle_only in [false, true] {
+        let error = guest
+            .command(json!({"action":"drain", "idle_only":idle_only}))
+            .await
+            .unwrap_err();
+        assert!(error.contains("selected process frontend"), "{error}");
+        assert!(
+            fixture
+                .runtime
+                .sessions
+                .get(&fixture.controller.session_id)
+                .is_some()
+        );
+        assert!(fixture.controller.acquire_prompt().is_ok());
+    }
+    assert!(matches!(
+        guest.context.shutdown().await,
+        mimir_runtime::Retirement::Clean
+    ));
+    owner.release().await.unwrap();
+    fixture.runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn sdk_entry_page_is_bounded_and_close_leaves_other_owners_live() {
     let fixture = Fixture::new();
     let owner = fixture

@@ -16,6 +16,9 @@ struct Probe {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
+    Drain {
+        idle_only: bool,
+    },
     Tools {
         name: Option<String>,
         tool: Option<String>,
@@ -137,6 +140,7 @@ impl Commands for Probe {
     ) -> Result<CommandOutcome, String> {
         let action = serde_json::from_str(&request.tail).map_err(|error| error.to_string())?;
         let result = match action {
+            Action::Drain { idle_only } => json!(api::drain(context, idle_only).await?),
             Action::Tools { name, tool, input } => {
                 let target = name.as_deref().map(|name| self.session(name)).transpose()?;
                 let snapshot = tool_invocation::acquire(context, target.as_deref()).await?;

@@ -1,4 +1,58 @@
 use super::*;
+use std::sync::Arc;
+
+thread_local! {
+    static SUBAGENTS_LOCK_BARRIER: std::cell::RefCell<Option<Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+}
+
+// Pause immediately before the actual outer subagents mutex acquisition. Local
+// to this thread, so parallel tests never inherit another test's synchronization.
+pub(super) fn before_subagents_lock() {
+    SUBAGENTS_LOCK_BARRIER.with(|slot| {
+        if let Some(barrier) = slot.borrow().as_ref() {
+            barrier.wait();
+            barrier.wait();
+        }
+    });
+}
+
+#[tokio::test]
+async fn idle_reservation_obeys_exact_cancellation_lock_order() {
+    let (controller, _temp) = fixture();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let (worker, cancellation_can_take_lifecycle) = {
+        // Exact cancellation holds this mutex before taking lifecycle. Arrange
+        // that same boundary while the reservation reaches its mutex acquisition.
+        let children = controller.subagents.lock().unwrap();
+        let reserving = controller.clone();
+        let rendezvous = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            SUBAGENTS_LOCK_BARRIER.with(|slot| *slot.borrow_mut() = Some(rendezvous));
+            drop(reserving.reserve_runtime_idle().unwrap());
+            SUBAGENTS_LOCK_BARRIER.with(|slot| slot.borrow_mut().take());
+        });
+        barrier.wait();
+        let can_take_lifecycle = controller.lifecycle.try_lock().is_ok();
+        drop(children);
+        (worker, can_take_lifecycle)
+    };
+    // Invoke the real cancellation path while reservation remains parked. The
+    // probe avoids manufacturing an unrecoverable deadlock on the broken version;
+    // that version still fails below, after releasing and joining its worker.
+    let cancellation = if cancellation_can_take_lifecycle {
+        Some(controller.cancel_request("unknown").await)
+    } else {
+        None
+    };
+    barrier.wait();
+    worker.join().unwrap();
+    controller.shutdown().await.unwrap();
+    assert!(
+        cancellation_can_take_lifecycle,
+        "reservation holds lifecycle while waiting for subagents: exact cancellation would deadlock"
+    );
+    assert!(!cancellation.unwrap().unwrap());
+}
 
 #[tokio::test]
 async fn skill_body_edits_and_removal_stay_pending_until_apply() {

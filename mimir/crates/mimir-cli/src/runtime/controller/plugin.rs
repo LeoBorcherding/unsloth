@@ -715,6 +715,10 @@ pub(super) fn snapshot_plan(
 
 #[async_trait]
 impl SessionControl for RuntimeHost {
+    async fn drain(&self, idle_only: bool) -> Result<Vec<String>, SessionError> {
+        self.sessions.drain(idle_only).await
+    }
+
     fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, SessionError> {
         Ok(Arc::new(SessionAccess::Ambient(self.sessions.current(id)?)))
     }
@@ -913,7 +917,12 @@ impl RuntimeHost {
                 config.thinking_effort = reasoning;
             }
             let (credentials, _) = self.config_store().load_auth();
-            let (connection, warnings) =
+            let (connection, warnings) = if restore {
+                // Restore reads the journal under its execution lease before
+                // resolving exactly its saved selection. Current defaults may
+                // be missing, changed, or usable only by another conversation.
+                (None, Vec::new())
+            } else {
                 crate::llm::connection::saved_default_connection_with_discovery(
                     self.config_store(),
                     &mut config,
@@ -921,7 +930,8 @@ impl RuntimeHost {
                     &tokio_util::sync::CancellationToken::new(),
                 )
                 .await
-                .map_err(|error| SessionError::Failed(error.to_string()))?;
+                .map_err(|error| SessionError::Failed(error.to_string()))?
+            };
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session connection");
             }

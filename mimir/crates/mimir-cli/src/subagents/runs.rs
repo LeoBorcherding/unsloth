@@ -440,6 +440,7 @@ struct RunsState {
     inherited_reasoning: Option<crate::session::ThinkingEffort>,
     session_id: String,
     configuration_guard: bool,
+    admission_closed: bool,
 
     next_ordinal: u64,
     max_concurrent: usize,
@@ -554,6 +555,7 @@ impl SubagentRuns {
                     inherited_reasoning: None,
                     session_id: session_id.into(),
                     configuration_guard: false,
+                    admission_closed: false,
 
                     next_ordinal: 0,
                     max_concurrent: max_concurrent.max(1),
@@ -718,6 +720,7 @@ impl SubagentRuns {
     /// owning session is dropped, but live catalog captures, builders, and warm
     /// agents must not outlive a completed host shutdown.
     pub(crate) async fn retire_session_runtime(&self) -> Result<(), String> {
+        self.close_admission();
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
             let builder = inner
@@ -1809,6 +1812,16 @@ impl SubagentRuns {
                             )
                         })
             })
+    }
+
+    /// Permanently seal launch/continuation admission before temporary guards
+    /// are released. Existing children still require cancellation and awaited drain.
+    pub(crate) fn close_admission(&self) {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .admission_closed = true;
     }
 
     /// Atomically refuses active (including finalizing) or queued children and
@@ -3078,6 +3091,9 @@ impl RunsState {
     }
 
     fn ensure_admission_open(&self) -> Result<(), String> {
+        if self.admission_closed {
+            return Err("Subagent session is retiring; admission is closed".to_string());
+        }
         if self.configuration_guard {
             return Err(
                 "Subagent admission is closed while extension configuration changes".to_string(),

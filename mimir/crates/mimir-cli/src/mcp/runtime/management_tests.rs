@@ -249,6 +249,30 @@ fn configuration_guard_blocks_direct_admission_and_reopens_on_drop() {
     assert!(runtime.try_configuration_guard().is_ok());
 }
 
+#[test]
+fn permanent_admission_seal_survives_guard_drop_before_transport_cleanup() {
+    let runtime = McpRuntime::empty();
+    let guard = runtime.try_configuration_guard().unwrap();
+    runtime.close_admission();
+    drop(guard);
+    assert!(
+        runtime
+            .admit_direct_request()
+            .unwrap_err()
+            .contains("closing")
+    );
+    assert!(
+        runtime
+            .try_configuration_guard()
+            .unwrap_err()
+            .contains("closing")
+    );
+    assert!(
+        runtime.management_snapshot().is_ok(),
+        "inspection does not reopen admission"
+    );
+}
+
 #[tokio::test]
 async fn dropping_configuration_guard_does_not_reverse_shutdown() {
     let runtime = McpRuntime::empty();

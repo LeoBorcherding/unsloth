@@ -392,26 +392,38 @@ impl ToolExecutionRuntime {
     pub fn try_configuration_guard(
         &self,
     ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+        let guard = Arc::clone(&self.calls).try_write_owned().map_err(|_| {
+            "Tool calls must finish before changing configuration, and configuration changes cannot overlap"
+                .to_string()
+        })?;
         if self.cancellation.is_cancelled() {
             return Err("tool session is retiring".to_string());
         }
-        Arc::clone(&self.calls).try_write_owned().map_err(|_| {
-            "Tool calls must finish before changing configuration, and configuration changes cannot overlap"
-                .to_string()
-        })
+        Ok(guard)
     }
 
     fn try_call_guard(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, String> {
+        let guard = self.calls.try_read().map_err(|_| {
+            "Tool admission is closed while session configuration changes or retires".to_string()
+        })?;
+        // Check after admission acquisition: a caller paused before the write
+        // reservation must not slip through when its permanently sealed guard drops.
         if self.cancellation.is_cancelled() {
             return Err("tool session is retiring".to_string());
         }
-        self.calls.try_read().map_err(|_| {
-            "Tool admission is closed while session configuration changes or retires".to_string()
-        })
+        Ok(guard)
+    }
+
+    /// Permanently closes admission for retained tool snapshots.
+    ///
+    /// Active calls are cancelled, not proven settled; still await shutdown.
+    /// An idle reservation may seal here before dropping its write guard.
+    pub fn close_admission(&self) {
+        self.cancellation.cancel();
     }
 
     pub async fn shutdown(&self) {
-        self.cancellation.cancel();
+        self.close_admission();
         self.settle().await;
     }
 

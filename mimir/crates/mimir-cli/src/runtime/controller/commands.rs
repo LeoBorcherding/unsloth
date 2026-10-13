@@ -243,6 +243,19 @@ pub(crate) fn plugin_input(input: api::Input) -> Result<RunInput, String> {
         .with_skills(skills))
 }
 
+struct CommandInvocation<'a>(&'a SessionController);
+
+impl Drop for CommandInvocation<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .active_commands -= 1;
+        self.0.idle.notify_waiters();
+    }
+}
+
 impl SessionController {
     /// Explicit Human Command admission for Session Control. Unknown names never
     /// fall through to a model prompt; accepted guest generations stay pinned.
@@ -252,6 +265,20 @@ impl SessionController {
         tail: &str,
         cancel: &CancellationToken,
     ) -> Result<api::CommandResult, String> {
+        {
+            let mut lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            lifecycle.ensure_active()?;
+            if lifecycle.configuring {
+                return Err(
+                    "session admission is reserved for configuration or maintenance".into(),
+                );
+            }
+            lifecycle.active_commands += 1;
+        }
+        let _invocation = CommandInvocation(self);
         let token = self.command_token();
         let invocation = async {
             if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('/') {
