@@ -1,11 +1,11 @@
 use super::*;
 
-fn style() -> presentation::ToolPresentation {
+pub(super) fn style() -> presentation::ToolPresentation {
     serde_json::from_value(json!({"title":"Execute","running_title":"Writing file","display_kind":"shell","summary":null,
         "locations":[],"result_state":"normal","preview":"full","subagent":null,"semantic_content":"report_markdown",
         "quiet":true,"group":{"key":"changes","label":"Writes","item":"file"}})).unwrap()
 }
-fn native_state() -> api::ViewState {
+pub(super) fn native_state() -> api::ViewState {
     serde_json::from_value(json!({
         "info":{"id":"conversation","cwd":"/project","title":null,"live":true},
         "configuration":{"provider":"external","model":"model","reasoning":null,"mode":"build"},
@@ -16,7 +16,7 @@ fn native_state() -> api::ViewState {
     }))
     .unwrap()
 }
-fn live(event: observed::Event, position: u64) -> api::ViewEvent {
+pub(super) fn live(event: observed::Event, position: u64) -> api::ViewEvent {
     api::ViewEvent {
         position,
         item: api::ViewItem::Observation(api::ViewObservation {
@@ -72,7 +72,7 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
             "submission"
         );
         assert!(!public.to_string().contains("PRIVATE_"));
-        assert!(public.get("children").is_none());
+        assert_eq!(public["children"], json!([]));
     }
 }
 #[test]
@@ -186,7 +186,7 @@ fn actual_tool_result_and_identity_not_model_report_or_private_profiles() {
     assert!(!public.to_string().contains("PRIVATE_"));
 }
 #[test]
-fn private_observations_and_child_activity_are_withheld() {
+fn private_observations_and_unidentified_child_activity_are_withheld() {
     let mut projection = Projection::default();
     assert!(
         projection

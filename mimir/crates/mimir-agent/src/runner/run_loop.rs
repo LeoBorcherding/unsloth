@@ -592,7 +592,7 @@ async fn append_boundary_input(
     input: &RunInput,
     run_mode: SessionMode,
 ) -> Result<()> {
-    let message = reference_context::user_message_for_input_with_prompt_context(
+    let mut message = reference_context::user_message_for_input_with_prompt_context(
         agent,
         input,
         run_mode,
@@ -605,6 +605,18 @@ async fn append_boundary_input(
         ),
     )
     .await?;
+    if let mimir_types::Message::User(user) = &mut message
+        && !input.subagent_completions().is_empty()
+    {
+        // In-run deliveries have no prompt-command entry. Persist the same typed
+        // public completion record here, never reconstruct it from model text.
+        let mut details = user.details.as_object().cloned().unwrap_or_default();
+        details.insert(
+            mimir_types::USER_SUBAGENT_COMPLETIONS_KEY.into(),
+            serde_json::json!(input.subagent_completions()),
+        );
+        user.details = serde_json::Value::Object(details);
+    }
     history::append_messages_and_pending_file_contexts(agent, vec![message]).await?;
     for completion in input.subagent_completions() {
         record_auxiliary_usage_event(agent, event_tx, &completion.usage).await;
