@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "question_tests.rs"]
+mod questions;
+
 #[test]
 fn effective_skills_are_bounded_and_never_expose_private_descriptions_paths_or_bodies() {
     let effective = (0..130)
@@ -181,6 +184,7 @@ pub(super) fn live(event: observed::Event, position: u64) -> api::ViewEvent {
     api::ViewEvent {
         position,
         item: api::ViewItem::Observation(api::ViewObservation {
+            answer: None,
             request_id: Some("request".into()),
             child_attempt: None,
             observation: observed::Observation {
@@ -461,6 +465,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
     ];
     assert_eq!(public_blocks(&blocks).value, "visible");
     let item = api::DisplayEntry {
+        answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::User(agent::UserMessage {
             content: agent::MessageContent::Blocks(blocks),
@@ -475,6 +480,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
 #[test]
 fn saved_compactions_do_not_leak_model_messages_and_large_entries_disclose_clipping() {
     let item = api::DisplayEntry {
+        answer: None,
         id: "entry".into(),
         item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
     };
@@ -483,6 +489,7 @@ fn saved_compactions_do_not_leak_model_messages_and_large_entries_disclose_clipp
     assert_eq!(rows[0]["clipped"], true);
     assert_eq!(oversized("huge")[0]["entry_id"], "huge");
     let compacted = api::DisplayEntry {
+        answer: None,
         id: "compaction".into(),
         item: api::DisplayItem::Compaction(api::Compaction {
             trigger: api::CompactionTrigger::Automatic,
@@ -569,6 +576,7 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments(
         },
     };
     let item = api::DisplayEntry {
+        answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
             content: agent::MessageContent::Blocks(vec![
@@ -601,12 +609,14 @@ fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
     let mut rows = Vec::new();
     for index in 0..128 {
         rows.extend(entry(&api::DisplayEntry {
+            answer: None,
             id: format!("entry-{index}"),
             item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
         }));
     }
     assert!(crate::protocol::encode(&json!({"id":1,"result":{"rows":rows}})).is_ok());
     let item = api::DisplayEntry {
+        answer: None,
         id: "result".into(),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
             output_profile: None,

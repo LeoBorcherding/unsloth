@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
+    AcceptedAnswer,
     Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, ChunkSelection, CommandResult,
     Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
     Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
@@ -175,7 +176,12 @@ pub trait PluginSession: Send + Sync {
     ///
     /// # Errors
     /// Returns an error if the request expired or the answer is invalid.
-    fn answer(&self, request_id: &str, answers: Vec<Answer>) -> Result<(), SessionError>;
+    fn answer(
+        &self,
+        request_id: &str,
+        user_request_id: &str,
+        answers: Vec<Answer>,
+    ) -> Result<(), SessionError>;
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError>;
     fn cancel_all(&self);
     /// The session's native children; never claims a completion.

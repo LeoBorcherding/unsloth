@@ -464,15 +464,40 @@ impl SessionController {
 
     pub(crate) fn answer_user_request(
         &self,
+        expected_request: Option<&str>,
         id: &str,
         response: mimir_tools::ask_user::AskUserResponse,
     ) -> bool {
-        let answered = self
-            .user_requests
-            .lock()
-            .expect("session question state mutex poisoned")
-            .as_ref()
-            .is_some_and(|state| state.answer_ask_user(id, response));
+        let answered = {
+            // Match Stop/admission lock order. Validation and waiter consumption
+            // are one synchronous native boundary; Stop cannot race in between.
+            let lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            if lifecycle.ensure_active().is_err()
+                || expected_request
+                    .is_some_and(|request| lifecycle.active_request.as_deref() != Some(request))
+                || self
+                    .prompt_cancel
+                    .lock()
+                    .expect("prompt cancellation mutex poisoned")
+                    .is_cancelled()
+            {
+                return false;
+            }
+            self.user_requests
+                .lock()
+                .expect("session question state mutex poisoned")
+                .as_ref()
+                .is_some_and(|state| {
+                    state.answer_ask_user_for_request(
+                        id,
+                        lifecycle.active_request.clone(),
+                        response,
+                    )
+                })
+        };
         if answered {
             self.publish_update(SessionUpdate::State);
         }

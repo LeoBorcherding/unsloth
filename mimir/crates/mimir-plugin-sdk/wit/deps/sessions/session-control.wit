@@ -132,6 +132,13 @@ interface session-control {
         freeform-text: option<string>,
         none-of-above: bool,
     }
+    /// Public correlation for a natively accepted question response. Saved with
+    /// its tool result in the native journal, never a frontend receipt/store.
+    record accepted-answer {
+        request-id: string,
+        user-request-id: string,
+        answers: list<answer>,
+    }
     enum request-status { queued, running, completed, cancelled, failed, interrupted }
     record request-info {
         id: string,
@@ -305,7 +312,7 @@ interface session-control {
         plugin-snapshot(plugin-snapshot),
     }
     /// One public transcript entry. `id` is its immutable journal entry.
-    record display-entry { id: string, item: display-item }
+    record display-entry { id: string, item: display-item, answer: option<accepted-answer> }
 
     /// Which entries of a cut a page selects.
     variant entry-anchor {
@@ -465,6 +472,9 @@ interface session-control {
         /// observation's agent ID.
         child-attempt: option<u32>,
         observation: observation,
+        /// Public answer on the matching successful native question result.
+        /// Provisional until its journal checkpoint.
+        answer: option<accepted-answer>,
     }
     variant view-item {
         /// The first item of every view.
@@ -684,8 +694,10 @@ interface session-control {
         /// does. Start and resume return the accepted request id. Views report
         /// every resulting goal change in their state.
         change-goal: async func(context: borrow<call-context>, revision: string, change: goal-change) -> result<option<string>, session-error>;
-        /// Only the named pending request can be answered.
-        answer: func(request-id: string, answers: list<answer>) -> result<_, session-error>;
+        /// Matches this incarnation's exact active execution and pending question.
+        /// Stale, cancelled, terminal or malformed answers leave the waiter intact.
+        /// Success is native acceptance, not completed execution or a saved checkpoint.
+        answer: func(request-id: string, user-request-id: string, answers: list<answer>) -> result<_, session-error>;
         /// True only when this call newly cancels the named admitted request.
         /// Completion is published after persistence and active child drain.
         cancel-request: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;

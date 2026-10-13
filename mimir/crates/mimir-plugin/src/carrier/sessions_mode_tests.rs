@@ -284,7 +284,7 @@ impl PluginSession for InspectionSession {
     ) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
-    fn answer(&self, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
+    fn answer(&self, _: &str, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
         unreachable!("not exercised")
     }
     async fn cancel_request(&self, _: &str) -> Result<bool, SessionError> {
