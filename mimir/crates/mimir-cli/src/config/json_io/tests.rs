@@ -147,7 +147,30 @@ fn external_edit_during_validation_is_not_overwritten_and_temp_is_cleaned() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert_eq!(fs::read(&path).unwrap(), b"{\"external\":true}");
-    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    let mut names = fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["settings.json"]);
+    assert!(super::document_writer_path(&path).unwrap().is_file());
+}
+
+#[test]
+fn overlapping_validation_inputs_are_deduplicated_without_recursive_locks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let snapshot = DocumentSnapshot::read(&path).unwrap();
+    let saved = snapshot
+        .update_with_inputs(&[snapshot.clone(), snapshot.clone()], |root| {
+            root.insert("saved".into(), json!(true));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        DocumentSnapshot::read(&path).unwrap().value(),
+        saved.value()
+    );
 }
 
 #[test]
@@ -188,6 +211,7 @@ fn concurrent_writers_serialize_and_only_one_stale_snapshot_can_commit() {
     );
     assert_eq!(edits.load(Ordering::SeqCst), 1);
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    assert!(super::document_writer_path(&path).unwrap().is_file());
 }
 
 #[test]
@@ -287,4 +311,108 @@ fn symlinked_documents_and_directories_update_their_targets() {
         })
         .unwrap();
     assert!(directory.path().join("new.json").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn retargeted_snapshot_identity_is_refused_even_with_identical_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("original.json");
+    let other = directory.path().join("other.json");
+    fs::write(&path, b"{}").unwrap();
+    fs::write(&other, b"{}").unwrap();
+    let snapshot = DocumentSnapshot::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert_eq!(
+        snapshot
+            .update(|_| panic!("retargeted edit ran"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let target = directory.path().join("workspace.json");
+    assert_eq!(
+        DocumentSnapshot::read(&target)
+            .unwrap()
+            .update_with_inputs(&[snapshot], |_| panic!("retargeted input edit ran"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!target.exists());
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&other).unwrap(), b"{}");
+}
+
+#[test]
+fn cross_process_native_writers_refuse_busy_without_mutating_the_document() {
+    if let Some(path) = std::env::var_os("MIMIR_TEST_DOCUMENT_WRITER_PATH") {
+        let snapshot = DocumentSnapshot::read(std::path::Path::new(&path)).unwrap();
+        let error = snapshot
+            .update(|root| {
+                root.insert("child".into(), json!(true));
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    fs::write(&path, b"{\"keep\":1}").unwrap();
+    let lock = DocumentSnapshot::read(&path)
+        .unwrap()
+        .lock_for_test()
+        .unwrap();
+    #[cfg(unix)]
+    let child_path = {
+        let alias = directory.path().join("alias.json");
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        alias
+    };
+    #[cfg(not(unix))]
+    let child_path = path.clone();
+    let profile = directory.path().join("other-profile");
+    fs::create_dir(&profile).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "config::json_io::tests::cross_process_native_writers_refuse_busy_without_mutating_the_document", "--nocapture"])
+        .env("MIMIR_TEST_DOCUMENT_WRITER_PATH", &child_path)
+        .env("HOME", &profile).env("TMPDIR", &profile).env("XDG_CACHE_HOME", &profile)
+        .env("MIMIR_CODING_AGENT_DIR", &profile)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("native busy refusal exceeded 5 seconds");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "child: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"{\"keep\":1}");
+    drop(lock);
+    DocumentSnapshot::read(&path)
+        .unwrap()
+        .update(|root| {
+            root.insert("retry".into(), json!(true));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        DocumentSnapshot::read(&path).unwrap().value()["retry"],
+        true
+    );
 }

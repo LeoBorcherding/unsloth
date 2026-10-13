@@ -689,6 +689,9 @@ pub(crate) fn message_to_wit(message: &Message) -> Result<wit::Message, String> 
             content: tool_result_content_to_wit(&message.content)?,
             is_error: message.is_error,
             details: json_to_wit(&message.details)?,
+            output_profile: mimir_tools::ToolOutputProfile::from_details(&message.details)
+                .as_ref()
+                .map(super::guest_presentation_codec::output_profile_to_wit),
         }),
     })
 }
@@ -1421,6 +1424,95 @@ mod tests {
             let encoded: mimir_plugin::session_observation::Message =
                 message_to_wit(&message).unwrap();
             assert_eq!(message_from_wit(encoded), Ok(message));
+        }
+    }
+
+    #[test]
+    fn historical_profile_is_persisted_shared_and_read_only() {
+        use mimir_plugin::presentation_types as display;
+        use mimir_tools::{FileChangeFile, FileChangeProfile, FileChangeStatus, ToolOutputProfile};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("reported.txt");
+        std::fs::write(&path, "unrelated current contents").unwrap();
+        let profile = ToolOutputProfile::FileChange(FileChangeProfile::single(
+            FileChangeFile::from_text_diff(
+                path.to_string_lossy(),
+                FileChangeStatus::Updated,
+                "saved before\n",
+                "saved after\n",
+                None,
+                1,
+            ),
+        ));
+        let mut details = json!({"generic": {"retained": true}});
+        profile.write_to_details(&mut details);
+        let original = Message::ToolResult(ToolResultMessage {
+            tool_call_id: "exact-call".into(),
+            tool_name: "edit_file".into(),
+            invocation_id: Some("exact-invocation".into()),
+            presentation: None,
+            display_content: Vec::new(),
+            content: ToolResultContent::Text("public fallback".into()),
+            is_error: false,
+            details,
+        });
+        let encoded = message_to_wit(&original).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let replayed = message_to_wit(&original).unwrap();
+        assert_eq!(
+            serde_json::to_value(&encoded).unwrap(),
+            serde_json::to_value(&replayed).unwrap()
+        );
+        let wit::Message::ToolResult(mut result) = encoded else {
+            panic!("tool result")
+        };
+        let projected = result.output_profile.as_ref().unwrap();
+        assert_eq!(
+            serde_json::to_value(projected).unwrap(),
+            serde_json::to_value(
+                super::super::guest_presentation_codec::output_profile_to_wit(&profile)
+            )
+            .unwrap()
+        );
+        let display::ToolOutputProfile::FileChange(change) = projected else {
+            panic!("file change")
+        };
+        assert_eq!(change.files[0].additions, Some(1));
+        assert_eq!(
+            change.files[0].complete.as_ref().unwrap().new_text,
+            "saved after\n"
+        );
+        assert_eq!(result.tool_call_id, "exact-call");
+        // A guest cannot rewrite persisted details by mutating this read-only projection.
+        result.output_profile = Some(display::ToolOutputProfile::Generic);
+        assert_eq!(
+            message_from_wit(wit::Message::ToolResult(result)),
+            Ok(original)
+        );
+    }
+
+    #[test]
+    fn historical_absent_or_malformed_profiles_do_not_fabricate_effects() {
+        for details in [
+            json!({"generic": "kept"}),
+            json!({"output_profile": {"profile":"file_change", "files":"invalid"}}),
+        ] {
+            let original = Message::ToolResult(ToolResultMessage {
+                tool_call_id: "call".into(),
+                tool_name: "shell".into(),
+                invocation_id: None,
+                presentation: None,
+                display_content: Vec::new(),
+                content: ToolResultContent::Text("actual output".into()),
+                is_error: false,
+                details,
+            });
+            let projected = message_to_wit(&original).unwrap();
+            let wit::Message::ToolResult(result) = &projected else {
+                panic!("tool result")
+            };
+            assert!(result.output_profile.is_none());
+            assert_eq!(message_from_wit(projected), Ok(original));
         }
     }
 

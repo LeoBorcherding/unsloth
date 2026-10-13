@@ -120,6 +120,7 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
             reasoning: None,
             mode: api::Mode::Build,
         },
+        running_configuration: None,
         active_request: None,
         requests: Vec::new(),
         plan: plan.map(|plan| api::PlanArtifact {

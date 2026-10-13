@@ -10,6 +10,8 @@ const MAX_LIVE_BLOCKS: usize = 128;
 const MAX_ENTRY_ROWS: usize = 16;
 const MAX_ENTRY_BYTES: usize = 4096;
 
+mod output_profile;
+
 fn prefix(text: &str, limit: usize) -> (&str, bool) {
     let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
@@ -81,6 +83,7 @@ pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
         "configuration": state.configuration,
+        "running_configuration": state.running_configuration,
         "active_request": state.active_request,
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key
@@ -94,8 +97,82 @@ pub fn state(state: &api::ViewState) -> Value {
     })
 }
 
+/// Existing native skill catalog, without private descriptions, paths or bodies.
+pub fn skills(effective: Vec<api::SkillDescription>) -> (Vec<Value>, usize) {
+    let omitted = effective.len().saturating_sub(128);
+    let summaries = effective
+        .into_iter()
+        .take(128)
+        .map(|skill| {
+            json!({"name":prefix(&skill.name, 512).0,"bundled":skill.bundled,
+            "source":if skill.path.is_some() { "native" } else { "plugin" }})
+        })
+        .collect();
+    (summaries, omitted)
+}
+
+/// Bound public child details without ever truncating an identity or inventing a cut.
+fn run(value: &presentation::SubagentRunPresentation, historical: bool) -> Value {
+    let mut result = json!(value);
+    let mut clipped = false;
+    for field in ["agent", "description", "model", "phase"] {
+        if let Some(text) = result[field].as_str() {
+            let (text, cut) = prefix(text, 512);
+            let text = text.to_owned();
+            result[field] = json!(text);
+            clipped |= cut;
+        }
+    }
+    result["clipped"] = json!(clipped);
+    result["historical"] = json!(historical);
+    result
+}
+
+pub fn child(value: &api::ViewChild) -> Value {
+    match value {
+        api::ViewChild::Child(info) => {
+            let presentation = run(&info.presentation, false);
+            let (profile, pc) = prefix(&info.profile, 512);
+            let (description, dc) = prefix(&info.description, 512);
+            let model = info.model.as_deref().map(|model| prefix(model, 512));
+            json!({"handle":info.handle,"attempt":info.attempt,"status":info.status,
+                "completion_pending":info.completion_pending,"cut":info.cut,
+                "profile":profile,"description":description,"model":model.map(|m|m.0),
+                "background":info.background,"clipped":pc || dc || model.is_some_and(|m|m.1) || presentation["clipped"] == true,
+                "presentation":presentation})
+        }
+        api::ViewChild::Oversized(header) => json!({
+            "handle":header.handle,"attempt":header.attempt,"status":header.status,
+            "completion_pending":header.completion_pending,"cut":header.cut,"oversized":true
+        }),
+    }
+}
+
+pub fn child_detail(
+    children: &[api::ChildInfo],
+    outcome: Option<&api::ChildOutcome>,
+    handle: &str,
+    attempt: u32,
+) -> Value {
+    let info = children
+        .iter()
+        .find(|info| info.handle == handle && info.attempt == attempt)
+        .map(|info| child(&api::ViewChild::Child(info.clone())));
+    let outcome = outcome
+        .filter(|o| o.handle == handle && o.attempt == attempt)
+        .map(|o| {
+            let result = o.result.as_deref().map(|text| prefix(text, MAX_TEXT));
+            let error = o.error.as_deref().map(|text| prefix(text, MAX_TEXT));
+            json!({"handle":o.handle,"attempt":o.attempt,"status":o.status,
+            "result":result.map(|p|p.0),"error":error.map(|p|p.0),
+            "result_clipped":result.is_some_and(|p|p.1),"error_clipped":error.is_some_and(|p|p.1)})
+        });
+    json!({"child":info,"outcome":outcome})
+}
+
 // Public display_content is authoritative even if it contains only binary metadata.
-// No fallback to model_output/details/output_profile when public content exists.
+// No fallback to model_output/details when public content exists.
+// Typed output profiles are a separate immutable inspection record, not public text.
 fn output(content: &[presentation::DisplayContent], fallback: &str) -> Text {
     let mut text = Text::default();
     if content.is_empty() {
@@ -161,9 +238,11 @@ fn tool_row(
     json!({"id":id,"entry_id":entry,"request_id":request,"kind":"tool","tool":{
         "invocation_id":identity.invocation,"call_id":identity.call,"request_id":request,"name":identity.name,"title":title,
         "status":status,"output":output.value,"clipped":output.clipped,
+        "historical":entry.is_some(),"output_profile":null,
         "quiet":style.is_some_and(|p| p.quiet),"row_group":group,
         "semantic_content":style.and_then(|p| p.semantic_content),
-        "display_kind":style.map(|p| p.display_kind)
+        "display_kind":style.map(|p| p.display_kind),
+        "subagent":style.and_then(|p| p.subagent.as_ref()).map(|value| run(value, entry.is_some()))
     }})
 }
 
@@ -205,13 +284,21 @@ fn message(
     message: &agent::Message,
 ) -> Vec<Value> {
     match message {
-        agent::Message::User(value) => vec![text_row(
-            id,
-            "user",
-            message_text(&value.content),
-            entry,
-            request,
-        )],
+        agent::Message::User(value) => {
+            let mut row = text_row(id, "user", message_text(&value.content), entry, request);
+            // Count actual public native image blocks, never guessed labels or
+            // request-local previews. The SDK does not expose typed skill
+            // selections here; private user details/model context stay private.
+            let image_count = match &value.content {
+                agent::MessageContent::Text(_) => 0,
+                agent::MessageContent::Blocks(blocks) => blocks
+                    .iter()
+                    .filter(|block| matches!(block, agent::ContentBlock::Image(_)))
+                    .count(),
+            };
+            row["image_count"] = json!(image_count);
+            vec![row]
+        }
         agent::Message::Assistant(value) => {
             let agent::MessageContent::Blocks(blocks) = &value.content else {
                 return vec![text_row(
@@ -280,7 +367,7 @@ fn message(
             } else {
                 output(&value.display_content, "")
             };
-            vec![tool_row(
+            let mut row = tool_row(
                 id,
                 entry,
                 request,
@@ -296,7 +383,9 @@ fn message(
                     "completed"
                 },
                 public,
-            )]
+            );
+            output_profile::finish(&mut row, value.output_profile.as_ref());
+            vec![row]
         }
         agent::Message::System(_) => Vec::new(),
     }
@@ -315,6 +404,11 @@ pub fn oversized(id: &str) -> Vec<Value> {
 }
 pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     let id = &entry.id;
+    // Completed results already use the shared live/history budget. Never apply
+    // a second history-only fallback that discards their identities or effects.
+    if let api::DisplayItem::Message(value @ agent::Message::ToolResult(_)) = &entry.item {
+        return message(id, Some(id), None, value);
+    }
     let mut rows = match &entry.item {
         api::DisplayItem::Message(value) => message(id, Some(id), None, value),
         api::DisplayItem::BranchSummary(value) => vec![row(id, "notice", value, Some(id), None)],
@@ -335,19 +429,17 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
             .take(MAX_ENTRY_ROWS)
             .enumerate()
             .map(|(index, value)| {
-                let mut row = row(
-                    &format!("{id}:{index}"),
-                    "notice",
-                    &value.result_preview,
-                    Some(id),
-                    None,
-                );
-                row["clipped"] = json!(
-                    value.result_truncated
-                        || values.len() > MAX_ENTRY_ROWS
-                        || row["clipped"] == true
-                );
-                row
+                // A completion row is a compact link, not the child's result in
+                // the root transcript. Older native data without an attempt cannot
+                // safely name an inspector target.
+                if let Some(attempt) = value.run.attempt {
+                    json!({"id":format!("{id}:{index}"),"entry_id":id,"request_id":null,"kind":"child",
+                        "child":{"handle":value.run.agent_id,"attempt":attempt,"status":value.run.status,
+                            "completion_pending":false,"cut":null,"historical":true,
+                            "presentation":run(&value.run, true)}})
+                } else {
+                    row(&format!("{id}:{index}"), "notice", "Delegated work completed (attempt identity unavailable).", Some(id), None)
+                }
             })
             .collect(),
     };
@@ -355,6 +447,12 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     // Paging still advances over every native entry; omitted output is explicit.
     if serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES {
         for row in &mut rows {
+            if let Some(child) = row.get_mut("child").and_then(Value::as_object_mut) {
+                // Keep historical inspector targets even when a completion batch's
+                // descriptive presentation would exceed this page's display bound.
+                child.remove("presentation");
+                child.insert("clipped".into(), json!(true));
+            }
             for (field, container) in [("text", false), ("output", true)] {
                 if container && row.get("tool").is_none() {
                     continue;
@@ -385,7 +483,10 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
 pub struct Projection {
     blocks: HashMap<String, Text>,
     // Only running tool presentation: native identity and final output remain authoritative.
-    tools: HashMap<String, (Value, String)>,
+    tools: HashMap<String, (Value, String, String)>,
+    // Native checkpoints name the child journal; ordered child items supply
+    // its exact attempt. This is view-local routing, not lifecycle ownership.
+    children: HashMap<String, u32>,
 }
 impl Projection {
     pub fn event(&mut self, event: &api::ViewEvent) -> Option<Value> {
@@ -393,23 +494,40 @@ impl Projection {
             api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
                 self.blocks.clear();
                 self.tools.clear();
+                self.children.clear();
+                let children = start
+                    .children
+                    .iter()
+                    .map(|value| self.capture_child(value))
+                    .collect::<Vec<_>>();
                 Some(
-                    json!({"type":if matches!(event.item,api::ViewItem::Start(_)) {"start"} else {"reset"},"state":state(&start.state),"recovering":start.recovering,"root":start.root}),
+                    json!({"type":if matches!(event.item,api::ViewItem::Start(_)) {"start"} else {"reset"},"state":state(&start.state),"recovering":start.recovering,"root":start.root,"children":children}),
                 )
             }
             api::ViewItem::Checkpoint(checkpoint) => {
-                if !matches!(checkpoint.cut.journal, api::JournalRef::Root) {
-                    return None;
-                }
-                self.blocks.clear();
-                self.tools.retain(|_, (row, _)| {
-                    row["tool"]["invocation_id"]
-                        .as_str()
-                        .is_some_and(|id| checkpoint.live_invocations.iter().any(|live| live == id))
+                let (scope, identity) = match &checkpoint.cut.journal {
+                    api::JournalRef::Root => ("root".to_owned(), None),
+                    api::JournalRef::Child(handle) => {
+                        let attempt = *self.children.get(handle)?;
+                        (
+                            format!("child:{handle}:{attempt}"),
+                            Some(json!({"handle":handle,"attempt":attempt})),
+                        )
+                    }
+                };
+                self.blocks
+                    .retain(|id, _| !id.starts_with(&format!("{scope}:")));
+                self.tools.retain(|_, (row, _, journal)| {
+                    journal != &scope
+                        || row["tool"]["invocation_id"].as_str().is_some_and(|id| {
+                            checkpoint.live_invocations.iter().any(|live| live == id)
+                        })
                 });
-                Some(
-                    json!({"type":"checkpoint","cut":checkpoint.cut,"live_invocations":checkpoint.live_invocations}),
-                )
+                let mut event = json!({"type":"checkpoint","cut":checkpoint.cut,"live_invocations":checkpoint.live_invocations});
+                if let Some(identity) = identity {
+                    event["child"] = identity;
+                }
+                Some(event)
             }
             api::ViewItem::State(value) => Some(json!({"type":"state","state":state(value)})),
             api::ViewItem::Completed(value) => {
@@ -424,30 +542,62 @@ impl Projection {
                 )
             }
             api::ViewItem::Observation(value) => self.observation(event.position, value),
-            // Child controls/payloads and transient command displays are later slices.
+            api::ViewItem::Child(value) => {
+                Some(json!({"type":"child","child":self.capture_child(value)}))
+            }
+            // Transient command displays are not part of this slice.
             _ => None,
         }
     }
+    fn capture_child(&mut self, value: &api::ViewChild) -> Value {
+        let public = child(value);
+        let (handle, attempt) = match value {
+            api::ViewChild::Child(info) => (&info.handle, info.attempt),
+            api::ViewChild::Oversized(header) => (&header.handle, header.attempt),
+        };
+        if let Some(previous) = self.children.insert(handle.clone(), attempt)
+            && previous != attempt
+        {
+            let scope = format!("child:{handle}:{previous}");
+            self.blocks
+                .retain(|id, _| !id.starts_with(&format!("{scope}:")));
+            self.tools.retain(|_, (_, _, journal)| journal != &scope);
+        }
+        public
+    }
     fn observation(&mut self, position: u64, value: &api::ViewObservation) -> Option<Value> {
         let source = &value.observation.source;
-        if source.parent_agent_id.is_some() || value.child_attempt.is_some() {
-            return None;
-        }
+        let identity = match (source.parent_agent_id.as_ref(), value.child_attempt) {
+            (Some(_), Some(attempt)) => Some(json!({"handle":source.agent_id,"attempt":attempt})),
+            (None, None) => None,
+            // Never route an incompletely identified child's activity to root.
+            _ => return None,
+        };
+        let scope = value.child_attempt.map_or_else(
+            || "root".to_owned(),
+            |attempt| format!("child:{}:{attempt}", source.agent_id),
+        );
+        let public_prefix = if identity.is_some() {
+            format!("{scope}:")
+        } else {
+            String::new()
+        };
         let request = value.request_id.as_deref();
-        let id = format!("live:{position}");
+        let id = format!("{public_prefix}live:{position}");
         let rows = match &value.observation.event {
             observed::Event::InputAccepted(value) => {
                 vec![row(&id, "user", &value.text, None, request)]
             }
             observed::Event::TextDelta(value) => {
                 let id = format!(
-                    "assistant:{}:{}:{}:{}",
+                    "{public_prefix}assistant:{}:{}:{}:{}",
                     source.run_id,
                     source.turn.unwrap_or(0),
                     source.model_attempt.unwrap_or(0),
                     value.index
                 );
-                if !self.blocks.contains_key(&id) && self.blocks.len() >= MAX_LIVE_BLOCKS {
+                let key = format!("{scope}:{id}");
+                if !self.blocks.contains_key(&key) && self.blocks.len() >= MAX_LIVE_BLOCKS {
                     let mut notice = row(
                         "live:clipped",
                         "notice",
@@ -458,7 +608,7 @@ impl Projection {
                     notice["clipped"] = json!(true);
                     vec![notice]
                 } else {
-                    let text = self.blocks.entry(id.clone()).or_default();
+                    let text = self.blocks.entry(key).or_default();
                     text.append(&value.value);
                     vec![row_with_clipping(&id, text, None, request)]
                 }
@@ -483,6 +633,7 @@ impl Projection {
                         (
                             public.clone(),
                             prefix(&value.presentation.title, 256).0.to_owned(),
+                            scope.clone(),
                         ),
                     );
                     vec![public]
@@ -500,7 +651,7 @@ impl Projection {
             }
             observed::Event::ToolFinished(value) => {
                 self.tools.remove(&tool_key(source, &value.id));
-                vec![tool_row(
+                let mut row = tool_row(
                     &format!("tool:{}", value.invocation_id),
                     None,
                     request,
@@ -516,10 +667,12 @@ impl Projection {
                         "completed"
                     },
                     output(&value.display_content, &value.output),
-                )]
+                );
+                output_profile::finish(&mut row, Some(&value.output_profile));
+                vec![row]
             }
             observed::Event::ToolStyled(value) => {
-                let (row, base_title) = self.tools.get_mut(&tool_key(source, &value.id))?;
+                let (row, base_title, _) = self.tools.get_mut(&tool_key(source, &value.id))?;
                 row["tool"]["title"] =
                     json!(prefix(value.style.title.as_deref().unwrap_or(base_title), 256).0);
                 row["tool"]["quiet"] = json!(value.style.quiet);
@@ -537,7 +690,11 @@ impl Projection {
             // Thinking, context projections, provider data and error diagnostics never leak.
             _ => return None,
         };
-        Some(json!({"type":"activity","rows":rows}))
+        let mut event = json!({"type":"activity","rows":rows});
+        if let Some(identity) = identity {
+            event["child"] = identity;
+        }
+        Some(event)
     }
 }
 fn tool_key(source: &observed::Source, call: &str) -> String {
@@ -554,5 +711,9 @@ fn row_with_clipping(id: &str, text: &Text, entry: Option<&str>, request: Option
     row
 }
 
+#[cfg(test)]
+mod children_tests;
+#[cfg(test)]
+mod output_profile_tests;
 #[cfg(test)]
 mod tests;

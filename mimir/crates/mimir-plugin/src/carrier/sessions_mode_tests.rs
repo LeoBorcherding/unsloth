@@ -143,6 +143,7 @@ impl InspectionSession {
                 live: true,
             },
             configuration: self.queued.clone(),
+            running_configuration: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
             plan: None,
@@ -156,6 +157,22 @@ impl InspectionSession {
 /// fails the test.
 #[async_trait::async_trait]
 impl PluginSession for InspectionSession {
+    fn mcp_inventory(&self) -> Result<wit::McpInventory, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    fn mcp_edit(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Arc<dyn crate::session_control::PluginMcpEdit>, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    fn quiescence(&self) -> Result<wit::Quiescence, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn close_if_quiescent(&self, _: u64) -> Result<wit::Retirement, SessionError> {
+        unreachable!("not exercised")
+    }
     async fn state(&self) -> Result<wit::ViewState, SessionError> {
         tokio::task::yield_now().await;
         Ok(self.view_state())
@@ -169,12 +186,12 @@ impl PluginSession for InspectionSession {
     fn commands(&self) -> Result<Vec<crate::human_commands::Descriptor>, SessionError> {
         unreachable!("not exercised")
     }
-    async fn command(
+    fn command(
         &self,
         _: String,
         _: String,
         _: tokio_util::sync::CancellationToken,
-    ) -> Result<wit::CommandResult, SessionError> {
+    ) -> futures::future::BoxFuture<'static, Result<wit::CommandResult, SessionError>> {
         unreachable!("not exercised")
     }
     async fn tools(
@@ -214,7 +231,19 @@ impl PluginSession for InspectionSession {
     fn skills(&self) -> Result<Vec<wit::SkillDescription>, SessionError> {
         unreachable!("not exercised")
     }
+    async fn inspect_extensions(
+        &self,
+        _: Option<String>,
+    ) -> Result<wit::ExtensionInspection, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn reload_plugins(&self, _: String) -> Result<wit::PluginReloadStatus, SessionError> {
+        unreachable!("not exercised")
+    }
     async fn plan(&self) -> Result<Option<wit::PlanArtifact>, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn submitted_request(&self, _: String) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
     async fn prompt(

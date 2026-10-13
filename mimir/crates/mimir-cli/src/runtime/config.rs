@@ -55,6 +55,8 @@ pub(crate) struct ProviderChoice {
 pub(crate) struct ModelChoice {
     pub(crate) id: String,
     pub(crate) name: String,
+    pub(crate) api_model: String,
+    pub(crate) default_reasoning: Option<ThinkingEffort>,
     pub(crate) reasoning: Vec<ThinkingEffort>,
 }
 
@@ -125,11 +127,6 @@ impl SessionConfiguration {
         self.selected.clone()
     }
 
-    pub(crate) fn with_mode(mut self, mode: SessionMode) -> Self {
-        self.selected.mode = mode;
-        self
-    }
-
     pub(crate) fn restore_projection(
         &mut self,
         projection: &mimir_memory::SessionProjectionSnapshot,
@@ -167,6 +164,15 @@ impl SessionConfiguration {
             next.select_model(provider, change.model.as_deref())?;
         }
         let mut selected = next.effective();
+        // Native settings reload can withdraw a formerly offered level. Reconcile
+        // that saved override to today's native controls; explicit user effort
+        // below is still validated exactly and never clamped.
+        if change.settings.is_some() {
+            selected.reasoning = selected
+                .reasoning
+                .clamp_to(next.current_reasoning())
+                .unwrap_or(selected.reasoning);
+        }
         if let Some(mode) = change.mode {
             selected.mode = mode;
         }
@@ -206,7 +212,7 @@ impl SessionConfiguration {
         Ok(())
     }
 
-    /// Model changes preserve the closest available reasoning effort.
+    /// A different qualified identity resets to its native default, never a remembered override.
     pub(crate) fn select_model(
         &mut self,
         provider: &str,
@@ -223,13 +229,13 @@ impl SessionConfiguration {
             .iter()
             .find(|choice| choice.id == id)
             .ok_or("selected model is unavailable")?;
+        let changed = self.selected.provider.as_deref() != Some(provider.id.as_str())
+            || self.selected.model.as_deref() != Some(model.id.as_str());
         self.selected.provider = Some(provider.id.clone());
         self.selected.model = Some(model.id.clone());
-        self.selected.reasoning = self
-            .selected
-            .reasoning
-            .clamp_to(&model.reasoning)
-            .unwrap_or(self.selected.reasoning);
+        if changed {
+            self.selected.reasoning = model.default_reasoning.unwrap_or_default();
+        }
         Ok(())
     }
 
@@ -266,13 +272,18 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
             }
             let models = models
                 .into_iter()
-                .map(|model| ModelChoice {
-                    name: model.name.unwrap_or_else(|| model.id.clone()),
-                    id: model.id,
-                    reasoning: ThinkingEffort::supported_for_model(
+                .map(|model| {
+                    let reasoning = ThinkingEffort::supported_for_model(
                         model.thinking_toggle,
                         model.thinking_level_map.as_ref(),
-                    ),
+                    );
+                    ModelChoice {
+                        name: model.name.unwrap_or_else(|| model.id.clone()),
+                        api_model: model.api_model_id.unwrap_or_else(|| model.id.clone()),
+                        id: model.id,
+                        default_reasoning: config.default_thinking_effort.clamp_to(&reasoning),
+                        reasoning,
+                    }
                 })
                 .collect::<Vec<_>>();
             ProviderChoice {
@@ -309,13 +320,16 @@ pub(crate) fn provider_choices(config: &crate::session::SessionConfig) -> Vec<Pr
             continue;
         }
         let model = contributed.model;
+        let reasoning = ThinkingEffort::supported_for_model(
+            model.thinking_toggle,
+            model.thinking_level_map.as_ref(),
+        );
         provider.models.push(ModelChoice {
             name: model.name.unwrap_or_else(|| model.id.clone()),
+            api_model: model.id.clone(),
             id: model.id,
-            reasoning: ThinkingEffort::supported_for_model(
-                model.thinking_toggle,
-                model.thinking_level_map.as_ref(),
-            ),
+            default_reasoning: config.default_thinking_effort.clamp_to(&reasoning),
+            reasoning,
         });
     }
 
@@ -500,6 +514,81 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn switching_model_resets_reasoning_to_native_default() {
+        use mimir_provider::registry::{ModelSpec, ThinkingLevelMap};
+        let temp = tempfile::tempdir().unwrap();
+        let host =
+            SessionHost::for_test(crate::session::SessionConfig::with_id(temp.path(), "reset"));
+        let mut state = SessionConfiguration::from_host(&host, SessionMode::Build);
+        let mut model = ModelSpec::new("alias");
+        model.api_model_id = Some("vendor/wire-model".into());
+        model.name = Some("Same model label".into());
+        model.thinking_level_map = Some(ThinkingLevelMap::from_effort_values(["low", "high"]));
+        let provider = state
+            .settings
+            .custom_providers
+            .entry("fixture".into())
+            .or_insert_with(|| {
+                crate::llm::connection::registry_for_session(&host.session_config).providers()[0]
+                    .clone()
+            });
+        provider.id = "fixture".into();
+        provider.default_model = "first".into();
+        let mut first = model.clone();
+        first.id = "first".into();
+        provider.models = vec![first, model];
+        state.providers = provider_choices(&state.settings);
+        let choices = &state
+            .providers
+            .iter()
+            .find(|provider| provider.id == "fixture")
+            .unwrap()
+            .models;
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].api_model, "vendor/wire-model");
+        assert_ne!(choices[0].id, choices[1].id);
+        assert_eq!(choices[0].name, choices[1].name);
+        state
+            .apply(&SessionConfigChange {
+                provider: Some("fixture".into()),
+                model: Some("first".into()),
+                reasoning: Some(ThinkingEffort::Low),
+                ..Default::default()
+            })
+            .unwrap();
+        state
+            .apply(&SessionConfigChange {
+                model: Some("alias".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(state.selected.reasoning, ThinkingEffort::High);
+        state
+            .apply(&SessionConfigChange {
+                reasoning: Some(ThinkingEffort::Low),
+                ..Default::default()
+            })
+            .unwrap();
+        state.select_model("fixture", Some("alias")).unwrap();
+        assert_eq!(
+            state.selected.reasoning,
+            ThinkingEffort::Low,
+            "same identity retains explicit effort"
+        );
+        // Rebuilding catalog choices after restoring an override must not turn
+        // that saved request override into the defaults for unrelated models.
+        state.settings.thinking_effort = ThinkingEffort::Low;
+        state.providers = provider_choices(&state.settings);
+        state.select_model("fixture", Some("first")).unwrap();
+        assert_eq!(state.selected.reasoning, ThinkingEffort::High);
+        // Explicit folder settings define the native default, not the last run.
+        state.settings.default_thinking_effort = ThinkingEffort::Low;
+        state.providers = provider_choices(&state.settings);
+        state.select_model("fixture", Some("alias")).unwrap();
+        assert_eq!(state.selected.reasoning, ThinkingEffort::Low);
+    }
+
     #[test]
     fn invalid_selection_leaves_current_configuration_intact() {
         let selected = EffectiveConfig {
@@ -518,6 +607,8 @@ mod tests {
                 models: vec![ModelChoice {
                     id: "model-a".into(),
                     name: "Model".into(),
+                    api_model: "model-a".into(),
+                    default_reasoning: Some(ThinkingEffort::High),
                     reasoning: vec![ThinkingEffort::Off, ThinkingEffort::High],
                 }],
             }],

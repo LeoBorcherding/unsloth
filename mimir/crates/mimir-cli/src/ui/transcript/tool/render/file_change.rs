@@ -55,8 +55,8 @@ fn file_change_lead_line(profile: &FileChangeProfile) -> Option<Line<'static>> {
             theme::body_style(),
         )),
         files => {
-            let additions: u64 = files.iter().map(|file| file.additions).sum();
-            let deletions: u64 = files.iter().map(|file| file.deletions).sum();
+            let additions: Option<u64> = files.iter().map(|file| file.additions).sum();
+            let deletions: Option<u64> = files.iter().map(|file| file.deletions).sum();
             let mut spans = vec![Span::styled(
                 format!("{} files", files.len()),
                 theme::body_style(),
@@ -109,14 +109,24 @@ fn push_separator(spans: &mut Vec<Span<'static>>, style: Style) {
     spans.push(Span::styled(" · ", style));
 }
 
-fn push_change_stats(spans: &mut Vec<Span<'static>>, additions: u64, deletions: u64) {
+fn push_change_stats(
+    spans: &mut Vec<Span<'static>>,
+    additions: Option<u64>,
+    deletions: Option<u64>,
+) {
     spans.push(Span::styled(
-        format!("+{}", format_count(additions)),
+        additions.map_or_else(
+            || "added count unavailable".to_string(),
+            |n| format!("+{}", format_count(n)),
+        ),
         Style::default().fg(theme::success_color()),
     ));
     spans.push(Span::styled(" ", theme::body_style()));
     spans.push(Span::styled(
-        format!("-{}", format_count(deletions)),
+        deletions.map_or_else(
+            || "removed count unavailable".to_string(),
+            |n| format!("-{}", format_count(n)),
+        ),
         Style::default().fg(theme::error_color()),
     ));
 }
@@ -132,6 +142,18 @@ fn replacement_label(replacements: u64) -> String {
 fn file_change_file_output_lines(file: &FileChangeFile, width: u16) -> Vec<Line<'static>> {
     let lang = lang_for_path(&file.path);
     let mut rendered = Vec::new();
+    let flags = [
+        (file.binary, "Binary change"),
+        (file.partial, "Partial diff"),
+        (file.truncated, "Truncated diff"),
+        (file.unavailable, "Diff unavailable"),
+    ];
+    for (_, label) in flags.into_iter().filter(|(active, _)| *active) {
+        rendered.extend(styled_body_lines(&Line::from(label), width, Some(0)));
+    }
+    if file.binary || file.unavailable {
+        return rendered;
+    }
     for (index, hunk) in file.hunks.iter().enumerate() {
         if index > 0 {
             rendered.push(diff_hunk_gap_line());

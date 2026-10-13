@@ -44,7 +44,62 @@ impl std::fmt::Debug for SessionAttachment {
     }
 }
 
+pub(crate) enum IdleRetirement {
+    Refused,
+    RemainingOwners,
+    Cleanup(CleanupReceiver),
+}
+
 impl SessionAttachment {
+    /// Registry ownership and native admission are checked at one boundary.
+    pub(crate) fn prepare_idle_retirement(
+        self: &Arc<Self>,
+        epoch: u64,
+    ) -> Result<IdleRetirement, String> {
+        let mut state = self
+            .registry
+            .state
+            .lock()
+            .expect("session registry mutex poisoned");
+        if state.retiring.contains_key(&self.id) {
+            drop(state);
+            return self
+                .registry
+                .retire(&self.id, Some(&self.controller))
+                .map(|(cleanup, _)| IdleRetirement::Cleanup(cleanup))
+                .ok_or_else(|| "session retirement is no longer available".into());
+        }
+        let entry = state.active.get(&self.id).ok_or("session is closed")?;
+        if !Arc::ptr_eq(&entry.controller, &self.controller) {
+            return Err("session incarnation changed".into());
+        }
+        if Arc::strong_count(self) > 1 {
+            let status = self
+                .controller
+                .quiescence()
+                .map_err(|error| error.message())?;
+            return Ok(if status.quiescent && status.epoch == epoch {
+                IdleRetirement::RemainingOwners
+            } else {
+                IdleRetirement::Refused
+            });
+        }
+        if !self.controller.retire_if_quiescent(epoch) {
+            return Ok(IdleRetirement::Refused);
+        }
+        let entry = state
+            .begin_close(&self.id)
+            .map_err(|_| "session retirement raced")?;
+        let cleanup = entry.completed.subscribe();
+        entry.completed.send_replace(None);
+        drop(state);
+        self.registry.start_cleanup(self.id.clone(), entry);
+        Ok(IdleRetirement::Cleanup(cleanup))
+    }
+
+    pub(crate) async fn wait_idle_retirement(cleanup: CleanupReceiver) -> Result<(), String> {
+        LiveSessions::wait_cleanup(Some(cleanup)).await
+    }
     pub(crate) async fn release_plugin(self: Arc<Self>) -> Result<(), String> {
         let Some(mut attachment) = Arc::into_inner(self) else {
             return Ok(());

@@ -440,6 +440,8 @@ struct RunsState {
     inherited_reasoning: Option<crate::session::ThinkingEffort>,
     session_id: String,
     configuration_guard: bool,
+    admission_closed: bool,
+    activity_epoch: u64,
 
     next_ordinal: u64,
     max_concurrent: usize,
@@ -554,6 +556,8 @@ impl SubagentRuns {
                     inherited_reasoning: None,
                     session_id: session_id.into(),
                     configuration_guard: false,
+                    admission_closed: false,
+                    activity_epoch: 0,
 
                     next_ordinal: 0,
                     max_concurrent: max_concurrent.max(1),
@@ -1061,6 +1065,7 @@ impl SubagentRuns {
                 .lock()
                 .expect("subagent state lock poisoned");
             state.ensure_admission_open()?;
+            state.activity_epoch = state.activity_epoch.saturating_add(1);
             let session_id = state.session_id.clone();
 
             if launch.reasoning_level.is_none() {
@@ -1203,6 +1208,7 @@ impl SubagentRuns {
                 .lock()
                 .expect("subagent state lock poisoned");
             state.ensure_admission_open()?;
+            state.activity_epoch = state.activity_epoch.saturating_add(1);
             let session_id = state.session_id.clone();
 
             let (mut launch, agent, previous_usage) = {
@@ -1825,6 +1831,49 @@ impl SubagentRuns {
             return Err(
                 "Subagents must finish before changing extension configuration".to_string(),
             );
+        }
+        state.configuration_guard = true;
+        Ok(SubagentConfigurationGuard { runs: self.clone() })
+    }
+
+    pub(crate) fn is_quiescent(&self) -> bool {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        !state.admission_closed
+            && !state.configuration_guard
+            && !state.has_active_work()
+            && state.pending_completions.is_empty()
+            && state.retiring_agents.is_empty()
+    }
+    pub(crate) fn activity_epoch(&self) -> u64 {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .activity_epoch
+    }
+    pub(crate) fn close_admission(&self) {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .admission_closed = true;
+    }
+    pub(crate) fn try_retirement_guard(&self) -> Result<SubagentConfigurationGuard, String> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        state.ensure_admission_open()?;
+        if state.has_active_work()
+            || !state.pending_completions.is_empty()
+            || !state.retiring_agents.is_empty()
+        {
+            return Err("children or owed completions have not settled".into());
         }
         state.configuration_guard = true;
         Ok(SubagentConfigurationGuard { runs: self.clone() })
@@ -3078,7 +3127,7 @@ impl RunsState {
     }
 
     fn ensure_admission_open(&self) -> Result<(), String> {
-        if self.configuration_guard {
+        if self.admission_closed || self.configuration_guard {
             return Err(
                 "Subagent admission is closed while extension configuration changes".to_string(),
             );

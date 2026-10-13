@@ -41,6 +41,14 @@ enum Action {
     Close {
         name: String,
     },
+    /// Authoritative native idle eligibility, including inter-poll admissions.
+    Quiescence {
+        name: String,
+    },
+    CloseIfQuiescent {
+        name: String,
+        epoch: u64,
+    },
     /// Without a name, the callback's current session.
     Status {
         name: Option<String>,
@@ -58,6 +66,10 @@ enum Action {
     Notify {
         name: Option<String>,
         notice: api::Notice,
+    },
+    SubmittedRequest {
+        name: Option<String>,
+        key: String,
     },
     Prompt {
         name: String,
@@ -184,8 +196,26 @@ impl Commands for Probe {
                 self.sessions.borrow_mut().remove(&name);
                 json!({"closed": name, "after": after})
             }
+            Action::Quiescence { name } => json!(self.session(&name)?.quiescence(context)?),
+            Action::CloseIfQuiescent { name, epoch } => {
+                let result = self
+                    .session(&name)?
+                    .close_if_quiescent(context, epoch)
+                    .await?;
+                if result.released {
+                    self.sessions.borrow_mut().remove(&name);
+                }
+                json!(result)
+            }
             Action::Status { name } => {
                 json!(self.named_or_current(context, name)?.state(context).await?)
+            }
+            Action::SubmittedRequest { name, key } => {
+                json!(
+                    self.named_or_current(context, name)?
+                        .submitted_request(context, key)
+                        .await?
+                )
             }
             Action::ReadEntries { name, selection } => {
                 let page = self

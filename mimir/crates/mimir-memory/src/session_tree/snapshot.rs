@@ -512,6 +512,15 @@ fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
         return Some(SessionDisplayItem::PluginSnapshot(snapshot.clone()));
     }
     if let Some(message) = entry.message() {
+        if let Message::User(user) = message
+            && message.display_text().is_empty()
+            && let Some(completions) = user.details.get(mimir_types::USER_SUBAGENT_COMPLETIONS_KEY)
+            && let Ok(completions) =
+                serde_json::from_value::<Vec<PromptCommandSubagentCompletion>>(completions.clone())
+            && !completions.is_empty()
+        {
+            return Some(SessionDisplayItem::SubagentCompletions(completions));
+        }
         let mut message = message.clone();
         if let Message::Assistant(assistant) = &mut message
             && let mimir_types::MessageContent::Blocks(blocks) = &mut assistant.content

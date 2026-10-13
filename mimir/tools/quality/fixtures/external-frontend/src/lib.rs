@@ -52,6 +52,14 @@ enum Action {
     State {
         handle: String,
     },
+    InspectExtensions {
+        handle: String,
+        operation_id: Option<String>,
+    },
+    ReloadPlugins {
+        handle: String,
+        operation_id: String,
+    },
     Children {
         handle: String,
     },
@@ -104,6 +112,8 @@ enum Action {
     Release {
         handle: String,
     },
+    /// Contract-only check: saved results and live events use one shared profile type.
+    ProfileContract,
     Trap,
 }
 
@@ -206,7 +216,29 @@ impl Fixture {
                 Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
                 Action::Catalog { cwd, project_trust } => json!(api::catalog(context, cwd, project_trust).await?),
                 Action::History { handle } => self.history(context, &handle).await?,
+                Action::ProfileContract => {
+                    use mimir_plugin_sdk::raw::{agent_types, presentation, session_observation};
+                    let profile = presentation::ToolOutputProfile::FileChange(presentation::FileChangeProfile {
+                        files: vec![presentation::FileChangeFile {
+                            path: "exact/asset.bin".into(), status: "updated".into(),
+                            additions: None, deletions: None, replacements: None,
+                            binary: true, partial: true, truncated: true, unavailable: true,
+                            complete: None, hunks: vec![],
+                        }],
+                    });
+                    let live: session_observation::ToolOutputProfile = profile.clone();
+                    let saved = agent_types::ToolResultMessage {
+                        invocation_id: Some("exact-invocation".into()), presentation: None, display_content: vec![],
+                        tool_call_id: "exact-call".into(), tool_name: "binary_writer".into(),
+                        content: agent_types::ToolResultContent::Text("actual public output".into()), is_error: false,
+                        details: mimir_plugin_sdk::json::to_wire(&json!({"generic":"kept"}))?,
+                        output_profile: Some(profile),
+                    };
+                    json!({"live":live,"saved":saved})
+                },
                 Action::State { handle } => json!(self.session(&handle)?.state(context).await?),
+                Action::InspectExtensions { handle, operation_id } => json!(self.session(&handle)?.inspect_extensions(context, operation_id).await?),
+                Action::ReloadPlugins { handle, operation_id } => json!(self.session(&handle)?.reload_plugins(context, operation_id).await?),
                 Action::Children { handle } => {
                     json!(self.session(&handle)?.children(context).await?)
                 }

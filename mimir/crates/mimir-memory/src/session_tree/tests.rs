@@ -731,6 +731,47 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
 }
 
 #[test]
+fn boundary_subagent_completion_projects_typed_metadata_not_private_context() {
+    let mut completion = PromptCommandSubagentCompletion::new(
+        "agent-exact",
+        "general-purpose",
+        "Inspect native boundary",
+        SubagentRunStatus::Completed,
+        "Retained result",
+    );
+    completion.run.attempt = Some(2);
+    let message = Message::User(mimir_types::UserMessage {
+        content: mimir_types::MessageContent::Blocks(vec![
+            mimir_types::ContentBlock::ModelContext {
+                text: "PRIVATE_MODEL_CONTEXT".into(),
+            },
+        ]),
+        details: serde_json::json!({"subagentCompletions":[completion.clone()]}),
+    });
+    let transcript = transcript(vec![message_entry("boundary", None, message)]);
+    let projection = SessionProjectionSnapshot::from_transcript(
+        "session-a",
+        1,
+        &transcript,
+        &SessionLeafTarget::Default,
+    )
+    .unwrap();
+    assert_eq!(projection.display_items.len(), 1);
+    assert_eq!(projection.display_items[0].entry_id, "boundary");
+    let SessionDisplayItem::SubagentCompletions(completions) = &projection.display_items[0].item
+    else {
+        panic!(
+            "a saved model boundary must retain its public exact-attempt completion rather than a blank user row"
+        )
+    };
+    assert_eq!(completions, &[completion]);
+    assert_eq!(
+        projection.model_messages[0].model_text(),
+        "PRIVATE_MODEL_CONTEXT"
+    );
+}
+
+#[test]
 fn plan_lifecycle_is_branch_state_not_model_projection() {
     let transcript = transcript(vec![
         message_entry("01", None, Message::user("root prompt")),
