@@ -406,6 +406,9 @@ fn plugin_usage_totals(value: &mimir_memory::UsageTotals) -> mimir_plugin::Usage
 }
 
 impl SessionHost {
+    pub(crate) fn composition_context(&self) -> Context {
+        self.context.clone()
+    }
     /// Inspect session mounts against a fresh session-lifetime selection.
     /// Does not acquire the controller's `host_operation` or model execution lease.
     pub(crate) async fn plugin_snapshot(

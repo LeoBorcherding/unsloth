@@ -10,7 +10,7 @@ pub const MAX_SESSIONS: usize = 32;
 pub const MAX_VIEWS: usize = 64;
 pub type RequestId = u64;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub id: RequestId,
@@ -26,26 +26,31 @@ fn empty_params() -> Value {
 #[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<crate::admission::Overlap>,
 }
 
 impl Error {
     pub fn invalid() -> Self {
         Self {
             code: "invalid",
-            message: "Invalid request.",
+            message: "Invalid request.".into(),
+            overlap: None,
         }
     }
     pub fn limit() -> Self {
         Self {
             code: "limit",
-            message: "Frontend resource or response limit exceeded.",
+            message: "Frontend resource or response limit exceeded.".into(),
+            overlap: None,
         }
     }
     pub fn not_found() -> Self {
         Self {
             code: "not_found",
-            message: "Conversation or view is not open.",
+            message: "Conversation or view is not open.".into(),
+            overlap: None,
         }
     }
 }
@@ -66,7 +71,6 @@ pub enum Mode {
     Plan,
 }
 
-#[derive(Debug)]
 pub enum Command {
     Ping,
     Catalog(String),
@@ -80,13 +84,63 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    Commands(String),
+    Invoke {
+        conversation_id: String,
+        operation_id: String,
+        name: String,
+        tail: String,
+    },
+    Receipt {
+        conversation_id: String,
+        operation_id: String,
+    },
+    Diagnostics {
+        conversation_id: String,
+        kind: DiagnosticKind,
+    },
+    Configure {
+        conversation_id: String,
+        configuration: ConfigurationChange,
+    },
+    InspectExtensions {
+        conversation_id: String,
+        operation_id: Option<String>,
+    },
+    ReloadPlugins {
+        conversation_id: String,
+        operation_id: String,
+    },
+    Overlap(String),
+    Skills(String),
     View(String),
     CloseView(String),
     Close(String),
+    McpInventory(String),
+    McpEdit {
+        conversation_id: String,
+        source: String,
+        name: String,
+    },
+    McpSave {
+        conversation_id: String,
+        edit_id: String,
+        revision: String,
+        json: String,
+    },
+    McpRelease {
+        conversation_id: String,
+        edit_id: String,
+    },
+    #[cfg(feature = "retirement-fixtures")]
+    RetentionFixture {
+        advance_ns: u64,
+    },
     Prompt {
         conversation_id: String,
         submission_key: String,
-        text: String,
+        input: mimir_plugin_sdk::raw::input::Input,
+        overlap_confirmed: bool,
     },
     Cancel {
         conversation_id: String,
@@ -101,6 +155,26 @@ pub enum Command {
         conversation_id: String,
         selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
     },
+    ChildDetail {
+        conversation_id: String,
+        handle: String,
+        attempt: u32,
+    },
+}
+
+// A command may contain raw configuration secrets. Never derive field Debug.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Command(<redacted>)")
+    }
+}
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -131,16 +205,85 @@ struct Conversation {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Configure {
+    conversation_id: String,
+    configuration: ConfigurationChange,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Subscription {
     subscription: String,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticKind {
+    Context,
+    Tokens,
+    Retry,
+    Execution,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Diagnostics {
+    conversation_id: String,
+    kind: DiagnosticKind,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeCommand {
+    conversation_id: String,
+    operation_id: String,
+    name: String,
+    #[serde(default)]
+    tail: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandReceipt {
+    conversation_id: String,
+    operation_id: String,
+}
+#[cfg(feature = "retirement-fixtures")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetentionFixture {
+    advance_ns: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpEdit {
+    conversation_id: String,
+    source: String,
+    name: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpSave {
+    conversation_id: String,
+    edit_id: String,
+    revision: String,
+    json: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpRelease {
+    conversation_id: String,
+    edit_id: String,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Prompt {
     conversation_id: String,
     submission_key: String,
     text: String,
+    #[serde(default)]
+    overlap_confirmed: bool,
+    #[serde(default)]
+    skill_mentions: Vec<crate::inputs::SkillMention>,
+    #[serde(default)]
+    images: Vec<crate::inputs::Image>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,8 +303,15 @@ struct ChangeGoal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cut {
-    journal: String,
+    journal: mimir_plugin_sdk::raw::session_control::JournalRef,
     leaf: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChildDetail {
+    conversation_id: String,
+    handle: String,
+    attempt: u32,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -171,6 +321,34 @@ struct ReadEntries {
     anchor: Option<mimir_plugin_sdk::raw::session_control::EntryAnchor>,
     max_entries: Option<u32>,
     max_bytes: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectExtensions {
+    conversation_id: String,
+    operation_id: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReloadPlugins {
+    conversation_id: String,
+    operation_id: String,
+}
+
+fn operation_id(value: &str) -> Result<(), Error> {
+    if value.len() != 36
+        || !value.bytes().enumerate().all(|(index, byte)| {
+            if [8, 13, 18, 23].contains(&index) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
+    {
+        return Err(Error::invalid());
+    }
+    Ok(())
 }
 
 fn bounded(value: &str, max: usize) -> Result<(), Error> {
@@ -196,6 +374,16 @@ impl Request {
                 "ping" => {
                     decode::<Empty>(self.params)?;
                     Command::Ping
+                }
+                #[cfg(feature = "retirement-fixtures")]
+                "retention_fixture" => {
+                    let params: RetentionFixture = decode(self.params)?;
+                    if params.advance_ns > 9_007_199_254_740_991 {
+                        return Err(Error::invalid());
+                    }
+                    Command::RetentionFixture {
+                        advance_ns: params.advance_ns,
+                    }
                 }
                 "catalog" => {
                     let params: Folder = decode(self.params)?;
@@ -233,13 +421,87 @@ impl Request {
                         cursor: params.cursor,
                     }
                 }
-                "open" | "state" | "view" | "close" => {
+                "mcp_release_edit" => {
+                    let p: McpRelease = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    bounded(&p.edit_id, MAX_ID)?;
+                    Command::McpRelease {
+                        conversation_id: p.conversation_id,
+                        edit_id: p.edit_id,
+                    }
+                }
+                "mcp_edit" => {
+                    let p: McpEdit = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    bounded(&p.source, MAX_ID)?;
+                    bounded(&p.name, MAX_ID)?;
+                    Command::McpEdit {
+                        conversation_id: p.conversation_id,
+                        source: p.source,
+                        name: p.name,
+                    }
+                }
+                "mcp_save" => {
+                    let p: McpSave = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    bounded(&p.edit_id, MAX_ID)?;
+                    bounded(&p.revision, MAX_ID)?;
+                    bounded(&p.json, 512 * 1024)?;
+                    Command::McpSave {
+                        conversation_id: p.conversation_id,
+                        edit_id: p.edit_id,
+                        revision: p.revision,
+                        json: p.json,
+                    }
+                }
+                "command" => {
+                    let params: NativeCommand = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.operation_id, MAX_ID)?;
+                    bounded(&params.name, 256)?;
+                    if params.name.starts_with('/')
+                        || params.name.contains(char::is_whitespace)
+                        || params.tail.len() > 16 * 1024
+                        || params.tail.contains('\0')
+                    {
+                        return Err(Error::invalid());
+                    }
+                    Command::Invoke {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
+                        name: params.name,
+                        tail: params.tail,
+                    }
+                }
+                "command_receipt" => {
+                    let params: CommandReceipt = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.operation_id, MAX_ID)?;
+                    Command::Receipt {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
+                    }
+                }
+                "diagnostics" => {
+                    let params: Diagnostics = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    Command::Diagnostics {
+                        conversation_id: params.conversation_id,
+                        kind: params.kind,
+                    }
+                }
+                "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands"
+                | "mcp_inventory" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
                         "open" => Command::Open(params.conversation_id),
                         "state" => Command::State(params.conversation_id),
+                        "overlap" => Command::Overlap(params.conversation_id),
+                        "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
+                        "mcp_inventory" => Command::McpInventory(params.conversation_id),
+                        "commands" => Command::Commands(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
                     }
                 }
@@ -281,6 +543,44 @@ impl Request {
                         change,
                     }
                 }
+                "configure" => {
+                    let params: Configure = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    for field in [
+                        &params.configuration.provider,
+                        &params.configuration.model,
+                        &params.configuration.reasoning,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        bounded(field, 1024)?;
+                    }
+                    Command::Configure {
+                        conversation_id: params.conversation_id,
+                        configuration: params.configuration,
+                    }
+                }
+                "extensions.inspect" => {
+                    let params: InspectExtensions = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    if let Some(id) = &params.operation_id {
+                        operation_id(id)?;
+                    }
+                    Command::InspectExtensions {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
+                    }
+                }
+                "plugins.reload" => {
+                    let params: ReloadPlugins = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    operation_id(&params.operation_id)?;
+                    Command::ReloadPlugins {
+                        conversation_id: params.conversation_id,
+                        operation_id: params.operation_id,
+                    }
+                }
                 "prompt" => {
                     let params: Prompt = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
@@ -289,10 +589,22 @@ impl Request {
                     if params.text.trim().is_empty() {
                         return Err(Error::invalid());
                     }
+                    if params.text.trim_start().starts_with('/') {
+                        return Err(Error {
+                            code: "command_required",
+                            message: "Slash commands must use native command dispatch, not model prompts.".into(),
+                            overlap: None,
+                        });
+                    }
                     Command::Prompt {
                         conversation_id: params.conversation_id,
                         submission_key: params.submission_key,
-                        text: params.text,
+                        overlap_confirmed: params.overlap_confirmed,
+                        input: crate::inputs::native_input(
+                            params.text,
+                            params.skill_mentions,
+                            params.images,
+                        )?,
                     }
                 }
                 "cancel" => {
@@ -308,8 +620,8 @@ impl Request {
                     use mimir_plugin_sdk::raw::session_control as api;
                     let params: ReadEntries = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
-                    if params.cut.journal != "root" {
-                        return Err(Error::invalid());
+                    if let api::JournalRef::Child(handle) = &params.cut.journal {
+                        bounded(handle, MAX_ID)?;
                     }
                     if let Some(leaf) = &params.cut.leaf {
                         bounded(leaf, MAX_ID)?;
@@ -329,13 +641,26 @@ impl Request {
                         conversation_id: params.conversation_id,
                         selection: api::EntrySelection {
                             cut: api::JournalCut {
-                                journal: api::JournalRef::Root,
+                                journal: params.cut.journal,
                                 leaf: params.cut.leaf,
                             },
                             anchor,
                             max_entries,
                             max_bytes,
                         },
+                    }
+                }
+                "child_detail" => {
+                    let params: ChildDetail = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.handle, MAX_ID)?;
+                    if params.attempt == 0 {
+                        return Err(Error::invalid());
+                    }
+                    Command::ChildDetail {
+                        conversation_id: params.conversation_id,
+                        handle: params.handle,
+                        attempt: params.attempt,
                     }
                 }
                 "close_view" => {
@@ -413,9 +738,70 @@ pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
     Ok(frame)
 }
 
+/// A committed save must remain a success even when ancillary metadata is too
+/// large. Native precommit bounds reserve at least half the frame for this ack.
+pub fn saved_result(draft: Value, configured_state: Value, inventory: Value) -> Value {
+    let mut result = json!({"draft":draft,"configured_state":configured_state,"inventory":inventory,"inventory_error":null});
+    // Use the largest permitted request ID so every actual response envelope fits.
+    if encode(&json!({"id":9_007_199_254_740_991u64,"result":&result})).is_err() {
+        result["inventory"] = Value::Null;
+        result["inventory_error"] = json!(
+            "Configuration saved, but MCP inventory exceeds the response limit. Refresh after reducing oversized configuration metadata."
+        );
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn committed_save_ack_survives_oversized_inventory_without_clipping_draft() {
+        let draft = json!({"edit_id":"e".repeat(MAX_ID),"source":"s".repeat(MAX_ID),"name":"n".repeat(MAX_ID),"revision":"r".repeat(MAX_ID),"json":"\\\"".repeat(100_000)});
+        assert!(serde_json::to_vec(&draft["json"]).unwrap().len() <= 512 * 1024);
+        let normal = saved_result(draft.clone(), json!("disabled"), json!({"entries":[]}));
+        assert!(normal["inventory_error"].is_null());
+        assert!(normal["inventory"].is_object());
+        let oversized = saved_result(
+            draft.clone(),
+            json!("disabled"),
+            json!({"entries":[{"definition_json":"x".repeat(MAX_FRAME)}]}),
+        );
+        assert_eq!(oversized["draft"], draft);
+        assert_eq!(oversized["configured_state"], "disabled");
+        assert!(oversized["inventory"].is_null());
+        assert!(
+            oversized["inventory_error"]
+                .as_str()
+                .unwrap()
+                .contains("saved")
+        );
+        assert!(
+            !oversized["inventory_error"]
+                .as_str()
+                .unwrap()
+                .contains(&"x".repeat(100))
+        );
+        let frame = encode(&json!({"id":9_007_199_254_740_991u64,"result":oversized})).unwrap();
+        assert!(frame.len() <= MAX_FRAME + 4);
+    }
+    #[test]
+    fn retirement_clock_is_compile_gated_not_a_production_control() {
+        let request: Request = serde_json::from_value(
+            json!({"id":1,"method":"retention_fixture","params":{"advance_ns":1800000000000u64}}),
+        )
+        .unwrap();
+        #[cfg(not(feature = "retirement-fixtures"))]
+        assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        #[cfg(feature = "retirement-fixtures")]
+        assert!(matches!(
+            request.command().unwrap().1,
+            Command::RetentionFixture {
+                advance_ns: 1800000000000
+            }
+        ));
+    }
     #[test]
     fn partial_and_multiple_frames_round_trip() {
         let first = encode(&json!({"id":1,"method":"ping","params":{}})).unwrap();
@@ -464,6 +850,11 @@ mod tests {
             json!({"id":1,"method":"read_entries","params":{"conversation_id":"c","cut":{"journal":"root","leaf":null,"private":true}}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","trust":true}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","configuration":{"api_key":"secret"}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"api_key":"secret"}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":""}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":"x".repeat(1025)}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"mode":"fast"}}}),
+            json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":"x","configuration":{"model":"snapshot"}}}),
             json!({"id":9_007_199_254_740_992u64,"method":"ping","params":{}}),
             json!({"id":1,"method":"state","params":{"conversation_id":"x".repeat(129)}}),
             json!({"id":1,"method":"catalog","params":{"cwd":"/p\0"}}),
@@ -540,6 +931,176 @@ mod tests {
     }
 
     #[test]
+    fn mcp_contract_is_bounded_exact_and_debug_redacted() {
+        let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_save","params":{"conversation_id":"native","edit_id":"edit-1","revision":"r","json":"raw-secret"}})).unwrap();
+        assert!(!format!("{request:?}").contains("raw-secret"));
+        let (_, command) = request.command().unwrap();
+        assert!(!format!("{command:?}").contains("raw-secret"));
+        assert!(matches!(command, Command::McpSave { .. }));
+        for (method, params) in [
+            (
+                "mcp_inventory",
+                json!({"conversation_id":"native","path":"arbitrary"}),
+            ),
+            (
+                "mcp_edit",
+                json!({"conversation_id":"native","source":"s","name":"docs","scope":"workspace"}),
+            ),
+            (
+                "mcp_save",
+                json!({"conversation_id":"native","edit_id":"e","revision":"r","json":"x".repeat(512*1024+1)}),
+            ),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
+    fn native_commands_and_diagnostics_have_exact_bounded_inputs() {
+        for (method, params) in [
+            ("commands", json!({"conversation_id":"c"})),
+            (
+                "command_receipt",
+                json!({"conversation_id":"c","operation_id":"operation"}),
+            ),
+            (
+                "command",
+                json!({"conversation_id":"c","operation_id":"operation","name":"qualified:command","tail":"arguments"}),
+            ),
+            (
+                "diagnostics",
+                json!({"conversation_id":"c","kind":"context"}),
+            ),
+            (
+                "diagnostics",
+                json!({"conversation_id":"c","kind":"tokens"}),
+            ),
+            ("diagnostics", json!({"conversation_id":"c","kind":"retry"})),
+            (
+                "diagnostics",
+                json!({"conversation_id":"c","kind":"execution"}),
+            ),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            match request.command().unwrap().1 {
+                Command::Commands(id) => assert_eq!(id, "c"),
+                Command::Invoke {
+                    conversation_id,
+                    operation_id,
+                    name,
+                    tail,
+                } => {
+                    assert_eq!(conversation_id, "c");
+                    assert_eq!(operation_id, "operation");
+                    assert_eq!(name, "qualified:command");
+                    assert_eq!(tail, "arguments");
+                }
+                Command::Diagnostics {
+                    conversation_id,
+                    kind,
+                } => {
+                    assert_eq!(conversation_id, "c");
+                    assert!(matches!(
+                        kind,
+                        DiagnosticKind::Context
+                            | DiagnosticKind::Tokens
+                            | DiagnosticKind::Retry
+                            | DiagnosticKind::Execution
+                    ));
+                }
+                Command::Receipt {
+                    conversation_id,
+                    operation_id,
+                } => {
+                    assert_eq!(conversation_id, "c");
+                    assert_eq!(operation_id, "operation");
+                }
+                _ => panic!("expected a control method"),
+            }
+        }
+        for params in [
+            json!({"conversation_id":"c","operation_id":"operation","name":"/compress"}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"two words"}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"compress","tail":"x".repeat(16385)}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"compress","tail":"\0"}),
+            json!({"conversation_id":"c","operation_id":"operation","name":"compress","retry":true}),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"command","params":params})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+        for text in ["/unknown", "  /quit", "\n/compress"] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":text}})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "command_required");
+        }
+        for kind in ["history", "settings", "raw_context"] {
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"diagnostics","params":{"conversation_id":"c","kind":kind}}),
+            )
+            .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+    #[test]
+    fn maintenance_commands_have_exact_scope_and_canonical_operation_identity() {
+        let operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37";
+        for params in [
+            json!({"conversation_id":"target"}),
+            json!({"conversation_id":"target","operation_id":operation}),
+        ] {
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"extensions.inspect","params":params}),
+            )
+            .unwrap();
+            assert!(
+                matches!(request.command().unwrap().1, Command::InspectExtensions { conversation_id, .. } if conversation_id == "target")
+            );
+        }
+        let request: Request = serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":{"conversation_id":"target","operation_id":operation}})).unwrap();
+        assert!(
+            matches!(request.command().unwrap().1, Command::ReloadPlugins { conversation_id, operation_id } if conversation_id == "target" && operation_id == operation)
+        );
+        for params in [
+            json!({"conversation_id":"target"}),
+            json!({"conversation_id":"target","operation_id":"not-a-uuid"}),
+            json!({"conversation_id":"target","operation_id":operation,"all_sessions":true}),
+            json!({"conversation_id":"target","operation_id":operation.to_uppercase()}),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"plugins.reload","params":params}))
+                    .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
+    fn overlap_confirmation_is_a_strict_optional_boolean() {
+        for confirmed in [false, true] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
+                "conversation_id":"c","submission_key":"k","text":"work","overlap_confirmed":confirmed
+            }})).unwrap();
+            assert!(
+                matches!(request.command().unwrap().1, Command::Prompt { overlap_confirmed, .. } if overlap_confirmed == confirmed)
+            );
+        }
+        for invalid in [json!(null), json!("true"), json!(1)] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
+                "conversation_id":"c","submission_key":"k","text":"work","overlap_confirmed":invalid
+            }})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+        assert!(
+            serde_json::to_value(Error::invalid())
+                .unwrap()
+                .get("overlap")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn create_without_configuration_uses_native_defaults() {
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
@@ -549,6 +1110,87 @@ mod tests {
         };
         assert!(configuration.provider.is_none());
         assert!(configuration.mode.is_none());
+    }
+
+    fn assert_decoded_fields(command: Command, expected: &str) {
+        match command {
+            Command::Catalog(value)
+            | Command::Open(value)
+            | Command::State(value)
+            | Command::Overlap(value)
+            | Command::Skills(value)
+            | Command::View(value)
+            | Command::Close(value)
+            | Command::CloseView(value) => assert_eq!(value, expected),
+            Command::Create { cwd, .. } => assert_eq!(cwd, expected),
+            Command::Configure {
+                conversation_id,
+                configuration,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(configuration.provider.as_deref(), Some("p"));
+                assert_eq!(configuration.model.as_deref(), Some("alias/path"));
+                assert_eq!(configuration.reasoning.as_deref(), Some("high"));
+            }
+            Command::InspectExtensions {
+                conversation_id,
+                operation_id,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert!(operation_id.is_none());
+            }
+            Command::ReloadPlugins {
+                conversation_id,
+                operation_id,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(operation_id, "84c1b18e-61dc-4bc1-b366-dc80e6db9c37");
+            }
+            Command::List { cwd, cursor } => {
+                assert_eq!(cwd.as_deref(), Some(expected));
+                assert_eq!(cursor.as_deref(), Some("page-2"));
+            }
+            Command::Prompt {
+                conversation_id,
+                submission_key,
+                input,
+                overlap_confirmed,
+            } => {
+                assert!(!overlap_confirmed);
+                assert_eq!(conversation_id, expected);
+                assert_eq!(submission_key, "submission");
+                assert_eq!(input.text, "write a file");
+                assert!(input.skills.is_empty() && input.images.is_empty());
+            }
+            Command::Cancel {
+                conversation_id,
+                request_id,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(request_id, "request");
+            }
+            Command::ReadEntries {
+                conversation_id,
+                selection,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(selection.max_entries, 32);
+                assert_eq!(selection.max_bytes, 128 * 1024);
+            }
+            Command::Ping
+            | Command::ChangeGoal { .. }
+            | Command::McpInventory(_)
+            | Command::McpEdit { .. }
+            | Command::McpSave { .. }
+            | Command::McpRelease { .. }
+            | Command::Commands(_)
+            | Command::Invoke { .. }
+            | Command::Receipt { .. }
+            | Command::Diagnostics { .. }
+            | Command::ChildDetail { .. } => panic!("unexpected method"),
+            #[cfg(feature = "retirement-fixtures")]
+            Command::RetentionFixture { .. } => panic!("fixture is not a public command"),
+        }
     }
 
     #[test]
@@ -566,6 +1208,31 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "configure",
+                json!({"conversation_id":"native-id","configuration":{"provider":"p","model":"alias/path","reasoning":"high"}}),
+                "native-id",
+            ),
+            (
+                "extensions.inspect",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
+            (
+                "overlap",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
+            (
+                "plugins.reload",
+                json!({"conversation_id":"native-id","operation_id":"84c1b18e-61dc-4bc1-b366-dc80e6db9c37"}),
+                "native-id",
+            ),
+            (
+                "skills",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             ("view", json!({"conversation_id":"native-id"}), "native-id"),
             ("close", json!({"conversation_id":"native-id"}), "native-id"),
             ("close_view", json!({"subscription":"view-1"}), "view-1"),
@@ -589,44 +1256,7 @@ mod tests {
                 serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
             let (id, command) = request.command().unwrap();
             assert_eq!(id, 1);
-            match command {
-                Command::Catalog(value)
-                | Command::Open(value)
-                | Command::State(value)
-                | Command::View(value)
-                | Command::Close(value)
-                | Command::CloseView(value) => assert_eq!(value, expected),
-                Command::Create { cwd, .. } => assert_eq!(cwd, expected),
-                Command::List { cwd, cursor } => {
-                    assert_eq!(cwd.as_deref(), Some(expected));
-                    assert_eq!(cursor.as_deref(), Some("page-2"));
-                }
-                Command::Prompt {
-                    conversation_id,
-                    submission_key,
-                    text,
-                } => {
-                    assert_eq!(conversation_id, expected);
-                    assert_eq!(submission_key, "submission");
-                    assert_eq!(text, "write a file");
-                }
-                Command::Cancel {
-                    conversation_id,
-                    request_id,
-                } => {
-                    assert_eq!(conversation_id, expected);
-                    assert_eq!(request_id, "request");
-                }
-                Command::ReadEntries {
-                    conversation_id,
-                    selection,
-                } => {
-                    assert_eq!(conversation_id, expected);
-                    assert_eq!(selection.max_entries, 32);
-                    assert_eq!(selection.max_bytes, 128 * 1024);
-                }
-                Command::Ping | Command::ChangeGoal { .. } => panic!("unexpected command"),
-            }
+            assert_decoded_fields(command, expected);
         }
         for id in [json!("1"), json!(-1), json!(1.5), json!(null), json!(true)] {
             assert!(serde_json::from_value::<Request>(json!({"id":id,"method":"ping"})).is_err());
@@ -636,5 +1266,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.command().unwrap_err().1.code, "invalid");
+    }
+
+    #[test]
+    fn child_reads_keep_native_journal_and_positive_exact_attempt_only() {
+        let request: Request =
+            serde_json::from_value(json!({"id":1,"method":"read_entries","params":{
+                "conversation_id":"c","cut":{"journal":{"child":"agent-exact"},"leaf":"captured"}
+            }}))
+            .unwrap();
+        let (_, Command::ReadEntries { selection, .. }) = request.command().unwrap() else {
+            panic!("read")
+        };
+        assert_eq!(
+            serde_json::to_value(selection.cut).unwrap(),
+            json!({"journal":{"child":"agent-exact"},"leaf":"captured"})
+        );
+        let request: Request =
+            serde_json::from_value(json!({"id":1,"method":"child_detail","params":{
+                "conversation_id":"c","handle":"agent-exact","attempt":1
+            }}))
+            .unwrap();
+        let (
+            _,
+            Command::ChildDetail {
+                conversation_id,
+                handle,
+                attempt,
+            },
+        ) = request.command().unwrap()
+        else {
+            panic!("detail")
+        };
+        assert_eq!(conversation_id, "c");
+        assert_eq!(handle, "agent-exact");
+        assert_eq!(attempt, 1);
+        for (method, params) in [
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":0}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":4294967296u64}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1,"claim":true}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact"}),
+            ),
+            (
+                "read_entries",
+                json!({"conversation_id":"c","cut":{"journal":{"child":""},"leaf":null}}),
+            ),
+            ("launch_child", json!({})),
+            ("continue_child", json!({})),
+            ("steer_child", json!({})),
+            ("stop_child", json!({})),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
     }
 }

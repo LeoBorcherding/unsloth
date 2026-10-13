@@ -252,6 +252,7 @@ impl SessionController {
         tail: &str,
         cancel: &CancellationToken,
     ) -> Result<api::CommandResult, String> {
+        let _activity = self.begin_command_activity()?;
         let token = self.command_token();
         let invocation = async {
             if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('/') {
@@ -482,6 +483,7 @@ impl SessionController {
         images: &[RunImage],
         window: Option<mimir_agent::ExecutionWindow>,
     ) -> Result<CommandCompletion, String> {
+        let _activity = self.begin_command_activity()?;
         // Native session controls retain their action-specific admission rules.
         // Plugin availability is enforced here for every frontend, immediately
         // before invoking the exact accepted command generation.
@@ -558,6 +560,7 @@ pub(crate) struct FrontendRequest {
     input: RunInput,
     command: Option<AcceptedCommand>,
     lease: Option<super::PromptLease>,
+    _activity: Option<super::quiescence::CommandActivity>,
     token: CancellationToken,
 }
 
@@ -609,9 +612,14 @@ impl SessionController {
             || self.command_token(),
             super::PromptLease::cancellation_token,
         );
+        let activity = command
+            .as_ref()
+            .map(|_| self.begin_command_activity())
+            .transpose()?;
         Ok(FrontendRequest {
             controller: self.clone(),
             input,
+            _activity: activity,
             command,
             lease,
             token,

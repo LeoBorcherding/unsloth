@@ -419,6 +419,7 @@ impl SessionController {
         if lifecycle.retiring || lifecycle.user_cancellation.is_settling() {
             return None;
         }
+        lifecycle.epoch = lifecycle.epoch.saturating_add(1);
         if let UserCancellationState::Recovery(interruption) =
             std::mem::take(&mut lifecycle.user_cancellation)
         {

@@ -298,6 +298,8 @@ struct ArtifactFilesystem {
 pub struct ToolExecutionRuntime {
     cancellation: tokio_util::sync::CancellationToken,
     calls: Arc<tokio::sync::RwLock<()>>,
+    activity_epoch: std::sync::atomic::AtomicU64,
+    active_calls: std::sync::atomic::AtomicUsize,
     mode: parking_lot::Mutex<Option<SessionMode>>,
     session_id: String,
     memory: Option<Arc<JsonlSessionStore>>,
@@ -307,10 +309,23 @@ pub struct ToolExecutionRuntime {
     artifact_filesystem: Option<ArtifactFilesystem>,
     #[cfg(test)]
     artifact_fault_once: std::sync::atomic::AtomicU8,
+    #[cfg(test)]
+    before_call_admission_once: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     tool_runtime: mimir_tools::ToolRuntimeState,
     artifact_lifecycle: tokio::sync::Mutex<()>,
     in_flight_artifacts:
         parking_lot::Mutex<HashMap<PathBuf, runner::tool_output::InFlightArtifact>>,
+}
+
+struct ToolCallGuard<'a> {
+    _guard: tokio::sync::RwLockReadGuard<'a, ()>,
+    active: &'a std::sync::atomic::AtomicUsize,
+}
+impl Drop for ToolCallGuard<'_> {
+    fn drop(&mut self) {
+        self.active
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl ToolExecutionRuntime {
@@ -332,6 +347,8 @@ impl ToolExecutionRuntime {
         Ok(Self {
             cancellation: tokio_util::sync::CancellationToken::new(),
             calls: Arc::new(tokio::sync::RwLock::new(())),
+            activity_epoch: std::sync::atomic::AtomicU64::new(0),
+            active_calls: std::sync::atomic::AtomicUsize::new(0),
             mode: parking_lot::Mutex::new(None),
             session_id: session_id.to_string(),
             memory,
@@ -341,6 +358,8 @@ impl ToolExecutionRuntime {
             artifact_filesystem,
             #[cfg(test)]
             artifact_fault_once: std::sync::atomic::AtomicU8::new(0),
+            #[cfg(test)]
+            before_call_admission_once: parking_lot::Mutex::new(None),
             tool_runtime: mimir_tools::ToolRuntimeState::new(),
             artifact_lifecycle: tokio::sync::Mutex::new(()),
             in_flight_artifacts: parking_lot::Mutex::new(HashMap::new()),
@@ -379,6 +398,23 @@ impl ToolExecutionRuntime {
         }
     }
 
+    /// Inspects native tool calls, questions, and retained process work without
+    /// closing admission or cancelling work.
+    #[must_use]
+    pub fn is_quiescent(&self) -> bool {
+        self.active_calls.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && !self.cancellation.is_cancelled()
+            && self.tool_runtime.pending_user_request().is_none()
+            && !self.tool_runtime.has_unsettled_shell()
+    }
+
+    #[must_use]
+    pub fn activity_epoch(&self) -> u64 {
+        self.activity_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .saturating_add(self.tool_runtime.question_epoch())
+    }
+
     /// Closes tool admission only if all admitted calls have finished.
     ///
     /// Hold the owned guard across configuration changes; dropping it reopens
@@ -387,13 +423,18 @@ impl ToolExecutionRuntime {
     ///
     /// # Errors
     ///
-    /// Returns an error while calls are active, another guard is held, or the
-    /// session is retiring.
+    /// Returns an error while calls, questions, or retained process work are active,
+    /// another guard is held, or the session is retiring.
     pub fn try_configuration_guard(
         &self,
     ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
         if self.cancellation.is_cancelled() {
             return Err("tool session is retiring".to_string());
+        }
+        if self.tool_runtime.pending_user_request().is_some()
+            || self.tool_runtime.has_unsettled_shell()
+        {
+            return Err("tool session has unanswered questions or retained process work".into());
         }
         Arc::clone(&self.calls).try_write_owned().map_err(|_| {
             "Tool calls must finish before changing configuration, and configuration changes cannot overlap"
@@ -401,17 +442,39 @@ impl ToolExecutionRuntime {
         })
     }
 
-    fn try_call_guard(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, String> {
+    fn try_call_guard(&self) -> Result<ToolCallGuard<'_>, String> {
+        #[cfg(test)]
+        {
+            let before_admission = self.before_call_admission_once.lock().take();
+            if let Some(before_admission) = before_admission {
+                before_admission();
+            }
+        }
+        let guard = self.calls.try_read().map_err(|_| {
+            "Tool admission is closed while session configuration changes or retires".to_string()
+        })?;
+        // Check permanent closure under the same fence retirement takes. An
+        // escaped caller can outlive cleanup; its own token need not be cancelled.
         if self.cancellation.is_cancelled() {
             return Err("tool session is retiring".to_string());
         }
-        self.calls.try_read().map_err(|_| {
-            "Tool admission is closed while session configuration changes or retires".to_string()
+        self.active_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.activity_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(ToolCallGuard {
+            _guard: guard,
+            active: &self.active_calls,
         })
     }
 
-    pub async fn shutdown(&self) {
+    /// Permanently closes admission. Await shutdown to confirm cleanup.
+    pub fn close_admission(&self) {
         self.cancellation.cancel();
+    }
+
+    pub async fn shutdown(&self) {
+        self.close_admission();
         self.settle().await;
     }
 

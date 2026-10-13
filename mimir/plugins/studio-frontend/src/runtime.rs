@@ -1,12 +1,51 @@
 //! Single process frontend owning SDK conversations and ordered lifecycle views.
 use crate::{
-    projection,
-    protocol::{self, Command, ConfigurationChange, Error, Mode, Request},
+    admission::Overlap,
+    control, projection,
+    protocol::{self, Command, ConfigurationChange, DiagnosticKind, Error, Mode, Request},
+    retention::Retention,
 };
-use futures::{FutureExt as _, StreamExt as _, stream::LocalBoxStream};
+use futures::{
+    FutureExt as _, StreamExt as _,
+    future::LocalBoxFuture,
+    stream::{FuturesUnordered, LocalBoxStream},
+};
 use mimir_plugin_sdk::{CallContext, Frontend, Plugin, raw::session_control as api};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+const MAX_PENDING_COMMANDS: usize = 64;
+
+// These futures never escape Frontend::run. They borrow its live callback authority
+// and retain their exact SDK attachment; no task or borrowed context is detached.
+enum Completion {
+    Invoked {
+        id: protocol::RequestId,
+        conversation: String,
+        session: Rc<api::Session>,
+        operation: String,
+        compression: bool,
+        result: Result<api::CommandResult, Error>,
+    },
+    Closed {
+        id: protocol::RequestId,
+        conversation: String,
+        session: Rc<api::Session>,
+        result: Result<(), Error>,
+    },
+}
+
+async fn next_pending<'a>(
+    pending: &mut FuturesUnordered<LocalBoxFuture<'a, Completion>>,
+) -> Completion {
+    if pending.is_empty() {
+        return futures::future::pending().await;
+    }
+    pending.next().await.expect("a retained command exists")
+}
 
 pub struct StudioFrontend;
 impl Plugin for StudioFrontend {
@@ -37,9 +76,34 @@ fn native_error(error: api::SessionError) -> Error {
                 "Goal start or resume is busy. Wait for current work and awaited cleanup, then refresh the native view.",
             )
         }
+        api::SessionError::Busy(message) if message.starts_with("a prompt is already active") => (
+            "busy",
+            "Conversation has active work. Wait for terminal cleanup or stop the exact request.",
+        ),
         api::SessionError::Busy(_) => (
             "busy",
             "Conversation is in use by another process. Close that owner before reopening.",
+        ),
+        api::SessionError::Failed(message)
+            if matches!(
+                message.as_str(),
+                "a prompt is already active for this session"
+                    | "a follow-up is already queued for this session"
+                    | "This command requires an idle session. Finish or cancel the active task first."
+            ) =>
+        {
+            (
+                "busy",
+                "This command requires an idle conversation. Wait for terminal cleanup or stop the exact request.",
+            )
+        }
+        api::SessionError::Failed(message) if message == "command requires the native TUI" => (
+            "unsupported_command",
+            "This command requires the native terminal UI and cannot run in Studio.",
+        ),
+        api::SessionError::Failed(message) if message == "command requires a connected model" => (
+            "not_ready",
+            "This command requires a connected native model.",
         ),
         api::SessionError::Invalid(message)
             if message == "stale goal controls; refresh the native view" =>
@@ -103,6 +167,14 @@ fn native_error(error: api::SessionError) -> Error {
         {
             ("invalid", "Choose a host directory, not a file.")
         }
+        api::SessionError::Invalid(message)
+            if message == "selected model does not accept image input" =>
+        {
+            (
+                "image_unsupported",
+                "The selected model does not accept image input. Choose a vision-capable model or remove the attachments.",
+            )
+        }
         api::SessionError::Invalid(_) => (
             "invalid",
             "Project directory or configuration is invalid or inaccessible. Check host permissions and model choices.",
@@ -113,7 +185,47 @@ fn native_error(error: api::SessionError) -> Error {
             "Mimir could not complete the operation. Check the host runtime diagnostics.",
         ),
     };
-    Error { code, message }
+    Error {
+        code,
+        message: message.into(),
+        overlap: None,
+    }
+}
+
+fn mcp_error(error: api::McpError) -> Error {
+    // The dedicated native MCP boundary guarantees sanitized actionable text.
+    let (code, message) = match error {
+        api::McpError::Closed => ("closed", "Conversation or MCP edit has closed.".into()),
+        api::McpError::NotFound(message) => ("not_found", message),
+        api::McpError::Conflict(message) => ("conflict", message),
+        api::McpError::Invalid(message) => ("invalid", message),
+        api::McpError::Denied(message) => ("denied", message),
+        api::McpError::Busy(message) => ("busy", message),
+        api::McpError::Failed(message) => ("failed", message),
+    };
+    Error {
+        code,
+        message,
+        overlap: None,
+    }
+}
+
+fn prompt_error(error: api::SessionError) -> Error {
+    match error {
+        api::SessionError::Busy(_) => Error {
+            code: "busy",
+            message: "Conversation cannot accept another prompt while native work is active. Wait for it to finish or stop its exact request, then retry.".into(),
+            overlap: None,
+        },
+        error => native_error(error),
+    }
+}
+fn draft(id: &str, draft: api::McpDraft, json: String) -> Value {
+    json!({"edit_id":id,"source":draft.source,"name":draft.name,"revision":draft.revision,"json":json})
+}
+struct Edit {
+    conversation: String,
+    native: api::McpEdit,
 }
 
 impl From<ConfigurationChange> for api::ConfigurationChange {
@@ -135,16 +247,270 @@ struct View {
     reader: LocalBoxStream<'static, api::ViewEvent>,
     projection: projection::Projection,
 }
+struct Owner {
+    session: Rc<api::Session>,
+    retention: Retention,
+    failed_epoch: Option<u64>,
+}
 #[derive(Default)]
 struct Runtime {
-    sessions: HashMap<String, api::Session>,
+    sessions: HashMap<String, Owner>,
+    closing: HashSet<String>,
+    diagnostics: HashMap<String, control::Diagnostics>,
+    receipts: HashMap<String, control::Receipts>,
     views: HashMap<String, View>,
     next_subscription: u64,
+    edits: HashMap<String, Edit>,
+    next_edit: u64,
+    #[cfg(feature = "retirement-fixtures")]
+    fixture_now: u64,
+}
+
+fn cleanup_error() -> Error {
+    Error {
+        code: "failed",
+        message: "Idle cleanup failed. Resources may still be owned; inspect native diagnostics before retrying.".into(),
+        overlap: None,
+    }
 }
 
 impl Runtime {
-    fn session(&self, id: &str) -> Result<&api::Session, Error> {
+    fn owner(&self, id: &str) -> Result<&Owner, Error> {
+        if self.closing.contains(id) {
+            return Err(Error {
+                code: "closed",
+                message: "Conversation is closing; await native cleanup.".into(),
+                overlap: None,
+            });
+        }
         self.sessions.get(id).ok_or_else(Error::not_found)
+    }
+    fn session(&self, id: &str) -> Result<&Rc<api::Session>, Error> {
+        let owner = self.owner(id)?;
+        if owner.retention.cleanup_failed {
+            return Err(cleanup_error());
+        }
+        Ok(&owner.session)
+    }
+    fn interrupt(&mut self, id: &str) {
+        if let Some(owner) = self.sessions.get_mut(id) {
+            owner.retention.interrupt();
+        }
+    }
+    async fn maintain(&mut self, context: &CallContext) -> Vec<Value> {
+        #[cfg(feature = "retirement-fixtures")]
+        let clock = || self.fixture_now;
+        #[cfg(not(feature = "retirement-fixtures"))]
+        let clock = wasip3::clocks::monotonic_clock::now;
+        let mut retired = Vec::new();
+        let mut released = Vec::new();
+        for (id, owner) in &mut self.sessions {
+            let viewed = self.views.values().any(|view| view.conversation == *id);
+            // A retained command is locally admitted before its native future
+            // is polled, and remains owed until completion reconciles its receipt.
+            // Never retire that attachment or race an explicit owning close.
+            if viewed
+                || owner.retention.cleanup_failed
+                || self.closing.contains(id)
+                || self
+                    .receipts
+                    .get(id)
+                    .is_some_and(control::Receipts::has_pending)
+            {
+                owner.retention.interrupt();
+                continue;
+            }
+            let status = match owner.session.quiescence(context) {
+                Ok(status) => status,
+                Err(_) => {
+                    // Unknown is not quiescent; no elapsed eligibility survives.
+                    owner.retention.interrupt();
+                    continue;
+                }
+            };
+            let epoch = status.quiescent.then_some(status.epoch);
+            let Some(epoch) = owner.retention.observe(clock, viewed, epoch) else {
+                continue;
+            };
+            // Native linearizes work/owner admission with this conditional close.
+            // The plugin loop serializes view commands with maintenance, retaining
+            // the owner until awaited native confirmation (including failures).
+            match owner.session.close_if_quiescent(context, epoch).await {
+                Ok(result) if result.released => {
+                    retired.push(json!({"conversation_id":id,"released":true,"lease_released":result.lease_released}));
+                    released.push(id.clone());
+                }
+                Ok(_) => owner.retention.interrupt(),
+                Err(_) => {
+                    owner.retention.cleanup_failed = true;
+                    owner.failed_epoch = Some(epoch);
+                    retired.push(json!({"conversation_id":id,"released":false,"lease_released":false,"error":cleanup_error()}));
+                }
+            }
+        }
+        for id in released {
+            self.sessions.remove(&id);
+            self.edits.retain(|_, edit| edit.conversation != id);
+            self.diagnostics.remove(&id);
+            self.receipts.remove(&id);
+        }
+        retired
+    }
+    fn invoke<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        conversation: String,
+        operation: String,
+        name: String,
+        tail: String,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        let session = self.session(&conversation)?.clone();
+        self.receipts
+            .entry(conversation.clone())
+            .or_default()
+            .reserve(&operation)?;
+        self.interrupt(&conversation);
+        // Discovery is presentation only. Native still owns generation pinning and
+        // every admission check when the retained future is polled.
+        let descriptor = session
+            .commands()
+            .map_err(native_error)
+            .and_then(|descriptors| {
+                descriptors
+                    .into_iter()
+                    .find(|d| d.name == name || d.aliases.contains(&name))
+                    .ok_or(Error {
+                        code: "unsupported_command",
+                        message:
+                            "Unknown or terminal-only command. Choose an effective native command."
+                                .into(),
+                        overlap: None,
+                    })
+            });
+        Ok(async move {
+            let compression = descriptor.as_ref().is_ok_and(|d| d.name == "compress");
+            let result = match descriptor {
+                Ok(_) => session
+                    .command(context, name, tail)
+                    .await
+                    .map_err(native_error),
+                Err(error) => Err(error),
+            };
+            Completion::Invoked {
+                id,
+                conversation,
+                session,
+                operation,
+                compression,
+                result,
+            }
+        }
+        .boxed_local())
+    }
+    fn close<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        conversation: String,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        // Explicit close remains a cleanup retry even after failed retirement.
+        let session = self.owner(&conversation)?.session.clone();
+        self.interrupt(&conversation);
+        self.closing.insert(conversation.clone());
+        self.views
+            .retain(|_, view| view.conversation != conversation);
+        Ok(async move {
+            let result = session.close(context).await.map_err(native_error);
+            Completion::Closed {
+                id,
+                conversation,
+                session,
+                result,
+            }
+        }
+        .boxed_local())
+    }
+    fn completed(&mut self, completed: Completion) -> (protocol::RequestId, Result<Value, Error>) {
+        match completed {
+            Completion::Invoked {
+                id,
+                conversation,
+                session,
+                operation,
+                compression,
+                result,
+            } => {
+                // The saved ID can be reopened before an older invocation settles.
+                // Only its exact attachment may update receipts or diagnostics.
+                let current = self
+                    .sessions
+                    .get(&conversation)
+                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session));
+                let result = result.map(|native| {
+                    if compression
+                        && let api::CommandResult::Submitted(request) = &native
+                        && current
+                    {
+                        self.diagnostics
+                            .entry(conversation.clone())
+                            .or_default()
+                            .compression_started(request);
+                    }
+                    let mut public = control::outcome(&conversation, &native);
+                    public["operation_id"] = json!(operation);
+                    public
+                });
+                // A concurrent explicit close may already have released this owner.
+                if current {
+                    if let Some(receipts) = self.receipts.get_mut(&conversation) {
+                        receipts.settle(&operation, &result);
+                    }
+                    self.interrupt(&conversation);
+                }
+                (id, result)
+            }
+            Completion::Closed {
+                id,
+                conversation,
+                session,
+                result,
+            } => {
+                if self
+                    .sessions
+                    .get(&conversation)
+                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                {
+                    self.closing.remove(&conversation);
+                    if result.is_ok() {
+                        self.sessions.remove(&conversation);
+                        self.edits
+                            .retain(|_, edit| edit.conversation != conversation);
+                        self.diagnostics.remove(&conversation);
+                        self.receipts.remove(&conversation);
+                    } else {
+                        self.interrupt(&conversation);
+                    }
+                }
+                (id, result.map(|()| json!({"closed":true})))
+            }
+        }
+    }
+    fn response(&mut self, id: protocol::RequestId, result: Result<Value, Error>) -> Vec<u8> {
+        let response = match result {
+            Ok(value) => json!({"id":id,"result":value}),
+            Err(error) => json!({"id":id,"error":error}),
+        };
+        protocol::encode(&response).unwrap_or_else(|error| {
+            if let Some(subscription) = response
+                .get("result")
+                .and_then(|value| value.get("subscription"))
+                .and_then(Value::as_str)
+            {
+                self.views.remove(subscription);
+            }
+            protocol::encode(&json!({"id":id,"error":error})).expect("bounded error frame")
+        })
     }
     async fn next_event(&mut self) -> (String, Option<api::ViewEvent>) {
         // Empty views must not spin/starve stdin. Pending reads live inside each
@@ -178,18 +544,120 @@ impl Runtime {
             }
         };
         let id = state.info.id.clone();
+        self.interrupt(&id);
         if let std::collections::hash_map::Entry::Vacant(owner) = self.sessions.entry(id) {
-            owner.insert(session);
+            owner.insert(Owner {
+                session: Rc::new(session),
+                retention: Retention::default(),
+                failed_epoch: None,
+            });
         } else {
             // Native open checked effective-trust compatibility. Keep the original
             // owner and await release of this extra attachment rather than leak it.
             session.close(context).await.map_err(native_error)?;
         }
-        Ok(projection::state(&state))
+        Ok(self.state(&state))
     }
+    fn state(&mut self, state: &api::ViewState) -> Value {
+        let diagnostics = self.diagnostics.entry(state.info.id.clone()).or_default();
+        diagnostics.reconcile(state);
+        let mut public = projection::state(state);
+        public["usage"] = diagnostics.usage();
+        public["compression"] = json!(diagnostics.compression());
+        public
+    }
+    fn event(&mut self, subscription: &str, event: &api::ViewEvent) -> Option<Value> {
+        let view = self
+            .views
+            .get_mut(subscription)
+            .expect("selected view exists");
+        let diagnostics = self
+            .diagnostics
+            .entry(view.conversation.clone())
+            .or_default();
+        let changed = diagnostics.event(event);
+        let mut projected = view.projection.event(event);
+        if let Some(value) = projected.as_mut() {
+            if value.get("state").is_some() {
+                value["state"]["usage"] = diagnostics.usage();
+                value["state"]["compression"] = json!(diagnostics.compression());
+            }
+            if changed {
+                value["usage"] = diagnostics.usage();
+                value["compression"] = json!(diagnostics.compression());
+            }
+        } else if changed {
+            projected = Some(
+                json!({"type":"usage","usage":diagnostics.usage(),"compression":diagnostics.compression()}),
+            );
+        }
+        projected
+    }
+    async fn overlap(
+        &self,
+        context: &CallContext,
+        target: &api::ViewState,
+    ) -> Result<Overlap, Error> {
+        let mut overlap = Overlap::new(target);
+        // Query native state, never infer activity from a connected view or owner.
+        // Commands are admitted sequentially by this one frontend, while native
+        // workloads run independently. No scheduler or reservation is introduced.
+        for (id, owner) in &self.sessions {
+            if id != &target.info.id {
+                let state = owner.session.state(context).await.map_err(native_error)?;
+                overlap.include(&target.info.id, &state);
+            }
+        }
+        overlap.conversations.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(overlap)
+    }
+
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            #[cfg(feature = "retirement-fixtures")]
+            Command::RetentionFixture { advance_ns } => {
+                // Freeze real elapsed time only in the separately built acceptance
+                // component. Native eligibility/ownership/close remain real.
+                let mut retired = self.maintain(context).await;
+                self.fixture_now = self
+                    .fixture_now
+                    .checked_add(advance_ns)
+                    .ok_or_else(Error::limit)?;
+                retired.extend(self.maintain(context).await);
+                let owners = self.sessions.iter().map(|(id, owner)| {
+                    let status = owner.session.quiescence(context).ok();
+                    json!({"conversation_id":id,"viewed":self.views.values().any(|view| view.conversation == *id),
+                        "quiescent":status.as_ref().is_some_and(|value| value.quiescent),
+                        "epoch":status.map(|value| value.epoch),"cleanup_failed":owner.retention.cleanup_failed})
+                }).collect::<Vec<_>>();
+                json!({"now_ns":self.fixture_now,"retired":retired,"owners":owners})
+            }
+            Command::InspectExtensions {
+                conversation_id,
+                operation_id,
+            } => {
+                let session = self.session(&conversation_id)?;
+                let inventory = session
+                    .inspect_extensions(context, operation_id)
+                    .await
+                    .map_err(native_error)?;
+                let effective = session.skills().map_err(native_error)?;
+                let (skills, omitted_skills) = projection::skills(effective);
+                json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
+            }
+            Command::ReloadPlugins {
+                conversation_id,
+                operation_id,
+            } => {
+                self.interrupt(&conversation_id);
+                json!(
+                    self.session(&conversation_id)?
+                        .reload_plugins(context, operation_id)
+                        .await
+                        .map_err(native_error)?
+                )
+            }
             Command::Catalog(cwd) => json!(
                 api::catalog(context, cwd, Some(true))
                     .await
@@ -212,6 +680,26 @@ impl Runtime {
                 self.attach(context, session).await?
             }
             Command::Open(id) => {
+                if self.closing.contains(&id) {
+                    self.owner(&id)?;
+                }
+                if let Some(epoch) = self.sessions.get(&id).and_then(|owner| owner.failed_epoch) {
+                    // Deliberate reopening may retry only the failed retirement;
+                    // native cannot reinterpret it as cancellation of new work.
+                    let result = self.sessions[&id]
+                        .session
+                        .close_if_quiescent(context, epoch)
+                        .await
+                        .map_err(|_| cleanup_error())?;
+                    if !result.released {
+                        return Err(cleanup_error());
+                    }
+                    self.sessions.remove(&id);
+                    self.edits.retain(|_, edit| edit.conversation != id);
+                    self.diagnostics.remove(&id);
+                    self.receipts.remove(&id);
+                }
+                self.interrupt(&id);
                 if !self.sessions.contains_key(&id) && self.sessions.len() >= protocol::MAX_SESSIONS
                 {
                     return Err(Error::limit());
@@ -222,26 +710,48 @@ impl Runtime {
                     .map_err(native_error)?;
                 self.attach(context, session).await?
             }
+            Command::Configure {
+                conversation_id,
+                configuration,
+            } => json!(
+                self.session(&conversation_id)?
+                    .configure(context, configuration.into())
+                    .await
+                    .map_err(native_error)?
+            ),
+            Command::Skills(id) => {
+                crate::inputs::skills(self.session(&id)?.skills().map_err(native_error)?)
+            }
             Command::Prompt {
                 conversation_id,
                 submission_key,
-                text,
+                input,
+                overlap_confirmed,
             } => {
-                use mimir_plugin_sdk::raw::input;
-                let request_id = self
-                    .session(&conversation_id)?
+                // Even an overlap refusal interrupts the continuous idle interval.
+                self.interrupt(&conversation_id);
+                let session = self.session(&conversation_id)?;
+                if !overlap_confirmed
+                    && session
+                        .submitted_request(context, submission_key.clone())
+                        .await
+                        .map_err(native_error)?
+                        .is_none()
+                {
+                    // Native checks the whole journal, including inactive branches.
+                    // A retry is not new work; never infer keys from view history.
+                    let state = session.state(context).await.map_err(native_error)?;
+                    self.overlap(context, &state).await?.check()?;
+                }
+                let request_id = session
                     .prompt(
                         context,
-                        input::Input {
-                            text,
-                            images: Vec::new(),
-                            skills: Vec::new(),
-                        },
-                        input::Delivery::Start,
+                        input,
+                        mimir_plugin_sdk::raw::input::Delivery::Start,
                         Some(submission_key.clone()),
                     )
                     .await
-                    .map_err(native_error)?;
+                    .map_err(prompt_error)?;
                 json!({"conversation_id":conversation_id,"submission_key":submission_key,"request_id":request_id})
             }
             Command::ChangeGoal {
@@ -274,14 +784,166 @@ impl Runtime {
                 self.read_entries(context, &conversation_id, selection)
                     .await?
             }
-            Command::State(id) => projection::state(
-                &self
+            Command::Commands(id) => {
+                control::catalog(&id, &self.session(&id)?.commands().map_err(native_error)?)?
+            }
+            Command::Receipt {
+                conversation_id,
+                operation_id,
+            } => {
+                self.session(&conversation_id)?;
+                self.receipts
+                    .entry(conversation_id.clone())
+                    .or_default()
+                    .read(&conversation_id, &operation_id)?
+            }
+            Command::Diagnostics {
+                conversation_id,
+                kind,
+            } => {
+                let state = self
+                    .session(&conversation_id)?
+                    .state(context)
+                    .await
+                    .map_err(native_error)?;
+                self.diagnostics
+                    .entry(conversation_id.clone())
+                    .or_default()
+                    .reconcile(&state);
+                let data = if matches!(kind, DiagnosticKind::Context) {
+                    let snapshot = self
+                        .session(&conversation_id)?
+                        .context_snapshot(
+                            context,
+                            api::ContextSelection {
+                                max_messages: control::CONTEXT_MESSAGES,
+                                max_bytes: control::CONTEXT_BYTES,
+                            },
+                        )
+                        .await
+                        .map_err(native_error)?;
+                    control::context(&snapshot)
+                } else {
+                    self.session(&conversation_id)?;
+                    self.diagnostics
+                        .entry(conversation_id.clone())
+                        .or_default()
+                        .read(kind)
+                };
+                let clipped = data
+                    .get("omitted_messages")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n > 0)
+                    || data
+                        .get("incomplete_messages")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|n| n > 0)
+                    || data
+                        .get("omitted_attempts")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|n| n > 0);
+                json!({"conversation_id":conversation_id,"kind":kind,"data":data,"clipped":clipped})
+            }
+            Command::State(id) => {
+                let state = self
                     .session(&id)?
                     .state(context)
                     .await
-                    .map_err(native_error)?,
-            ),
+                    .map_err(native_error)?;
+                self.state(&state)
+            }
+            Command::ChildDetail {
+                conversation_id,
+                handle,
+                attempt,
+            } => {
+                let session = self.session(&conversation_id)?;
+                // Both SDK reads are inspection-only: neither claims a completion.
+                let outcome = session
+                    .child_outcome(&handle, attempt)
+                    .map_err(native_error)?;
+                let children = session.children(context).await.map_err(native_error)?;
+                projection::child_detail(&children, outcome.as_ref(), &handle, attempt)
+            }
+            Command::McpRelease {
+                conversation_id,
+                edit_id,
+            } => {
+                self.session(&conversation_id)?;
+                self.edits
+                    .get(&edit_id)
+                    .filter(|edit| edit.conversation == conversation_id)
+                    .ok_or_else(Error::not_found)?;
+                self.edits.remove(&edit_id);
+                json!({"released":true})
+            }
+            Command::McpInventory(id) => {
+                json!(self.session(&id)?.mcp_inventory().map_err(mcp_error)?)
+            }
+            Command::McpEdit {
+                conversation_id,
+                source,
+                name,
+            } => {
+                // Independent writers retain independent native revisions, even for
+                // the same target. Never evict a still-open browser draft silently.
+                if self.edits.len() >= 128 {
+                    return Err(Error::limit());
+                }
+                let native = self
+                    .session(&conversation_id)?
+                    .mcp_edit(&source, &name)
+                    .map_err(mcp_error)?;
+                let (metadata, json) = native.read().map_err(mcp_error)?;
+                self.next_edit = self.next_edit.checked_add(1).ok_or_else(Error::limit)?;
+                let id = format!("edit-{}", self.next_edit);
+                let result = draft(&id, metadata, json);
+                // Do not retain a resource if the browser cannot receive its ID.
+                protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":&result}))
+                    .map_err(|_| Error::limit())?;
+                self.edits.insert(
+                    id,
+                    Edit {
+                        conversation: conversation_id,
+                        native,
+                    },
+                );
+                result
+            }
+            Command::McpSave {
+                conversation_id,
+                edit_id,
+                revision,
+                json,
+            } => {
+                self.interrupt(&conversation_id);
+                self.session(&conversation_id)?;
+                let edit = self
+                    .edits
+                    .get(&edit_id)
+                    .filter(|edit| edit.conversation == conversation_id)
+                    .ok_or_else(Error::not_found)?;
+                let (metadata, json, inventory) = edit
+                    .native
+                    .save(context, &revision, &json)
+                    .map_err(mcp_error)?;
+                let configured_state = json!(metadata.configured_state);
+                protocol::saved_result(
+                    draft(&edit_id, metadata, json),
+                    configured_state,
+                    json!(inventory),
+                )
+            }
+            Command::Overlap(id) => {
+                let target = self
+                    .session(&id)?
+                    .state(context)
+                    .await
+                    .map_err(native_error)?;
+                json!(self.overlap(context, &target).await?)
+            }
             Command::View(id) => {
+                self.interrupt(&id);
                 // A view never opens an owner or grants project trust.
                 if self.views.len() >= protocol::MAX_VIEWS {
                     return Err(Error::limit());
@@ -296,12 +958,14 @@ impl Runtime {
                 .boxed_local();
                 let start = reader.next().await.ok_or(Error {
                     code: "closed",
-                    message: "Native view ended before its initial capture.",
+                    message: "Native view ended before its initial capture.".into(),
+                    overlap: None,
                 })?;
                 if !matches!(start.item, api::ViewItem::Start(_)) {
                     return Err(Error {
                         code: "failed",
-                        message: "Native view did not return its initial capture.",
+                        message: "Native view did not return its initial capture.".into(),
+                        overlap: None,
                     });
                 }
                 self.next_subscription = self
@@ -310,9 +974,13 @@ impl Runtime {
                     .ok_or_else(Error::limit)?;
                 let subscription = format!("view-{}", self.next_subscription);
                 let mut projection = projection::Projection::default();
-                let event = projection
+                let mut event = projection
                     .event(&start)
                     .expect("start has a safe projection");
+                let diagnostics = self.diagnostics.entry(id.clone()).or_default();
+                diagnostics.event(&start);
+                event["state"]["usage"] = diagnostics.usage();
+                event["state"]["compression"] = json!(diagnostics.compression());
                 self.views.insert(
                     subscription.clone(),
                     View {
@@ -329,14 +997,8 @@ impl Runtime {
                     .ok_or_else(Error::not_found)?;
                 json!({"closed":true})
             }
-            Command::Close(id) => {
-                self.views.retain(|_, view| view.conversation != id);
-                self.session(&id)?
-                    .close(context)
-                    .await
-                    .map_err(native_error)?;
-                self.sessions.remove(&id);
-                json!({"closed":true})
+            Command::Invoke { .. } | Command::Close(_) => {
+                unreachable!("long-lived operations are retained by the frontend pump")
             }
         })
     }
@@ -392,7 +1054,8 @@ impl Runtime {
                         {
                             return Err(Error {
                                 code: "failed",
-                                message: "Native saved entry read was inconsistent.",
+                                message: "Native saved entry read was inconsistent.".into(),
+                                overlap: None,
                             });
                         }
                         buffer.extend(chunk.bytes);
@@ -400,7 +1063,8 @@ impl Runtime {
                     let entry: api::DisplayEntry =
                         serde_json::from_slice(&buffer).map_err(|_| Error {
                             code: "failed",
-                            message: "Native saved entry could not be projected.",
+                            message: "Native saved entry could not be projected.".into(),
+                            overlap: None,
                         })?;
                     if entry.id != header.id {
                         return Err(Error::invalid());
@@ -410,15 +1074,16 @@ impl Runtime {
             }
         }
         Ok(
-            json!({"cut":page.cut,"rows":rows,"older":page.older,"newer":page.newer,"first_id":ids.first(),"last_id":ids.last()}),
+            json!({"cut":page.cut,"rows":rows,"bytes":page.bytes,"older":page.older,"newer":page.newer,"first_id":ids.first(),"last_id":ids.last()}),
         )
     }
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
+        self.edits.clear();
         let mut failed = false;
-        for (_, session) in self.sessions.drain() {
+        for (_, owner) in self.sessions.drain() {
             // Attempt every owner even if one native close reports failure.
-            if session.close(context).await.is_err() {
+            if owner.session.close(context).await.is_err() {
                 failed = true;
             }
         }
@@ -444,46 +1109,61 @@ impl Frontend for StudioFrontend {
         let (mut output, bytes) = wasip3::wit_stream::new();
         let output_done = wasip3::cli::stdout::write_via_stream(bytes);
         let mut runtime = Runtime::default();
+        let mut pending = FuturesUnordered::<LocalBoxFuture<'_, Completion>>::new();
         let mut decoder = protocol::Decoder::default();
+        // Retain the timer across stream/command selections, so a busy stream
+        // cannot indefinitely defer maintenance of a different idle conversation.
+        let mut tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
         let mut eof = false;
         let result = async {
             loop {
+                // Poll retained invocations even during a burst of buffered input.
+                // Dropping Next never drops the futures owned by FuturesUnordered.
+                if let Some(Some(completed)) = pending.next().now_or_never() {
+                    let (id, result) = runtime.completed(completed);
+                    if !output.write_all(runtime.response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
+                    continue;
+                }
                 if let Some(body) = decoder.take()? {
                     let request: Request = serde_json::from_slice(&body).map_err(|_| "invalid frontend JSON request".to_string())?;
                     let (id, result) = match request.command() {
+                        Ok((id, Command::Invoke {conversation_id, operation_id, name, tail})) => {
+                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
+                                else { runtime.invoke(context, id, conversation_id, operation_id, name, tail) };
+                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
+                        },
+                        Ok((id, Command::Close(conversation))) => {
+                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
+                                else { runtime.close(context, id, conversation) };
+                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
+                        },
                         Ok((id, command)) => (id, runtime.command(context, command).await),
                         Err((id, error)) => (id, Err(error)),
                     };
-                    let response = match result {
-                        Ok(value) => json!({"id":id,"result":value}),
-                        Err(error) => json!({"id":id,"error":error}),
-                    };
-                    let frame = match protocol::encode(&response) {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            // Do not retain an unreachable subscription if its initial
-                            // capture cannot fit the response envelope.
-                            if let Some(subscription) = response.get("result").and_then(|value| value.get("subscription")).and_then(Value::as_str) {
-                                runtime.views.remove(subscription);
-                            }
-                            protocol::encode(&json!({"id":id,"error":error})).expect("bounded error frame")
-                        }
-                    };
-                    if !output.write_all(frame).await.is_empty() { return Err("frontend output closed".into()); }
+                    if !output.write_all(runtime.response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
+                    runtime.maintain(context).await;
                     continue;
                 }
                 if eof { decoder.finish()?; return Ok(()); }
-                futures::select! {
+                futures::select_biased! {
+                    completed = next_pending(&mut pending).fuse() => {
+                        let (id, result) = runtime.completed(completed);
+                        if !output.write_all(runtime.response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
+                    },
                     chunk = chunks.next().fuse() => {
                         let chunk = chunk.expect("retained stdin stream always yields a read result");
                         eof = matches!(chunk.0, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
                         decoder.push(&chunk.1)?;
                     },
+                    () = tick.as_mut().fuse() => {
+                        runtime.maintain(context).await;
+                        tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
+                    },
                     event = runtime.next_event().fuse() => {
                         let (subscription, event) = event;
                         let frame = match event {
                             Some(event) => {
-                                let Some(projected) = runtime.views.get_mut(&subscription).expect("selected view exists").projection.event(&event) else { continue; };
+                                let Some(projected) = runtime.event(&subscription, &event) else { continue; };
                                 json!({"subscription":subscription,"position":event.position,"event":projected})
                             },
                             None => {
@@ -497,10 +1177,13 @@ impl Frontend for StudioFrontend {
                 }
             }
         }.await;
-        // Clean EOF and every normal protocol/transport return await every owner.
-        // On cancellation/trap the host performs awaited activation recovery.
-        let cleanup = runtime.close_all(context).await;
+        // Close input admission first. Native owning close cancels command work;
+        // poll retained invocations alongside it until both have actually settled.
+        // On callback cancellation/trap the host performs awaited activation recovery.
         drop(chunks);
+        let (cleanup, ()) = futures::join!(runtime.close_all(context), async {
+            while pending.next().await.is_some() {}
+        });
         drop(output);
         let flushed = output_done
             .await

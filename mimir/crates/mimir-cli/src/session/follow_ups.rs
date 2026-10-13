@@ -76,6 +76,7 @@ pub(crate) struct FollowUpQueue {
 
 #[derive(Default)]
 struct QueueState {
+    epoch: u64,
     pending: VecDeque<QueuedFollowUp>,
     delivering: VecDeque<QueuedFollowUp>,
     late_cancelled: VecDeque<QueuedFollowUp>,
@@ -169,6 +170,18 @@ impl FollowUpQueue {
             .any(|item| item.command_id == command_id)
     }
 
+    pub(crate) fn activity_epoch(&self) -> u64 {
+        self.state.lock().epoch
+    }
+
+    pub(crate) fn has_unsettled(&self) -> bool {
+        let state = self.state.lock();
+        !state.pending.is_empty()
+            || !state.delivering.is_empty()
+            || !state.late_cancelled.is_empty()
+            || !state.interrupted_claims.is_empty()
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.state.lock().pending.is_empty()
     }
@@ -184,7 +197,9 @@ impl FollowUpQueue {
     }
 
     pub(crate) fn push(&self, follow_up: QueuedFollowUp) {
-        self.state.lock().pending.push_back(follow_up);
+        let mut state = self.state.lock();
+        state.epoch = state.epoch.saturating_add(1);
+        state.pending.push_back(follow_up);
     }
 
     pub(crate) fn mark_persisted(&self, command_id: &str) -> Option<QueuedFollowUpPersistence> {
