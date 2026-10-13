@@ -35,8 +35,23 @@ impl SessionController {
             .lifecycle
             .lock()
             .expect("session lifecycle mutex poisoned");
-        if lifecycle.check_config()? || lifecycle.configuring || self.follow_ups.has_pending() {
-            return Err("extensions can only be applied while the session is idle".into());
+        if lifecycle.check_config()? || lifecycle.configuring {
+            return Err("extensions can only be applied while the session is idle; wait for the active request or configuration to finish".into());
+        }
+        if self.follow_ups.has_unsettled() {
+            return Err("extensions require an idle session; requests are queued, so let the queue finish first".into());
+        }
+        if self
+            .user_requests
+            .lock()
+            .expect("user request mutex poisoned")
+            .as_ref()
+            .is_some_and(|runtime| runtime.pending_user_request().is_some())
+        {
+            return Err(
+                "extensions require an idle session; a question is pending, so answer it first"
+                    .into(),
+            );
         }
         let tools = self.tool_runtime.try_configuration_guard()?;
         let mcp = self.mcp.try_configuration_guard()?;

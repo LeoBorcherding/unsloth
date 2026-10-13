@@ -32,8 +32,18 @@ pub(crate) struct McpManagementServer {
     pub(crate) diagnostics: Vec<String>,
 }
 
+#[derive(Default)]
+pub(super) struct McpRevisions {
+    desired: Option<([u8; 32], BTreeMap<String, config::ServerConfig>)>,
+    saved: String,
+    pub(super) applied: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct McpManagementSnapshot {
+    pub(crate) saved_revision: String,
+    pub(crate) applied_revision: Option<String>,
+    pub(crate) cleanup_pending: bool,
     /// Identity is (name, source): a disk definition never owns a session row.
     pub(crate) servers: Vec<McpManagementServer>,
     pub(crate) diagnostics: Vec<String>,
@@ -42,12 +52,32 @@ pub(crate) struct McpManagementSnapshot {
 impl McpRuntime {
     /// Read-only observation. Never waits for configuration work or takes an
     /// execution lease. Connection status may evolve after the owner snapshot.
+    pub(crate) fn desired_revision(&self, inventory: &McpConfigInventory) -> String {
+        let key = (inventory.revision, inventory.loaded().servers.clone());
+        let mut revisions = super::lock(&self.inner.revisions);
+        if revisions.desired.as_ref() != Some(&key) {
+            revisions.desired = Some(key);
+            revisions.saved = uuid::Uuid::new_v4().to_string();
+        }
+        revisions.saved.clone()
+    }
+
     pub(crate) fn management_snapshot(&self) -> Result<McpManagementSnapshot, String> {
-        let configuration = self
+        let inventory = self.inner.source.as_ref().map(|source| {
+            config::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted)
+        });
+        self.management_snapshot_for(inventory.as_ref())
+    }
+
+    pub(crate) fn management_snapshot_for(
+        &self,
+        inventory: Option<&McpConfigInventory>,
+    ) -> Result<McpManagementSnapshot, String> {
+        let _configuration = self
             .inner
             .configuration
-            .try_lock()
-            .map_err(|_| "MCP configuration is changing; refresh the snapshot".to_string())?;
+            .idle_guard()
+            .ok_or_else(|| "MCP configuration is changing; refresh the snapshot".to_string())?;
         let current = read_lock(&self.inner.servers).clone();
         let sessions = read_lock(&self.inner.session_servers)
             .keys()
@@ -58,16 +88,28 @@ impl McpRuntime {
             .flatten()
             .cloned()
             .collect::<BTreeSet<_>>();
-        drop(configuration);
 
-        let inventory = self.inner.source.as_ref().map(|source| {
-            config::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted)
-        });
-        let mut snapshot = McpManagementSnapshot::default();
-        let mut configured = inventory.as_ref().map_or_else(BTreeMap::new, |inventory| {
+        let mut snapshot = McpManagementSnapshot {
+            cleanup_pending: !read_lock(&self.inner.retiring_servers).is_empty(),
+            ..McpManagementSnapshot::default()
+        };
+        if let Some(inventory) = inventory {
+            snapshot.saved_revision = self.desired_revision(inventory);
+            let actual = current
+                .iter()
+                .filter(|(name, _)| !sessions.contains(*name) && !attachments.contains(*name))
+                .map(|(name, server)| (name.clone(), server.config.clone()))
+                .collect::<BTreeMap<_, _>>();
+            let mut revisions = super::lock(&self.inner.revisions);
+            if inventory.loaded().warnings.is_empty() && actual == inventory.loaded().servers {
+                revisions.applied = Some(snapshot.saved_revision.clone());
+            }
+            snapshot.applied_revision.clone_from(&revisions.applied);
+        }
+        let mut configured = inventory.map_or_else(BTreeMap::new, |inventory| {
             snapshot.configured_rows(inventory)
         });
-        let desired = inventory.map(McpConfigInventory::into_loaded);
+        let desired = inventory.map(McpConfigInventory::loaded);
         let names = configured
             .keys()
             .chain(current.keys())

@@ -13,14 +13,15 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     EntrySelection, ExtensionDiagnostics, ExtensionFrontend, ExtensionInspection,
     ExtensionLifetime, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
     JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective, McpError,
-    McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOwnership, McpRemote, McpScope,
-    McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry, PlanArtifact,
-    PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginInventoryEntry, PluginReloadError,
-    PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice, Question,
-    QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOperation, McpOperationInspection,
+    McpOperationKind, McpOperationStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio,
+    McpTransport, Mode, ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle,
+    PlanStatus, PlanSummary, PluginInventoryEntry, PluginReloadError, PluginReloadPhase,
+    PluginReloadStatus, PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence,
+    ReasoningControl, RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo,
+    SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone,
+    SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem,
+    ViewObservation, ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -58,6 +59,16 @@ pub trait SessionView: Send {
 #[async_trait]
 pub trait PluginSession: Send + Sync {
     fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
+    async fn mcp_apply(&self, operation_id: String) -> Result<McpOperation, McpError>;
+    async fn mcp_reconnect(
+        &self,
+        operation_id: String,
+        name: Option<String>,
+    ) -> Result<McpOperation, McpError>;
+    fn mcp_inspect_operation(
+        &self,
+        operation_id: String,
+    ) -> Result<McpOperationInspection, McpError>;
     fn mcp_edit(&self, source: &str, name: &str) -> Result<Arc<dyn PluginMcpEdit>, McpError>;
     /// Native admission epoch and comprehensive idle eligibility.
     ///

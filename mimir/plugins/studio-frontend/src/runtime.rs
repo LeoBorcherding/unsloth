@@ -22,6 +22,12 @@ const MAX_PENDING_COMMANDS: usize = 64;
 // These futures never escape Frontend::run. They borrow its live callback authority
 // and retain their exact SDK attachment; no task or borrowed context is detached.
 enum Completion {
+    Mcp {
+        id: protocol::RequestId,
+        conversation: String,
+        session: Rc<api::Session>,
+        result: Result<api::McpOperation, Error>,
+    },
     Invoked {
         id: protocol::RequestId,
         conversation: String,
@@ -366,6 +372,33 @@ impl Runtime {
         }
         .boxed_local())
     }
+    fn mcp_run<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        conversation: String,
+        operation: String,
+        name: Option<String>,
+        reconnect: bool,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        let session = self.session(&conversation)?.clone();
+        self.interrupt(&conversation);
+        Ok(async move {
+            let result = if reconnect {
+                session.mcp_reconnect(context, operation, name).await
+            } else {
+                session.mcp_apply(context, operation).await
+            }
+            .map_err(mcp_error);
+            Completion::Mcp {
+                id,
+                conversation,
+                session,
+                result,
+            }
+        }
+        .boxed_local())
+    }
     fn close<'a>(
         &mut self,
         context: &'a CallContext,
@@ -391,6 +424,21 @@ impl Runtime {
     }
     fn completed(&mut self, completed: Completion) -> (protocol::RequestId, Result<Value, Error>) {
         match completed {
+            Completion::Mcp {
+                id,
+                conversation,
+                session,
+                result,
+            } => {
+                if self
+                    .sessions
+                    .get(&conversation)
+                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                {
+                    self.interrupt(&conversation);
+                }
+                (id, result.map(|operation| json!(operation)))
+            }
             Completion::Invoked {
                 id,
                 conversation,
@@ -823,6 +871,17 @@ impl Runtime {
                 self.edits.remove(&edit_id);
                 json!({"released":true})
             }
+            Command::McpRun { .. } => return Err(Error::invalid()), // retained by Frontend::run
+            Command::McpInspectOperation {
+                conversation_id,
+                operation_id,
+            } => {
+                json!(
+                    self.session(&conversation_id)?
+                        .mcp_inspect_operation(&operation_id)
+                        .map_err(mcp_error)?
+                )
+            }
             Command::McpInventory(id) => {
                 json!(self.session(&id)?.mcp_inventory().map_err(mcp_error)?)
             }
@@ -1076,6 +1135,11 @@ impl Frontend for StudioFrontend {
                         Ok((id, Command::Invoke {conversation_id, operation_id, name, tail})) => {
                             let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
                                 else { runtime.invoke(context, id, conversation_id, operation_id, name, tail) };
+                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
+                        },
+                        Ok((id, Command::McpRun { conversation_id, operation_id, name, reconnect })) => {
+                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
+                                else { runtime.mcp_run(context, id, conversation_id, operation_id, name, reconnect) };
                             match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
                         },
                         Ok((id, Command::Close(conversation))) => {

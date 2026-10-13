@@ -556,7 +556,28 @@ interface session-control {
         name: string, ownership: mcp-ownership, status: option<mcp-live-status>,
         pending-apply: bool, diagnostics: list<string>,
     }
+    enum mcp-operation-kind { apply, reconnect }
+    enum mcp-operation-status { running, completed, failed }
+    /// Last 16 admitted operations in this live incarnation. Refusals are not retained.
+    record mcp-operation {
+        operation-id: string, session-id: string, kind: mcp-operation-kind,
+        name: option<string>, status: mcp-operation-status, error: option<string>,
+        saved-revision: string, applied-revision: option<string>,
+        live-available: bool, configured-tools: u32,
+    }
+    record mcp-operation-inspection {
+        /// None means unknown, never proof of non-admission or permission to replay.
+        operation: option<mcp-operation>, inventory: mcp-inventory,
+    }
     record mcp-inventory {
+        /// Opaque native layered saved/desired snapshot token, including exact
+        /// source documents and resolved/expanded configuration inputs. Whitespace,
+        /// disabled or shadowed document changes can change it without changing live connections.
+        saved-revision: string,
+        /// Actual installed configuration revision, not proof of successful connection.
+        /// Absent if no complete valid configured state has been observed.
+        applied-revision: option<string>,
+        configured-tools: u32,
         documents: list<mcp-document>, entries: list<mcp-config-entry>,
         effective: list<mcp-effective>, live: list<mcp-live>,
         /// False means the native live owner could not be observed; an empty list
@@ -601,6 +622,13 @@ interface session-control {
         close-if-quiescent: async func(context: borrow<call-context>, epoch: u64) -> result<retirement, session-error>;
         /// Read-only native scoped configuration and configured/applied distinction.
         mcp-inventory: func() -> result<mcp-inventory, mcp-error>;
+        /// Native safe-idle admission; never cancel work to apply. Losing the reply
+        /// does not cancel an admitted operation. Canonical UUIDs deduplicate while retained.
+        mcp-apply: async func(context: borrow<call-context>, operation-id: string) -> result<mcp-operation, mcp-error>;
+        /// Reconnect installed configured servers only; never reload files or transient grants.
+        mcp-reconnect: async func(context: borrow<call-context>, operation-id: string, name: option<string>) -> result<mcp-operation, mcp-error>;
+        /// Exact read-only lookup; unknown IDs are not replayed or admitted.
+        mcp-inspect-operation: func(operation-id: string) -> result<mcp-operation-inspection, mcp-error>;
         /// The opaque source must come from this session's native inventory.
         /// Missing names create drafts in that document; paths are never accepted.
         mcp-edit: func(source: string, name: string) -> result<mcp-edit, mcp-error>;

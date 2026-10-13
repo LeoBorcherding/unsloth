@@ -117,6 +117,16 @@ pub enum Command {
     CloseView(String),
     Close(String),
     McpInventory(String),
+    McpRun {
+        conversation_id: String,
+        operation_id: String,
+        name: Option<String>,
+        reconnect: bool,
+    },
+    McpInspectOperation {
+        conversation_id: String,
+        operation_id: String,
+    },
     McpEdit {
         conversation_id: String,
         source: String,
@@ -244,6 +254,14 @@ struct CommandReceipt {
 #[serde(deny_unknown_fields)]
 struct RetentionFixture {
     advance_ns: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpReconnect {
+    conversation_id: String,
+    operation_id: String,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -405,6 +423,38 @@ impl Request {
                     Command::List {
                         cwd: params.cwd,
                         cursor: params.cursor,
+                    }
+                }
+                "mcp_apply" | "mcp_inspect_operation" => {
+                    let p: ReloadPlugins = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    operation_id(&p.operation_id)?;
+                    if self.method == "mcp_apply" {
+                        Command::McpRun {
+                            conversation_id: p.conversation_id,
+                            operation_id: p.operation_id,
+                            name: None,
+                            reconnect: false,
+                        }
+                    } else {
+                        Command::McpInspectOperation {
+                            conversation_id: p.conversation_id,
+                            operation_id: p.operation_id,
+                        }
+                    }
+                }
+                "mcp_reconnect" => {
+                    let p: McpReconnect = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    operation_id(&p.operation_id)?;
+                    if let Some(name) = &p.name {
+                        bounded(name, MAX_ID)?;
+                    }
+                    Command::McpRun {
+                        conversation_id: p.conversation_id,
+                        operation_id: p.operation_id,
+                        name: p.name,
+                        reconnect: true,
                     }
                 }
                 "mcp_release_edit" => {
@@ -817,6 +867,36 @@ mod tests {
         );
     }
     #[test]
+    fn mcp_operation_contract_requires_exact_native_identity_and_target() {
+        let op = "46550724-37e6-494e-895d-cfb10f1f55a9";
+        for method in ["mcp_apply", "mcp_reconnect", "mcp_inspect_operation"] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":method,"params":{"conversation_id":"native","operation_id":op}})).unwrap();
+            assert!(request.command().is_ok());
+            for params in [
+                json!({"conversation_id":"native","operation_id":"not-a-uuid"}),
+                json!({"conversation_id":"native","operation_id":op,"restart":true}),
+                json!({"conversation_id":"native","operation_id":op,"cancel_all":true}),
+            ] {
+                let request: Request =
+                    serde_json::from_value(json!({"id":1,"method":method,"params":params}))
+                        .unwrap();
+                assert_eq!(request.command().unwrap_err().1.code, "invalid");
+            }
+        }
+        for name in [None, Some("configured")] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_reconnect","params":{"conversation_id":"native","operation_id":op,"name":name}})).unwrap();
+            assert!(matches!(
+                request.command().unwrap().1,
+                Command::McpRun {
+                    reconnect: true,
+                    ..
+                }
+            ));
+        }
+        let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_apply","params":{"conversation_id":"native","operation_id":op,"name":"configured"}})).unwrap();
+        assert!(request.command().is_err());
+    }
+    #[test]
     fn mcp_contract_is_bounded_exact_and_debug_redacted() {
         let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_save","params":{"conversation_id":"native","edit_id":"edit-1","revision":"r","json":"raw-secret"}})).unwrap();
         assert!(!format!("{request:?}").contains("raw-secret"));
@@ -1065,6 +1145,8 @@ mod tests {
             }
             Command::Ping
             | Command::McpInventory(_)
+            | Command::McpRun { .. }
+            | Command::McpInspectOperation { .. }
             | Command::McpEdit { .. }
             | Command::McpSave { .. }
             | Command::McpRelease { .. }
