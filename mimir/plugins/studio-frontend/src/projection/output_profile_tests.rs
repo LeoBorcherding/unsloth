@@ -39,6 +39,7 @@ fn profile(files: Vec<presentation::FileChangeFile>) -> presentation::ToolOutput
 fn saved(id: &str, profile: Option<presentation::ToolOutputProfile>) -> api::DisplayEntry {
     api::DisplayEntry {
         id: format!("entry-{id}"),
+        answer: None,
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
             invocation_id: Some(format!("invocation-{id}")),
             tool_call_id: format!("call-{id}"),

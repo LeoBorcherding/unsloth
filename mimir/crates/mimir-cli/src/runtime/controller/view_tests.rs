@@ -827,9 +827,15 @@ async fn a_recovering_view_announces_pending_questions_and_approvals() {
     );
 
     assert!(controller.answer_user_request(
+        None,
         &request.id,
         mimir_tools::ask_user::AskUserResponse {
-            answers: Vec::new()
+            answers: vec![mimir_tools::ask_user::AskUserAnswer {
+                question_id: "path".into(),
+                selected_options: Vec::new(),
+                freeform_text: Some("src".into()),
+                none_of_above: false,
+            }]
         }
     ));
     drop(wait);
