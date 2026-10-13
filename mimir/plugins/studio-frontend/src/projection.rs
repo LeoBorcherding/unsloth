@@ -169,13 +169,21 @@ fn message(
     message: &agent::Message,
 ) -> Vec<Value> {
     match message {
-        agent::Message::User(value) => vec![text_row(
-            id,
-            "user",
-            message_text(&value.content),
-            entry,
-            request,
-        )],
+        agent::Message::User(value) => {
+            let mut row = text_row(id, "user", message_text(&value.content), entry, request);
+            // Count actual public native image blocks, never guessed labels or
+            // request-local previews. The SDK does not expose typed skill
+            // selections here; private user details/model context stay private.
+            let image_count = match &value.content {
+                agent::MessageContent::Text(_) => 0,
+                agent::MessageContent::Blocks(blocks) => blocks
+                    .iter()
+                    .filter(|block| matches!(block, agent::ContentBlock::Image(_)))
+                    .count(),
+            };
+            row["image_count"] = json!(image_count);
+            vec![row]
+        }
         agent::Message::Assistant(value) => {
             let agent::MessageContent::Blocks(blocks) = &value.content else {
                 return vec![text_row(
