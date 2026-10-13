@@ -143,12 +143,16 @@ mod tests {
                 }))
                 .with_output_profile(mimir_tools::ToolOutputProfile::FileChange(
                     mimir_tools::FileChangeProfile::single(mimir_tools::FileChangeFile {
+                        binary: false,
+                        partial: false,
+                        truncated: false,
+                        unavailable: false,
                         complete: None,
 
                         path: "src/lib.rs".to_string(),
                         status: mimir_tools::FileChangeStatus::Updated,
-                        additions: 1,
-                        deletions: 0,
+                        additions: Some(1),
+                        deletions: Some(0),
                         replacements: Some(1),
                         hunks: Vec::new(),
                     }),

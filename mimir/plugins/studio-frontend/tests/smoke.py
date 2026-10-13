@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Real production-plugin stdio test. No prompt, model inference or shared config."""
+"""Real production-plugin stdio test. No accepted prompts, inference or shared config."""
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -14,6 +15,7 @@ import subprocess
 import threading
 import time
 import uuid
+import zlib
 
 MAX_FRAME = 1024 * 1024
 TIMEOUT = 60
@@ -200,7 +202,12 @@ def main() -> None:
     (first / ".mimir").mkdir()
     (first / ".mimir/settings.json").write_text(json.dumps({
         "defaultModel": "project-model", "model": {"thinkingEffort": "low"},
-        "hiddenModels": {"studio-offline": ["global-model"]}}))
+        "hiddenModels": {"studio-offline": ["global-model"]},
+        "skills": {"studio-disabled": {"enabled": False}}}))
+    for project, name in [(first, "studio-enabled"), (first, "studio-disabled"), (second, "studio-second")]:
+        skill = project / ".agents/skills" / name
+        skill.mkdir(parents = True)
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: native fixture\n---\nPRIVATE_SKILL_BODY")
     trust_file = agent / "trust.json"
     trust_bytes = json.dumps({str(first.parent): False}).encode()
     trust_file.write_bytes(trust_bytes)
@@ -226,6 +233,8 @@ def main() -> None:
         owner.call("prompt", {"input": "must not execute"}, error = "invalid")
         owner.call("catalog", {"cwd": str(first), "credential": "not-accepted"}, error = "invalid")
         owner.call("view", {"conversation_id": "not-open"}, error = "not_found")
+        owner.call("skills", {"conversation_id": "not-open"}, error = "not_found")
+        owner.call("skills", {"conversation_id": "not-open", "load_body": True}, error = "invalid")
         owner.call("catalog", {"cwd": str(first / "absent")}, error = "not_found")
         file = first / "file.txt"
         file.write_text("preserve me")
@@ -250,6 +259,33 @@ def main() -> None:
         assert state1["configuration"] == {"provider": "studio-offline", "model": "project-model", "reasoning": "low", "mode": "build"}
         assert state2["configuration"]["model"] == "global-model"
         checked("native canonical identities, independent conversations and saved ancestor distrust overridden by effective grant")
+        skills1 = owner.call("skills", {"conversation_id": id1})["skills"]
+        skills2 = owner.call("skills", {"conversation_id": id2})["skills"]
+        enabled = next(skill for skill in skills1 if skill["qualified_name"] == "studio-enabled")
+        assert enabled["name"] == "studio-enabled"
+        assert enabled["path"] == str(first / ".agents/skills/studio-enabled/SKILL.md")
+        assert all(skill["name"] not in ["studio-disabled", "studio-second"] for skill in skills1)
+        assert any(skill["name"] == "studio-second" for skill in skills2)
+        assert all(skill["name"] != "studio-enabled" for skill in skills2)
+        assert "PRIVATE_SKILL_BODY" not in json.dumps(skills1 + skills2)
+        checked("effective native project skill discovery, settings-disabled omission, exact disk identity, independent conversation scope and no body disclosure")
+        def png_chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        png = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + png_chunk(b"IDAT", zlib.compress(b"\0\0\0\0")) + png_chunk(b"IEND", b"")
+        rich = {"conversation_id": id1, "submission_key": "must-not-admit", "text": "é @studio-enabled", "skill_mentions": [{"name": enabled["name"], "path": enabled["path"], "start": 3, "end": 18}], "images": [{"mime_type": "image/png", "data": base64.b64encode(png).decode()}]}
+        # Actual native capability refusal after independent plugin validation;
+        # these models are text-only and no provider request may be made.
+        owner.call("prompt", rich, error = "image_unsupported")
+        invalid = dict(rich, images = [{"mime_type": "image/jpeg", "data": base64.b64encode(png).decode()}])
+        owner.call("prompt", invalid, error = "invalid_image")
+        invalid = dict(rich, images = [{"mime_type": "image/png", "data": "not base64"}])
+        owner.call("prompt", invalid, error = "invalid_image")
+        invalid = dict(rich, images = rich["images"] * 5)
+        owner.call("prompt", invalid, error = "image_limit")
+        invalid = dict(rich, skill_mentions = [{"name": enabled["name"], "path": enabled["path"], "start": 2, "end": 17}])
+        owner.call("prompt", invalid, error = "invalid_skill")
+        assert owner.call("state", {"conversation_id": id1})["requests"] == []
+        checked("actual native text-only image refusal, plugin corrupt/MIME/count/range rejection, zero durable accepted requests after failures")
         page = owner.call("list", {"cwd": str(first)})
         assert any(item["id"] == id1 for item in page["sessions"])
         assert not any(item["id"] == id2 for item in page["sessions"])

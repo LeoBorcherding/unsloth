@@ -19,11 +19,15 @@ fn tool_call_message(id: &str, name: &str) -> Message {
 fn file_change_details() -> serde_json::Value {
     let mut details = serde_json::Value::Null;
     ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+        binary: false,
+        partial: false,
+        truncated: false,
+        unavailable: false,
         complete: None,
         path: "src/lib.rs".to_string(),
         status: FileChangeStatus::Updated,
-        additions: 1,
-        deletions: 1,
+        additions: Some(1),
+        deletions: Some(1),
         replacements: Some(1),
         hunks: Vec::new(),
     }))
