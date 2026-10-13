@@ -120,6 +120,7 @@ impl<I: PartialEq> ExtensionSnapshot<I> {
 pub(crate) struct MountSnapshot<I> {
     pub(crate) applied: I,
     pub(crate) mount_id: MountId,
+    pub(crate) active_generation: Option<u64>,
     pub(crate) retirement: Option<Retirement>,
     pub(crate) failures: Option<Vec<ContextDiagnostic>>,
     /// Empty does not prove activation: activation may be in flight.
@@ -130,12 +131,14 @@ pub(crate) struct MountSnapshot<I> {
 pub(crate) struct ReconcileOutcome {
     pub(crate) changed: usize,
     pub(crate) diagnostics: Vec<String>,
+    pub(crate) failed: bool,
 }
 
 impl ReconcileOutcome {
     pub(crate) fn merge(&mut self, other: Self) {
         self.changed += other.changed;
         self.diagnostics.extend(other.diagnostics);
+        self.failed |= other.failed;
     }
 }
 
@@ -172,6 +175,11 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
     ) -> ReconcileOutcome {
         let mut changed = BTreeSet::new();
         let mut diagnostics = desired.diagnostics.clone();
+        let mut failed = match &desired.retained {
+            Retained::None => false,
+            Retained::Ids(ids) => !ids.is_empty(),
+            Retained::All => true,
+        };
         let ids = desired.items.iter().map(K::id).collect::<BTreeSet<_>>();
         self.load_failures
             .retain(|id, _| ids.contains(id) || desired.retained.contains(id));
@@ -182,11 +190,13 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             }
             match self.retire(&id).await {
                 Retirement::Pending => {
+                    failed = true;
                     diagnostics.push(format!("{id} · retirement: {RETIREMENT_PENDING}"));
                 }
                 retirement => {
                     changed.insert(id.clone());
                     diagnostics.push(format!("{id} · inactive: removed from desired state"));
+                    failed |= matches!(&retirement, Retirement::Failed(_));
                     report_recovery(&id, retirement, &mut diagnostics);
                 }
             }
@@ -205,6 +215,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             let prepared = match kind.prepare(item).await {
                 Ok(prepared) => prepared,
                 Err(error) => {
+                    failed = true;
                     diagnostics.push(self.record_failure(id, item, error));
                     continue;
                 }
@@ -213,18 +224,23 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
             if self.entries.contains_key(&id) {
                 match self.retire(&id).await {
                     Retirement::Pending => {
+                        failed = true;
                         diagnostics.push(format!(
                             "{id} · retirement: replacement blocked: {RETIREMENT_PENDING}"
                         ));
                         continue;
                     }
-                    retirement => report_recovery(&id, retirement, &mut diagnostics),
+                    retirement => {
+                        failed |= matches!(&retirement, Retirement::Failed(_));
+                        report_recovery(&id, retirement, &mut diagnostics);
+                    }
                 }
                 changed.insert(id.clone());
             }
             let mount = match context.mount(K::component(&prepared)).await {
                 Ok(mount) => Arc::new(mount),
                 Err(error) => {
+                    failed = true;
                     let diagnostic = format!("{id} · mount: {error}");
                     diagnostics.push(self.record_failure(id, item, diagnostic));
                     continue;
@@ -245,11 +261,13 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
         // pass is not reported missing it.
         for (id, mount) in mounted {
             kind.settled(&id, &mut diagnostics);
+            failed |= mount.failure().await.is_some();
             report_mount_state(&id, &mount, &mut diagnostics).await;
         }
         ReconcileOutcome {
             changed: changed.len(),
             diagnostics,
+            failed,
         }
     }
 
@@ -275,6 +293,7 @@ impl<I: Clone + PartialEq + Send + Sync> Reconciler<I> {
                 Some(entry) => Some(MountSnapshot {
                     applied: entry.applied.clone(),
                     mount_id: entry.mount.id(),
+                    active_generation: entry.mount.active_generation().await,
                     retirement: entry.mount.retirement().await,
                     failures: entry.mount.failure().await,
                     missing_requirements: entry.mount.missing_requirements().await,

@@ -58,6 +58,20 @@ pub fn state(state: &api::ViewState) -> Value {
     })
 }
 
+/// Existing native skill catalog, without private descriptions, paths or bodies.
+pub fn skills(effective: Vec<api::SkillDescription>) -> (Vec<Value>, usize) {
+    let omitted = effective.len().saturating_sub(128);
+    let summaries = effective
+        .into_iter()
+        .take(128)
+        .map(|skill| {
+            json!({"name":prefix(&skill.name, 512).0,"bundled":skill.bundled,
+            "source":if skill.path.is_some() { "native" } else { "plugin" }})
+        })
+        .collect();
+    (summaries, omitted)
+}
+
 // Public display_content is authoritative even if it contains only binary metadata.
 // No fallback to model_output/details/output_profile when public content exists.
 fn output(content: &[presentation::DisplayContent], fallback: &str) -> Text {

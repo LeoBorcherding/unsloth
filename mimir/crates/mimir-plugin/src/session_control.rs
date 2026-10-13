@@ -10,13 +10,15 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
     Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
     Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader, EntryPage,
-    EntrySelection, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
+    EntrySelection, ExtensionDiagnostics, ExtensionFrontend, ExtensionInspection,
+    ExtensionLifetime, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
     JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
-    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginSnapshot,
-    ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginInventoryEntry,
+    PluginReloadError, PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice,
+    Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus, SessionError,
+    SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone,
+    SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem,
+    ViewObservation, ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -92,6 +94,16 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired.
     fn skills(&self) -> Result<Vec<SkillDescription>, SessionError>;
+    /// Read-only inventory of native package, selection and live owners.
+    async fn inspect_extensions(
+        &self,
+        operation_id: Option<String>,
+    ) -> Result<ExtensionInspection, SessionError>;
+    /// Deduplicated reconciliation through the native controller's idle boundary.
+    async fn reload_plugins(
+        &self,
+        operation_id: String,
+    ) -> Result<PluginReloadStatus, SessionError>;
     /// The current plan and its Markdown.
     async fn plan(&self) -> Result<Option<PlanArtifact>, SessionError>;
     /// Admit a prompt. A saved submission key returns its original request.

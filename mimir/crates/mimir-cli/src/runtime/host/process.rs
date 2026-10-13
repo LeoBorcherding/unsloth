@@ -237,6 +237,7 @@ impl RuntimeHost {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 process.loader.display_names();
         } else {
+            outcome.failed = true;
             outcome
                 .diagnostics
                 .push("runtime plugins are not started".into());
