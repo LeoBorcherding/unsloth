@@ -48,6 +48,7 @@ pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
         "configuration": state.configuration,
+        "running_configuration": state.running_configuration,
         "active_request": state.active_request,
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key

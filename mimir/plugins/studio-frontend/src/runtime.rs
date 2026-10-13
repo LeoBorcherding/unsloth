@@ -628,6 +628,15 @@ impl Runtime {
                     .map_err(native_error)?;
                 self.attach(context, session).await?
             }
+            Command::Configure {
+                conversation_id,
+                configuration,
+            } => json!(
+                self.session(&conversation_id)?
+                    .configure(context, configuration.into())
+                    .await
+                    .map_err(native_error)?
+            ),
             Command::Skills(id) => {
                 crate::inputs::skills(self.session(&id)?.skills().map_err(native_error)?)
             }
