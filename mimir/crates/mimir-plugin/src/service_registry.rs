@@ -736,11 +736,23 @@ mod tests {
                 "mimir:observations/session-observation@9.0.0",
             ),
             (
+                "mimir:observations/session-observation@8.0.0",
+                "mimir:observations/session-observation@9.0.0",
+            ),
+            (
                 "mimir:sessions/session-control@9.0.0",
                 "mimir:sessions/session-control@12.0.0",
             ),
             (
+                "mimir:sessions/session-control@10.0.0",
+                "mimir:sessions/session-control@12.0.0",
+            ),
+            (
                 "mimir:tools/tool-invocation@7.0.0",
+                "mimir:tools/tool-invocation@10.0.0",
+            ),
+            (
+                "mimir:tools/tool-invocation@8.0.0",
                 "mimir:tools/tool-invocation@10.0.0",
             ),
         ] {

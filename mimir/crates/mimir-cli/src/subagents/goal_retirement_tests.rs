@@ -149,6 +149,7 @@ fn goal_controller() -> (
             },
             Some(mimir_agent::RunInput::new("finish goal")),
             None,
+            None,
         )
         .unwrap()
     else {
@@ -247,7 +248,7 @@ async fn controller_goal_persistence_failure_still_reclaims_exited_children() {
     std::fs::rename(&sessions, &saved).unwrap();
     std::fs::write(&sessions, "not a directory").unwrap();
     let result = controller
-        .execute_goal(crate::commands::GoalCommand::Pause, None)
+        .execute_goal(crate::commands::GoalCommand::Pause, None, None)
         .await;
     std::fs::remove_file(&sessions).unwrap();
     std::fs::rename(&saved, &sessions).unwrap();
@@ -279,7 +280,7 @@ async fn controller_goal_cleanup_failure_is_reported_and_retryable() {
     let (_, agent) = completed_goal_child(&runs, &goal, Some(tools.clone())).await;
     let held = tools.try_configuration_guard().unwrap();
     let result = controller
-        .execute_goal(crate::commands::GoalCommand::Clear, None)
+        .execute_goal(crate::commands::GoalCommand::Clear, None, None)
         .await;
     let Err(error) = result else {
         panic!("cleanup should time out")

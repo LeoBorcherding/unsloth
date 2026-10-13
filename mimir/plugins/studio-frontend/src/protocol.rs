@@ -86,6 +86,17 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    SetMode {
+        conversation_id: String,
+        mode: Mode,
+    },
+    DecidePlan {
+        conversation_id: String,
+        plan_id: String,
+        plan_fingerprint: String,
+        plan_status: mimir_plugin_sdk::raw::session_control::PlanStatus,
+        decision: mimir_plugin_sdk::raw::session_control::PlanDecision,
+    },
     Commands(String),
     Invoke {
         conversation_id: String,
@@ -119,6 +130,16 @@ pub enum Command {
     CloseView(String),
     Close(String),
     McpInventory(String),
+    McpRun {
+        conversation_id: String,
+        operation_id: String,
+        name: Option<String>,
+        reconnect: bool,
+    },
+    McpInspectOperation {
+        conversation_id: String,
+        operation_id: String,
+    },
     McpEdit {
         conversation_id: String,
         source: String,
@@ -147,6 +168,18 @@ pub enum Command {
     Cancel {
         conversation_id: String,
         request_id: String,
+    },
+    ChangeGoal {
+        conversation_id: String,
+        revision: String,
+        change: mimir_plugin_sdk::raw::session_control::GoalChange,
+    },
+    Answer {
+        conversation_id: String,
+        subscription: String,
+        request_id: String,
+        user_request_id: String,
+        answers: Vec<mimir_plugin_sdk::raw::session_control::Answer>,
     },
     ReadEntries {
         conversation_id: String,
@@ -202,6 +235,20 @@ struct Conversation {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SetMode {
+    conversation_id: String,
+    mode: Mode,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecidePlan {
+    conversation_id: String,
+    plan_id: String,
+    revision: String,
+    decision: mimir_plugin_sdk::raw::session_control::PlanDecision,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Configure {
     conversation_id: String,
     configuration: ConfigurationChange,
@@ -250,6 +297,14 @@ struct RetentionFixture {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct McpReconnect {
+    conversation_id: String,
+    operation_id: String,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct McpEdit {
     conversation_id: String,
     source: String,
@@ -287,6 +342,33 @@ struct Prompt {
 struct Cancel {
     conversation_id: String,
     request_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeGoal {
+    conversation_id: String,
+    revision: String,
+    action: mimir_plugin_sdk::raw::session_control::GoalAction,
+    objective: Option<String>,
+    duration_seconds: Option<u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    conversation_id: String,
+    subscription: String,
+    request_id: String,
+    user_request_id: String,
+    answers: Vec<QuestionAnswer>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionAnswer {
+    question_id: String,
+    selected_options: Vec<String>,
+    freeform_text: Option<String>,
+    #[serde(default)]
+    none_of_above: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -409,6 +491,38 @@ impl Request {
                         cursor: params.cursor,
                     }
                 }
+                "mcp_apply" | "mcp_inspect_operation" => {
+                    let p: ReloadPlugins = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    operation_id(&p.operation_id)?;
+                    if self.method == "mcp_apply" {
+                        Command::McpRun {
+                            conversation_id: p.conversation_id,
+                            operation_id: p.operation_id,
+                            name: None,
+                            reconnect: false,
+                        }
+                    } else {
+                        Command::McpInspectOperation {
+                            conversation_id: p.conversation_id,
+                            operation_id: p.operation_id,
+                        }
+                    }
+                }
+                "mcp_reconnect" => {
+                    let p: McpReconnect = decode(self.params)?;
+                    bounded(&p.conversation_id, MAX_ID)?;
+                    operation_id(&p.operation_id)?;
+                    if let Some(name) = &p.name {
+                        bounded(name, MAX_ID)?;
+                    }
+                    Command::McpRun {
+                        conversation_id: p.conversation_id,
+                        operation_id: p.operation_id,
+                        name: p.name,
+                        reconnect: true,
+                    }
+                }
                 "mcp_release_edit" => {
                     let p: McpRelease = decode(self.params)?;
                     bounded(&p.conversation_id, MAX_ID)?;
@@ -495,6 +609,44 @@ impl Request {
                         _ => Command::Close(params.conversation_id),
                     }
                 }
+                "change_goal" => {
+                    use mimir_plugin_sdk::raw::session_control::{
+                        GoalAction, GoalChange, GoalStart,
+                    };
+                    let params: ChangeGoal = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.revision, MAX_ID)?;
+                    if let Some(objective) = &params.objective {
+                        bounded(objective, 64 * 1024)?;
+                        if objective.trim().is_empty() {
+                            return Err(Error::invalid());
+                        }
+                    }
+                    if params
+                        .duration_seconds
+                        .is_some_and(|seconds| !(1800..=9_007_199_254_740_991).contains(&seconds))
+                    {
+                        return Err(Error::invalid());
+                    }
+                    let change = match (params.action, params.objective, params.duration_seconds) {
+                        (GoalAction::Start, Some(objective), duration_seconds) => {
+                            GoalChange::Start(GoalStart {
+                                objective,
+                                duration_seconds,
+                            })
+                        }
+                        (GoalAction::Edit, Some(objective), None) => GoalChange::Edit(objective),
+                        (GoalAction::Pause, None, None) => GoalChange::Pause,
+                        (GoalAction::Resume, None, duration) => GoalChange::Resume(duration),
+                        (GoalAction::Clear, None, None) => GoalChange::Clear,
+                        _ => return Err(Error::invalid()),
+                    };
+                    Command::ChangeGoal {
+                        conversation_id: params.conversation_id,
+                        revision: params.revision,
+                        change,
+                    }
+                }
                 "configure" => {
                     let params: Configure = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
@@ -566,6 +718,79 @@ impl Request {
                     Command::Cancel {
                         conversation_id: params.conversation_id,
                         request_id: params.request_id,
+                    }
+                }
+                "set_mode" => {
+                    let params: SetMode = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    Command::SetMode {
+                        conversation_id: params.conversation_id,
+                        mode: params.mode,
+                    }
+                }
+                "decide_plan" => {
+                    let params: DecidePlan = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.plan_id, MAX_ID)?;
+                    bounded(&params.revision, MAX_ID)?;
+                    let (status, fingerprint) =
+                        params.revision.split_once(':').ok_or_else(Error::invalid)?;
+                    let plan_status = decode(json!(status))?;
+                    if fingerprint.len() != 64
+                        || !fingerprint
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    {
+                        return Err(Error::invalid());
+                    }
+                    Command::DecidePlan {
+                        conversation_id: params.conversation_id,
+                        plan_id: params.plan_id,
+                        plan_fingerprint: fingerprint.to_string(),
+                        plan_status,
+                        decision: params.decision,
+                    }
+                }
+                "answer" => {
+                    let params: Answer = decode(self.params)?;
+                    for identity in [
+                        &params.conversation_id,
+                        &params.subscription,
+                        &params.request_id,
+                        &params.user_request_id,
+                    ] {
+                        bounded(identity, MAX_ID)?;
+                    }
+                    if !(1..=3).contains(&params.answers.len()) {
+                        return Err(Error::invalid());
+                    }
+                    let mut answers = Vec::new();
+                    for answer in params.answers {
+                        bounded(&answer.question_id, MAX_ID)?;
+                        if answer.selected_options.len() > 4 {
+                            return Err(Error::invalid());
+                        }
+                        for label in &answer.selected_options {
+                            bounded(label, 1024)?;
+                        }
+                        if let Some(text) = &answer.freeform_text
+                            && (text.len() > 16 * 1024 || text.contains('\0'))
+                        {
+                            return Err(Error::invalid());
+                        }
+                        answers.push(mimir_plugin_sdk::raw::session_control::Answer {
+                            question_id: answer.question_id,
+                            selected_options: answer.selected_options,
+                            freeform_text: answer.freeform_text,
+                            none_of_above: answer.none_of_above,
+                        });
+                    }
+                    Command::Answer {
+                        conversation_id: params.conversation_id,
+                        subscription: params.subscription,
+                        request_id: params.request_id,
+                        user_request_id: params.user_request_id,
+                        answers,
                     }
                 }
                 "read_entries" => {
@@ -824,6 +1049,199 @@ mod tests {
         );
     }
     #[test]
+    fn mcp_operation_contract_requires_exact_native_identity_and_target() {
+        let op = "46550724-37e6-494e-895d-cfb10f1f55a9";
+        for method in ["mcp_apply", "mcp_reconnect", "mcp_inspect_operation"] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":method,"params":{"conversation_id":"native","operation_id":op}})).unwrap();
+            assert!(request.command().is_ok());
+            for params in [
+                json!({"conversation_id":"native","operation_id":"not-a-uuid"}),
+                json!({"conversation_id":"native","operation_id":op,"restart":true}),
+                json!({"conversation_id":"native","operation_id":op,"cancel_all":true}),
+            ] {
+                let request: Request =
+                    serde_json::from_value(json!({"id":1,"method":method,"params":params}))
+                        .unwrap();
+                assert_eq!(request.command().unwrap_err().1.code, "invalid");
+            }
+        }
+        for name in [None, Some("configured")] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_reconnect","params":{"conversation_id":"native","operation_id":op,"name":name}})).unwrap();
+            assert!(matches!(
+                request.command().unwrap().1,
+                Command::McpRun {
+                    reconnect: true,
+                    ..
+                }
+            ));
+        }
+        let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_apply","params":{"conversation_id":"native","operation_id":op,"name":"configured"}})).unwrap();
+        assert!(request.command().is_err());
+    }
+
+    #[test]
+    fn mode_and_plan_commands_require_exact_native_selection() {
+        use mimir_plugin_sdk::raw::session_control as api;
+        for mode in ["build", "plan"] {
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"set_mode","params":{"conversation_id":"c","mode":mode}}),
+            )
+            .unwrap();
+            let Command::SetMode {
+                conversation_id,
+                mode: selected,
+            } = request.command().unwrap().1
+            else {
+                panic!("mode")
+            };
+            assert_eq!(conversation_id, "c");
+            assert!(matches!(
+                (mode, selected),
+                ("build", Mode::Build) | ("plan", Mode::Plan)
+            ));
+        }
+        for decision in ["implement", "implement_fresh", "save_and_stop"] {
+            let request: Request = serde_json::from_value(json!({"id":2,"method":"decide_plan","params":{"conversation_id":"c","plan_id":"native-id","revision":format!("review_pending:{}", "a".repeat(64)),"decision":decision}})).unwrap();
+            let Command::DecidePlan {
+                conversation_id,
+                plan_id,
+                plan_status,
+                plan_fingerprint,
+                decision: selected,
+            } = request.command().unwrap().1
+            else {
+                panic!("plan")
+            };
+            assert_eq!(conversation_id, "c");
+            assert_eq!(serde_json::to_value(selected).unwrap(), json!(decision));
+            assert_eq!(plan_id, "native-id");
+            assert_eq!(plan_status, api::PlanStatus::ReviewPending);
+            assert_eq!(plan_fingerprint, "a".repeat(64));
+        }
+        for revision in [
+            "a".repeat(64),
+            format!("review_pending:{}", "A".repeat(64)),
+            "review_pending:abc".into(),
+            format!("unknown:{}", "a".repeat(64)),
+        ] {
+            let request: Request = serde_json::from_value(json!({"id":2,"method":"decide_plan","params":{"conversation_id":"c","plan_id":"native-id","revision":revision,"decision":"implement"}})).unwrap();
+            assert!(request.command().is_err());
+        }
+        for (method, params) in [
+            ("set_mode", json!({"conversation_id":"c","mode":"auto"})),
+            (
+                "set_mode",
+                json!({"conversation_id":"c","mode":"plan","accept":true}),
+            ),
+            (
+                "decide_plan",
+                json!({"conversation_id":"c","plan_id":"native-id","decision":"implement"}),
+            ),
+            (
+                "decide_plan",
+                json!({"conversation_id":"c","plan_id":"native-id","revision":format!("review_pending:{}","a".repeat(64)),"decision":"retry"}),
+            ),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":2,"method":method,"params":params})).unwrap();
+            assert!(request.command().is_err());
+        }
+    }
+
+    #[test]
+    fn goal_controls_require_exact_revision_and_action_inputs() {
+        use mimir_plugin_sdk::raw::session_control::GoalChange;
+        for (action, extra) in [
+            (
+                "start",
+                json!({"objective":"deliver","duration_seconds":1800}),
+            ),
+            ("edit", json!({"objective":"changed"})),
+            ("pause", json!({})),
+            ("resume", json!({"duration_seconds":3600})),
+            ("clear", json!({})),
+        ] {
+            let mut params =
+                json!({"conversation_id":"c","revision":"native-revision","action":action});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"change_goal","params":params}))
+                    .unwrap();
+            let Command::ChangeGoal {
+                conversation_id,
+                revision,
+                change,
+            } = request.command().unwrap().1
+            else {
+                panic!("goal command")
+            };
+            assert_eq!(conversation_id, "c");
+            assert_eq!(revision, "native-revision");
+            match (action, change) {
+                ("start", GoalChange::Start(value)) => {
+                    assert_eq!(value.objective, "deliver");
+                    assert_eq!(value.duration_seconds, Some(1800));
+                }
+                ("edit", GoalChange::Edit(value)) => assert_eq!(value, "changed"),
+                ("pause", GoalChange::Pause) | ("clear", GoalChange::Clear) => {}
+                ("resume", GoalChange::Resume(value)) => assert_eq!(value, Some(3600)),
+                _ => panic!("action payload changed"),
+            }
+        }
+        for params in [
+            json!({"conversation_id":"c","action":"pause"}),
+            json!({"conversation_id":"c","revision":"","action":"pause"}),
+            json!({"conversation_id":"c","revision":"r","action":"start"}),
+            json!({"conversation_id":"c","revision":"r","action":"edit","objective":"  "}),
+            json!({"conversation_id":"c","revision":"r","action":"pause","objective":"hidden"}),
+            json!({"conversation_id":"c","revision":"r","action":"clear","duration_seconds":1800}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":1799}),
+            json!({"conversation_id":"c","revision":"r","action":"resume","duration_seconds":9_007_199_254_740_992_u64}),
+            json!({"conversation_id":"c","revision":"r","action":"complete"}),
+            json!({"conversation_id":"c","revision":"r","action":"pause","force":true}),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":"change_goal","params":params}))
+                    .unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+    }
+
+    #[test]
+    fn answer_requires_exact_bounded_target_and_controls() {
+        let valid = json!({"conversation_id":"conversation","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
+        let decode = |params| {
+            serde_json::from_value::<Request>(json!({"id":1,"method":"answer","params":params}))
+                .unwrap()
+                .command()
+        };
+        assert!(decode(valid.clone()).is_ok());
+        for field in [
+            "conversation_id",
+            "subscription",
+            "request_id",
+            "user_request_id",
+            "answers",
+        ] {
+            let mut params = valid.clone();
+            params.as_object_mut().unwrap().remove(field);
+            assert!(decode(params).is_err(), "missing {field}");
+        }
+        let mut unknown = valid.clone();
+        unknown["answers"][0]["private_details"] = json!(true);
+        assert!(decode(unknown).is_err());
+        let mut oversized = valid.clone();
+        oversized["answers"][0]["freeform_text"] = json!("x".repeat(16 * 1024 + 1));
+        assert!(decode(oversized).is_err());
+        let mut no_questions = valid;
+        no_questions["answers"] = json!([]);
+        assert!(decode(no_questions).is_err());
+    }
+
+    #[test]
     fn mcp_contract_is_bounded_exact_and_debug_redacted() {
         let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_save","params":{"conversation_id":"native","edit_id":"edit-1","revision":"r","json":"raw-secret"}})).unwrap();
         assert!(!format!("{request:?}").contains("raw-secret"));
@@ -1064,6 +1482,20 @@ mod tests {
                 assert_eq!(conversation_id, expected);
                 assert_eq!(request_id, "request");
             }
+            Command::Answer {
+                conversation_id,
+                subscription,
+                request_id,
+                user_request_id,
+                answers,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(subscription, "view-1");
+                assert_eq!(request_id, "request");
+                assert_eq!(user_request_id, "question");
+                assert_eq!(answers[0].freeform_text.as_deref(), Some("src"));
+                assert!(!answers[0].none_of_above);
+            }
             Command::ReadEntries {
                 conversation_id,
                 selection,
@@ -1073,7 +1505,12 @@ mod tests {
                 assert_eq!(selection.max_bytes, 128 * 1024);
             }
             Command::Ping
+            | Command::SetMode { .. }
+            | Command::DecidePlan { .. }
+            | Command::ChangeGoal { .. }
             | Command::McpInventory(_)
+            | Command::McpRun { .. }
+            | Command::McpInspectOperation { .. }
             | Command::McpEdit { .. }
             | Command::McpSave { .. }
             | Command::McpRelease { .. }
@@ -1148,6 +1585,11 @@ mod tests {
             (
                 "cancel",
                 json!({"conversation_id":"native-id","request_id":"request"}),
+                "native-id",
+            ),
+            (
+                "answer",
+                json!({"conversation_id":"native-id","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]}),
                 "native-id",
             ),
             (

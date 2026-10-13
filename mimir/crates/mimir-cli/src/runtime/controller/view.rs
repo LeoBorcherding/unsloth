@@ -525,7 +525,24 @@ impl ViewLog {
             bytes,
             None,
         );
-        if pending_changed {
+        // InputAccepted/host Started may precede initial goal persistence. The
+        // runner flushes goal changes before ExecutionStarted, Turn::Started,
+        // and goal-tool completion. ModelResponseStarted waits for provider
+        // output, so new rounds must wake state readers at Turn::Started too.
+        let goal_boundary = matches!(journal, Journal::Root)
+            && own_agent
+            && match &observation.event {
+                SessionEvent::Run(RunEvent::ExecutionStarted(_))
+                | SessionEvent::Turn(
+                    TurnEvent::Started { .. } | TurnEvent::ModelResponseStarted { .. },
+                ) => true,
+                SessionEvent::Tool(ToolEvent::Finished(tool)) => matches!(
+                    tool.name.as_str(),
+                    mimir_tools::tool_names::UPDATE_GOAL | mimir_tools::tool_names::FINISH_GOAL
+                ),
+                _ => false,
+            };
+        if pending_changed || goal_boundary {
             self.state();
         }
     }
@@ -998,10 +1015,17 @@ impl PublicView {
                 if self.lifecycle_only && !lifecycle_observation(&guest.event) {
                     return Ok(None);
                 }
+                let answer = match &observation.event {
+                    mimir_agent::SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool)) => {
+                        super::plugin::accepted_answer(&tool.name, &tool.details)
+                    }
+                    _ => None,
+                };
                 api::ViewItem::Observation(api::ViewObservation {
                     request_id: request,
                     child_attempt: attempt,
                     observation: guest,
+                    answer,
                 })
             }
             Record::Display(text) => {

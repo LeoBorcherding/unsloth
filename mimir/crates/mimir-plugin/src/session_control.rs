@@ -6,21 +6,24 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 
 pub use crate::carrier::bindings::mimir::sessions::session_control::{
+    AcceptedAnswer,
     Answer, ChildControl, ChildHeader, ChildInfo, ChildOutcome, ChunkSelection, CommandResult,
     Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
     Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
     Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader, EntryPage,
     EntrySelection, ExtensionDiagnostics, ExtensionFrontend, ExtensionInspection,
-    ExtensionLifetime, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
-    JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective, McpError,
-    McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOwnership, McpRemote, McpScope,
-    McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry, PlanArtifact,
-    PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginInventoryEntry, PluginReloadError,
-    PluginReloadPhase, PluginReloadStatus, PluginSnapshot, ProviderChoice, Question,
-    QuestionOption, Quiescence, ReasoningControl, RequestInfo, RequestStatus, Retirement,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    ExtensionLifetime, GoalAction, GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo,
+    GoalPhase, GoalStart, Input, JournalCut, JournalRef, McpConfigEntry, McpConfigState,
+    McpDocument, McpDraft, McpEffective, McpError, McpFieldOrigin, McpInventory, McpLive,
+    McpLiveStatus, McpOperation, McpOperationInspection, McpOperationKind, McpOperationStatus,
+    McpOwnership, McpRemote, McpScope, McpServer, McpStdio, McpTransport, Mode,
+    ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
+    PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
+    PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
+    RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
+    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
+    UserRequest, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
+    ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -62,6 +65,16 @@ pub trait PluginSession: Send + Sync {
     /// Rediscover without replacing provider owners or changing a running request.
     async fn refresh_models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
     fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
+    async fn mcp_apply(&self, operation_id: String) -> Result<McpOperation, McpError>;
+    async fn mcp_reconnect(
+        &self,
+        operation_id: String,
+        name: Option<String>,
+    ) -> Result<McpOperation, McpError>;
+    fn mcp_inspect_operation(
+        &self,
+        operation_id: String,
+    ) -> Result<McpOperationInspection, McpError>;
     fn mcp_edit(&self, source: &str, name: &str) -> Result<Arc<dyn PluginMcpEdit>, McpError>;
     /// Native admission epoch and comprehensive idle eligibility.
     ///
@@ -165,16 +178,27 @@ pub trait PluginSession: Send + Sync {
     async fn decide_plan(
         &self,
         plan_id: String,
+        fingerprint: String,
+        status: PlanStatus,
         decision: PlanDecision,
     ) -> Result<Option<String>, SessionError>;
     /// Change the session's goal as `/goal` does; start and resume return the
     /// accepted request id.
-    async fn change_goal(&self, change: GoalChange) -> Result<Option<String>, SessionError>;
+    async fn change_goal(
+        &self,
+        revision: String,
+        change: GoalChange,
+    ) -> Result<Option<String>, SessionError>;
     /// Answer the currently pending request using its host-assigned identity.
     ///
     /// # Errors
     /// Returns an error if the request expired or the answer is invalid.
-    fn answer(&self, request_id: &str, answers: Vec<Answer>) -> Result<(), SessionError>;
+    fn answer(
+        &self,
+        request_id: &str,
+        user_request_id: &str,
+        answers: Vec<Answer>,
+    ) -> Result<(), SessionError>;
     async fn cancel_request(&self, id: &str) -> Result<bool, SessionError>;
     fn cancel_all(&self);
     /// The session's native children; never claims a completion.

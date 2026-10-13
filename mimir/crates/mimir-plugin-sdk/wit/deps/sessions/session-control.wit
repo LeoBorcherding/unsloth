@@ -133,6 +133,13 @@ interface session-control {
         freeform-text: option<string>,
         none-of-above: bool,
     }
+    /// Public correlation for a natively accepted question response. Saved with
+    /// its tool result in the native journal, never a frontend receipt/store.
+    record accepted-answer {
+        request-id: string,
+        user-request-id: string,
+        answers: list<answer>,
+    }
     enum request-status { queued, running, completed, cancelled, failed, interrupted }
     record request-info {
         id: string,
@@ -152,12 +159,10 @@ interface session-control {
         sections: list<plan-section>,
         stages: list<plan-section>,
         status: plan-status,
-    }
-    /// A plan's identity and lifecycle without its body; read the body with `plan`.
-    record plan-summary {
-        id: string,
-        name: string,
-        status: plan-status,
+        /// SHA-256 of the exact file bytes, including frontmatter.
+        fingerprint: string,
+        /// Whole-plan admission blocker, absent when this plan can be decided.
+        action-disabled-reason: option<string>,
     }
     enum goal-phase { active, paused, blocked, complete, cleared }
     /// Why the goal is in its phase.
@@ -185,7 +190,9 @@ interface session-control {
     /// The session's goal.
     record goal-info {
         id: string,
+        revision: u64,
         objective: string,
+        requested-duration-seconds: option<u64>,
         phase: goal-phase,
         cause: goal-cause,
         reason: option<string>,
@@ -194,6 +201,18 @@ interface session-control {
         work-turns: u32,
         started-at: string,
         completion: option<goal-completion>,
+    }
+    enum goal-action { start, edit, pause, resume, clear }
+    record goal-admission {
+        action: goal-action,
+        admitted: bool,
+        reason: option<string>,
+    }
+    /// Opaque identity of this native owner, goal and relevant admission state.
+    /// A changed identity requires a fresh view; commands are never replayed.
+    record goal-controls {
+        revision: string,
+        actions: list<goal-admission>,
     }
     record goal-start {
         objective: string,
@@ -246,6 +265,10 @@ interface session-control {
         plan-id: string,
         name: string,
         status: plan-status,
+        /// Immutable body as recorded, never read from the current plan file.
+        /// None explicitly means saved content is unavailable.
+        markdown: option<string>,
+        fingerprint: string,
     }
     enum compaction-trigger { automatic, manual, plan-handoff }
     /// Whether tokens were measured on the full assembled provider request or
@@ -292,7 +315,7 @@ interface session-control {
         plugin-snapshot(plugin-snapshot),
     }
     /// One public transcript entry. `id` is its immutable journal entry.
-    record display-entry { id: string, item: display-item }
+    record display-entry { id: string, item: display-item, answer: option<accepted-answer> }
 
     /// Which entries of a cut a page selects.
     variant entry-anchor {
@@ -420,8 +443,9 @@ interface session-control {
         running-configuration: option<configuration>,
         active-request: option<string>,
         requests: list<request-info>,
-        plan: option<plan-summary>,
+        plan: option<plan-artifact>,
         goal: option<goal-info>,
+        goal-controls: goal-controls,
         /// A pending question or tool approval; reply with `answer`.
         user-request: option<user-request>,
     }
@@ -455,6 +479,9 @@ interface session-control {
         /// observation's agent ID.
         child-attempt: option<u32>,
         observation: observation,
+        /// Public answer on the matching successful native question result.
+        /// Provisional until its journal checkpoint.
+        answer: option<accepted-answer>,
     }
     variant view-item {
         /// The first item of every view.
@@ -561,7 +588,28 @@ interface session-control {
         name: string, ownership: mcp-ownership, status: option<mcp-live-status>,
         pending-apply: bool, diagnostics: list<string>,
     }
+    enum mcp-operation-kind { apply, reconnect }
+    enum mcp-operation-status { running, completed, failed }
+    /// Last 16 admitted operations in this live incarnation. Refusals are not retained.
+    record mcp-operation {
+        operation-id: string, session-id: string, kind: mcp-operation-kind,
+        name: option<string>, status: mcp-operation-status, error: option<string>,
+        saved-revision: string, applied-revision: option<string>,
+        live-available: bool, configured-tools: u32,
+    }
+    record mcp-operation-inspection {
+        /// None means unknown, never proof of non-admission or permission to replay.
+        operation: option<mcp-operation>, inventory: mcp-inventory,
+    }
     record mcp-inventory {
+        /// Opaque native layered saved/desired snapshot token, including exact
+        /// source documents and resolved/expanded configuration inputs. Whitespace,
+        /// disabled or shadowed document changes can change it without changing live connections.
+        saved-revision: string,
+        /// Actual installed configuration revision, not proof of successful connection.
+        /// Absent if no complete valid configured state has been observed.
+        applied-revision: option<string>,
+        configured-tools: u32,
         documents: list<mcp-document>, entries: list<mcp-config-entry>,
         effective: list<mcp-effective>, live: list<mcp-live>,
         /// False means the native live owner could not be observed; an empty list
@@ -613,6 +661,13 @@ interface session-control {
         close-if-quiescent: async func(context: borrow<call-context>, epoch: u64) -> result<retirement, session-error>;
         /// Read-only native scoped configuration and configured/applied distinction.
         mcp-inventory: func() -> result<mcp-inventory, mcp-error>;
+        /// Native safe-idle admission; never cancel work to apply. Losing the reply
+        /// does not cancel an admitted operation. Canonical UUIDs deduplicate while retained.
+        mcp-apply: async func(context: borrow<call-context>, operation-id: string) -> result<mcp-operation, mcp-error>;
+        /// Reconnect installed configured servers only; never reload files or transient grants.
+        mcp-reconnect: async func(context: borrow<call-context>, operation-id: string, name: option<string>) -> result<mcp-operation, mcp-error>;
+        /// Exact read-only lookup; unknown IDs are not replayed or admitted.
+        mcp-inspect-operation: func(operation-id: string) -> result<mcp-operation-inspection, mcp-error>;
         /// The opaque source must come from this session's native inventory.
         /// Missing names create drafts in that document; paths are never accepted.
         mcp-edit: func(source: string, name: string) -> result<mcp-edit, mcp-error>;
@@ -673,16 +728,21 @@ interface session-control {
         steer: func(text: string) -> result<_, session-error>;
         /// Changes made while running apply to the next prompt.
         configure: async func(context: borrow<call-context>, change: configuration-change) -> result<configuration, session-error>;
-        /// Act on the named current plan while idle. Implement and
-        /// implement-fresh return an accepted request id; save-and-stop
-        /// returns none. All select Build.
-        decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, session-error>;
+        /// Act while idle only if identity, file fingerprint and lifecycle still
+        /// match the reviewed plan. Only review-pending and saved-stopped can be
+        /// implemented; only review-pending can be saved-and-stopped. Accepted
+        /// plans cannot be replayed, even after interruption. Implement and
+        /// implement-fresh return an accepted request id; save-and-stop returns
+        /// none. All select Build. Stale selections are Invalid; occupied is Busy.
+        decide-plan: async func(context: borrow<call-context>, plan-id: string, fingerprint: string, status: plan-status, decision: plan-decision) -> result<option<string>, session-error>;
         /// Start, edit, pause, resume or clear the session's goal, as `/goal`
         /// does. Start and resume return the accepted request id. Views report
         /// every resulting goal change in their state.
-        change-goal: async func(context: borrow<call-context>, change: goal-change) -> result<option<string>, session-error>;
-        /// Only the named pending request can be answered.
-        answer: func(request-id: string, answers: list<answer>) -> result<_, session-error>;
+        change-goal: async func(context: borrow<call-context>, revision: string, change: goal-change) -> result<option<string>, session-error>;
+        /// Matches this incarnation's exact active execution and pending question.
+        /// Stale, cancelled, terminal or malformed answers leave the waiter intact.
+        /// Success is native acceptance, not completed execution or a saved checkpoint.
+        answer: func(request-id: string, user-request-id: string, answers: list<answer>) -> result<_, session-error>;
         /// True only when this call newly cancels the named admitted request.
         /// Completion is published after persistence and active child drain.
         cancel-request: async func(context: borrow<call-context>, id: string) -> result<bool, session-error>;

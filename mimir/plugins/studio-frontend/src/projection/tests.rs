@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "question_tests.rs"]
+mod questions;
+
 #[test]
 fn effective_skills_are_bounded_and_never_expose_private_descriptions_paths_or_bodies() {
     let effective = (0..130)
@@ -71,8 +74,8 @@ pub(super) fn native_state() -> api::ViewState {
         "running_configuration":{"provider":"external","model":"model","reasoning":"high","mode":"build"},
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
-        "plan":{"id":"plan","name":"PRIVATE_PLAN_NAME","status":"completed"},
-        "goal":null,"user_request":null
+        "plan":{"id":"plan","name":"Public Plan","path":"/project/plan.md","markdown":"# Public Plan\nKeep exact content.","status":"completed","fingerprint":"a".repeat(64),"sections":[],"stages":[],"action_disabled_reason":"plan_finished"},
+        "goal":null,"goal_controls":{"revision":"native-controls","actions":[]},"user_request":null
     }))
     .unwrap()
 }
@@ -92,10 +95,112 @@ fn unavailable_selection_projection_retains_exact_choice_and_running_model() {
     assert_eq!(public["active_request"], "request");
 }
 
+#[test]
+fn native_goal_lifecycle_and_reviewed_evidence_are_not_inferred_from_turns() {
+    let mut native = native_state();
+    native.goal = Some(serde_json::from_value(json!({
+        "id":"goal-1","revision":8,"objective":"Export CSV","requested_duration_seconds":1800,
+        "phase":"complete","cause":"review_accepted","reason":null,"review_gap":null,
+        "work_turns":3,"started_at":"2026-10-13T05:00:00Z",
+        "completion":{"checklist":[{"requirement":"CSV exported","evidence":"shell test observed header and 3 rows"}],"limitations":null,"completed_at":"2026-10-13T05:10:00Z"}
+    })).unwrap());
+    native.goal_controls =
+        serde_json::from_value(json!({"revision":"opaque-owner-state","actions":[
+            {"action":"start","admitted":false,"reason":"A request is active or stopping"},
+            {"action":"clear","admitted":true,"reason":null}
+        ]}))
+        .unwrap();
+    let projected = state(&native);
+    assert_eq!(projected["goal"]["objective"], "Export CSV");
+    assert_eq!(projected["goal"]["revision"], 8);
+    assert_eq!(projected["goal"]["requested_duration_seconds"], 1800);
+    assert_eq!(
+        projected["goal"]["completion"]["checklist"][0]["requirement"],
+        "CSV exported"
+    );
+    assert_eq!(projected["goal_controls"]["revision"], "opaque-owner-state");
+    assert_eq!(projected["goal_controls"]["actions"][0]["admitted"], false);
+    assert!(
+        projected.get("goal_checklist").is_none(),
+        "work-status is not another goal store"
+    );
+    native.goal.as_mut().unwrap().completion = None;
+    native.goal.as_mut().unwrap().phase = api::GoalPhase::Paused;
+    native.goal.as_mut().unwrap().cause = api::GoalCause::Restart;
+    let reopened = state(&native);
+    assert_eq!(reopened["goal"]["phase"], "paused");
+    assert_eq!(reopened["goal"]["cause"], "restart");
+    assert!(reopened["goal"]["completion"].is_null());
+}
+
+#[test]
+fn oversized_goal_display_fits_frames_without_changing_native_admission_or_completion() {
+    let mut native = native_state();
+    let escaped = "\u{1}".repeat(400_000);
+    let mut checklist = (0..1000)
+        .map(|_| json!({"requirement":"delivered","evidence":"observed"}))
+        .collect::<Vec<_>>();
+    checklist[0]["evidence"] = json!(escaped);
+    native.goal = Some(serde_json::from_value(json!({
+        "id":"goal-exact","revision":42,"objective":"🦀".repeat(100_000),
+        "requested_duration_seconds":1800,"phase":"complete","cause":"review_accepted",
+        "reason":escaped,"review_gap":escaped,"work_turns":3,"started_at":"2026-10-13T05:00:00Z",
+        "completion":{"checklist":checklist,"limitations":escaped,"completed_at":"2026-10-13T05:10:00Z"}
+    })).unwrap());
+    let raw = serde_json::to_value(&native).unwrap();
+    assert!(
+        crate::protocol::encode(&raw).is_err(),
+        "raw native evidence exceeds MAX_FRAME"
+    );
+    let shown = state(&native);
+    assert_eq!(shown["goal_controls"], raw["goal_controls"]);
+    for field in [
+        "id",
+        "revision",
+        "phase",
+        "cause",
+        "requested_duration_seconds",
+        "work_turns",
+        "started_at",
+    ] {
+        assert_eq!(shown["goal"][field], raw["goal"][field]);
+    }
+    assert_eq!(shown["goal"]["display_clipped"], true);
+    assert_eq!(
+        shown["goal"]["completion"]["omitted_checklist_entries"],
+        872
+    );
+    assert_eq!(
+        shown["goal"]["completion"]["completed_at"],
+        raw["goal"]["completion"]["completed_at"]
+    );
+    assert_eq!(shown["goal"]["objective"], "🦀".repeat(MAX_TEXT / 4));
+    for kind in ["start", "reset", "state"] {
+        let frame =
+            json!({"subscription":"view-1","position":42,"event":{"type":kind,"state":shown}});
+        assert!(crate::protocol::encode(&frame).is_ok());
+    }
+    assert!(crate::protocol::encode(&json!({"id":42,"result":shown})).is_ok());
+    // Display truncation never writes back to the host-owned record.
+    assert_eq!(
+        native
+            .goal
+            .as_ref()
+            .unwrap()
+            .completion
+            .as_ref()
+            .unwrap()
+            .checklist
+            .len(),
+        1000
+    );
+}
+
 pub(super) fn live(event: observed::Event, position: u64) -> api::ViewEvent {
     api::ViewEvent {
         position,
         item: api::ViewItem::Observation(api::ViewObservation {
+            answer: None,
             request_id: Some("request".into()),
             child_attempt: None,
             observation: observed::Observation {
@@ -195,6 +300,16 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
         );
         assert!(!public.to_string().contains("PRIVATE_"));
         assert_eq!(public["children"], json!([]));
+        assert_eq!(public["state"]["plan"]["name"], "Public Plan");
+        assert_eq!(
+            public["state"]["plan"]["revision"],
+            format!("completed:{}", "a".repeat(64))
+        );
+        assert_eq!(public["state"]["action_disabled_reason"], "busy");
+        assert_eq!(
+            public["state"]["plan"]["action_disabled_reason"],
+            "plan_finished"
+        );
     }
 }
 #[test]
@@ -376,6 +491,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
     ];
     assert_eq!(public_blocks(&blocks).value, "visible");
     let item = api::DisplayEntry {
+        answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::User(agent::UserMessage {
             content: agent::MessageContent::Blocks(blocks),
@@ -390,6 +506,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
 #[test]
 fn saved_compactions_do_not_leak_model_messages_and_large_entries_disclose_clipping() {
     let item = api::DisplayEntry {
+        answer: None,
         id: "entry".into(),
         item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
     };
@@ -398,6 +515,7 @@ fn saved_compactions_do_not_leak_model_messages_and_large_entries_disclose_clipp
     assert_eq!(rows[0]["clipped"], true);
     assert_eq!(oversized("huge")[0]["entry_id"], "huge");
     let compacted = api::DisplayEntry {
+        answer: None,
         id: "compaction".into(),
         item: api::DisplayItem::Compaction(api::Compaction {
             trigger: api::CompactionTrigger::Automatic,
@@ -484,6 +602,7 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments(
         },
     };
     let item = api::DisplayEntry {
+        answer: None,
         id: "entry".into(),
         item: api::DisplayItem::Message(agent::Message::Assistant(agent::AssistantMessage {
             content: agent::MessageContent::Blocks(vec![
@@ -512,16 +631,86 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments(
 }
 
 #[test]
+fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplication() {
+    let markdown = format!("# Original Plan\n{}", "Exact saved content.\n".repeat(300));
+    let saved = api::DisplayEntry {
+        answer: None,
+        id: "native-entry".into(),
+        item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
+            plan_id: "native-plan".into(),
+            name: "Original Plan".into(),
+            status: api::PlanStatus::SavedStopped,
+            markdown: Some(markdown.clone()),
+            fingerprint: "b".repeat(64),
+        }),
+    };
+    let rows = entry(&saved);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["entry_id"], "native-entry");
+    assert_eq!(rows[0]["kind"], "plan");
+    assert_eq!(rows[0]["text"], "");
+    assert_eq!(rows[0]["plan"]["id"], "native-plan");
+    assert_eq!(rows[0]["plan"]["markdown"], markdown);
+    assert_eq!(
+        rows[0]["plan"]["revision"],
+        format!("saved_stopped:{}", "b".repeat(64))
+    );
+    assert_eq!(rows[0]["plan"]["clipped"], false);
+}
+
+#[test]
+fn absent_historical_body_is_explicit_and_terminal_plan_does_not_disable_mode() {
+    let saved = api::DisplayEntry {
+        answer: None,
+        id: "older-entry".into(),
+        item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
+            plan_id: "older-plan".into(),
+            name: "Older plan".into(),
+            status: api::PlanStatus::Completed,
+            markdown: None,
+            fingerprint: "a".repeat(64),
+        }),
+    };
+    let rows = entry(&saved);
+    assert_eq!(rows[0]["text"], "Saved plan content unavailable.");
+    assert_eq!(rows[0]["plan"]["markdown"], "");
+    assert_eq!(rows[0]["plan"]["content_unavailable"], true);
+    let mut native = native_state();
+    native.active_request = None;
+    native.requests.clear();
+    let public = state(&native);
+    assert!(public["action_disabled_reason"].is_null());
+    assert_eq!(public["plan"]["action_disabled_reason"], "plan_finished");
+    assert_eq!(public["configuration"]["mode"], "build");
+}
+
+#[test]
+fn oversized_current_plan_discloses_clipping_and_disables_admission() {
+    let mut native = native_state();
+    native.plan.as_mut().unwrap().markdown = "🦀".repeat(MAX_PLAN_TEXT);
+    let public = state(&native);
+    assert_eq!(public["plan"]["clipped"], true);
+    assert_eq!(
+        public["plan"]["action_disabled_reason"],
+        "plan_content_clipped"
+    );
+    assert!(public["plan"]["markdown"].as_str().unwrap().len() <= MAX_PLAN_TEXT);
+    assert!(crate::protocol::encode(&public).is_ok());
+}
+
+#[test]
 fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
     let mut rows = Vec::new();
     for index in 0..128 {
         rows.extend(entry(&api::DisplayEntry {
+            answer: None,
             id: format!("entry-{index}"),
             item: api::DisplayItem::BranchSummary("\0".repeat(MAX_TEXT)),
         }));
     }
     assert!(crate::protocol::encode(&json!({"id":1,"result":{"rows":rows}})).is_ok());
     let item = api::DisplayEntry {
+        answer: None,
         id: "result".into(),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
             output_profile: None,

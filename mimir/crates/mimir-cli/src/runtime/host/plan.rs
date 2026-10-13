@@ -53,8 +53,9 @@ impl SessionHost {
         } else {
             PlanLifecycleStatus::SavedStopped
         };
-        // The decision is about the file as it is now, edits included.
+        // Admission validated this exact document; retain it for immutable history.
         lifecycle.fingerprint = document.fingerprint();
+        lifecycle.markdown = Some(plan.to_string());
         if self.session.has_agent() {
             self.session
                 .append_plan_lifecycle(lifecycle.clone())

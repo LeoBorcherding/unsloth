@@ -285,6 +285,7 @@ fn paused_goal(controller: &SessionController) -> Arc<tokio::sync::Notify> {
             },
             Some(mimir_agent::RunInput::new("finish safely")),
             None,
+            None,
         )
         .unwrap()
     else {
@@ -292,7 +293,7 @@ fn paused_goal(controller: &SessionController) -> Arc<tokio::sync::Notify> {
     };
     host.session.commit_goal(goal);
     host.session
-        .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+        .lower_goal(crate::commands::GoalCommand::Pause, None, None, None)
         .unwrap();
     started
 }

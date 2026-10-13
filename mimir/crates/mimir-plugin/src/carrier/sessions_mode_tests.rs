@@ -149,6 +149,10 @@ impl InspectionSession {
             requests: vec![],
             plan: None,
             goal: None,
+            goal_controls: wit::GoalControls {
+                revision: "test".into(),
+                actions: vec![],
+            },
             user_request: None,
         }
     }
@@ -165,6 +169,22 @@ impl PluginSession for InspectionSession {
         unreachable!("not exercised")
     }
     fn mcp_inventory(&self) -> Result<wit::McpInventory, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    async fn mcp_apply(&self, _: String) -> Result<wit::McpOperation, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    async fn mcp_reconnect(
+        &self,
+        _: String,
+        _: Option<String>,
+    ) -> Result<wit::McpOperation, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    fn mcp_inspect_operation(
+        &self,
+        _: String,
+    ) -> Result<wit::McpOperationInspection, wit::McpError> {
         unreachable!("not exercised")
     }
     fn mcp_edit(
@@ -276,14 +296,20 @@ impl PluginSession for InspectionSession {
     async fn decide_plan(
         &self,
         _: String,
+        _: String,
+        _: wit::PlanStatus,
         _: wit::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
-    async fn change_goal(&self, _: wit::GoalChange) -> Result<Option<String>, SessionError> {
+    async fn change_goal(
+        &self,
+        _: String,
+        _: wit::GoalChange,
+    ) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")
     }
-    fn answer(&self, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
+    fn answer(&self, _: &str, _: &str, _: Vec<wit::Answer>) -> Result<(), SessionError> {
         unreachable!("not exercised")
     }
     async fn cancel_request(&self, _: &str) -> Result<bool, SessionError> {

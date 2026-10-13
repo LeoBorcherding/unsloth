@@ -22,6 +22,12 @@ const MAX_PENDING_COMMANDS: usize = 64;
 // These futures never escape Frontend::run. They borrow its live callback authority
 // and retain their exact SDK attachment; no task or borrowed context is detached.
 enum Completion {
+    Mcp {
+        id: protocol::RequestId,
+        conversation: String,
+        session: Rc<api::Session>,
+        result: Result<api::McpOperation, Error>,
+    },
     Invoked {
         id: protocol::RequestId,
         conversation: String,
@@ -63,13 +69,26 @@ fn native_error(error: api::SessionError) -> Error {
             "Conversation is not ready. Retry after activation.",
         ),
         api::SessionError::NotFound(_) => ("not_found", "Project or conversation was not found."),
+        api::SessionError::Busy(message)
+            if matches!(
+                message.as_str(),
+                "A follow-up is already queued; wait for it to settle"
+                    | "Extensions are being applied; wait for application to finish"
+                    | "A request is active or stopping; wait for awaited cleanup"
+            ) =>
+        {
+            (
+                "busy",
+                "Goal start or resume is busy. Wait for current work and awaited cleanup, then refresh the native view.",
+            )
+        }
         api::SessionError::Busy(message) if message.starts_with("a prompt is already active") => (
             "busy",
             "Conversation has active work. Wait for terminal cleanup or stop the exact request.",
         ),
         api::SessionError::Busy(_) => (
             "busy",
-            "Conversation is in use by another process. Close that owner before reopening.",
+            "Conversation is busy with native work or another owner. Wait for authoritative idle state before acting.",
         ),
         api::SessionError::Failed(message)
             if matches!(
@@ -92,6 +111,43 @@ fn native_error(error: api::SessionError) -> Error {
             "not_ready",
             "This command requires a connected native model.",
         ),
+        api::SessionError::Invalid(message)
+            if message == "stale goal controls; refresh the native view" =>
+        {
+            (
+                "stale_goal",
+                "Goal controls changed. Refresh the native view before choosing an action; do not replay the old command.",
+            )
+        }
+        api::SessionError::Invalid(message)
+            if message == "Connect a model before running a goal" =>
+        {
+            ("invalid", "Connect a model before running a goal.")
+        }
+        api::SessionError::Invalid(message)
+            if matches!(
+                message.as_str(),
+                "No goal exists in this session"
+                    | "A terminal goal cannot be edited"
+                    | "Only an active goal can be paused"
+                    | "Only a paused or blocked goal can be resumed"
+                    | "Goal is already cleared"
+                    | "A nonterminal goal already exists; inspect, resume or clear it"
+            ) =>
+        {
+            (
+                "invalid",
+                "This goal action is not admitted. Refresh the native view and inspect its action reasons.",
+            )
+        }
+        api::SessionError::Invalid(message)
+            if message == "answer does not match pending question controls" =>
+        {
+            (
+                "invalid_answer",
+                "Answer every current question once using its available options or freeform text.",
+            )
+        }
         api::SessionError::Invalid(message)
             if message == "requested project trust conflicts with the live session" =>
         {
@@ -124,6 +180,21 @@ fn native_error(error: api::SessionError) -> Error {
             if message.starts_with("session directory is not an existing folder:") =>
         {
             ("invalid", "Choose a host directory, not a file.")
+        }
+        api::SessionError::Invalid(message)
+            if matches!(
+                message.as_str(),
+                "the selected plan is no longer current"
+                    | "the selected plan has changed"
+                    | "the selected plan has already been decided"
+                    | "the selected plan has finished"
+                    | "plan file is missing"
+            ) =>
+        {
+            (
+                "stale_plan",
+                "The reviewed plan changed or was already decided. Refresh authoritative state before choosing again.",
+            )
         }
         api::SessionError::Invalid(message)
             if message == "selected model does not accept image input" =>
@@ -366,6 +437,33 @@ impl Runtime {
         }
         .boxed_local())
     }
+    fn mcp_run<'a>(
+        &mut self,
+        context: &'a CallContext,
+        id: protocol::RequestId,
+        conversation: String,
+        operation: String,
+        name: Option<String>,
+        reconnect: bool,
+    ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
+        let session = self.session(&conversation)?.clone();
+        self.interrupt(&conversation);
+        Ok(async move {
+            let result = if reconnect {
+                session.mcp_reconnect(context, operation, name).await
+            } else {
+                session.mcp_apply(context, operation).await
+            }
+            .map_err(mcp_error);
+            Completion::Mcp {
+                id,
+                conversation,
+                session,
+                result,
+            }
+        }
+        .boxed_local())
+    }
     fn close<'a>(
         &mut self,
         context: &'a CallContext,
@@ -391,6 +489,21 @@ impl Runtime {
     }
     fn completed(&mut self, completed: Completion) -> (protocol::RequestId, Result<Value, Error>) {
         match completed {
+            Completion::Mcp {
+                id,
+                conversation,
+                session,
+                result,
+            } => {
+                if self
+                    .sessions
+                    .get(&conversation)
+                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                {
+                    self.interrupt(&conversation);
+                }
+                (id, result.map(|operation| json!(operation)))
+            }
             Completion::Invoked {
                 id,
                 conversation,
@@ -678,10 +791,14 @@ impl Runtime {
                     return Err(Error::limit());
                 }
                 // Always ask native, including for already-open IDs, to check trust.
-                let session = api::open(context, id, Some(true))
+                let session = api::open(context, id.clone(), Some(true))
                     .await
                     .map_err(native_error)?;
-                self.attach(context, session).await?
+                let state = self.attach(context, session).await?;
+                // Deliberate same-ID reopen revokes old answer capabilities even
+                // when the old client's unsubscribe is delayed or lost.
+                self.views.retain(|_, view| view.conversation != id);
+                state
             }
             Command::Configure {
                 conversation_id,
@@ -727,6 +844,18 @@ impl Runtime {
                     .map_err(prompt_error)?;
                 json!({"conversation_id":conversation_id,"submission_key":submission_key,"request_id":request_id})
             }
+            Command::ChangeGoal {
+                conversation_id,
+                revision,
+                change,
+            } => {
+                let request_id = self
+                    .session(&conversation_id)?
+                    .change_goal(context, revision, change)
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"request_id":request_id})
+            }
             Command::Cancel {
                 conversation_id,
                 request_id,
@@ -737,6 +866,82 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 json!({"conversation_id":conversation_id,"request_id":request_id,"cancel_requested":cancelled})
+            }
+            Command::SetMode {
+                conversation_id,
+                mode,
+            } => {
+                let configuration = self
+                    .session(&conversation_id)?
+                    .configure(
+                        context,
+                        api::ConfigurationChange {
+                            mode: Some(match mode {
+                                Mode::Build => api::Mode::Build,
+                                Mode::Plan => api::Mode::Plan,
+                            }),
+                            provider: None,
+                            model: None,
+                            reasoning: None,
+                        },
+                    )
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"mode":configuration.mode})
+            }
+            Command::DecidePlan {
+                conversation_id,
+                plan_id,
+                plan_fingerprint,
+                plan_status,
+                decision,
+            } => {
+                let request_id = self
+                    .session(&conversation_id)?
+                    .decide_plan(
+                        context,
+                        plan_id.clone(),
+                        plan_fingerprint,
+                        plan_status,
+                        decision,
+                    )
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"plan_id":plan_id,"decision":decision,"request_id":request_id})
+            }
+            Command::Answer {
+                conversation_id,
+                subscription,
+                request_id,
+                user_request_id,
+                answers,
+            } => {
+                let stale = || {
+                    Error {
+                    code: "stale_answer",
+                    message: "This question is no longer answerable from this view. Reconnect and check the current question and accepted history before answering.".into(),
+                    overlap: None,
+                }
+                };
+                let view = self.views.get(&subscription).ok_or_else(stale)?;
+                if view.conversation != conversation_id
+                    || !view.projection.matches_answer(
+                        &conversation_id,
+                        &request_id,
+                        &user_request_id,
+                    )
+                {
+                    return Err(stale());
+                }
+                // The incarnation-pinned native handle checks active execution,
+                // cancellation, exact pending ID and all answer controls atomically.
+                self.session(&conversation_id)?
+                    .answer(&request_id, &user_request_id, &answers)
+                    .map_err(|error| match error {
+                        api::SessionError::NotFound(_) | api::SessionError::Closed => stale(),
+                        _ => native_error(error),
+                    })?;
+                json!({"conversation_id":conversation_id,"subscription":subscription,"request_id":request_id,"user_request_id":user_request_id,"accepted":true})
             }
             Command::ReadEntries {
                 conversation_id,
@@ -837,6 +1042,17 @@ impl Runtime {
                     .ok_or_else(Error::not_found)?;
                 self.edits.remove(&edit_id);
                 json!({"released":true})
+            }
+            Command::McpRun { .. } => return Err(Error::invalid()), // retained by Frontend::run
+            Command::McpInspectOperation {
+                conversation_id,
+                operation_id,
+            } => {
+                json!(
+                    self.session(&conversation_id)?
+                        .mcp_inspect_operation(&operation_id)
+                        .map_err(mcp_error)?
+                )
             }
             Command::McpInventory(id) => {
                 json!(self.session(&id)?.mcp_inventory().map_err(mcp_error)?)
@@ -1091,6 +1307,11 @@ impl Frontend for StudioFrontend {
                         Ok((id, Command::Invoke {conversation_id, operation_id, name, tail})) => {
                             let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
                                 else { runtime.invoke(context, id, conversation_id, operation_id, name, tail) };
+                            match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
+                        },
+                        Ok((id, Command::McpRun { conversation_id, operation_id, name, reconnect })) => {
+                            let admission = if pending.len() >= MAX_PENDING_COMMANDS { Err(Error::limit()) }
+                                else { runtime.mcp_run(context, id, conversation_id, operation_id, name, reconnect) };
                             match admission { Ok(future) => { pending.push(future); continue; }, Err(error) => (id, Err(error)) }
                         },
                         Ok((id, Command::Close(conversation))) => {

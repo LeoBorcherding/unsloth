@@ -59,6 +59,7 @@ impl PlanDocument {
             artifact: self.identity(),
             status,
             fingerprint: self.fingerprint(),
+            markdown: Some(super::strip_frontmatter(&self.markdown).trim().to_string()),
         }
     }
 

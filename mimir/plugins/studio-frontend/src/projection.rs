@@ -44,6 +44,87 @@ fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&s
     json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":clipped})
 }
 
+const MAX_PLAN_TEXT: usize = 64 * 1024;
+fn revision(status: api::PlanStatus, fingerprint: &str) -> String {
+    format!(
+        "{}:{fingerprint}",
+        serde_json::to_value(status).unwrap().as_str().unwrap()
+    )
+}
+fn plan(value: &api::PlanArtifact) -> Value {
+    let (markdown, clipped) = prefix(&value.markdown, MAX_PLAN_TEXT);
+    json!({"id":value.id,"name":value.name,"path":value.path,"markdown":markdown,
+        "status":value.status,"revision":revision(value.status,&value.fingerprint),
+        "sections":if clipped {Vec::new()} else {value.sections.clone()},
+        "stages":if clipped {Vec::new()} else {value.stages.clone()}, "clipped":clipped,
+        "action_disabled_reason":if clipped {Some("plan_content_clipped")} else {value.action_disabled_reason.as_deref()}})
+}
+fn plan_row(id: &str, value: &api::PlanLifecycle) -> Value {
+    let (markdown, clipped) = prefix(value.markdown.as_deref().unwrap_or(""), MAX_PLAN_TEXT);
+    let unavailable = value.markdown.is_none();
+    let mut row = row(
+        id,
+        "plan",
+        if unavailable {
+            "Saved plan content unavailable."
+        } else {
+            ""
+        },
+        Some(id),
+        None,
+    );
+    row["clipped"] = json!(clipped);
+    row["plan"] = json!({"id":value.plan_id,"name":value.name,"path":"","markdown":markdown,
+        "status":value.status,"revision":revision(value.status,&value.fingerprint),"clipped":clipped,"content_unavailable":unavailable});
+    row
+}
+
+// JSON escaping can expand each byte sixfold. This aggregate text budget plus
+// bounded checklist cardinality leaves room for native state and view envelopes.
+const MAX_GOAL_TEXT: usize = 64 * 1024;
+const MAX_GOAL_REQUIREMENTS: usize = 128;
+
+fn goal_text(value: &mut Value, remaining: &mut usize, clipped: &mut bool) {
+    if let Some(text) = value.as_str() {
+        let (shown, omitted) = prefix(text, MAX_TEXT.min(*remaining));
+        *remaining -= shown.len();
+        *clipped |= omitted;
+        if omitted {
+            *value = Value::String(shown.to_string());
+        }
+    }
+}
+
+fn goal(goal: &api::GoalInfo) -> Value {
+    let mut value = serde_json::to_value(goal).expect("native goal serializes");
+    let mut remaining = MAX_GOAL_TEXT;
+    let mut clipped = false;
+    for field in ["objective", "reason", "review_gap"] {
+        goal_text(&mut value[field], &mut remaining, &mut clipped);
+    }
+    if let Some(completion) = value["completion"].as_object_mut() {
+        let checklist = completion["checklist"]
+            .as_array_mut()
+            .expect("native checklist");
+        let omitted = checklist.len().saturating_sub(MAX_GOAL_REQUIREMENTS);
+        checklist.truncate(MAX_GOAL_REQUIREMENTS);
+        clipped |= omitted > 0;
+        for entry in checklist {
+            for field in ["requirement", "evidence"] {
+                goal_text(&mut entry[field], &mut remaining, &mut clipped);
+            }
+        }
+        goal_text(&mut completion["limitations"], &mut remaining, &mut clipped);
+        if omitted > 0 {
+            completion.insert("omitted_checklist_entries".into(), json!(omitted));
+        }
+    }
+    if clipped {
+        value["display_clipped"] = json!(true);
+    }
+    value
+}
+
 pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
@@ -54,11 +135,13 @@ pub fn state(state: &api::ViewState) -> Value {
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key
         })).collect::<Vec<_>>(),
-        "plan": state.plan.as_ref().map(|plan| json!({"id": plan.id, "status": plan.status})),
-        "goal": state.goal.as_ref().map(|goal| json!({
-            "id": goal.id, "phase": goal.phase, "cause": goal.cause, "work_turns": goal.work_turns
-        })),
+        "plan": state.plan.as_ref().map(plan),
+        "action_disabled_reason": if state.active_request.is_some() || state.requests.iter().any(|request| matches!(request.status,api::RequestStatus::Queued)) {Some("busy")} else {None},
+
+        "goal": state.goal.as_ref().map(goal),
+        "goal_controls": state.goal_controls,
         "pending_user_request": state.user_request.is_some(),
+        "user_request": state.user_request,
     })
 }
 
@@ -367,33 +450,40 @@ pub fn oversized(id: &str) -> Vec<Value> {
     row["clipped"] = json!(true);
     vec![row]
 }
+/// A user-facing projection of the native receipt, not a second history entry.
+/// Its durable origin is the tool-result journal entry; live rows stay provisional.
+fn answer_row(origin: &str, entry: Option<&str>, answer: &api::AcceptedAnswer) -> Value {
+    let mut text = Text::default();
+    for response in &answer.answers {
+        if response.none_of_above {
+            text.line("None of the above");
+        } else if !response.selected_options.is_empty() {
+            text.line(&response.selected_options.join(", "));
+        }
+        if let Some(freeform) = &response.freeform_text {
+            text.line(freeform);
+        }
+    }
+    let mut row = text_row(
+        &format!("answer:{origin}"),
+        "user",
+        text,
+        entry,
+        Some(&answer.request_id),
+    );
+    row["answer"] = json!(answer);
+    row
+}
+
 pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     let id = &entry.id;
-    // Completed results already use the shared live/history budget. Never apply
-    // a second history-only fallback that discards their identities or effects.
-    if let api::DisplayItem::Message(value @ agent::Message::ToolResult(_)) = &entry.item {
-        return message(id, Some(id), None, value);
-    }
     let mut rows = match &entry.item {
         api::DisplayItem::Message(value) => message(id, Some(id), None, value),
         api::DisplayItem::BranchSummary(value) => vec![row(id, "notice", value, Some(id), None)],
         api::DisplayItem::PluginSnapshot(value) => {
             vec![row(id, "notice", &value.fallback, Some(id), None)]
         }
-        api::DisplayItem::PlanLifecycle(value) => vec![row(
-            id,
-            "notice",
-            &format!(
-                "Plan {}: {}",
-                value.name,
-                serde_json::to_value(value.status)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-            ),
-            Some(id),
-            None,
-        )],
+        api::DisplayItem::PlanLifecycle(value) => return vec![plan_row(id, value)],
         // Compaction's messages are model context, not public output.
         api::DisplayItem::Compaction(_) => vec![row(
             id,
@@ -421,9 +511,27 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
             })
             .collect(),
     };
+    if let Some(answer) = &entry.answer {
+        rows.push(answer_row(id, Some(id), answer));
+    }
+    // Completed results already use the shared live/history budget. Append their
+    // accepted answer receipt before bypassing any history-only fallback that
+    // would discard the exact tool identities, output profile or receipt.
+    if matches!(
+        &entry.item,
+        api::DisplayItem::Message(agent::Message::ToolResult(_))
+    ) {
+        return rows;
+    }
     // Bound each entry's JSON representation, including worst-case escaped text.
     // Paging still advances over every native entry; omitted output is explicit.
-    if serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES {
+    // Answer metadata is lossless within Studio's bounded three-answer controls.
+    let entry_bound = if entry.answer.is_some() {
+        384 * 1024
+    } else {
+        MAX_ENTRY_BYTES
+    };
+    if serde_json::to_vec(&rows).unwrap().len() > entry_bound {
         for row in &mut rows {
             if let Some(child) = row.get_mut("child").and_then(Value::as_object_mut) {
                 // Keep historical inspector targets even when a completion batch's
@@ -450,7 +558,7 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
                 }
             }
         }
-        if serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES {
+        if serde_json::to_vec(&rows).unwrap().len() > entry_bound {
             return oversized(id);
         }
     }
@@ -459,6 +567,8 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
 
 #[derive(Default)]
 pub struct Projection {
+    // Ephemeral identity captured by this native view, not another request store.
+    answer_target: Option<(String, String, String)>,
     blocks: HashMap<String, Text>,
     // Only running tool presentation: native identity and final output remain authoritative.
     tools: HashMap<String, (Value, String, String)>,
@@ -467,9 +577,24 @@ pub struct Projection {
     children: HashMap<String, u32>,
 }
 impl Projection {
+    pub fn matches_answer(&self, conversation: &str, request: &str, question: &str) -> bool {
+        self.answer_target
+            .as_ref()
+            .is_some_and(|(c, r, q)| c == conversation && r == request && q == question)
+    }
+    fn capture_answer(&mut self, state: &api::ViewState) {
+        self.answer_target = state
+            .active_request
+            .as_ref()
+            .zip(state.user_request.as_ref())
+            .map(|(request, question)| {
+                (state.info.id.clone(), request.clone(), question.id.clone())
+            });
+    }
     pub fn event(&mut self, event: &api::ViewEvent) -> Option<Value> {
         match &event.item {
             api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
+                self.capture_answer(&start.state);
                 self.blocks.clear();
                 self.tools.clear();
                 self.children.clear();
@@ -507,8 +632,18 @@ impl Projection {
                 }
                 Some(event)
             }
-            api::ViewItem::State(value) => Some(json!({"type":"state","state":state(value)})),
+            api::ViewItem::State(value) => {
+                self.capture_answer(value);
+                Some(json!({"type":"state","state":state(value)}))
+            }
             api::ViewItem::Completed(value) => {
+                if self
+                    .answer_target
+                    .as_ref()
+                    .is_some_and(|(_, request, _)| request == &value.request_id)
+                {
+                    self.answer_target = None;
+                }
                 let failed = value.error.is_some()
                     || matches!(
                         value.stop_reason.as_str(),
@@ -668,6 +803,10 @@ impl Projection {
             // Thinking, context projections, provider data and error diagnostics never leak.
             _ => return None,
         };
+        let mut rows = rows;
+        if let Some(answer) = &value.answer {
+            rows.push(answer_row(&id, None, answer));
+        }
         let mut event = json!({"type":"activity","rows":rows});
         if let Some(identity) = identity {
             event["child"] = identity;

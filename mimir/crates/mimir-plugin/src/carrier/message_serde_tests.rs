@@ -260,6 +260,8 @@ fn host_display_entry_json_matches_sdk_serde_exactly() {
             plan_id: "plan".into(),
             name: "Plan".into(),
             status: session::PlanStatus::ReviewPending,
+            markdown: Some("# Plan\nExact saved body.".into()),
+            fingerprint: "a".repeat(64),
         }),
         session::DisplayItem::Compaction(session::Compaction {
             trigger: session::CompactionTrigger::PlanHandoff,
@@ -293,6 +295,7 @@ fn host_display_entry_json_matches_sdk_serde_exactly() {
         let entry = session::DisplayEntry {
             id: "entry".into(),
             item,
+            answer: None,
         };
         let host = serde_json::to_vec(&entry).unwrap();
         let sdk: mimir_plugin_sdk::raw::session_control::DisplayEntry =

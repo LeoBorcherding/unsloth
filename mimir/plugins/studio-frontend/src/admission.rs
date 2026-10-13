@@ -62,7 +62,8 @@ mod tests {
         serde_json::from_value(json!({
             "info":{"id":id,"cwd":cwd,"title":null,"live":true},
             "configuration":{"provider":null,"model":null,"reasoning":null,"mode":"build"},
-            "active_request":null,"requests":[],"plan":null,"goal":null,"user_request":null
+            "active_request":null,"requests":[],"plan":null,"goal":null,"user_request":null,
+            "goal_controls":{"revision":"fixture-revision","actions":[]}
         }))
         .unwrap()
     }

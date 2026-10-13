@@ -364,6 +364,8 @@ pub(super) fn display_entry(
                 plan_id: lifecycle.artifact.plan_id.clone(),
                 name: lifecycle.artifact.display_name.clone(),
                 status: super::plan_status(lifecycle.status),
+                markdown: lifecycle.markdown.clone(),
+                fingerprint: lifecycle.fingerprint.clone(),
             })
         }
         SessionDisplayItem::Compaction(compaction) => {
@@ -402,9 +404,16 @@ pub(super) fn display_entry(
             api::DisplayItem::PluginSnapshot(plugin_snapshot(snapshot))
         }
     };
+    let answer = match &entry.item {
+        SessionDisplayItem::Message(Message::ToolResult(result)) => {
+            super::accepted_answer(&result.tool_name, &result.details)
+        }
+        _ => None,
+    };
     Ok(api::DisplayEntry {
         id: entry.entry_id.clone(),
         item,
+        answer,
     })
 }
 

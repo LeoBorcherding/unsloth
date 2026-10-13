@@ -1381,6 +1381,7 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
                     artifact: artifact.clone(),
                     status: PlanLifecycleStatus::SavedStopped,
                     fingerprint: String::new(),
+                    markdown: None,
                 }),
             ],
         )
@@ -1447,6 +1448,7 @@ async fn accepted_plan_lifecycle_follows_actual_run_outcomes_without_a_frontend(
             artifact: artifact.clone(),
             status: Status::Accepted,
             fingerprint: String::new(),
+            markdown: None,
         })
         .await
         .unwrap();

@@ -124,14 +124,75 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
         running_configuration: None,
         active_request: None,
         requests: Vec::new(),
-        plan: plan.map(|plan| api::PlanSummary {
+        plan: plan.map(|plan| api::PlanArtifact {
             id: plan.into(),
             name: plan.into(),
+            path: String::new(),
+            markdown: String::new(),
+            sections: Vec::new(),
+            stages: Vec::new(),
             status: api::PlanStatus::ReviewPending,
+            fingerprint: String::new(),
+            action_disabled_reason: None,
         }),
         goal: None,
+        goal_controls: api::GoalControls {
+            revision: "test".into(),
+            actions: vec![],
+        },
         user_request: None,
     }
+}
+
+#[test]
+fn durable_goal_start_boundary_announces_native_state_after_input_acceptance() {
+    let delivery = SessionDelivery::default();
+    let mut reader = delivery.view_reader_at_head();
+    observe(
+        &delivery,
+        source(ROOT, None),
+        SessionEvent::Turn(TurnEvent::InputAccepted {
+            visible_text: "goal objective".into(),
+        }),
+    );
+    while reader.try_read().is_some() {}
+    // The runner emits ExecutionStarted only after flushing initial goal changes.
+    // Started/InputAccepted can have been consumed before that durable boundary.
+    observe(
+        &delivery,
+        source(ROOT, None),
+        SessionEvent::Run(RunEvent::ExecutionStarted(
+            mimir_agent::ExecutionController::new(None).snapshot(),
+        )),
+    );
+    let mut seen_state = false;
+    while let Some((_, record)) = reader.try_read() {
+        seen_state |= matches!(record, Record::State);
+    }
+    assert!(
+        seen_state,
+        "durable goal startup must wake state readers while the provider remains pending"
+    );
+}
+
+#[test]
+fn durable_goal_round_boundary_announces_state_before_provider_output() {
+    let delivery = SessionDelivery::default();
+    let mut reader = delivery.view_reader_at_head();
+    // New goal-round changes are flushed before Turn::Started. Response::Started
+    // waits for semantic provider output, potentially indefinitely.
+    observe(
+        &delivery,
+        source(ROOT, None),
+        SessionEvent::Turn(TurnEvent::Started { turn: 2 }),
+    );
+    let records = drain(&mut reader);
+    assert_eq!(records.last().map(String::as_str), Some("state"));
+    assert_eq!(
+        records.len(),
+        2,
+        "turn observation precedes the state wakeup"
+    );
 }
 
 /// A view child's full details.
@@ -268,6 +329,7 @@ fn a_cut_inside_a_streaming_response_waits_for_that_response() {
         drain(&mut reader),
         [
             "root-session model_response_started None None",
+            "state",
             "root-session text_delta None None",
             "example.plugin tool_started None None",
             "root-session text_delta None None",
@@ -352,6 +414,7 @@ fn settlement_publishes_state_then_the_final_cut_and_close_ends_readers() {
         drain(&mut reader),
         [
             "root-session model_response_started Some(\"prompt-1\") None",
+            "state",
             "state",
             "cut Root Some(\"final\") []",
             "completed prompt-1",
@@ -828,9 +891,15 @@ async fn a_recovering_view_announces_pending_questions_and_approvals() {
     );
 
     assert!(controller.answer_user_request(
+        None,
         &request.id,
         mimir_tools::ask_user::AskUserResponse {
-            answers: Vec::new()
+            answers: vec![mimir_tools::ask_user::AskUserAnswer {
+                question_id: "path".into(),
+                selected_options: Vec::new(),
+                freeform_text: Some("src".into()),
+                none_of_above: false,
+            }]
         }
     ));
     drop(wait);
@@ -1249,6 +1318,7 @@ async fn branched_controller(
                             ),
                             status: mimir_memory::PlanLifecycleStatus::ReviewPending,
                             fingerprint: "0".repeat(64),
+                            markdown: None,
                         }),
                     ],
                 )

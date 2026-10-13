@@ -6,6 +6,7 @@ fn event(value: observed::Event, sequence: u64) -> api::ViewEvent {
         item: api::ViewItem::Observation(api::ViewObservation {
             request_id: Some("request".into()),
             child_attempt: None,
+            answer: None,
             observation: observed::Observation {
                 sequence,
                 source: observed::Source {
