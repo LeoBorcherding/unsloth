@@ -51,8 +51,20 @@ impl FileChangeProfile {
 pub struct FileChangeFile {
     pub path: String,
     pub status: FileChangeStatus,
-    pub additions: u64,
-    pub deletions: u64,
+    /// Supplied total counts. None means unavailable, never zero.
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    #[serde(default)]
+    pub binary: bool,
+    /// The producer supplied only a partial record of the change.
+    #[serde(default)]
+    pub partial: bool,
+    /// The producer clipped retained diff content.
+    #[serde(default)]
+    pub truncated: bool,
+    /// No textual diff is available (independently of counts).
+    #[serde(default)]
+    pub unavailable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacements: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,8 +107,12 @@ impl FileChangeFile {
         Self {
             path: path.into(),
             status,
-            additions: u64::try_from(additions).unwrap_or(u64::MAX),
-            deletions: u64::try_from(deletions).unwrap_or(u64::MAX),
+            additions: Some(u64::try_from(additions).unwrap_or(u64::MAX)),
+            deletions: Some(u64::try_from(deletions).unwrap_or(u64::MAX)),
+            binary: false,
+            partial: false,
+            truncated: false,
+            unavailable: false,
             replacements,
             complete,
             hunks,
@@ -431,6 +447,43 @@ mod tests {
         let serialized = serde_json::to_value(&file).expect("file change should serialize");
         assert!(serialized.get("complete").is_some());
         assert!(serialized.get("hunks").is_none());
+    }
+
+    #[test]
+    fn persisted_legacy_counts_and_explicit_availability_round_trip() {
+        let legacy = serde_json::json!({"output_profile": {"profile":"file_change", "files":[{
+            "path":"exact/file.rs", "status":"updated", "additions":2, "deletions":1,
+            "hunks":[{"lines":[{"kind":"added", "content":"reported", "new_line":3}]}]
+        }]}, "generic":"preserved"});
+        let ToolOutputProfile::FileChange(profile) =
+            ToolOutputProfile::from_details(&legacy).unwrap()
+        else {
+            panic!("file change")
+        };
+        let file = &profile.files[0];
+        assert_eq!(file.additions, Some(2));
+        assert_eq!(file.deletions, Some(1));
+        assert!(!(file.binary || file.partial || file.truncated || file.unavailable));
+        let explicit = serde_json::json!({"output_profile": {"profile":"file_change", "files":[{
+            "path":"asset.bin", "status":"updated", "additions":null, "deletions":null,
+            "binary":true, "partial":true, "truncated":true, "unavailable":true
+        }]}, "generic":"preserved"});
+        let restored = ToolOutputProfile::from_details(&explicit).unwrap();
+        let ToolOutputProfile::FileChange(profile) = &restored else {
+            panic!("file change")
+        };
+        assert_eq!(profile.files[0].additions, None);
+        assert_eq!(profile.files[0].deletions, None);
+        assert!(
+            profile.files[0].binary
+                && profile.files[0].partial
+                && profile.files[0].truncated
+                && profile.files[0].unavailable
+        );
+        let mut details = explicit.clone();
+        restored.write_to_details(&mut details);
+        assert_eq!(details["generic"], "preserved");
+        assert_eq!(ToolOutputProfile::from_details(&details), Some(restored));
     }
 
     #[test]

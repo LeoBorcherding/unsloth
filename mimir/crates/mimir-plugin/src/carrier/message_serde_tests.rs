@@ -146,6 +146,23 @@ fn host_message_json_matches_sdk_serde_exactly() {
             content: wit::MessageContent::Text("system".into()),
         }),
         wit::Message::ToolResult(wit::ToolResultMessage {
+            output_profile: Some(display::ToolOutputProfile::FileChange(
+                display::FileChangeProfile {
+                    files: vec![display::FileChangeFile {
+                        path: "exact/é.bin".into(),
+                        status: "updated".into(),
+                        additions: None,
+                        deletions: Some(3),
+                        replacements: None,
+                        binary: true,
+                        partial: true,
+                        truncated: true,
+                        unavailable: true,
+                        complete: None,
+                        hunks: vec![],
+                    }],
+                },
+            )),
             invocation_id: Some("invocation".into()),
             presentation: Some(presentation()),
             display_content: vec![

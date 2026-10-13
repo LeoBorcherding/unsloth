@@ -251,8 +251,12 @@ pub(super) fn record_runtime_observation_with(
             .iter()
             .filter(|file| {
                 file.status != mimir_tools::FileChangeStatus::Updated
-                    || file.additions > 0
-                    || file.deletions > 0
+                    || file.additions != Some(0)
+                    || file.deletions != Some(0)
+                    || file.binary
+                    || file.partial
+                    || file.truncated
+                    || file.unavailable
             })
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
@@ -647,12 +651,16 @@ mod tests {
     fn file_change_observation_uses_typed_profile() {
         let result = ToolResult::success("updated").with_output_profile(
             ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                binary: false,
+                partial: false,
+                truncated: false,
+                unavailable: false,
                 complete: None,
 
                 path: "src/lib.rs".to_string(),
                 status: FileChangeStatus::Updated,
-                additions: 2,
-                deletions: 1,
+                additions: Some(2),
+                deletions: Some(1),
                 replacements: Some(1),
                 hunks: Vec::new(),
             })),
@@ -714,12 +722,16 @@ mod tests {
             .expect("agent should build");
         let change = ToolResult::success("updated").with_output_profile(
             ToolOutputProfile::FileChange(FileChangeProfile::single(FileChangeFile {
+                binary: false,
+                partial: false,
+                truncated: false,
+                unavailable: false,
                 complete: None,
 
                 path: "src/lib.rs".to_string(),
                 status: FileChangeStatus::Updated,
-                additions: 1,
-                deletions: 0,
+                additions: Some(1),
+                deletions: Some(0),
                 replacements: Some(1),
                 hunks: Vec::new(),
             })),
@@ -800,11 +812,15 @@ mod tests {
         let rewrite = |additions, status| {
             ToolResult::success("updated").with_output_profile(ToolOutputProfile::FileChange(
                 FileChangeProfile::single(FileChangeFile {
+                    binary: false,
+                    partial: false,
+                    truncated: false,
+                    unavailable: false,
                     complete: None,
                     path: "src/lib.rs".to_string(),
                     status,
-                    additions,
-                    deletions: 0,
+                    additions: Some(additions),
+                    deletions: Some(0),
                     replacements: None,
                     hunks: Vec::new(),
                 }),

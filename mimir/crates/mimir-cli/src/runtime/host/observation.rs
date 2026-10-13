@@ -645,100 +645,6 @@ pub(super) fn guest_tool_presentation(
     crate::agent::guest_presentation_codec::presentation_to_wit(presentation)
 }
 
-pub(super) fn guest_tool_output_profile(
-    profile: &mimir_tools::ToolOutputProfile,
-) -> mimir_plugin::session_observation::ToolOutputProfile {
-    use mimir_plugin::session_observation as guest;
-    use mimir_tools::ToolOutputProfile;
-
-    match profile {
-        ToolOutputProfile::Generic => guest::ToolOutputProfile::Generic,
-        ToolOutputProfile::FileRead(profile) => {
-            guest::ToolOutputProfile::FileRead(guest::FileReadProfile {
-                files: profile
-                    .files
-                    .iter()
-                    .map(|file| guest::FileReadEntry {
-                        path: file.path.clone(),
-                        start_line: file.start_line,
-                        end_line: file.end_line,
-                        total_lines: file.total_lines,
-                        lines_returned: file.lines_returned,
-                        requested_start_line: file.requested_start_line,
-                        requested_end_line: file.requested_end_line,
-                        content_fingerprint: file.content_fingerprint.clone(),
-                    })
-                    .collect(),
-                content_fingerprint: profile.content_fingerprint.clone(),
-            })
-        }
-        ToolOutputProfile::FileChange(profile) => {
-            guest::ToolOutputProfile::FileChange(guest::FileChangeProfile {
-                files: profile
-                    .files
-                    .iter()
-                    .map(|file| guest::FileChangeFile {
-                        path: file.path.clone(),
-                        status: match file.status {
-                            mimir_tools::FileChangeStatus::Created => "created",
-                            mimir_tools::FileChangeStatus::Updated => "updated",
-                            mimir_tools::FileChangeStatus::Deleted => "deleted",
-                        }
-                        .to_string(),
-                        additions: file.additions,
-                        deletions: file.deletions,
-                        replacements: file.replacements,
-                        complete: file.complete.as_ref().map(|complete| {
-                            guest::FileChangeContents {
-                                old_text: complete.old_text.clone(),
-                                new_text: complete.new_text.clone(),
-                            }
-                        }),
-                        hunks: file
-                            .hunks
-                            .iter()
-                            .map(|hunk| guest::FileChangeHunk {
-                                lines: hunk
-                                    .lines
-                                    .iter()
-                                    .map(|line| guest::FileChangeLine {
-                                        old_line: line.old_line,
-                                        new_line: line.new_line,
-                                        kind: match line.kind {
-                                            mimir_tools::FileChangeLineKind::Context => "context",
-                                            mimir_tools::FileChangeLineKind::Added => "added",
-                                            mimir_tools::FileChangeLineKind::Removed => "removed",
-                                        }
-                                        .to_string(),
-                                        content: line.content.clone(),
-                                    })
-                                    .collect(),
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-            })
-        }
-        ToolOutputProfile::Retrieval(profile) => {
-            guest::ToolOutputProfile::Retrieval(guest::RetrievalProfile {
-                subject: profile.subject.clone(),
-                total: profile.total,
-                shown: profile.shown,
-                anchors: profile
-                    .anchors
-                    .iter()
-                    .map(|anchor| guest::RetrievalAnchor {
-                        label: anchor.label.clone(),
-                        read_path: anchor.read_path.clone(),
-                        start_line: anchor.start_line,
-                        end_line: anchor.end_line,
-                    })
-                    .collect(),
-            })
-        }
-    }
-}
-
 pub(super) fn guest_finished_tool(
     finished: &mimir_agent::FinishedTool,
 ) -> mimir_plugin::session_observation::ToolFinished {
@@ -750,7 +656,9 @@ pub(super) fn guest_finished_tool(
         model_output: finished.model_result.clone(),
         is_error: finished.is_error,
         details_json: json_value(&finished.details),
-        output_profile: guest_tool_output_profile(&finished.output_profile),
+        output_profile: crate::agent::guest_presentation_codec::output_profile_to_wit(
+            &finished.output_profile,
+        ),
         presentation: guest_tool_presentation(&finished.presentation),
         invocation_id: finished.invocation_id.clone(),
         display_content: finished
