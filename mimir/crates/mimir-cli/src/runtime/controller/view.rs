@@ -998,10 +998,17 @@ impl PublicView {
                 if self.lifecycle_only && !lifecycle_observation(&guest.event) {
                     return Ok(None);
                 }
+                let answer = match &observation.event {
+                    mimir_agent::SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool)) => {
+                        super::plugin::accepted_answer(&tool.name, &tool.details)
+                    }
+                    _ => None,
+                };
                 api::ViewItem::Observation(api::ViewObservation {
                     request_id: request,
                     child_attempt: attempt,
                     observation: guest,
+                    answer,
                 })
             }
             Record::Display(text) => {

@@ -5,6 +5,8 @@ mod access_tests;
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod answer_tests;
+#[cfg(test)]
 mod catalog_tests;
 #[cfg(test)]
 mod retirement_tests;
@@ -675,7 +677,12 @@ impl PluginSession for SessionAccess {
         Ok(configuration(&selected))
     }
 
-    fn answer(&self, request_id: &str, answers: Vec<api::Answer>) -> Result<(), SessionError> {
+    fn answer(
+        &self,
+        request_id: &str,
+        user_request_id: &str,
+        answers: Vec<api::Answer>,
+    ) -> Result<(), SessionError> {
         let controller = self.controller()?;
         let response = mimir_tools::ask_user::AskUserResponse {
             answers: answers
@@ -688,8 +695,21 @@ impl PluginSession for SessionAccess {
                 })
                 .collect(),
         };
+        let pending = controller
+            .user_requests
+            .lock()
+            .expect("session question state mutex poisoned")
+            .as_ref()
+            .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
+            .filter(|pending| pending.id == user_request_id)
+            .ok_or_else(|| {
+                SessionError::NotFound("question request is no longer pending".into())
+            })?;
+        mimir_tools::ask_user::validate_response(&pending.questions, &response).map_err(|_| {
+            SessionError::Invalid("answer does not match pending question controls".into())
+        })?;
         controller
-            .answer_user_request(request_id, response)
+            .answer_user_request(Some(request_id), user_request_id, response)
             .then_some(())
             .ok_or_else(|| SessionError::NotFound("question request is no longer pending".into()))
     }
@@ -706,6 +726,39 @@ impl PluginSession for SessionAccess {
             controller.cancel();
         }
     }
+}
+
+/// Public answer metadata comes from the native waiter's retained correlation
+/// and structured response, not the tool's final success status. A later listener
+/// failure or Stop can mark the result as an error without undoing acceptance.
+/// Never expose private details.
+pub(super) fn accepted_answer(
+    name: &str,
+    details: &serde_json::Value,
+) -> Option<api::AcceptedAnswer> {
+    if name != mimir_tools::tool_names::ASK_USER {
+        return None;
+    }
+    let request_id = details.get("ask_user_active_request_id")?.as_str()?;
+    let user_request_id = details.get("ask_user_request_id")?.as_str()?;
+    if request_id.is_empty() || user_request_id.is_empty() {
+        return None;
+    }
+    let response = mimir_tools::ask_user::AskUserResponse::from_details(details)?;
+    Some(api::AcceptedAnswer {
+        request_id: request_id.into(),
+        user_request_id: user_request_id.into(),
+        answers: response
+            .answers
+            .into_iter()
+            .map(|answer| api::Answer {
+                question_id: answer.question_id,
+                selected_options: answer.selected_options,
+                freeform_text: answer.freeform_text,
+                none_of_above: answer.none_of_above,
+            })
+            .collect(),
+    })
 }
 
 const MAX_SUBMISSION_KEY_BYTES: usize = 256;

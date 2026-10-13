@@ -93,6 +93,14 @@ fn native_error(error: api::SessionError) -> Error {
             "This command requires a connected native model.",
         ),
         api::SessionError::Invalid(message)
+            if message == "answer does not match pending question controls" =>
+        {
+            (
+                "invalid_answer",
+                "Answer every current question once using its available options or freeform text.",
+            )
+        }
+        api::SessionError::Invalid(message)
             if message == "requested project trust conflicts with the live session" =>
         {
             (
@@ -678,10 +686,14 @@ impl Runtime {
                     return Err(Error::limit());
                 }
                 // Always ask native, including for already-open IDs, to check trust.
-                let session = api::open(context, id, Some(true))
+                let session = api::open(context, id.clone(), Some(true))
                     .await
                     .map_err(native_error)?;
-                self.attach(context, session).await?
+                let state = self.attach(context, session).await?;
+                // Deliberate same-ID reopen revokes old answer capabilities even
+                // when the old client's unsubscribe is delayed or lost.
+                self.views.retain(|_, view| view.conversation != id);
+                state
             }
             Command::Configure {
                 conversation_id,
@@ -779,6 +791,40 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 json!({"conversation_id":conversation_id,"plan_id":plan_id,"decision":decision,"request_id":request_id})
+            }
+            Command::Answer {
+                conversation_id,
+                subscription,
+                request_id,
+                user_request_id,
+                answers,
+            } => {
+                let stale = || {
+                    Error {
+                    code: "stale_answer",
+                    message: "This question is no longer answerable from this view. Reconnect and check the current question and accepted history before answering.".into(),
+                    overlap: None,
+                }
+                };
+                let view = self.views.get(&subscription).ok_or_else(stale)?;
+                if view.conversation != conversation_id
+                    || !view.projection.matches_answer(
+                        &conversation_id,
+                        &request_id,
+                        &user_request_id,
+                    )
+                {
+                    return Err(stale());
+                }
+                // The incarnation-pinned native handle checks active execution,
+                // cancellation, exact pending ID and all answer controls atomically.
+                self.session(&conversation_id)?
+                    .answer(&request_id, &user_request_id, &answers)
+                    .map_err(|error| match error {
+                        api::SessionError::NotFound(_) | api::SessionError::Closed => stale(),
+                        _ => native_error(error),
+                    })?;
+                json!({"conversation_id":conversation_id,"subscription":subscription,"request_id":request_id,"user_request_id":user_request_id,"accepted":true})
             }
             Command::ReadEntries {
                 conversation_id,
