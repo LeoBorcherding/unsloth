@@ -13,6 +13,12 @@ use super::{Result, TransportError};
 
 pub(crate) const CASSETTE_VERSION: u32 = 1;
 
+// The manifest uses the canonical fixture location. At runtime this one
+// recognizer is rooted at env::temp_dir(), preserving its fixture families and
+// bijective identity policy without normalizing other directories or content.
+const SANDBOX_ROOT_PATTERN: &str =
+    r"/tmp/mimir-(?:repository|recording|replay)(?:-[A-Za-z0-9._-]+)?";
+
 /// Matching and sanitization policy shared by recording and replay.
 #[derive(Clone, Debug)]
 pub struct TransportOptions {
@@ -57,10 +63,7 @@ impl Default for TransportOptions {
             lane_header: "x-mimir-cassette-lane".into(),
             normalization_rules: vec![
                 NormalizationRule::new("provider-id", r"\b(?:resp|msg|call|fc)_[A-Za-z0-9]{20,}\b"),
-                NormalizationRule::new(
-                    "sandbox-root",
-                    r"/tmp/mimir-(?:repository|recording|replay)(?:-[A-Za-z0-9._-]+)?",
-                ),
+                NormalizationRule::new("sandbox-root", SANDBOX_ROOT_PATTERN),
             ],
         }
     }
@@ -252,12 +255,31 @@ struct LaneValues {
 
 impl Normalizer {
     pub fn new(rules: &[NormalizationRule]) -> Result<Self> {
+        Self::with_temp_dir(rules, &std::env::temp_dir())
+    }
+
+    fn with_temp_dir(rules: &[NormalizationRule], temp_dir: &std::path::Path) -> Result<Self> {
         let rules = rules
             .iter()
             .map(|rule| {
+                let pattern = if rule.name == "sandbox-root"
+                    && rule.pattern == SANDBOX_ROOT_PATTERN
+                    && rule.replacement.is_none()
+                {
+                    let root = temp_dir.to_string_lossy();
+                    format!(
+                        "{}/{}",
+                        regex::escape(root.trim_end_matches('/')),
+                        SANDBOX_ROOT_PATTERN.strip_prefix("/tmp/").unwrap(),
+                    )
+                } else {
+                    rule.pattern.clone()
+                };
                 Ok(CompiledRule {
                     name: rule.name.clone(),
-                    regex: Regex::new(&rule.pattern).map_err(|error| {
+                    // Match and retain the real path, rather than rewriting it
+                    // to /tmp: restored tool arguments must access the sandbox.
+                    regex: Regex::new(&pattern).map_err(|error| {
                         TransportError::Configuration(format!(
                             "invalid normalization rule {:?}: {error}",
                             rule.name
@@ -903,6 +925,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_normalization_uses_actual_fixture_temp_root() {
+        let rules = TransportOptions::default().normalization_rules;
+        for family in ["repository", "recording", "replay"] {
+            let root = std::env::temp_dir().join(format!("mimir-{family}-fixture"));
+            let path = root.join("project/file.txt").display().to_string();
+            let mut normalizer = Normalizer::new(&rules).unwrap();
+            let request =
+                serde_json::json!({"path": path, "prompt": "ordinary prompt"}).to_string();
+            let scrubbed = normalizer
+                .scrub_request("lane", request.as_bytes())
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&scrubbed).unwrap();
+            assert_eq!(value["path"], "<sandbox-root:1>/project/file.txt");
+            assert_eq!(value["prompt"], "ordinary prompt");
+            let restored = normalizer
+                .restore_response("lane", b"<sandbox-root:1>/project/file.txt")
+                .unwrap();
+            assert_eq!(String::from_utf8(restored).unwrap(), path);
+        }
+    }
+
+    #[test]
+    fn fixture_root_relocation_preserves_manifest_bijection_and_restored_paths() {
+        let options = TransportOptions::default();
+        assert_eq!(manifests(&options)[1].name, "sandbox-root");
+        assert_eq!(
+            manifests(&options)[1].pattern,
+            r"/tmp/mimir-(?:repository|recording|replay)(?:-[A-Za-z0-9._-]+)?"
+        );
+        assert!(manifests(&options)[1].replacement.is_none());
+        let mut recording =
+            Normalizer::with_temp_dir(&options.normalization_rules, std::path::Path::new("/tmp"))
+                .unwrap();
+        let mut replay = Normalizer::with_temp_dir(
+            &options.normalization_rules,
+            std::path::Path::new("/mnt/storage/task[237]+/tmp/"),
+        )
+        .unwrap();
+        let recorded = recording.scrub("lane", b"/tmp/mimir-recording-a/file /tmp/mimir-recording-b/file /tmp/mimir-recording-a/file").unwrap();
+        let actual = replay.scrub("lane", b"/mnt/storage/task[237]+/tmp/mimir-replay-x/file /mnt/storage/task[237]+/tmp/mimir-replay-y/file /mnt/storage/task[237]+/tmp/mimir-replay-x/file").unwrap();
+        assert_eq!(actual, recorded);
+        assert_eq!(
+            String::from_utf8(actual.clone()).unwrap(),
+            "<sandbox-root:1>/file <sandbox-root:2>/file <sandbox-root:1>/file"
+        );
+        let restored = replay.restore_response("lane", &recorded).unwrap();
+        assert_eq!(
+            String::from_utf8(restored).unwrap(),
+            "/mnt/storage/task[237]+/tmp/mimir-replay-x/file /mnt/storage/task[237]+/tmp/mimir-replay-y/file /mnt/storage/task[237]+/tmp/mimir-replay-x/file"
+        );
+        let other_lane = replay
+            .scrub("other", b"/mnt/storage/task[237]+/tmp/mimir-replay-y/file")
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(other_lane).unwrap(),
+            "<sandbox-root:1>/file"
+        );
+    }
+
+    #[test]
+    fn fixture_root_relocation_does_not_normalize_other_roots_or_custom_rules() {
+        let rules = TransportOptions::default().normalization_rules;
+        let root = std::path::Path::new("/mnt/storage/task[237]+/tmp");
+        let mut normalizer = Normalizer::with_temp_dir(&rules, root).unwrap();
+        let unchanged = b"ordinary prompt /mnt/storage/task[237]+/tmp/project/file /mnt/storage/task[237]+/tmp/mimir-production/file /mnt/storage/task237/tmp/mimir-replay-x/file /mnt/storage/other/tmp/mimir-replay-x/file /tmp/mimir-replay-x/file mimir-replay-x /mnt/storage/task[237]+/tmp-sibling/mimir-replay-x";
+        assert_eq!(normalizer.scrub("lane", unchanged).unwrap(), unchanged);
+        let rules = [NormalizationRule::new(
+            "sandbox-root",
+            r"/explicit/sandbox-[0-9]+",
+        )];
+        let mut normalizer = Normalizer::with_temp_dir(&rules, root).unwrap();
+        assert_eq!(
+            normalizer
+                .scrub(
+                    "lane",
+                    b"/explicit/sandbox-17 /mnt/storage/task[237]+/tmp/mimir-replay-x"
+                )
+                .unwrap(),
+            b"<sandbox-root:1> /mnt/storage/task[237]+/tmp/mimir-replay-x"
+        );
+    }
+
+    #[test]
     fn normalizes_ids_bijectively_and_scrubs_nested_base64() {
         let mut normalizer =
             Normalizer::new(&TransportOptions::default().normalization_rules).unwrap();
@@ -1162,7 +1267,9 @@ mod tests {
             .push(NormalizationRule::new("child-handle", r"child-\d+"));
         let provider_recorded = "resp_abcdefghijklmnopqrstuvwxyz123456";
         let provider_replay = "resp_zyxwvutsrqponmlkjihgfedcba654321";
-        let mut recording = Normalizer::new(&options.normalization_rules).unwrap();
+        let mut recording =
+            Normalizer::with_temp_dir(&options.normalization_rules, std::path::Path::new("/tmp"))
+                .unwrap();
         let expected_request = recording
             .scrub_request(
                 "lane",
@@ -1180,7 +1287,9 @@ mod tests {
             )
             .unwrap();
 
-        let mut replay = Normalizer::new(&options.normalization_rules).unwrap();
+        let mut replay =
+            Normalizer::with_temp_dir(&options.normalization_rules, std::path::Path::new("/tmp"))
+                .unwrap();
         let actual_request = replay
             .scrub_request(
                 "lane",

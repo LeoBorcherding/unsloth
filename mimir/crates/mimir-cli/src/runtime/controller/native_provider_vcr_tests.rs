@@ -336,7 +336,12 @@ async fn implement_plan(
     assert_eq!(lifecycle.status, PlanLifecycleStatus::ReviewPending);
     let mut statuses = vec![lifecycle.status];
     let request_id = controller
-        .decide_plan(&lifecycle.artifact.plan_id, PlanDecision::Implement)
+        .decide_plan(
+            &lifecycle.artifact.plan_id,
+            &lifecycle.fingerprint,
+            lifecycle.status,
+            PlanDecision::Implement,
+        )
         .await?
         .ok_or("implement decision did not start work")?;
     statuses.push(PlanLifecycleStatus::Accepted);
@@ -640,6 +645,7 @@ async fn exercise_goal(
                 duration: None,
             },
             Some(RunInput::new(GOAL)),
+            None,
         )
         .await?;
     let request_id = started.request_id.ok_or("the goal did not start a run")?;

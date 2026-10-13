@@ -96,11 +96,14 @@ enum Action {
     Answer {
         handle: String,
         request: String,
+        user_request: String,
         answers: Vec<api::Answer>,
     },
     DecidePlan {
         handle: String,
         plan: String,
+        fingerprint: String,
+        status: api::PlanStatus,
         decision: api::PlanDecision,
     },
     AttachMcp {
@@ -291,18 +294,21 @@ impl Fixture {
                 Action::Answer {
                     handle,
                     request,
+                    user_request,
                     answers,
                 } => {
-                    self.session(&handle)?.answer(&request, &answers)?;
+                    self.session(&handle)?.answer(&request, &user_request, &answers)?;
                     json!(true)
                 }
                 Action::DecidePlan {
                     handle,
                     plan,
+                    fingerprint,
+                    status,
                     decision,
                 } => json!(
                     self.session(&handle)?
-                        .decide_plan(context, plan, decision)
+                        .decide_plan(context, plan, fingerprint, status, decision)
                         .await?
                 ),
                 Action::AttachMcp { handle, servers } => {

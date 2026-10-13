@@ -5,6 +5,8 @@ mod access_tests;
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod answer_tests;
+#[cfg(test)]
 mod catalog_tests;
 #[cfg(test)]
 mod retirement_tests;
@@ -398,15 +400,42 @@ impl PluginSession for SessionAccess {
     async fn decide_plan(
         &self,
         plan_id: String,
+        fingerprint: String,
+        status: api::PlanStatus,
         decision: api::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
+        use mimir_memory::PlanLifecycleStatus as Status;
+        let status = match status {
+            api::PlanStatus::ReviewPending => Status::ReviewPending,
+            api::PlanStatus::SavedStopped => Status::SavedStopped,
+            api::PlanStatus::Accepted => Status::Accepted,
+            api::PlanStatus::Implementing => Status::Implementing,
+            api::PlanStatus::Completed => Status::Completed,
+            api::PlanStatus::Abandoned => Status::Abandoned,
+        };
         self.controller()?
-            .decide_plan(&plan_id, decision)
+            .decide_plan(&plan_id, &fingerprint, status, decision)
             .await
-            .map_err(SessionError::Failed)
+            .map_err(|error| match error.as_str() {
+                message
+                    if message.contains("already active") || message.contains("already queued") =>
+                {
+                    SessionError::Busy(error)
+                }
+                "the selected plan is no longer current"
+                | "the selected plan has changed"
+                | "the selected plan has already been decided"
+                | "the selected plan has finished"
+                | "plan file is missing" => SessionError::Invalid(error),
+                _ => SessionError::Failed(error),
+            })
     }
 
-    async fn change_goal(&self, change: api::GoalChange) -> Result<Option<String>, SessionError> {
+    async fn change_goal(
+        &self,
+        revision: String,
+        change: api::GoalChange,
+    ) -> Result<Option<String>, SessionError> {
         use super::goals::GoalCommandError;
         use crate::commands::GoalCommand;
         let duration = |seconds: Option<u64>| {
@@ -448,23 +477,15 @@ impl PluginSession for SessionAccess {
             api::GoalChange::Clear => (GoalCommand::Clear, None),
         };
         let controller = self.controller()?;
-        if matches!(
-            command,
-            GoalCommand::Start { .. } | GoalCommand::Resume { .. }
-        ) && !controller.has_agent().await
-        {
-            return Err(SessionError::Invalid(
-                "connect a model before running a goal".into(),
-            ));
-        }
         controller
-            .execute_goal(command, input)
+            .execute_goal(command, input, Some(&revision))
             .await
             .map(|result| result.request_id)
             .map_err(|error| match error {
                 GoalCommandError::Busy(message) => SessionError::Busy(message),
                 GoalCommandError::Closed => SessionError::Closed,
                 GoalCommandError::Invalid(message) => SessionError::Invalid(message.into()),
+                GoalCommandError::Refused(message) => SessionError::Invalid(message),
                 GoalCommandError::Failed(message) => SessionError::Failed(message),
             })
     }
@@ -679,7 +700,12 @@ impl PluginSession for SessionAccess {
         Ok(configuration(&selected))
     }
 
-    fn answer(&self, request_id: &str, answers: Vec<api::Answer>) -> Result<(), SessionError> {
+    fn answer(
+        &self,
+        request_id: &str,
+        user_request_id: &str,
+        answers: Vec<api::Answer>,
+    ) -> Result<(), SessionError> {
         let controller = self.controller()?;
         let response = mimir_tools::ask_user::AskUserResponse {
             answers: answers
@@ -692,8 +718,21 @@ impl PluginSession for SessionAccess {
                 })
                 .collect(),
         };
+        let pending = controller
+            .user_requests
+            .lock()
+            .expect("session question state mutex poisoned")
+            .as_ref()
+            .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
+            .filter(|pending| pending.id == user_request_id)
+            .ok_or_else(|| {
+                SessionError::NotFound("question request is no longer pending".into())
+            })?;
+        mimir_tools::ask_user::validate_response(&pending.questions, &response).map_err(|_| {
+            SessionError::Invalid("answer does not match pending question controls".into())
+        })?;
         controller
-            .answer_user_request(request_id, response)
+            .answer_user_request(Some(request_id), user_request_id, response)
             .then_some(())
             .ok_or_else(|| SessionError::NotFound("question request is no longer pending".into()))
     }
@@ -710,6 +749,39 @@ impl PluginSession for SessionAccess {
             controller.cancel();
         }
     }
+}
+
+/// Public answer metadata comes from the native waiter's retained correlation
+/// and structured response, not the tool's final success status. A later listener
+/// failure or Stop can mark the result as an error without undoing acceptance.
+/// Never expose private details.
+pub(super) fn accepted_answer(
+    name: &str,
+    details: &serde_json::Value,
+) -> Option<api::AcceptedAnswer> {
+    if name != mimir_tools::tool_names::ASK_USER {
+        return None;
+    }
+    let request_id = details.get("ask_user_active_request_id")?.as_str()?;
+    let user_request_id = details.get("ask_user_request_id")?.as_str()?;
+    if request_id.is_empty() || user_request_id.is_empty() {
+        return None;
+    }
+    let response = mimir_tools::ask_user::AskUserResponse::from_details(details)?;
+    Some(api::AcceptedAnswer {
+        request_id: request_id.into(),
+        user_request_id: user_request_id.into(),
+        answers: response
+            .answers
+            .into_iter()
+            .map(|answer| api::Answer {
+                question_id: answer.question_id,
+                selected_options: answer.selected_options,
+                freeform_text: answer.freeform_text,
+                none_of_above: answer.none_of_above,
+            })
+            .collect(),
+    })
 }
 
 const MAX_SUBMISSION_KEY_BYTES: usize = 256;
@@ -776,15 +848,30 @@ pub(super) fn view_state(
                 }
             })
             .collect(),
-        plan: projection
-            .latest_plan_lifecycle
-            .as_ref()
-            .map(|lifecycle| api::PlanSummary {
-                id: lifecycle.artifact.plan_id.clone(),
-                name: lifecycle.artifact.display_name.clone(),
-                status: plan_status(lifecycle.status),
-            }),
+        plan: projection.latest_plan_lifecycle.as_ref().map(|plan| {
+            let mut snapshot = snapshot_plan(&controller.cwd, &controller.session_id, Some(plan))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    let mut snapshot = recorded_plan(&controller.cwd, plan);
+                    snapshot.action_disabled_reason = Some("plan_file_unavailable".into());
+                    snapshot
+                });
+            if lifecycle.active_request.is_some() || !queued.is_empty() {
+                snapshot.action_disabled_reason = Some("busy".into());
+            }
+            snapshot
+        }),
         goal: projection.goal.as_ref().map(goal_info),
+        goal_controls: {
+            let presentation = controller.presentation();
+            controller.goal_controls(
+                projection.goal.as_ref(),
+                &lifecycle,
+                presentation.runtime_state.is_some(),
+                presentation.stream_goal.as_ref(),
+            )
+        },
         user_request: user_request
             .as_ref()
             .map(crate::runtime::host::observation::guest_user_request),
@@ -829,7 +916,11 @@ fn goal_info(record: &mimir_types::GoalRecord) -> api::GoalInfo {
     use mimir_types::GoalPhase as Phase;
     api::GoalInfo {
         id: record.id.as_str().to_string(),
+        revision: record.revision,
         objective: record.objective.clone(),
+        requested_duration_seconds: record
+            .requested_duration
+            .map(mimir_types::GoalDuration::seconds),
         phase: match record.phase {
             Phase::Active => api::GoalPhase::Active,
             Phase::Paused => api::GoalPhase::Paused,
@@ -857,6 +948,13 @@ pub(super) fn snapshot_plan(
     let Some(lifecycle) = lifecycle else {
         return Ok(None);
     };
+    if !matches!(
+        lifecycle.status,
+        mimir_memory::PlanLifecycleStatus::ReviewPending
+            | mimir_memory::PlanLifecycleStatus::SavedStopped
+    ) {
+        return Ok(Some(recorded_plan(cwd, lifecycle)));
+    }
     let store = crate::plan::PlanStore::for_cwd(cwd);
     let artifact = store.artifact_snapshot(session_id, &lifecycle.artifact);
     let Some(document) =
@@ -877,7 +975,39 @@ pub(super) fn snapshot_plan(
         sections,
         stages,
         status,
+        fingerprint: document.fingerprint(),
+        action_disabled_reason: plan_disabled_reason(lifecycle.status),
     }))
+}
+
+fn plan_disabled_reason(status: mimir_memory::PlanLifecycleStatus) -> Option<String> {
+    use mimir_memory::PlanLifecycleStatus as Status;
+    match status {
+        Status::ReviewPending | Status::SavedStopped => None,
+        Status::Accepted | Status::Implementing => Some("plan_already_accepted".into()),
+        Status::Completed | Status::Abandoned => Some("plan_finished".into()),
+    }
+}
+
+fn recorded_plan(
+    cwd: &std::path::Path,
+    plan: &mimir_memory::SessionPlanLifecycle,
+) -> api::PlanArtifact {
+    let markdown = plan.markdown.as_deref().unwrap_or("");
+    let (sections, stages) = mimir_types::PlanProposal::from_markdown(markdown)
+        .map(|proposal| crate::runtime::host::observation::guest_plan_parts(&proposal))
+        .unwrap_or_default();
+    api::PlanArtifact {
+        id: plan.artifact.plan_id.clone(),
+        name: plan.artifact.display_name.clone(),
+        path: plan.artifact.path_in(cwd).display().to_string(),
+        markdown: markdown.to_string(),
+        sections,
+        stages,
+        status: plan_status(plan.status),
+        fingerprint: plan.fingerprint.clone(),
+        action_disabled_reason: plan_disabled_reason(plan.status),
+    }
 }
 
 #[async_trait]

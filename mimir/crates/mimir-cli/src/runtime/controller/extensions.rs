@@ -21,11 +21,13 @@ pub(super) struct ExtensionApplication<'a> {
 }
 impl Drop for ExtensionApplication<'_> {
     fn drop(&mut self) {
-        self.controller
+        let mut lifecycle = self
+            .controller
             .lifecycle
             .lock()
-            .expect("session lifecycle mutex poisoned")
-            .configuring = false;
+            .expect("session lifecycle mutex poisoned");
+        lifecycle.configuring = false;
+        lifecycle.goal_control_epoch += 1;
     }
 }
 
@@ -58,6 +60,7 @@ impl SessionController {
         let children = self.subagents().try_configuration_guard()?;
         lifecycle.epoch = lifecycle.epoch.saturating_add(1);
         lifecycle.configuring = true;
+        lifecycle.goal_control_epoch += 1;
         Ok(ExtensionApplication {
             controller: self,
             _tools: tools,

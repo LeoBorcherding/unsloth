@@ -259,9 +259,10 @@ impl wit::HostSession for GuestStore {
         &mut self,
         handle: Resource<wit::Session>,
         request_id: String,
+        user_request_id: String,
         answers: Vec<wit::Answer>,
     ) -> Result<(), SessionError> {
-        session(self, &handle)?.answer(&request_id, answers)
+        session(self, &handle)?.answer(&request_id, &user_request_id, answers)
     }
     fn cancel_all(&mut self, handle: Resource<wit::Session>) {
         if let Ok(session) = session(self, &handle) {
@@ -636,6 +637,8 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
         plan_id: String,
+        fingerprint: String,
+        status: wit::PlanStatus,
         decision: wit::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
         let session = accessor.with(|mut access| {
@@ -643,13 +646,16 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             operation(store, &context)?;
             session(store, &handle)
         })?;
-        session.decide_plan(plan_id, decision).await
+        session
+            .decide_plan(plan_id, fingerprint, status, decision)
+            .await
     }
 
     async fn change_goal(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
         context: CallContext,
+        revision: String,
         change: wit::GoalChange,
     ) -> Result<Option<String>, SessionError> {
         let session = accessor.with(|mut access| {
@@ -657,7 +663,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             operation(store, &context)?;
             session(store, &handle)
         })?;
-        session.change_goal(change).await
+        session.change_goal(revision, change).await
     }
     async fn state(
         accessor: &Accessor<GuestStore>,

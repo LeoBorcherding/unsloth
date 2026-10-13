@@ -102,6 +102,43 @@ impl AskUserResponse {
     }
 }
 
+/// Validate the exact controls before consuming a native waiter.
+/// Freeform text is retained verbatim; it may accompany a selected option.
+///
+/// # Errors
+/// Returns an error for missing, reordered, duplicate or unsupported controls.
+pub fn validate_response(
+    questions: &[AskUserQuestion],
+    response: &AskUserResponse,
+) -> Result<(), String> {
+    if response.answers.len() != questions.len() {
+        return Err("answer every pending question exactly once".into());
+    }
+    for (question, answer) in questions.iter().zip(&response.answers) {
+        let selected: HashSet<_> = answer.selected_options.iter().collect();
+        if answer.question_id != question.id
+            || selected.len() != answer.selected_options.len()
+            || (!question.allow_multiple && selected.len() > 1)
+            || selected.iter().any(|label| {
+                !question
+                    .options
+                    .iter()
+                    .any(|option| &option.label == *label)
+            })
+            || (answer.none_of_above && (question.options.is_empty() || !selected.is_empty()))
+            || (selected.is_empty()
+                && !answer.none_of_above
+                && answer
+                    .freeform_text
+                    .as_ref()
+                    .is_none_or(|text| text.trim().is_empty()))
+        {
+            return Err("answer does not match the pending question controls".into());
+        }
+    }
+    Ok(())
+}
+
 pub struct AskUserQuestionTool;
 
 #[async_trait]
@@ -200,8 +237,13 @@ impl Tool for AskUserQuestionTool {
                 response = responder.respond(&request, ctx) => {
                     match response {
                         Ok(response) => {
+                            if let Err(error) = validate_response(&request.questions, &response) {
+                                return ToolResult::error(error);
+                            }
+                            // A concurrent native answer can win while the responder
+                            // returns; read this exact waiter rather than infer rejection.
                             ctx.tool_runtime.answer_ask_user(&request.id, response);
-                            response_rx.await
+                            (&mut response_rx).await
                         }
                         Err(error) => return ToolResult::error(error),
                     }
@@ -209,7 +251,7 @@ impl Tool for AskUserQuestionTool {
                 () = ctx.cancel_token.cancelled() => return ToolResult::error("ask_user was cancelled before the user replied"),
             }
         } else {
-            response_rx.await
+            (&mut response_rx).await
         };
 
         match response {
@@ -217,6 +259,9 @@ impl Tool for AskUserQuestionTool {
                 let content = format_response_for_model(&input.questions, &response);
                 let mut details = Value::Null;
                 response.write_to_details(&mut details);
+                details["ask_user_request_id"] = serde_json::json!(response_rx.request().id);
+                details["ask_user_active_request_id"] =
+                    serde_json::json!(response_rx.accepted_request_id());
                 ToolResult::success(format!("User replied:\n{content}")).with_metadata(details)
             }
             Err(_) => ToolResult::error("ask_user was cancelled before the user replied"),
@@ -321,6 +366,10 @@ fn is_redundant_other_label(label: &str) -> bool {
         "other" | "something else" | "i'll specify myself" | "ill specify myself" | "you tell"
     )
 }
+
+#[cfg(test)]
+#[path = "ask_user_response_tests.rs"]
+mod response_tests;
 
 #[cfg(test)]
 mod tests {

@@ -203,6 +203,7 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
 
                         status: mimir_memory::PlanLifecycleStatus::ReviewPending,
                         fingerprint: String::new(),
+                        markdown: None,
                     },
                 ),
                 mimir_memory::SessionAppendItem::PlanLifecycle(
@@ -211,6 +212,7 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
 
                         status: mimir_memory::PlanLifecycleStatus::Completed,
                         fingerprint: String::new(),
+                        markdown: None,
                     },
                 ),
             ],

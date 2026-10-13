@@ -41,8 +41,12 @@ impl SessionController {
     pub(crate) async fn decide_plan(
         self: &Arc<Self>,
         plan_id: &str,
+        fingerprint: &str,
+        status: mimir_memory::PlanLifecycleStatus,
         decision: PlanDecision,
     ) -> Result<Option<String>, String> {
+        use mimir_memory::PlanLifecycleStatus as Status;
+
         let lease = self.acquire_prompt()?;
         let boundary = self.host_operation.lock().await;
         let projection = self.projection().await?;
@@ -51,18 +55,27 @@ impl SessionController {
             .as_ref()
             .filter(|lifecycle| lifecycle.artifact.plan_id == plan_id)
             .ok_or("the selected plan is no longer current")?;
-        if matches!(
-            lifecycle.status,
-            mimir_memory::PlanLifecycleStatus::Completed
-                | mimir_memory::PlanLifecycleStatus::Abandoned
-        ) {
-            return Err("the selected plan has finished".into());
+        if lifecycle.status != status {
+            return Err("the selected plan has changed".into());
+        }
+        match lifecycle.status {
+            Status::ReviewPending => {}
+            Status::SavedStopped if !matches!(decision, PlanDecision::SaveAndStop) => {}
+            Status::SavedStopped | Status::Accepted | Status::Implementing => {
+                return Err("the selected plan has already been decided".into());
+            }
+            Status::Completed | Status::Abandoned => {
+                return Err("the selected plan has finished".into());
+            }
         }
         let store = crate::plan::PlanStore::for_cwd(&self.cwd);
         let artifact = store.artifact_snapshot(&self.session_id, &lifecycle.artifact);
         let document = crate::plan::PlanStore::load_artifact(&artifact)
             .map_err(|error| error.to_string())?
             .ok_or("plan file is missing")?;
+        if document.fingerprint() != fingerprint {
+            return Err("the selected plan has changed".into());
+        }
         let (lifecycle, input) = {
             let host = self.host.lock().await;
             let host = host.as_ref().ok_or("session is closed")?;
@@ -148,6 +161,88 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("invalid body"));
         assert!(error.contains(document.path.to_str().unwrap()));
+        lifecycle.status = mimir_memory::PlanLifecycleStatus::Completed;
+        std::fs::remove_file(&document.path).unwrap();
+        let completed =
+            super::super::plugin::snapshot_plan(temp.path(), "snapshot", Some(&lifecycle))
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            completed.markdown, snapshot.markdown,
+            "terminal inspection never rereads the mutable file"
+        );
+        assert_eq!(completed.fingerprint, snapshot.fingerprint);
+        assert_eq!(
+            completed.action_disabled_reason.as_deref(),
+            Some("plan_finished")
+        );
+    }
+
+    async fn assert_unreviewable_content_does_not_decide(
+        controller: &Arc<SessionController>,
+        document: &crate::plan::PlanDocument,
+        lifecycle: &mimir_memory::SessionPlanLifecycle,
+    ) {
+        use mimir_memory::PlanLifecycleStatus;
+
+        let plan_id = &lifecycle.artifact.plan_id;
+        assert!(
+            controller
+                .decide_plan(
+                    "short-name",
+                    &document.fingerprint(),
+                    PlanLifecycleStatus::ReviewPending,
+                    PlanDecision::SaveAndStop
+                )
+                .await
+                .unwrap_err()
+                .contains("no longer current")
+        );
+        std::fs::write(
+            &document.path,
+            "---\nsessionId: plan-decisions\n---\n## Summary\n---",
+        )
+        .unwrap();
+        assert!(
+            controller
+                .decide_plan(
+                    plan_id,
+                    &document.fingerprint(),
+                    PlanLifecycleStatus::ReviewPending,
+                    PlanDecision::SaveAndStop
+                )
+                .await
+                .unwrap_err()
+                .contains("invalid body")
+        );
+        assert_eq!(
+            controller.projection().await.unwrap().latest_plan_lifecycle,
+            Some(lifecycle.clone())
+        );
+        std::fs::write(
+            &document.path,
+            document
+                .markdown
+                .replace("Exact Display Name", "Changed Content"),
+        )
+        .unwrap();
+        assert!(
+            controller
+                .decide_plan(
+                    plan_id,
+                    &document.fingerprint(),
+                    PlanLifecycleStatus::ReviewPending,
+                    PlanDecision::SaveAndStop
+                )
+                .await
+                .unwrap_err()
+                .contains("has changed")
+        );
+        assert_eq!(
+            controller.projection().await.unwrap().latest_plan_lifecycle,
+            Some(lifecycle.clone())
+        );
+        std::fs::write(&document.path, &document.markdown).unwrap();
     }
 
     #[tokio::test]
@@ -187,42 +282,29 @@ mod tests {
                 tokio_util::sync::CancellationToken::new(),
             )),
         ));
-        assert!(
-            controller
-                .decide_plan("short-name", PlanDecision::SaveAndStop)
-                .await
-                .unwrap_err()
-                .contains("no longer current")
-        );
         let busy = controller.acquire_prompt().unwrap();
         assert!(
             controller
-                .decide_plan(plan_id, PlanDecision::SaveAndStop)
+                .decide_plan(
+                    plan_id,
+                    &document.fingerprint(),
+                    mimir_memory::PlanLifecycleStatus::ReviewPending,
+                    PlanDecision::SaveAndStop
+                )
                 .await
                 .unwrap_err()
                 .contains("already active")
         );
         drop(busy);
-        std::fs::write(
-            &document.path,
-            "---\nsessionId: plan-decisions\n---\n## Summary\n---",
-        )
-        .unwrap();
-        assert!(
-            controller
-                .decide_plan(plan_id, PlanDecision::SaveAndStop)
-                .await
-                .unwrap_err()
-                .contains("invalid body")
-        );
-        assert_eq!(
-            controller.projection().await.unwrap().latest_plan_lifecycle,
-            Some(lifecycle.clone())
-        );
-        std::fs::write(&document.path, &document.markdown).unwrap();
+        assert_unreviewable_content_does_not_decide(&controller, &document, &lifecycle).await;
         assert_eq!(
             controller
-                .decide_plan(plan_id, PlanDecision::SaveAndStop)
+                .decide_plan(
+                    plan_id,
+                    &document.fingerprint(),
+                    mimir_memory::PlanLifecycleStatus::ReviewPending,
+                    PlanDecision::SaveAndStop
+                )
                 .await
                 .unwrap(),
             None
@@ -231,6 +313,27 @@ mod tests {
         let saved = stored.latest_plan_lifecycle.as_ref().unwrap();
         assert_eq!(saved.artifact, lifecycle.artifact);
         assert_eq!(saved.status, PlanLifecycleStatus::SavedStopped);
+        assert_eq!(
+            saved.markdown.as_deref(),
+            Some(crate::plan::strip_frontmatter(&document.markdown).trim())
+        );
+        // Both an uncertain old selection and a refreshed same-action replay fail.
+        for status in [
+            PlanLifecycleStatus::ReviewPending,
+            PlanLifecycleStatus::SavedStopped,
+        ] {
+            assert!(
+                controller
+                    .decide_plan(
+                        plan_id,
+                        &document.fingerprint(),
+                        status,
+                        PlanDecision::SaveAndStop
+                    )
+                    .await
+                    .is_err()
+            );
+        }
         assert!(stored.prompt_commands.is_empty());
         assert_eq!(
             controller.configuration().effective().mode,
@@ -300,7 +403,12 @@ mod tests {
         controller.attach_test_agent(Arc::new(agent));
         let mut updates = controller.subscribe();
         controller
-            .decide_plan("durable-id", PlanDecision::Implement)
+            .decide_plan(
+                "durable-id",
+                &document.fingerprint(),
+                mimir_memory::PlanLifecycleStatus::ReviewPending,
+                PlanDecision::Implement,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -365,6 +473,174 @@ mod tests {
             .unwrap();
     }
 
+    async fn assert_decided_plan_replay_is_rejected(
+        controller: &Arc<SessionController>,
+        access: &super::super::plugin::SessionAccess,
+        original: &mimir_memory::SessionPlanLifecycle,
+    ) {
+        use mimir_memory::{PlanLifecycleStatus as Status, SessionAppendItem, SessionAppendParent};
+        use mimir_plugin::session_control::{PlanStatus, PluginSession};
+
+        assert!(matches!(
+            access
+                .decide_plan(
+                    "exact-plan".into(),
+                    original.fingerprint.clone(),
+                    PlanStatus::SavedStopped,
+                    PlanDecision::SaveAndStop
+                )
+                .await,
+            Err(mimir_plugin::session_control::SessionError::Invalid(_))
+        ));
+        for (status, public) in [
+            (Status::Accepted, PlanStatus::Accepted),
+            (Status::Implementing, PlanStatus::Implementing),
+            (Status::Completed, PlanStatus::Completed),
+            (Status::Abandoned, PlanStatus::Abandoned),
+        ] {
+            let mut lifecycle = original.clone();
+            lifecycle.status = status;
+            controller
+                .host_for_test()
+                .memory
+                .append_entries(
+                    "plan-admission",
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::PlanLifecycle(lifecycle.clone())],
+                )
+                .await
+                .unwrap();
+            for decision in [
+                PlanDecision::Implement,
+                PlanDecision::ImplementFresh,
+                PlanDecision::SaveAndStop,
+            ] {
+                assert!(
+                    matches!(
+                        access
+                            .decide_plan(
+                                "exact-plan".into(),
+                                original.fingerprint.clone(),
+                                public,
+                                decision
+                            )
+                            .await,
+                        Err(mimir_plugin::session_control::SessionError::Invalid(_))
+                    ),
+                    "{status:?} {decision:?}"
+                );
+            }
+            assert_eq!(
+                controller
+                    .projection()
+                    .await
+                    .unwrap()
+                    .latest_plan_lifecycle
+                    .as_ref(),
+                Some(&lifecycle)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_admission_rejects_busy_concurrent_and_accepted_replay() {
+        use mimir_plugin::session_control::{PlanStatus, PluginSession};
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "plan-admission");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let host = crate::runtime::SessionHost::for_test(config);
+        seed_plan_under_review(&host, "plan-admission", "exact-plan").await;
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(temp.path().join("agent")),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let controller = Arc::new(SessionController::new(
+            runtime,
+            host,
+            Arc::new(std::sync::Mutex::new(
+                tokio_util::sync::CancellationToken::new(),
+            )),
+        ));
+        let access = super::super::plugin::SessionAccess::Ambient(Arc::downgrade(&controller));
+        let original = controller
+            .projection()
+            .await
+            .unwrap()
+            .latest_plan_lifecycle
+            .as_ref()
+            .unwrap()
+            .clone();
+        let busy = controller.acquire_prompt().unwrap();
+        assert!(matches!(
+            access
+                .decide_plan(
+                    "exact-plan".into(),
+                    original.fingerprint.clone(),
+                    PlanStatus::ReviewPending,
+                    PlanDecision::SaveAndStop
+                )
+                .await,
+            Err(mimir_plugin::session_control::SessionError::Busy(_))
+        ));
+        let state = access.state().await.unwrap();
+        assert_eq!(
+            state.plan.unwrap().action_disabled_reason.as_deref(),
+            Some("busy")
+        );
+        controller
+            .configure(crate::runtime::config::SessionConfigChange {
+                mode: Some(mimir_agent::SessionMode::Plan),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            controller.configuration().effective().mode,
+            mimir_agent::SessionMode::Plan
+        );
+        assert_eq!(
+            controller
+                .projection()
+                .await
+                .unwrap()
+                .latest_plan_lifecycle
+                .as_ref(),
+            Some(&original)
+        );
+        drop(busy);
+        let (one, two) = tokio::join!(
+            access.decide_plan(
+                "exact-plan".into(),
+                original.fingerprint.clone(),
+                PlanStatus::ReviewPending,
+                PlanDecision::SaveAndStop
+            ),
+            access.decide_plan(
+                "exact-plan".into(),
+                original.fingerprint.clone(),
+                PlanStatus::ReviewPending,
+                PlanDecision::SaveAndStop
+            ),
+        );
+        assert_eq!(usize::from(one.is_ok()) + usize::from(two.is_ok()), 1);
+        let stored = controller.projection().await.unwrap();
+        assert_eq!(
+            stored
+                .display_items
+                .iter()
+                .filter(|entry| matches!(
+                    entry.item,
+                    mimir_memory::SessionDisplayItem::PlanLifecycle(_)
+                ))
+                .count(),
+            2
+        );
+        assert!(stored.prompt_commands.is_empty());
+        assert_decided_plan_replay_is_rejected(&controller, &access, &original).await;
+        controller.shutdown().await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_failed_fresh_handoff_leaves_the_plan_under_review() {
         let temp = tempfile::tempdir().unwrap();
@@ -399,7 +675,19 @@ mod tests {
 
         assert!(
             controller
-                .decide_plan("stuck-id", PlanDecision::ImplementFresh)
+                .decide_plan(
+                    "stuck-id",
+                    &controller
+                        .projection()
+                        .await
+                        .unwrap()
+                        .latest_plan_lifecycle
+                        .as_ref()
+                        .unwrap()
+                        .fingerprint,
+                    mimir_memory::PlanLifecycleStatus::ReviewPending,
+                    PlanDecision::ImplementFresh
+                )
                 .await
                 .is_err()
         );
@@ -453,7 +741,19 @@ mod tests {
             .unwrap();
         controller.attach_test_agent(Arc::new(agent));
         let id = controller
-            .decide_plan("fresh-id", PlanDecision::ImplementFresh)
+            .decide_plan(
+                "fresh-id",
+                &controller
+                    .projection()
+                    .await
+                    .unwrap()
+                    .latest_plan_lifecycle
+                    .as_ref()
+                    .unwrap()
+                    .fingerprint,
+                mimir_memory::PlanLifecycleStatus::ReviewPending,
+                PlanDecision::ImplementFresh,
+            )
             .await
             .unwrap()
             .expect("implementation is admitted");

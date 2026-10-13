@@ -17,6 +17,9 @@ mod guest;
 #[path = "entries_artifact_tests.rs"]
 mod artifacts;
 
+#[path = "entries_answer_tests.rs"]
+mod answers;
+
 pub(super) struct Fixture {
     pub(super) temp: tempfile::TempDir,
     runtime: RuntimeHost,
@@ -139,6 +142,7 @@ impl Fixture {
 
 fn wit_size(message: &Message) -> u32 {
     let entry = api::DisplayEntry {
+        answer: None,
         id: "x".repeat(36),
         item: api::DisplayItem::Message(
             crate::agent::guest_interception_codec::message_to_wit(message).unwrap(),
@@ -684,6 +688,7 @@ async fn pages_carry_every_public_entry_kind_with_its_journal_identity() {
                 artifact: mimir_types::PlanArtifactIdentity::new("plan-1", "ship-it", "Ship it"),
                 status: PlanLifecycleStatus::ReviewPending,
                 fingerprint: "0".repeat(64),
+                markdown: None,
             }),
             SessionAppendItem::PromptCommand(command),
             SessionAppendItem::PluginSnapshot(PluginDisplaySnapshot {
@@ -731,7 +736,7 @@ async fn pages_carry_every_public_entry_kind_with_its_journal_identity() {
     ));
     assert!(matches!(
         &items[2],
-        api::DisplayItem::PlanLifecycle(api::PlanLifecycle { plan_id, name, status: api::PlanStatus::ReviewPending })
+        api::DisplayItem::PlanLifecycle(api::PlanLifecycle { plan_id, name, status: api::PlanStatus::ReviewPending, .. })
             if plan_id == "plan-1" && name == "Ship it"
     ));
     assert!(matches!(

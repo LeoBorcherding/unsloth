@@ -55,12 +55,19 @@ impl MimirSession {
         command: crate::commands::GoalCommand,
         start_input: Option<mimir_agent::RunInput>,
         outer_timeout: Option<std::time::Duration>,
+        expected_revision: Option<u64>,
     ) -> Result<crate::goal::GoalAction, &'static str> {
         let preempts_root = matches!(
             &command,
             crate::commands::GoalCommand::Pause | crate::commands::GoalCommand::Clear
         );
-        let action = crate::goal::lower(&mut self.goal, command, start_input, outer_timeout)?;
+        let action = crate::goal::lower(
+            &mut self.goal,
+            command,
+            start_input,
+            outer_timeout,
+            expected_revision,
+        )?;
         let affected_goal = match &action {
             crate::goal::GoalAction::Changed(record) | crate::goal::GoalAction::Cleared(record) => {
                 Some(record)
