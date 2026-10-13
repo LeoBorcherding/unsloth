@@ -568,6 +568,10 @@ interface session-control {
         plan: async func(context: borrow<call-context>) -> result<option<plan-artifact>, session-error>;
         /// Queue a notice from this plugin for this session's model.
         notify: func(notice: notice) -> result<_, session-error>;
+        /// Read the original request ID saved with this key anywhere in the
+        /// conversation's journal, including inactive branches. Never admits
+        /// work or changes the active branch. Absence is not a reservation.
+        submitted-request: async func(context: borrow<call-context>, submission-key: string) -> result<option<string>, session-error>;
         /// Returns after acceptance; completion arrives in views. Start rejects
         /// a busy session; follow-up queues behind its active work. A
         /// submission key is an opaque idempotency key scoped to this
