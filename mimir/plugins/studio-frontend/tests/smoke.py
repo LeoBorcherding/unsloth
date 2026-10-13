@@ -236,6 +236,9 @@ def main() -> None:
         catalog = owner.call("catalog", {"cwd": str(first)})
         provider = next(provider for provider in catalog if provider["id"] == "studio-offline")
         assert [model["id"] for model in provider["models"]] == ["project-model"], catalog
+        assert provider["models"][0]["api_model"] == "project-model"
+        assert provider["models"][0]["default_reasoning"] == "low"
+        assert provider["models"][0]["reasoning"] == {"levels": ["low", "high"]}
         state1 = owner.call("create", {"cwd": str(first / ".." / "first")})
         state2 = owner.call("create", {"cwd": str(second)})
         id1, id2 = state1["info"]["id"], state2["info"]["id"]
@@ -243,6 +246,22 @@ def main() -> None:
         assert state1["info"]["cwd"] == str(first.resolve())
         assert state1["configuration"] == {"provider": "studio-offline", "model": "project-model", "reasoning": "low", "mode": "build"}
         assert state2["configuration"]["model"] == "global-model"
+        assert state1["running_configuration"] is None and state2["running_configuration"] is None
+        def configure(change, error = None):
+            return owner.call("configure", {"conversation_id": id2, "configuration": change}, error = error)
+        selected = configure({"reasoning": "low"})
+        assert selected == {"provider": "studio-offline", "model": "global-model", "reasoning": "low", "mode": "build"}
+        assert configure({"model": "global-model"})["reasoning"] == "low"
+        assert configure({"model": "project-model"})["reasoning"] == "high"
+        assert configure({"model": "global-model"})["reasoning"] == "high"
+        configure({"reasoning": "max"}, error = "invalid")
+        configure({"model": "missing"}, error = "invalid")
+        owner.call("configure", {"conversation_id": "not-open", "configuration": {}}, error = "not_found")
+        owner.call("configure", {"conversation_id": id2, "configuration": {"api_key": "not-accepted"}}, error = "invalid")
+        configured = owner.call("state", {"conversation_id": id2})
+        assert configured["configuration"] == state2["configuration"]
+        assert configured["running_configuration"] is None
+        checked("native configuration response, default reset, same identity retention and invalid/error isolation without inference")
         checked("native canonical identities, independent conversations and saved ancestor distrust overridden by effective grant")
         page = owner.call("list", {"cwd": str(first)})
         assert any(item["id"] == id1 for item in page["sessions"])

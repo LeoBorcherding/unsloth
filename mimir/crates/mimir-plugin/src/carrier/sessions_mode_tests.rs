@@ -143,6 +143,7 @@ impl InspectionSession {
                 live: true,
             },
             configuration: self.queued.clone(),
+            running_configuration: None,
             active_request: Some("executing-request".into()),
             requests: vec![],
             plan: None,

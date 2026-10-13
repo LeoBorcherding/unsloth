@@ -6,6 +6,7 @@ pub(crate) use commands::{
 mod extensions;
 mod goals;
 pub(crate) use goals::UserCancellationFailure;
+mod execution;
 mod open;
 mod plan;
 mod plugin;
@@ -137,6 +138,7 @@ struct ControllerLifecycle {
     retiring: bool,
     configuring: bool,
     active_request: Option<String>,
+    running_configuration: Option<SessionConfiguration>,
     /// User interruption owns a cleanup/replay barrier independent of root execution.
     user_cancellation: goals::UserCancellationState,
 }
@@ -177,6 +179,7 @@ impl ControllerLifecycle {
 
     fn finish_prompt(&mut self) {
         self.active_request = None;
+        self.running_configuration = None;
     }
 }
 
@@ -804,41 +807,17 @@ impl SessionController {
         prepared_goal: Option<crate::goal::PreparedGoal>,
     ) -> Result<PromptOutcome, PromptError> {
         self.flush_cancelled_requests().await?;
-        let host_boundary = self.host_operation.lock().await;
         if token.is_cancelled() {
             return Ok(PromptOutcome::new(StopReason::Cancelled));
         }
-
-        let pending = self
-            .config_pending
-            .lock()
-            .expect("Session pending config mutex poisoned")
-            .clone();
-        let refresh = self
-            .capabilities_dirty
-            .swap(false, std::sync::atomic::Ordering::AcqRel);
-        if pending.is_some() || refresh {
-            let selected = pending.clone().unwrap_or_else(|| self.configuration());
-            if let Err(error) = self
-                .update_host(&selected, pending.is_some(), Some(token), refresh)
-                .await
-            {
-                if refresh {
-                    self.refresh_capabilities();
-                }
-                if token.is_cancelled() {
-                    return Ok(PromptOutcome::new(StopReason::Cancelled));
-                }
-                return Err(error.into());
+        if let Err(error) = self.refresh_command_configuration(token).await {
+            if token.is_cancelled() {
+                return Ok(PromptOutcome::new(StopReason::Cancelled));
             }
-            *self
-                .config_pending
-                .lock()
-                .expect("Session pending config mutex poisoned") = None;
+            return Err(error.into());
         }
-        // Guest commands can submit next-turn configuration while awaiting a
-        // host capability. Release configuration admission before invoking them.
-        drop(host_boundary);
+        // Command callbacks may select models while awaiting host services. Resolve
+        // the next choice only after dispatch, at the actual native start boundary.
         let mut execution_window = input.execution_window().cloned();
         let mut use_outer_window = true;
         // Lowering a command replaces the input, not the request it answers.
@@ -958,14 +937,15 @@ impl SessionController {
                         self.ensure_mode_available(mode)
                             .await
                             .map_err(PromptError::InvalidState)?;
-                        let selected = self
-                            .config
-                            .lock()
-                            .expect("Session config mutex poisoned")
-                            .clone()
-                            .with_mode(mode);
-                        self.update_host(&selected, true, Some(token), false)
-                            .await?;
+                        // Merge with the latest pending identity/effort under the
+                        // same serialization as external configure calls. A pure
+                        // mode command must not overwrite committed config while
+                        // leaving a stale pending mode for the next request.
+                        self.configure(SessionConfigChange {
+                            mode: Some(mode),
+                            ..Default::default()
+                        })
+                        .await?;
                         self.display_response(match mode {
                             SessionMode::Plan => "Plan mode enabled.",
                             SessionMode::Build => "Build mode enabled.",
@@ -1004,24 +984,14 @@ impl SessionController {
             use_outer_window = false;
         }
 
-        if let Some(mode) = command_mode
-            && mode != self.configuration().effective().mode
-        {
-            let selected = self
-                .config
-                .lock()
-                .expect("Session config mutex poisoned")
-                .clone()
-                .with_mode(mode);
-            self.update_host(&selected, true, Some(token), false)
-                .await?;
-        }
-        let prompt_mode = self
-            .config
-            .lock()
-            .expect("Session config mutex poisoned")
-            .effective()
-            .mode;
+        let execution = match self.prepare_execution(token, command_mode).await {
+            Ok(execution) => execution,
+            Err(_) if token.is_cancelled() => {
+                return Ok(PromptOutcome::new(StopReason::Cancelled));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let prompt_mode = execution.configuration.effective().mode;
         let root_goal_id = match input.task_intent() {
             mimir_types::TaskIntent::Goal { goal } => Some(goal.id.clone()),
             _ => None,
@@ -1033,7 +1003,7 @@ impl SessionController {
             .as_mut()
             .ok_or_else(|| String::from("session is closed"))?;
         let mut stream = {
-            let lifecycle = self
+            let mut lifecycle = self
                 .lifecycle
                 .lock()
                 .expect("Session lifecycle mutex poisoned");
@@ -1056,6 +1026,7 @@ impl SessionController {
                         .flatten(),
                 )
                 .map_err(|error| format!("prompt could not start: {error}"))?;
+            lifecycle.running_configuration = Some(execution.configuration.clone());
             *self
                 .stream_control
                 .lock()
@@ -1075,6 +1046,7 @@ impl SessionController {
         self.publish_presentation(host);
         self.publish_update(SessionUpdate::Started(Arc::new(accepted_input)));
         drop(locked);
+        drop(execution);
         let mut hard_cancelled = false;
         let result: Result<PromptOutcome, PromptError> = async {
             let mut cancel_deadline = None;

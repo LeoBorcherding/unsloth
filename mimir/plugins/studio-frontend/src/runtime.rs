@@ -180,6 +180,15 @@ impl Runtime {
                     .map_err(native_error)?;
                 self.attach(context, session).await?
             }
+            Command::Configure {
+                conversation_id,
+                configuration,
+            } => json!(
+                self.session(&conversation_id)?
+                    .configure(context, configuration.into())
+                    .await
+                    .map_err(native_error)?
+            ),
             Command::Prompt {
                 conversation_id,
                 submission_key,

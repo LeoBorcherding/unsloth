@@ -5,10 +5,37 @@ fn style() -> presentation::ToolPresentation {
         "locations":[],"result_state":"normal","preview":"full","subagent":null,"semantic_content":"report_markdown",
         "quiet":true,"group":{"key":"changes","label":"Writes","item":"file"}})).unwrap()
 }
+#[test]
+fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_levels() {
+    let model = api::ModelChoice {
+        id: "provider-local/alias".into(),
+        name: "Same label".into(),
+        api_model: "vendor/model".into(),
+        default_reasoning: Some("high".into()),
+        reasoning: api::ReasoningControl::Levels(vec!["low".into(), "high".into()]),
+    };
+    assert_eq!(
+        serde_json::to_value(&model).unwrap(),
+        json!({
+            "id":"provider-local/alias", "name":"Same label", "api_model":"vendor/model",
+            "default_reasoning":"high", "reasoning":{"levels":["low","high"]}
+        })
+    );
+    let plain = api::ModelChoice {
+        default_reasoning: None,
+        reasoning: api::ReasoningControl::Unsupported,
+        ..model
+    };
+    let value = serde_json::to_value(&plain).unwrap();
+    assert_eq!(value["default_reasoning"], Value::Null);
+    assert_eq!(value["reasoning"], json!("unsupported"));
+}
+
 fn native_state() -> api::ViewState {
     serde_json::from_value(json!({
         "info":{"id":"conversation","cwd":"/project","title":null,"live":true},
-        "configuration":{"provider":"external","model":"model","reasoning":null,"mode":"build"},
+        "configuration":{"provider":"external","model":"next","reasoning":null,"mode":"build"},
+        "running_configuration":{"provider":"external","model":"model","reasoning":"high","mode":"build"},
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
         "plan":{"id":"plan","name":"PRIVATE_PLAN_NAME","status":"completed"},
@@ -67,6 +94,8 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
         assert_eq!(public["root"]["cut"]["leaf"], "leaf");
         assert_eq!(public["root"]["live_invocations"], json!(["invocation"]));
         assert_eq!(public["recovering"], true);
+        assert_eq!(public["state"]["configuration"]["model"], "next");
+        assert_eq!(public["state"]["running_configuration"]["model"], "model");
         assert_eq!(
             public["state"]["requests"][0]["submission_key"],
             "submission"

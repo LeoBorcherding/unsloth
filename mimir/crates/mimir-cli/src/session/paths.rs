@@ -178,6 +178,8 @@ pub struct SessionConfig {
     pub cwd: PathBuf,
     pub agent_dir: PathBuf,
     pub thinking_effort: ThinkingEffort,
+    /// Settings default, distinct from the active/saved request override.
+    pub(crate) default_thinking_effort: ThinkingEffort,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
     pub summary_model: Option<SummaryModelSettings>,
@@ -270,6 +272,7 @@ impl SessionConfig {
             cwd,
             agent_dir: ConfigStore::from_env().agent_dir().to_path_buf(),
             thinking_effort: ThinkingEffort::default(),
+            default_thinking_effort: ThinkingEffort::default(),
             default_provider: None,
             default_model: None,
             summary_model: None,
@@ -325,6 +328,7 @@ impl SessionConfig {
 
     pub(crate) fn apply_settings(&mut self, settings: crate::config::MimirSettings) {
         self.thinking_effort = settings.thinking_effort;
+        self.default_thinking_effort = settings.thinking_effort;
         self.default_provider = settings.default_provider;
         self.default_model = settings.default_model;
         self.summary_model = settings.summary_model;
