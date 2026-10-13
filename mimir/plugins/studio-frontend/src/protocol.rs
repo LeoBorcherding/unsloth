@@ -80,6 +80,7 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    Skills(String),
     View(String),
     CloseView(String),
     Close(String),
@@ -90,7 +91,7 @@ pub enum Command {
     Prompt {
         conversation_id: String,
         submission_key: String,
-        text: String,
+        input: mimir_plugin_sdk::raw::input::Input,
     },
     Cancel {
         conversation_id: String,
@@ -147,6 +148,10 @@ struct Prompt {
     conversation_id: String,
     submission_key: String,
     text: String,
+    #[serde(default)]
+    skill_mentions: Vec<crate::inputs::SkillMention>,
+    #[serde(default)]
+    images: Vec<crate::inputs::Image>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -240,12 +245,13 @@ impl Request {
                         cursor: params.cursor,
                     }
                 }
-                "open" | "state" | "view" | "close" => {
+                "open" | "state" | "skills" | "view" | "close" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
                         "open" => Command::Open(params.conversation_id),
                         "state" => Command::State(params.conversation_id),
+                        "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
                     }
@@ -261,7 +267,11 @@ impl Request {
                     Command::Prompt {
                         conversation_id: params.conversation_id,
                         submission_key: params.submission_key,
-                        text: params.text,
+                        input: crate::inputs::native_input(
+                            params.text,
+                            params.skill_mentions,
+                            params.images,
+                        )?,
                     }
                 }
                 "cancel" => {
@@ -489,6 +499,11 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "skills",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             ("view", json!({"conversation_id":"native-id"}), "native-id"),
             ("close", json!({"conversation_id":"native-id"}), "native-id"),
             ("close_view", json!({"subscription":"view-1"}), "view-1"),
@@ -516,6 +531,7 @@ mod tests {
                 Command::Catalog(value)
                 | Command::Open(value)
                 | Command::State(value)
+                | Command::Skills(value)
                 | Command::View(value)
                 | Command::Close(value)
                 | Command::CloseView(value) => assert_eq!(value, expected),
@@ -527,11 +543,12 @@ mod tests {
                 Command::Prompt {
                     conversation_id,
                     submission_key,
-                    text,
+                    input,
                 } => {
                     assert_eq!(conversation_id, expected);
                     assert_eq!(submission_key, "submission");
-                    assert_eq!(text, "write a file");
+                    assert_eq!(input.text, "write a file");
+                    assert!(input.skills.is_empty() && input.images.is_empty());
                 }
                 Command::Cancel {
                     conversation_id,

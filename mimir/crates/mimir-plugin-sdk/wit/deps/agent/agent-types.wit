@@ -13,7 +13,7 @@ interface agent-types {
     enum placement { normal, prepend }
 
     use mimir:json/types@1.0.0.{json-value};
-    use mimir:presentation/types@3.0.0.{image-source, tool-invocation, tool-presentation, tool-presentation-override, display-content};
+    use mimir:presentation/types@4.0.0.{image-source, tool-invocation, tool-presentation, tool-presentation-override, display-content, tool-output-profile};
 
     enum stop-reason {
         end-turn,
@@ -96,6 +96,9 @@ interface agent-types {
         content: tool-result-content,
         is-error: bool,
         details: json-value,
+        /// Optional projection of the exact persisted output profile.
+        /// Absent for old/unprofiled output; generic details remain intact.
+        output-profile: option<tool-output-profile>,
     }
     variant message {
         user(user-message),

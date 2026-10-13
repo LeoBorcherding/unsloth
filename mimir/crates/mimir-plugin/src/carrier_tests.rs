@@ -482,7 +482,7 @@ fn superseded_observer_major_is_rejected_before_instantiation() {
     assert!(
         error
             .message
-            .contains("supported compatible line: mimir:observations/session-observer@8.0.0"),
+            .contains("supported compatible line: mimir:observations/session-observer@9.0.0"),
         "{error}"
     );
     assert_eq!(runtime.live_instance_count(), 0);
@@ -520,7 +520,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         let version = match package {
             "commands" | "prompt" => "3.0.0",
             "tui" => "8.0.0",
-            "agent" => "5.0.0",
+            "agent" => "6.0.0",
             _ => "2.0.0",
         };
         let interface = format!("mimir:{package}/{interface}@{version}");
@@ -534,7 +534,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:observations/session-observer@8.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@9.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {

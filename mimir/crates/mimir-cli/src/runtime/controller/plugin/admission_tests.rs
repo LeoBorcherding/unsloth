@@ -120,6 +120,91 @@ async fn a_saved_key_returns_its_request_before_new_input_is_checked() {
 }
 
 #[tokio::test]
+async fn keyed_rich_input_retains_exact_ranges_images_and_original_payload_after_retry() {
+    use base64::Engine as _;
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, controller) = open(&temp, "keyed-rich-input");
+    controller
+        .supports_images
+        .store(true, std::sync::atomic::Ordering::Release);
+    let session = access(&controller);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(1, 1)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = bytes.into_inner();
+    let input = || api::Input {
+        text: "é @org.first:review".into(),
+        images: vec![api::Image {
+            media_type: "image/png".into(),
+            data: bytes.clone(),
+        }],
+        skills: vec![api::SkillSelection {
+            name: "org.first:review".into(),
+            path: None,
+            visible_text: "@org.first:review".into(),
+            text_range: Some(api::TextRange { start: 3, end: 20 }),
+        }],
+    };
+    let first = session
+        .prompt(input(), api::Delivery::Start, Some("rich-key".into()))
+        .await
+        .unwrap();
+    terminal(&session, &first).await;
+    // Even an altered retry cannot replace the original accepted input. This is
+    // native key semantics, not permission for a frontend to change its snapshot.
+    let repeated = session
+        .prompt(
+            text("different payload"),
+            api::Delivery::Start,
+            Some("rich-key".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeated, first);
+    let entries = controller
+        .memory
+        .session_entries(&controller.session_id)
+        .await
+        .unwrap();
+    let saved = entries
+        .iter()
+        .filter_map(|entry| entry.prompt_command())
+        .filter(|command| command.submission_key.as_deref() == Some("rich-key"))
+        .collect::<Vec<_>>();
+    assert!(!saved.is_empty());
+    for command in saved {
+        assert_eq!(command.command_id, first);
+        assert_eq!(command.text, "é @org.first:review");
+        assert_eq!(command.skills.len(), 1);
+        assert_eq!(command.skills[0].name, "org.first:review");
+        assert_eq!(command.skills[0].text_range.as_ref().unwrap().start, 3);
+        assert_eq!(command.skills[0].text_range.as_ref().unwrap().end, 20);
+        assert_eq!(command.images.len(), 1);
+        assert_eq!(
+            command.images[0].source.media_type.as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(command.images[0].source.data.as_deref().unwrap())
+                .unwrap(),
+            bytes
+        );
+    }
+    shutdown(runtime, controller).await;
+    // New controller incarnation: same saved request, no re-admission or new work.
+    let (runtime, reopened) = open(&temp, "keyed-rich-input");
+    let replay = access(&reopened)
+        .prompt(input(), api::Delivery::Start, Some("rich-key".into()))
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    assert_eq!(keyed_requests(&reopened, "rich-key").await, vec![first]);
+    shutdown(runtime, reopened).await;
+}
+
+#[tokio::test]
 async fn a_key_saved_before_a_rewind_still_names_its_request() {
     let temp = tempfile::tempdir().unwrap();
     let (runtime, controller) = open(&temp, "keyed-rewind");

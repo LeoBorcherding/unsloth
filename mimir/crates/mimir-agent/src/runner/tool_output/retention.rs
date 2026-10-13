@@ -33,8 +33,8 @@ pub struct RetainedSourceRead {
 pub struct RetainedFileChange {
     pub path: String,
     pub status: FileChangeStatus,
-    pub additions: u64,
-    pub deletions: u64,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
     pub replacements: Option<u64>,
 }
 
