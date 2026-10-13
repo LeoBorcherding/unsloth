@@ -188,6 +188,37 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
 }
 
 impl wit::HostSession for GuestStore {
+    fn mcp_inventory(
+        &mut self,
+        handle: Resource<wit::Session>,
+    ) -> Result<wit::McpInventory, wit::McpError> {
+        session(self, &handle)
+            .map_err(|_| wit::McpError::Closed)?
+            .mcp_inventory()
+    }
+
+    fn mcp_edit(
+        &mut self,
+        handle: Resource<wit::Session>,
+        source: String,
+        name: String,
+    ) -> Result<Resource<wit::McpEdit>, wit::McpError> {
+        // Retained secret-bearing snapshots are bounded independently of sessions.
+        if self.mcp_edits.len() >= 128 {
+            return Err(wit::McpError::Busy(
+                "Too many retained MCP edits; release an edit before opening another".into(),
+            ));
+        }
+        let edit = session(self, &handle)
+            .map_err(|_| wit::McpError::Closed)?
+            .mcp_edit(&source, &name)?;
+        let rep = self.next_mcp_edit_rep;
+        self.next_mcp_edit_rep = rep
+            .checked_add(1)
+            .ok_or_else(|| wit::McpError::Failed("MCP edit identity exhausted".into()))?;
+        self.mcp_edits.insert(rep, edit);
+        Ok(Resource::new_own(rep))
+    }
     fn commands(
         &mut self,
         handle: Resource<wit::Session>,
@@ -557,6 +588,42 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             session(store, &handle)
         })?;
         session.configure(change).await
+    }
+}
+
+impl wit::HostMcpEdit for GuestStore {
+    fn read(
+        &mut self,
+        handle: Resource<wit::McpEdit>,
+    ) -> Result<(wit::McpDraft, String), wit::McpError> {
+        self.mcp_edits
+            .get(&handle.rep())
+            .ok_or(wit::McpError::Closed)?
+            .read()
+    }
+    fn save(
+        &mut self,
+        handle: Resource<wit::McpEdit>,
+        context: CallContext,
+        revision: String,
+        json: String,
+    ) -> Result<(wit::McpDraft, String, wit::McpInventory), wit::McpError> {
+        operation(self, &context).map_err(|_| wit::McpError::Closed)?;
+        if json.len() > 512 * 1024 {
+            return Err(wit::McpError::Invalid(
+                "MCP draft exceeds the 512 KiB native edit limit".into(),
+            ));
+        }
+        self.mcp_edits
+            .get(&handle.rep())
+            .ok_or(wit::McpError::Closed)?
+            .save(&revision, &json)
+    }
+    fn drop(&mut self, handle: Resource<wit::McpEdit>) -> wasmtime::Result<()> {
+        self.mcp_edits
+            .remove(&handle.rep())
+            .ok_or_else(|| wasmtime::Error::msg("MCP edit has been released"))?;
+        Ok(())
     }
 }
 

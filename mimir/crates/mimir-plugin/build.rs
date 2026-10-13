@@ -49,6 +49,8 @@ fn main() {
         ("session-control", "display-entry"),
         ("session-control", "view-child"),
         ("session-control", "view-state"),
+        ("session-control", "mcp-inventory"),
+        ("session-control", "mcp-draft"),
     ] {
         let interface = resolve
             .interfaces

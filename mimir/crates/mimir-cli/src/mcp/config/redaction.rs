@@ -9,8 +9,6 @@ fn visible_policy(field: &str, value: &Value) -> bool {
             "enabled" | "serializeRequests" => value.is_boolean(),
             "connectTimeoutMs" | "requestTimeoutMs" => value.is_u64(),
             "transport" => matches!(value.as_str(), Some("http" | "sse")),
-            // Raw executable/path values are useful to edit; never expand them.
-            "command" | "cwd" => value.is_string(),
             _ => false,
         }
 }

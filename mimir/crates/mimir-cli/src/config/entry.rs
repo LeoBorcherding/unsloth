@@ -59,7 +59,16 @@ impl JsonEntry {
     /// Insert or replace the entry, or remove it with `None`. Other entries and
     /// unknown fields survive; a stale revision fails with `WouldBlock`.
     pub(crate) fn write(&self, value: Option<Value>) -> io::Result<Self> {
-        let document = self.document.update(|root| {
+        self.write_with_inputs(value, &[])
+    }
+
+    /// Commit while retaining protection of every native validation input.
+    pub(crate) fn write_with_inputs(
+        &self,
+        value: Option<Value>,
+        inputs: &[DocumentSnapshot],
+    ) -> io::Result<Self> {
+        let document = self.document.update_with_inputs(inputs, |root| {
             let entries = root
                 .entry(self.section)
                 .or_insert_with(|| Value::Object(Map::new()))

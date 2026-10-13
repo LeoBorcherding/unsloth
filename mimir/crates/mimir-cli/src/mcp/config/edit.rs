@@ -5,7 +5,7 @@ use std::{io, path::Path};
 use serde_json::{Map, Value};
 
 use super::{
-    inventory::{McpConfigInventory, McpConfigScope, merge_definition},
+    inventory::{McpConfigInventory, McpConfigScope, McpConfigState, merge_definition},
     parse::{parse_server, validate_server_name},
 };
 use crate::config::{DocumentSnapshot, JsonEntry};
@@ -62,14 +62,24 @@ impl McpConfigInventory {
         Ok(draft)
     }
 
-    fn edit_at(&self, index: usize, name: &str, project_trusted: bool) -> Result<McpEdit, String> {
+    /// Begin an edit or addition in an explicitly selected native document.
+    pub(crate) fn edit_at(
+        &self,
+        index: usize,
+        name: &str,
+        project_trusted: bool,
+    ) -> Result<McpEdit, String> {
         let target = self
             .documents
             .get(index)
             .ok_or("MCP configuration source is unavailable")?;
         writable(target.scope, target.trusted && project_trusted)?;
         let document = read(&target.path)?;
-        entries(document.value())?;
+        // Existing invalid names must still be editable/removable by native
+        // management. New records cannot introduce an invalid identity.
+        if entries(document.value())?.is_none_or(|entries| !entries.contains_key(name)) {
+            validate_server_name(name)?;
+        }
         let inherited = self.documents[..index]
             .iter()
             .filter(|document| document.trusted)
@@ -94,8 +104,23 @@ impl McpEdit {
         serde_json::to_string_pretty(&raw).expect("JSON values serialize")
     }
 
+    /// The dedicated editor must be able to receive/reopen every committed draft.
+    pub(crate) fn editor_json(&self) -> Result<String, String> {
+        bounded_editor_json(self.json())
+    }
+
+    /// Source-local cumulative state from this exact retained snapshot, not a
+    /// later inventory read or a claim about higher overrides/runtime application.
+    pub(crate) fn configured_state(&self) -> Option<McpConfigState> {
+        self.original()
+            .map(|raw| self.validate(raw).unwrap_or(McpConfigState::Invalid))
+    }
+
     pub(crate) fn save(&self, text: &str, project_trusted: bool) -> Result<Self, String> {
         writable(self.scope, project_trusted)?;
+        if text.len() > EDITOR_LIMIT {
+            return Err(editor_limit());
+        }
         let edited = serde_json::from_str(text).map_err(|error| {
             format!(
                 "Invalid MCP JSON at line {}, column {}",
@@ -104,6 +129,9 @@ impl McpEdit {
             )
         })?;
         self.validate(&edited)?;
+        // Normalization/JSON-string encoding may greatly expand compact input.
+        // Reject before the native transaction, never after a successful commit.
+        bounded_editor_json(serde_json::to_string_pretty(&edited).expect("JSON values serialize"))?;
         self.write(Some(edited), project_trusted)
     }
 
@@ -135,11 +163,11 @@ impl McpEdit {
         self.entry.value()
     }
 
-    fn validate(&self, raw: &Value) -> Result<(), String> {
+    fn validate(&self, raw: &Value) -> Result<McpConfigState, String> {
         let name = self.entry.key();
         validate_server_name(name)?;
         if raw.is_null() {
-            return Ok(());
+            return Ok(McpConfigState::Tombstoned);
         }
         if !raw.is_object() {
             return Err("MCP definition must be an object or null".into());
@@ -151,28 +179,44 @@ impl McpEdit {
             }
         }
         merge_definition(&mut merged, raw);
-        parse_server(name, &merged, &mut Vec::new()).map(|_| ()).map_err(|_| {
+        parse_server(name, &merged, &mut Vec::new()).map(|config| {
+            if config.is_some() { McpConfigState::Enabled } else { McpConfigState::Disabled }
+        }).map_err(|_| {
             "Invalid MCP definition; check transport fields, timeouts, and environment references (values redacted)".into()
         })
     }
 
     fn write(&self, raw: Option<Value>, project_trusted: bool) -> Result<Self, String> {
         writable(self.scope, project_trusted)?;
-        // Inherited fields were used for validation, so refuse a draft whose
-        // lower-priority semantic inputs changed while the form was open.
-        for inherited in &self.inherited {
-            if read(inherited.path())?.value() != inherited.value() {
-                return Err(stale_error());
-            }
-        }
+        // The persistence owner protects these retained validation inputs and
+        // target together, from semantic/exact revision checks through commit.
         let entry = self
             .entry
-            .write(raw)
+            .write_with_inputs(raw, &self.inherited)
             .map_err(|error| document_error(&error))?;
         Ok(Self {
             entry,
             ..self.clone()
         })
+    }
+}
+
+const EDITOR_LIMIT: usize = 512 * 1024;
+
+fn editor_limit() -> String {
+    "MCP editor JSON exceeds the 512 KiB input, normalized, or encoded limit; reduce the definition before saving".into()
+}
+
+fn bounded_editor_json(json: String) -> Result<String, String> {
+    if json.len() > EDITOR_LIMIT
+        || serde_json::to_vec(&json)
+            .expect("JSON strings serialize")
+            .len()
+            > EDITOR_LIMIT
+    {
+        Err(editor_limit())
+    } else {
+        Ok(json)
     }
 }
 
@@ -203,6 +247,10 @@ fn stale_error() -> String {
 fn document_error(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::WouldBlock => stale_error(),
+        io::ErrorKind::ResourceBusy => {
+            "MCP configuration is being saved by another process; retry after that writer finishes"
+                .into()
+        }
         io::ErrorKind::InvalidData => {
             "MCP configuration document is malformed; repair it before editing".into()
         }

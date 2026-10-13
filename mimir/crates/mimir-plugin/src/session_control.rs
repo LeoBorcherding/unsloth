@@ -11,12 +11,14 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
     Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader, EntryPage,
     EntrySelection, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
-    JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
-    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginSnapshot,
-    ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    JournalRef, McpConfigEntry, McpConfigState, McpDocument, McpDraft, McpEffective, McpError,
+    McpFieldOrigin, McpInventory, McpLive, McpLiveStatus, McpOwnership, McpRemote, McpScope,
+    McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry, PlanArtifact,
+    PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginSnapshot, ProviderChoice, Question,
+    QuestionOption, ReasoningControl, RequestInfo, RequestStatus, SessionError, SessionInfo,
+    SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone,
+    SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem,
+    ViewObservation, ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -27,6 +29,18 @@ pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =
 #[async_trait]
 pub trait PluginMcpAttachment: Send + Sync {
     async fn close(&self) -> Result<(), SessionError>;
+}
+
+/// A retained native edit snapshot. Neither release nor save applies runtime state.
+/// Implementations must return sanitized errors and keep the snapshot on failure.
+/// Raw JSON is separate from Debug/serializable metadata.
+pub trait PluginMcpEdit: Send + Sync {
+    fn read(&self) -> Result<(McpDraft, String), McpError>;
+    fn save(
+        &self,
+        revision: &str,
+        json: &str,
+    ) -> Result<(McpDraft, String, McpInventory), McpError>;
 }
 
 /// One reader of a session's public view. Items keep coming until the session
@@ -41,6 +55,8 @@ pub trait SessionView: Send {
 /// Only dropping the last owning attachment retires its runtime resources.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
+    fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
+    fn mcp_edit(&self, source: &str, name: &str) -> Result<Arc<dyn PluginMcpEdit>, McpError>;
     /// List the session's host-resolved human commands, omitting those that
     /// need the native terminal UI.
     ///

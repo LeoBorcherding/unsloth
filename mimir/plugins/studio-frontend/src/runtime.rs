@@ -71,7 +71,31 @@ fn native_error(error: api::SessionError) -> Error {
             "Mimir could not complete the operation. Check the host runtime diagnostics.",
         ),
     };
+    Error {
+        code,
+        message: message.into(),
+    }
+}
+
+fn mcp_error(error: api::McpError) -> Error {
+    // The dedicated native MCP boundary guarantees sanitized actionable text.
+    let (code, message) = match error {
+        api::McpError::Closed => ("closed", "Conversation or MCP edit has closed.".into()),
+        api::McpError::NotFound(message) => ("not_found", message),
+        api::McpError::Conflict(message) => ("conflict", message),
+        api::McpError::Invalid(message) => ("invalid", message),
+        api::McpError::Denied(message) => ("denied", message),
+        api::McpError::Busy(message) => ("busy", message),
+        api::McpError::Failed(message) => ("failed", message),
+    };
     Error { code, message }
+}
+fn draft(id: &str, draft: api::McpDraft, json: String) -> Value {
+    json!({"edit_id":id,"source":draft.source,"name":draft.name,"revision":draft.revision,"json":json})
+}
+struct Edit {
+    conversation: String,
+    native: api::McpEdit,
 }
 
 impl From<ConfigurationChange> for api::ConfigurationChange {
@@ -97,6 +121,8 @@ struct Runtime {
     sessions: HashMap<String, api::Session>,
     views: HashMap<String, View>,
     next_subscription: u64,
+    edits: HashMap<String, Edit>,
+    next_edit: u64,
 }
 
 impl Runtime {
@@ -186,6 +212,74 @@ impl Runtime {
                     .await
                     .map_err(native_error)?,
             ),
+            Command::McpRelease {
+                conversation_id,
+                edit_id,
+            } => {
+                self.session(&conversation_id)?;
+                self.edits
+                    .get(&edit_id)
+                    .filter(|edit| edit.conversation == conversation_id)
+                    .ok_or_else(Error::not_found)?;
+                self.edits.remove(&edit_id);
+                json!({"released":true})
+            }
+            Command::McpInventory(id) => {
+                json!(self.session(&id)?.mcp_inventory().map_err(mcp_error)?)
+            }
+            Command::McpEdit {
+                conversation_id,
+                source,
+                name,
+            } => {
+                // Independent writers retain independent native revisions, even for
+                // the same target. Never evict a still-open browser draft silently.
+                if self.edits.len() >= 128 {
+                    return Err(Error::limit());
+                }
+                let native = self
+                    .session(&conversation_id)?
+                    .mcp_edit(&source, &name)
+                    .map_err(mcp_error)?;
+                let (metadata, json) = native.read().map_err(mcp_error)?;
+                self.next_edit = self.next_edit.checked_add(1).ok_or_else(Error::limit)?;
+                let id = format!("edit-{}", self.next_edit);
+                let result = draft(&id, metadata, json);
+                // Do not retain a resource if the browser cannot receive its ID.
+                protocol::encode(&json!({"id":9_007_199_254_740_991u64,"result":&result}))
+                    .map_err(|_| Error::limit())?;
+                self.edits.insert(
+                    id,
+                    Edit {
+                        conversation: conversation_id,
+                        native,
+                    },
+                );
+                result
+            }
+            Command::McpSave {
+                conversation_id,
+                edit_id,
+                revision,
+                json,
+            } => {
+                self.session(&conversation_id)?;
+                let edit = self
+                    .edits
+                    .get(&edit_id)
+                    .filter(|edit| edit.conversation == conversation_id)
+                    .ok_or_else(Error::not_found)?;
+                let (metadata, json, inventory) = edit
+                    .native
+                    .save(context, &revision, &json)
+                    .map_err(mcp_error)?;
+                let configured_state = json!(metadata.configured_state);
+                protocol::saved_result(
+                    draft(&edit_id, metadata, json),
+                    configured_state,
+                    json!(inventory),
+                )
+            }
             Command::View(id) => {
                 // A view never opens an owner or grants project trust.
                 if self.views.len() >= protocol::MAX_VIEWS {
@@ -201,12 +295,12 @@ impl Runtime {
                 .boxed_local();
                 let start = reader.next().await.ok_or(Error {
                     code: "closed",
-                    message: "Native view ended before its initial capture.",
+                    message: "Native view ended before its initial capture.".into(),
                 })?;
                 if !matches!(start.item, api::ViewItem::Start(_)) {
                     return Err(Error {
                         code: "failed",
-                        message: "Native view did not return its initial capture.",
+                        message: "Native view did not return its initial capture.".into(),
                     });
                 }
                 self.next_subscription = self
@@ -237,12 +331,14 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 self.sessions.remove(&id);
+                self.edits.retain(|_, edit| edit.conversation != id);
                 json!({"closed":true})
             }
         })
     }
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
+        self.edits.clear();
         let mut failed = false;
         for (_, session) in self.sessions.drain() {
             // Attempt every owner even if one native close reports failure.
