@@ -223,6 +223,9 @@ impl PluginSession for InspectionSession {
     async fn plan(&self) -> Result<Option<wit::PlanArtifact>, SessionError> {
         unreachable!("not exercised")
     }
+    async fn submitted_request(&self, _: String) -> Result<Option<String>, SessionError> {
+        unreachable!("not exercised")
+    }
     async fn prompt(
         &self,
         _: wit::Input,

@@ -27,6 +27,8 @@ fn empty_params() -> Value {
 pub struct Error {
     pub code: &'static str,
     pub message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<crate::admission::Overlap>,
 }
 
 impl Error {
@@ -34,18 +36,21 @@ impl Error {
         Self {
             code: "invalid",
             message: "Invalid request.",
+            overlap: None,
         }
     }
     pub fn limit() -> Self {
         Self {
             code: "limit",
             message: "Frontend resource or response limit exceeded.",
+            overlap: None,
         }
     }
     pub fn not_found() -> Self {
         Self {
             code: "not_found",
             message: "Conversation or view is not open.",
+            overlap: None,
         }
     }
 }
@@ -80,6 +85,7 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    Overlap(String),
     Skills(String),
     View(String),
     CloseView(String),
@@ -92,6 +98,7 @@ pub enum Command {
         conversation_id: String,
         submission_key: String,
         input: mimir_plugin_sdk::raw::input::Input,
+        overlap_confirmed: bool,
     },
     Cancel {
         conversation_id: String,
@@ -153,6 +160,8 @@ struct Prompt {
     conversation_id: String,
     submission_key: String,
     text: String,
+    #[serde(default)]
+    overlap_confirmed: bool,
     #[serde(default)]
     skill_mentions: Vec<crate::inputs::SkillMention>,
     #[serde(default)]
@@ -257,12 +266,13 @@ impl Request {
                         cursor: params.cursor,
                     }
                 }
-                "open" | "state" | "skills" | "view" | "close" => {
+                "open" | "state" | "overlap" | "skills" | "view" | "close" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
                         "open" => Command::Open(params.conversation_id),
                         "state" => Command::State(params.conversation_id),
+                        "overlap" => Command::Overlap(params.conversation_id),
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
@@ -279,6 +289,7 @@ impl Request {
                     Command::Prompt {
                         conversation_id: params.conversation_id,
                         submission_key: params.submission_key,
+                        overlap_confirmed: params.overlap_confirmed,
                         input: crate::inputs::native_input(
                             params.text,
                             params.skill_mentions,
@@ -498,6 +509,30 @@ mod tests {
         );
     }
     #[test]
+    fn overlap_confirmation_is_a_strict_optional_boolean() {
+        for confirmed in [false, true] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
+                "conversation_id":"c","submission_key":"k","text":"work","overlap_confirmed":confirmed
+            }})).unwrap();
+            assert!(
+                matches!(request.command().unwrap().1, Command::Prompt { overlap_confirmed, .. } if overlap_confirmed == confirmed)
+            );
+        }
+        for invalid in [json!(null), json!("true"), json!(1)] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
+                "conversation_id":"c","submission_key":"k","text":"work","overlap_confirmed":invalid
+            }})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+        assert!(
+            serde_json::to_value(Error::invalid())
+                .unwrap()
+                .get("overlap")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn create_without_configuration_uses_native_defaults() {
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
@@ -524,6 +559,11 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "overlap",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             (
                 "skills",
                 json!({"conversation_id":"native-id"}),
@@ -556,6 +596,7 @@ mod tests {
                 Command::Catalog(value)
                 | Command::Open(value)
                 | Command::State(value)
+                | Command::Overlap(value)
                 | Command::Skills(value)
                 | Command::View(value)
                 | Command::Close(value)
@@ -569,7 +610,9 @@ mod tests {
                     conversation_id,
                     submission_key,
                     input,
+                    overlap_confirmed,
                 } => {
+                    assert!(!overlap_confirmed);
                     assert_eq!(conversation_id, expected);
                     assert_eq!(submission_key, "submission");
                     assert_eq!(input.text, "write a file");
