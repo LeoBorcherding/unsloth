@@ -101,6 +101,11 @@ pub enum Command {
         conversation_id: String,
         selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
     },
+    ChildDetail {
+        conversation_id: String,
+        handle: String,
+        attempt: u32,
+    },
 }
 
 #[derive(Deserialize)]
@@ -162,8 +167,15 @@ struct Cancel {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cut {
-    journal: String,
+    journal: mimir_plugin_sdk::raw::session_control::JournalRef,
     leaf: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChildDetail {
+    conversation_id: String,
+    handle: String,
+    attempt: u32,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -287,8 +299,8 @@ impl Request {
                     use mimir_plugin_sdk::raw::session_control as api;
                     let params: ReadEntries = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
-                    if params.cut.journal != "root" {
-                        return Err(Error::invalid());
+                    if let api::JournalRef::Child(handle) = &params.cut.journal {
+                        bounded(handle, MAX_ID)?;
                     }
                     if let Some(leaf) = &params.cut.leaf {
                         bounded(leaf, MAX_ID)?;
@@ -308,13 +320,26 @@ impl Request {
                         conversation_id: params.conversation_id,
                         selection: api::EntrySelection {
                             cut: api::JournalCut {
-                                journal: api::JournalRef::Root,
+                                journal: params.cut.journal,
                                 leaf: params.cut.leaf,
                             },
                             anchor,
                             max_entries,
                             max_bytes,
                         },
+                    }
+                }
+                "child_detail" => {
+                    let params: ChildDetail = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.handle, MAX_ID)?;
+                    if params.attempt == 0 {
+                        return Err(Error::invalid());
+                    }
+                    Command::ChildDetail {
+                        conversation_id: params.conversation_id,
+                        handle: params.handle,
+                        attempt: params.attempt,
                     }
                 }
                 "close_view" => {
@@ -565,7 +590,7 @@ mod tests {
                     assert_eq!(selection.max_entries, 32);
                     assert_eq!(selection.max_bytes, 128 * 1024);
                 }
-                Command::Ping => panic!("unexpected ping"),
+                Command::Ping | Command::ChildDetail { .. } => panic!("unexpected method"),
                 #[cfg(feature = "retirement-fixtures")]
                 Command::RetentionFixture { .. } => panic!("fixture is not a public command"),
             }
@@ -578,5 +603,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.command().unwrap_err().1.code, "invalid");
+    }
+
+    #[test]
+    fn child_reads_keep_native_journal_and_positive_exact_attempt_only() {
+        let request: Request =
+            serde_json::from_value(json!({"id":1,"method":"read_entries","params":{
+                "conversation_id":"c","cut":{"journal":{"child":"agent-exact"},"leaf":"captured"}
+            }}))
+            .unwrap();
+        let (_, Command::ReadEntries { selection, .. }) = request.command().unwrap() else {
+            panic!("read")
+        };
+        assert_eq!(
+            serde_json::to_value(selection.cut).unwrap(),
+            json!({"journal":{"child":"agent-exact"},"leaf":"captured"})
+        );
+        let request: Request =
+            serde_json::from_value(json!({"id":1,"method":"child_detail","params":{
+                "conversation_id":"c","handle":"agent-exact","attempt":1
+            }}))
+            .unwrap();
+        let (
+            _,
+            Command::ChildDetail {
+                conversation_id,
+                handle,
+                attempt,
+            },
+        ) = request.command().unwrap()
+        else {
+            panic!("detail")
+        };
+        assert_eq!(conversation_id, "c");
+        assert_eq!(handle, "agent-exact");
+        assert_eq!(attempt, 1);
+        for (method, params) in [
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":0}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":4294967296u64}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1,"claim":true}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact"}),
+            ),
+            (
+                "read_entries",
+                json!({"conversation_id":"c","cut":{"journal":{"child":""},"leaf":null}}),
+            ),
+            ("launch_child", json!({})),
+            ("continue_child", json!({})),
+            ("steer_child", json!({})),
+            ("stop_child", json!({})),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
     }
 }
