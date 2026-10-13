@@ -170,8 +170,10 @@ fn file_operations(messages: &[Message]) -> FileOperations {
                         "{} ({}, +{} -{})",
                         file.path,
                         file_change_status(file.status),
-                        file.additions,
+                        file.additions
+                            .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
                         file.deletions
+                            .map_or_else(|| "unknown".to_string(), |n| n.to_string())
                     ));
                 }
             }

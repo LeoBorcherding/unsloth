@@ -188,6 +188,46 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
 }
 
 impl wit::HostSession for GuestStore {
+    fn mcp_inventory(
+        &mut self,
+        handle: Resource<wit::Session>,
+    ) -> Result<wit::McpInventory, wit::McpError> {
+        session(self, &handle)
+            .map_err(|_| wit::McpError::Closed)?
+            .mcp_inventory()
+    }
+
+    fn mcp_edit(
+        &mut self,
+        handle: Resource<wit::Session>,
+        source: String,
+        name: String,
+    ) -> Result<Resource<wit::McpEdit>, wit::McpError> {
+        // Retained secret-bearing snapshots are bounded independently of sessions.
+        if self.mcp_edits.len() >= 128 {
+            return Err(wit::McpError::Busy(
+                "Too many retained MCP edits; release an edit before opening another".into(),
+            ));
+        }
+        let edit = session(self, &handle)
+            .map_err(|_| wit::McpError::Closed)?
+            .mcp_edit(&source, &name)?;
+        let rep = self.next_mcp_edit_rep;
+        self.next_mcp_edit_rep = rep
+            .checked_add(1)
+            .ok_or_else(|| wit::McpError::Failed("MCP edit identity exhausted".into()))?;
+        self.mcp_edits.insert(rep, edit);
+        Ok(Resource::new_own(rep))
+    }
+
+    fn quiescence(
+        &mut self,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+    ) -> Result<wit::Quiescence, SessionError> {
+        operation(self, &context)?;
+        session(self, &handle)?.quiescence()
+    }
     fn commands(
         &mut self,
         handle: Resource<wit::Session>,
@@ -265,6 +305,75 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn close_if_quiescent(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        epoch: u64,
+    ) -> Result<wit::Retirement, SessionError> {
+        let mut completed = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            let session = session(store, &handle)?;
+            let (sender, completed) = tokio::sync::watch::channel(None);
+            // The store retains the actual conditional close through cancellation
+            // of a guest waiter. A refusal/error keeps its resource retry-owned.
+            store.track_retirement(async move {
+                let result = session.close_if_quiescent(epoch).await;
+                sender.send_replace(Some(result));
+                Ok(())
+            });
+            Ok::<_, SessionError>(completed)
+        })?;
+        let result = completed
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| SessionError::Failed("conditional retirement completion was lost".into()))?
+            .clone()
+            .expect("waited for conditional retirement");
+        if result.as_ref().is_ok_and(|result| result.released) {
+            accessor.with(|mut access| {
+                let (sender, completed) = tokio::sync::watch::channel(Some(Ok(())));
+                drop(sender);
+                access
+                    .get()
+                    .session_handles
+                    .insert(handle.rep(), SessionHandle::Closed(completed));
+            });
+        }
+        result
+    }
+
+    async fn inspect_extensions(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        operation_id: Option<String>,
+    ) -> Result<wit::ExtensionInspection, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.inspect_extensions(operation_id).await
+    }
+
+    async fn reload_plugins(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        operation_id: String,
+    ) -> Result<wit::PluginReloadStatus, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        // Admission belongs to native. Losing/cancelling the reply must not
+        // cancel an already-admitted reconciliation or retarget another session.
+        session.reload_plugins(operation_id).await
+    }
+
     async fn command(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
@@ -279,6 +388,9 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         let cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
         let command = session.command(name, tail, cancel.clone());
+        // In-flight callbacks pin only execution, not attachment ownership. Close
+        // must be able to release the last owner and cancel this same command.
+        drop(session);
         tokio::pin!(command);
         tokio::select! {
             result = &mut command => result,
@@ -531,6 +643,19 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         StreamReader::new(&mut access, super::stream::Views::new(view))
             .map_err(|error| SessionError::Failed(error.to_string()))
     }
+    async fn submitted_request(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        submission_key: String,
+    ) -> Result<Option<String>, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.submitted_request(submission_key).await
+    }
     async fn prompt(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
@@ -558,6 +683,42 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             session(store, &handle)
         })?;
         session.configure(change).await
+    }
+}
+
+impl wit::HostMcpEdit for GuestStore {
+    fn read(
+        &mut self,
+        handle: Resource<wit::McpEdit>,
+    ) -> Result<(wit::McpDraft, String), wit::McpError> {
+        self.mcp_edits
+            .get(&handle.rep())
+            .ok_or(wit::McpError::Closed)?
+            .read()
+    }
+    fn save(
+        &mut self,
+        handle: Resource<wit::McpEdit>,
+        context: CallContext,
+        revision: String,
+        json: String,
+    ) -> Result<(wit::McpDraft, String, wit::McpInventory), wit::McpError> {
+        operation(self, &context).map_err(|_| wit::McpError::Closed)?;
+        if json.len() > 512 * 1024 {
+            return Err(wit::McpError::Invalid(
+                "MCP draft exceeds the 512 KiB native edit limit".into(),
+            ));
+        }
+        self.mcp_edits
+            .get(&handle.rep())
+            .ok_or(wit::McpError::Closed)?
+            .save(&revision, &json)
+    }
+    fn drop(&mut self, handle: Resource<wit::McpEdit>) -> wasmtime::Result<()> {
+        self.mcp_edits
+            .remove(&handle.rep())
+            .ok_or_else(|| wasmtime::Error::msg("MCP edit has been released"))?;
+        Ok(())
     }
 }
 

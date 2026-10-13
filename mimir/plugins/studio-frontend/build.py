@@ -19,6 +19,8 @@ def main() -> None:
                         help = "Package directory (manifest and plugin.wasm only).")
     parser.add_argument("--target-dir", type = Path,
                         help = "Task-owned Cargo build cache; defaults to CARGO_TARGET_DIR or repo target.")
+    parser.add_argument("--retirement-fixtures", action = "store_true",
+                        help = "Acceptance-only controlled retention clock; NEVER install this package for production.")
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
     repo = source.parent.parent
@@ -52,9 +54,10 @@ def main() -> None:
                    check = True, timeout = 60)
     env.pop("RUSTC_WORKSPACE_WRAPPER", None)
     env["RUSTC_WRAPPER"] = str(wrapper)
+    features = ["--features", "retirement-fixtures"] if args.retirement_fixtures else []
     subprocess.run([
         "cargo", "build", "--locked", "--release", "--target", "wasm32-wasip2",
-        "--manifest-path", str(source / "Cargo.toml"), "--target-dir", str(target),
+        "--manifest-path", str(source / "Cargo.toml"), "--target-dir", str(target), *features,
     ], cwd = repo, env = env, check = True, timeout = 900)
     artifact = target / "wasm32-wasip2/release/studio_frontend.wasm"
     if shutil.which("wasm-tools"):

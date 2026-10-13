@@ -201,8 +201,8 @@ mod tests {
             .expect("profile should include changed file");
         assert_eq!(file.path, "nested/sample.txt");
         assert_eq!(file.status, FileChangeStatus::Created);
-        assert_eq!(file.additions, 1);
-        assert_eq!(file.deletions, 0);
+        assert_eq!(file.additions, Some(1));
+        assert_eq!(file.deletions, Some(0));
 
         let complete = file
             .complete

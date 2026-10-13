@@ -34,6 +34,7 @@ pub struct ToolRuntimeState {
     shell_state_sequence: Arc<AtomicU64>,
     pub(crate) retained_terminals: Arc<crate::retained_terminal::RetainedTerminalStore>,
     ask_user_request: Arc<parking_lot::Mutex<Option<AskUserPending>>>,
+    question_epoch: Arc<AtomicU64>,
     file_access: file_access::FileAccess,
     file_context: file_context::FileContextStore,
     runtime_observations: Arc<parking_lot::Mutex<RuntimeObservations>>,
@@ -270,6 +271,7 @@ impl ToolRuntimeState {
             id: uuid::Uuid::new_v4().to_string(),
             questions,
         };
+        self.question_epoch.fetch_add(1, Ordering::SeqCst);
         *pending = Some(AskUserPending {
             request: request.clone(),
             response_tx,
@@ -304,6 +306,11 @@ impl ToolRuntimeState {
     }
 
     /// Returns the current question request, including its host-assigned identity.
+    #[must_use]
+    pub fn question_epoch(&self) -> u64 {
+        self.question_epoch.load(Ordering::SeqCst)
+    }
+
     #[must_use]
     pub fn pending_user_request(&self) -> Option<ask_user::UserRequest> {
         self.ask_user_request

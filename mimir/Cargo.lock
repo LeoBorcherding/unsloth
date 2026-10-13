@@ -1604,6 +1604,7 @@ dependencies = [
 name = "guest-human-command"
 version = "0.0.0"
 dependencies = [
+ "futures",
  "wit-bindgen 0.62.0",
 ]
 

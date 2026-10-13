@@ -2,6 +2,31 @@ use super::super::{ConfigSource, McpConnectionState, lock, write_lock};
 use super::*;
 use serde_json::{Value, json};
 
+#[tokio::test]
+async fn native_mcp_retirement_tracks_direct_and_configuration_pulses() {
+    let runtime = McpRuntime::empty();
+    let initial = runtime.activity_epoch();
+    let request = runtime.admit_direct_request().unwrap();
+    assert!(!runtime.is_quiescent());
+    assert!(runtime.try_retirement_guard().is_err());
+    drop(request);
+    assert!(runtime.is_quiescent());
+    assert!(runtime.activity_epoch() > initial);
+    let after_request = runtime.activity_epoch();
+    let configuration = runtime.inner.configuration.lock().await;
+    assert!(!runtime.is_quiescent());
+    assert!(runtime.try_retirement_guard().is_err());
+    drop(configuration);
+    assert!(runtime.is_quiescent());
+    assert!(runtime.activity_epoch() > after_request);
+    let guard = runtime.try_retirement_guard().unwrap();
+    assert!(runtime.admit_direct_request().is_err());
+    runtime.close_admission();
+    drop(guard);
+    assert!(runtime.admit_direct_request().is_err());
+    assert!(runtime.shutdown().await);
+}
+
 const NAME: &str = "management_snapshot_test";
 
 fn definition() -> Value {

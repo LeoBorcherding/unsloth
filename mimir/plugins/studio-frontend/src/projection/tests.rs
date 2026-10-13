@@ -3,15 +3,75 @@ use super::*;
 #[path = "question_tests.rs"]
 mod questions;
 
-fn style() -> presentation::ToolPresentation {
+#[test]
+fn effective_skills_are_bounded_and_never_expose_private_descriptions_paths_or_bodies() {
+    let effective = (0..130)
+        .map(|index| api::SkillDescription {
+            name: if index == 0 {
+                "λ".repeat(300)
+            } else {
+                format!("skill-{index}")
+            },
+            description: "SECRET_DESCRIPTION".into(),
+            path: (index != 1).then(|| "/SECRET_PATH/SKILL.md".into()),
+            bundled: index == 0,
+        })
+        .collect();
+    let (summaries, omitted) = skills(effective);
+    assert_eq!(summaries.len(), 128);
+    assert_eq!(omitted, 2);
+    assert_eq!(summaries[0]["name"].as_str().unwrap().len(), 512);
+    assert_eq!(summaries[0]["source"], "native");
+    assert_eq!(summaries[1]["source"], "plugin");
+    assert_eq!(summaries[0]["bundled"], true);
+    assert!(
+        summaries
+            .iter()
+            .all(|summary| summary.as_object().unwrap().len() == 3)
+    );
+    assert!(
+        !serde_json::to_string(&summaries)
+            .unwrap()
+            .contains("SECRET")
+    );
+}
+
+pub(super) fn style() -> presentation::ToolPresentation {
     serde_json::from_value(json!({"title":"Execute","running_title":"Writing file","display_kind":"shell","summary":null,
         "locations":[],"result_state":"normal","preview":"full","subagent":null,"semantic_content":"report_markdown",
         "quiet":true,"group":{"key":"changes","label":"Writes","item":"file"}})).unwrap()
 }
-fn native_state() -> api::ViewState {
+#[test]
+fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_levels() {
+    let model = api::ModelChoice {
+        id: "provider-local/alias".into(),
+        name: "Same label".into(),
+        api_model: "vendor/model".into(),
+        default_reasoning: Some("high".into()),
+        reasoning: api::ReasoningControl::Levels(vec!["low".into(), "high".into()]),
+    };
+    assert_eq!(
+        serde_json::to_value(&model).unwrap(),
+        json!({
+            "id":"provider-local/alias", "name":"Same label", "api_model":"vendor/model",
+            "default_reasoning":"high", "reasoning":{"levels":["low","high"]}
+        })
+    );
+    let plain = api::ModelChoice {
+        default_reasoning: None,
+        reasoning: api::ReasoningControl::Unsupported,
+        ..model
+    };
+    let value = serde_json::to_value(&plain).unwrap();
+    assert_eq!(value["default_reasoning"], Value::Null);
+    assert_eq!(value["reasoning"], json!("unsupported"));
+}
+
+pub(super) fn native_state() -> api::ViewState {
     serde_json::from_value(json!({
         "info":{"id":"conversation","cwd":"/project","title":null,"live":true},
-        "configuration":{"provider":"external","model":"model","reasoning":null,"mode":"build"},
+        "configuration":{"provider":"external","model":"next","reasoning":null,"mode":"build"},
+        "running_configuration":{"provider":"external","model":"model","reasoning":"high","mode":"build"},
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
         "plan":{"id":"plan","name":"PRIVATE_PLAN_NAME","status":"completed"},
@@ -19,7 +79,7 @@ fn native_state() -> api::ViewState {
     }))
     .unwrap()
 }
-fn live(event: observed::Event, position: u64) -> api::ViewEvent {
+pub(super) fn live(event: observed::Event, position: u64) -> api::ViewEvent {
     api::ViewEvent {
         position,
         item: api::ViewItem::Observation(api::ViewObservation {
@@ -42,6 +102,50 @@ fn live(event: observed::Event, position: u64) -> api::ViewEvent {
         }),
     }
 }
+#[test]
+fn saved_user_image_count_comes_only_from_native_public_blocks() {
+    let user = agent::Message::User(agent::UserMessage {
+        content: agent::MessageContent::Blocks(vec![
+            agent::ContentBlock::DisplayText("inspect @org.first:review [Image #1]".into()),
+            agent::ContentBlock::ModelContext("PRIVATE_SKILL_CONTEXT".into()),
+            agent::ContentBlock::Image(presentation::ImageSource {
+                source_type: "base64".into(),
+                media_type: Some("image/png".into()),
+                data: Some("PRIVATE_IMAGE_BYTES".into()),
+                url: None,
+                detail: None,
+            }),
+        ]),
+        details: mimir_plugin_sdk::json::encode(json!({"private_skill_ids":["PRIVATE_SKILL_ID"]})),
+    });
+    let rows = message("entry-user", Some("entry-user"), None, &user);
+    assert_eq!(rows[0]["image_count"], 1);
+    assert!(!rows[0].to_string().contains("PRIVATE_"));
+    assert!(rows[0].get("skills").is_none());
+    assert!(rows[0].get("skill_mentions").is_none());
+    let literal = agent::Message::User(agent::UserMessage {
+        content: agent::MessageContent::Text("[Image #1] @review is literal text".into()),
+        details: mimir_plugin_sdk::json::encode(Value::Null),
+    });
+    assert_eq!(
+        message("literal", None, None, &literal)[0]["image_count"],
+        0
+    );
+    let mut projection = Projection::default();
+    let live = projection
+        .event(&live(
+            observed::Event::InputAccepted(observed::InputAccepted {
+                text: "[Image #1] @review".into(),
+            }),
+            1,
+        ))
+        .unwrap();
+    assert!(
+        live["rows"][0].get("image_count").is_none(),
+        "text-only admission observations cannot certify image metadata"
+    );
+}
+
 #[test]
 fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state() {
     let mut projection = Projection::default();
@@ -71,12 +175,14 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
         assert_eq!(public["root"]["cut"]["leaf"], "leaf");
         assert_eq!(public["root"]["live_invocations"], json!(["invocation"]));
         assert_eq!(public["recovering"], true);
+        assert_eq!(public["state"]["configuration"]["model"], "next");
+        assert_eq!(public["state"]["running_configuration"]["model"], "model");
         assert_eq!(
             public["state"]["requests"][0]["submission_key"],
             "submission"
         );
         assert!(!public.to_string().contains("PRIVATE_"));
-        assert!(public.get("children").is_none());
+        assert_eq!(public["children"], json!([]));
     }
 }
 #[test]
@@ -160,7 +266,7 @@ fn public_content_order_binary_metadata_and_no_model_fallback() {
     assert_eq!(output(&[], "fallback").value, "fallback");
 }
 #[test]
-fn actual_tool_result_and_identity_not_model_report_or_private_profiles() {
+fn actual_tool_result_and_identity_not_model_report_or_private_details() {
     let event = observed::Event::ToolFinished(observed::ToolFinished {
         name: "shell".into(),
         id: "call".into(),
@@ -190,7 +296,7 @@ fn actual_tool_result_and_identity_not_model_report_or_private_profiles() {
     assert!(!public.to_string().contains("PRIVATE_"));
 }
 #[test]
-fn private_observations_and_child_activity_are_withheld() {
+fn private_observations_and_unidentified_child_activity_are_withheld() {
     let mut projection = Projection::default();
     assert!(
         projection
@@ -412,6 +518,7 @@ fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
         answer: None,
         id: "result".into(),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
+            output_profile: None,
             invocation_id: Some("invocation".into()),
             presentation: Some(style()),
             display_content: vec![],

@@ -227,8 +227,8 @@ fn raw_definitions_stay_unexpanded_and_debug_and_inspection_redact_secrets() {
         .expect("stdio");
     assert_eq!(stdio.raw["env"]["PATH"], "${PATH}");
     assert_eq!(stdio.redacted_definition()["requestTimeoutMs"], 42);
-    assert_eq!(stdio.redacted_definition()["command"], "node");
-    assert_eq!(stdio.redacted_definition()["cwd"], "/workspace");
+    assert_eq!(stdio.redacted_definition()["command"], "[REDACTED]");
+    assert_eq!(stdio.redacted_definition()["cwd"], "[REDACTED]");
     let debug = format!("{inventory:?}");
     let inspection = inventory
         .entries

@@ -121,6 +121,136 @@ fn inherited_changes_while_editing_require_refresh() {
     assert!(!fixture.paths[3].exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn readable_managed_inherited_directory_does_not_require_write_permission() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    assert_ne!(
+        unsafe { nix::libc::geteuid() },
+        0,
+        "permission regression requires a non-root process"
+    );
+    let fixture = Fixture::new();
+    let managed = fixture.dir.path().join("managed");
+    fs::create_dir(&managed).unwrap();
+    let global = managed.join("mcp.json");
+    let bytes = br#"{"mcpServers":{"docs":{"command":"shared-managed"}}}"#;
+    fs::write(&global, bytes).unwrap();
+    fs::create_dir_all(fixture.paths[1].parent().unwrap()).unwrap();
+    symlink(&global, &fixture.paths[1]).unwrap();
+    fs::create_dir_all(fixture.paths[3].parent().unwrap()).unwrap();
+    assert_eq!(fs::read_dir(&managed).unwrap().count(), 1);
+    fs::set_permissions(&managed, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = (|| -> Result<_, String> {
+        let draft = fixture
+            .inventory(true)
+            .begin_add(McpConfigScope::Workspace, "docs", true)?;
+        let saved = draft.save(r#"{"args":["scoped"]}"#, true)?;
+        let toggled = saved.set_enabled(false, true)?;
+        let removed = toggled.remove(true)?;
+        Ok((saved, toggled, removed))
+    })();
+    // Restore our fixture's permissions even when the operation returns an error.
+    fs::set_permissions(&managed, fs::Permissions::from_mode(0o755)).unwrap();
+    let (saved, toggled, removed) =
+        result.expect("read-only inherited parent must not deny a writable workspace edit");
+    assert_eq!(saved.configured_state(), Some(McpConfigState::Enabled));
+    assert_eq!(toggled.configured_state(), Some(McpConfigState::Disabled));
+    assert_eq!(removed.configured_state(), None);
+    assert_eq!(fs::read(&global).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&managed).unwrap().count(), 1);
+    assert!(fixture.value(3)["mcpServers"].get("docs").is_none());
+}
+
+#[test]
+fn inherited_native_writer_is_serialized_during_save() {
+    const CHILD: &str = "MIMIR_MCP_INHERITED_RACE_CHILD";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let snapshot = DocumentSnapshot::read(Path::new(&path)).unwrap();
+        match snapshot.update(|root| {
+            root["mcpServers"]["docs"]["command"] = json!("changed-during-save");
+            Ok(())
+        }) {
+            Ok(_) => println!("LOWER_COMMITTED"),
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => println!("LOWER_BUSY"),
+            Err(error) => panic!("unexpected native lower writer result: {error}"),
+        }
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.write(1, &json!({"mcpServers":{"docs":{"command":"inherited"}}}));
+    let draft = fixture
+        .inventory(true)
+        .begin_add(McpConfigScope::Workspace, "docs", true)
+        .unwrap();
+    let lower = fixture.paths[1].clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    let higher = std::thread::spawn(move || {
+        DocumentSnapshot::after_read_for_test(lower, move || {
+            ready_tx.send(()).unwrap();
+            resume_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+        });
+        draft.save(r#"{"args":["higher"]}"#, true)
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    // The higher save has already captured its lower-layer validation input.
+    // A real native writer in another process now races it, not before save starts.
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mcp::config::edit::tests::inherited_native_writer_is_serialized_during_save",
+            "--nocapture",
+        ])
+        .env(CHILD, &fixture.paths[1])
+        .output()
+        .unwrap();
+    resume_tx.send(()).unwrap();
+    let saved = higher.join().unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let output = String::from_utf8_lossy(&child.stdout);
+    assert!(output.contains("LOWER_BUSY") || output.contains("LOWER_COMMITTED"));
+    if output.contains("LOWER_COMMITTED") {
+        assert!(
+            !fixture.paths[3].exists(),
+            "a conflicting validation input must be refused before target commit"
+        );
+    }
+    assert!(
+        output.contains("LOWER_BUSY")
+            || saved.as_ref().is_err_and(|error| error.contains("changed")),
+        "lower layer committed during validation but higher save did not refuse: {output}; {saved:?}"
+    );
+    if output.contains("LOWER_BUSY") {
+        saved.unwrap();
+        assert_eq!(
+            fixture.value(1)["mcpServers"]["docs"]["command"],
+            "inherited"
+        );
+        assert_eq!(
+            fixture.value(3)["mcpServers"]["docs"]["args"],
+            json!(["higher"])
+        );
+        // Release of the higher transaction restores normal lower-writer access.
+        DocumentSnapshot::read(&fixture.paths[1])
+            .unwrap()
+            .update(|root| {
+                root.insert("after".into(), json!(true));
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
 #[test]
 fn scope_defaults_explicit_shared_edit_and_duplicate_add_are_source_aware() {
     let fixture = Fixture::new();

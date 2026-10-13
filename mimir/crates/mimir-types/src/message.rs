@@ -12,6 +12,10 @@ pub const USER_SELECTED_MENTION_RANGES_KEY: &str = "selected_mention_ranges";
 /// `[{plugin, key, title}]`, for transcript rows without the notice bodies.
 pub const USER_PLUGIN_NOTICES_KEY: &str = "pluginNotices";
 
+/// Typed public completions delivered inside an active parent run, retained as
+/// `Vec<PromptCommandSubagentCompletion>` independently of private model context.
+pub const USER_SUBAGENT_COMPLETIONS_KEY: &str = "subagentCompletions";
+
 // ─── Roles ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]

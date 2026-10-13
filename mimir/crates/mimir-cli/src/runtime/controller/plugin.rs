@@ -8,12 +8,15 @@ mod admission_tests;
 mod answer_tests;
 #[cfg(test)]
 mod catalog_tests;
+#[cfg(test)]
+mod retirement_tests;
 
 mod children;
 mod context;
 mod entries;
 pub(super) use entries::EntryCache;
 mod mcp;
+mod mcp_config;
 #[cfg(test)]
 mod skill_tests;
 #[cfg(test)]
@@ -87,15 +90,33 @@ pub(super) fn selected_skill_from_selection(
 
 /// One adapter for explicitly owned and non-owning live session access.
 pub(crate) enum SessionAccess {
-    Owned(Arc<SessionAttachment>),
+    Owned(OwnedAccess),
     Ambient(std::sync::Weak<super::SessionController>),
 }
 
+pub(crate) struct OwnedAccess {
+    owner: std::sync::Mutex<Option<Arc<SessionAttachment>>>,
+    closing: tokio::sync::Mutex<()>,
+}
+
 impl SessionAccess {
+    fn owned(owner: Arc<SessionAttachment>) -> Self {
+        Self::Owned(OwnedAccess {
+            owner: std::sync::Mutex::new(Some(owner)),
+            closing: tokio::sync::Mutex::new(()),
+        })
+    }
     /// Only a retired or retiring session fails here, so every failure is `Closed`.
     fn controller(&self) -> Result<Arc<super::SessionController>, SessionError> {
         let controller = match self {
-            Self::Owned(attachment) => attachment.controller.clone(),
+            Self::Owned(attachment) => attachment
+                .owner
+                .lock()
+                .expect("session owner mutex poisoned")
+                .as_ref()
+                .ok_or(SessionError::Closed)?
+                .controller
+                .clone(),
             Self::Ambient(controller) => controller.upgrade().ok_or(SessionError::Closed)?,
         };
         controller
@@ -109,7 +130,12 @@ impl SessionAccess {
 
     fn owner(&self) -> Result<Arc<SessionAttachment>, SessionError> {
         match self {
-            Self::Owned(owner) => Ok(owner.clone()),
+            Self::Owned(owner) => owner
+                .owner
+                .lock()
+                .expect("session owner mutex poisoned")
+                .clone()
+                .ok_or(SessionError::Closed),
             Self::Ambient(_) => {
                 let controller = self.controller()?;
                 controller
@@ -125,6 +151,66 @@ impl SessionAccess {
 
 #[async_trait]
 impl PluginSession for SessionAccess {
+    fn mcp_inventory(&self) -> Result<api::McpInventory, api::McpError> {
+        let controller = self.controller().map_err(|_| api::McpError::Closed)?;
+        Ok(mcp_config::inventory(&controller))
+    }
+    fn mcp_edit(
+        &self,
+        source: &str,
+        name: &str,
+    ) -> Result<Arc<dyn api::PluginMcpEdit>, api::McpError> {
+        mcp_config::begin(
+            &self.controller().map_err(|_| api::McpError::Closed)?,
+            source,
+            name,
+        )
+    }
+
+    fn quiescence(&self) -> Result<api::Quiescence, SessionError> {
+        self.controller()?.quiescence()
+    }
+
+    async fn close_if_quiescent(&self, epoch: u64) -> Result<api::Retirement, SessionError> {
+        use crate::runtime::session_registry::IdleRetirement;
+        let Self::Owned(access) = self else {
+            return Err(SessionError::Invalid(
+                "conditional retirement requires an owning attachment".into(),
+            ));
+        };
+        let _serialized = access.closing.lock().await;
+        let decision = {
+            let owner = access.owner.lock().expect("session owner mutex poisoned");
+            let owner = owner.as_ref().ok_or(SessionError::Closed)?;
+            owner
+                .prepare_idle_retirement(epoch)
+                .map_err(SessionError::Failed)?
+        };
+        let lease_released = match decision {
+            IdleRetirement::Refused => {
+                return Ok(api::Retirement {
+                    released: false,
+                    lease_released: false,
+                });
+            }
+            IdleRetirement::RemainingOwners => false,
+            IdleRetirement::Cleanup(cleanup) => {
+                SessionAttachment::wait_idle_retirement(cleanup)
+                    .await
+                    .map_err(SessionError::Failed)?;
+                true
+            }
+        };
+        access
+            .owner
+            .lock()
+            .expect("session owner mutex poisoned")
+            .take();
+        Ok(api::Retirement {
+            released: true,
+            lease_released,
+        })
+    }
     fn commands(&self) -> Result<Vec<mimir_plugin::human_commands::Descriptor>, SessionError> {
         use crate::commands::{CommandArgument, CommandAvailability};
         use mimir_plugin::human_commands::{Argument, Availability, Descriptor};
@@ -151,17 +237,19 @@ impl PluginSession for SessionAccess {
             .collect())
     }
 
-    async fn command(
+    fn command(
         &self,
         name: String,
         tail: String,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<api::CommandResult, SessionError> {
-        Ok(self
-            .controller()?
-            .invoke_command(&name, &tail, &cancel)
-            .await
-            .map_err(SessionError::Failed)?)
+    ) -> futures::future::BoxFuture<'static, Result<api::CommandResult, SessionError>> {
+        let controller = self.controller();
+        Box::pin(async move {
+            controller?
+                .invoke_command(&name, &tail, &cancel)
+                .await
+                .map_err(SessionError::Failed)
+        })
     }
 
     async fn tools(
@@ -357,7 +445,13 @@ impl PluginSession for SessionAccess {
     }
     async fn release(self: Arc<Self>) -> Result<(), String> {
         if let Some(Self::Owned(owner)) = Arc::into_inner(self) {
-            SessionAttachment::release_plugin(owner).await?;
+            let attachment = owner
+                .owner
+                .into_inner()
+                .expect("session owner mutex poisoned");
+            if let Some(attachment) = attachment {
+                SessionAttachment::release_plugin(attachment).await?;
+            }
         }
         Ok(())
     }
@@ -393,6 +487,32 @@ impl PluginSession for SessionAccess {
     ) -> Result<api::ContextSnapshot, SessionError> {
         let controller = self.controller()?;
         context::snapshot(&controller, selection).await
+    }
+
+    async fn inspect_extensions(
+        &self,
+        operation_id: Option<String>,
+    ) -> Result<api::ExtensionInspection, SessionError> {
+        if let Some(id) = &operation_id {
+            let parsed = uuid::Uuid::parse_str(id)
+                .map_err(|_| SessionError::Invalid("reload operation id must be a UUID".into()))?;
+            if parsed.to_string() != *id {
+                return Err(SessionError::Invalid(
+                    "reload operation id must be a canonical UUID".into(),
+                ));
+            }
+        }
+        Ok(self
+            .controller()?
+            .inspect_extensions(operation_id.as_deref())
+            .await)
+    }
+
+    async fn reload_plugins(
+        &self,
+        operation_id: String,
+    ) -> Result<api::PluginReloadStatus, SessionError> {
+        self.controller()?.request_plugin_reload(operation_id).await
     }
 
     fn skills(&self) -> Result<Vec<api::SkillDescription>, SessionError> {
@@ -443,6 +563,19 @@ impl PluginSession for SessionAccess {
         children::stop(&*self.controller()?, handle, attempt)
     }
 
+    async fn submitted_request(
+        &self,
+        submission_key: String,
+    ) -> Result<Option<String>, SessionError> {
+        let controller = self.controller()?;
+        validate_submission_key(&submission_key)?;
+        controller
+            .memory
+            .submitted_request(&controller.session_id, &submission_key)
+            .await
+            .map_err(|error| SessionError::Failed(format!("failed to read requests: {error}")))
+    }
+
     async fn prompt(
         &self,
         input: api::Input,
@@ -450,12 +583,8 @@ impl PluginSession for SessionAccess {
         submission_key: Option<String>,
     ) -> Result<String, SessionError> {
         let controller = self.controller()?;
-        if let Some(key) = &submission_key
-            && (key.is_empty() || key.len() > MAX_SUBMISSION_KEY_BYTES)
-        {
-            return Err(SessionError::Invalid(format!(
-                "submission key must be 1..={MAX_SUBMISSION_KEY_BYTES} bytes"
-            )));
+        if let Some(key) = &submission_key {
+            validate_submission_key(key)?;
         }
         let delivery = match delivery {
             api::Delivery::Start => super::InputDelivery::Start,
@@ -611,6 +740,16 @@ pub(super) fn accepted_answer(
 
 const MAX_SUBMISSION_KEY_BYTES: usize = 256;
 
+fn validate_submission_key(key: &str) -> Result<(), SessionError> {
+    if key.is_empty() || key.len() > MAX_SUBMISSION_KEY_BYTES {
+        Err(SessionError::Invalid(format!(
+            "submission key must be 1..={MAX_SUBMISSION_KEY_BYTES} bytes"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 /// Host-confirmed state from one saved projection plus live admission state.
 pub(super) fn view_state(
     controller: &super::SessionController,
@@ -635,6 +774,7 @@ pub(super) fn view_state(
             live: !lifecycle.retiring,
         },
         configuration: configuration(&controller.configuration()),
+        running_configuration: lifecycle.running_configuration.as_ref().map(configuration),
         active_request: lifecycle.active_request.clone(),
         requests: projection
             .prompt_commands
@@ -812,6 +952,10 @@ impl SessionControl for RuntimeHost {
                     .map(|model| api::ModelChoice {
                         id: model.id,
                         name: model.name,
+                        api_model: model.api_model,
+                        default_reasoning: model
+                            .default_reasoning
+                            .map(|effort| effort.as_str().into()),
                         reasoning: if model.reasoning.is_empty() {
                             api::ReasoningControl::Unsupported
                         } else {
@@ -953,7 +1097,7 @@ impl RuntimeHost {
                         .controller
                         .check_project_trust(config.project_trusted)
                         .map_err(SessionError::Invalid)?;
-                    return Ok(Arc::new(SessionAccess::Owned(attachment)) as Arc<dyn PluginSession>);
+                    return Ok(Arc::new(SessionAccess::owned(attachment)) as Arc<dyn PluginSession>);
                 }
             }
             if let Some(provider) = &change.provider {
@@ -994,12 +1138,12 @@ impl RuntimeHost {
             let mut selected = SessionConfiguration {
                 settings: config.clone(),
                 selected: config::EffectiveConfig {
-                    provider: connection
-                        .as_ref()
-                        .map(|connection| connection.provider_id().into()),
-                    model: connection
-                        .as_ref()
-                        .map(|connection| connection.model().into()),
+                    // Resolve the implicit selection through select_model below
+                    // so its reasoning begins at the native model default, not
+                    // an unsupported global effort. Explicit changes still pass
+                    // strict validation before opening or restoring the session.
+                    provider: None,
+                    model: None,
                     reasoning: config.thinking_effort,
                     mode: change.mode.unwrap_or(SessionMode::Build),
                 },
@@ -1032,7 +1176,7 @@ impl RuntimeHost {
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session initialization");
             }
-            Ok(Arc::new(SessionAccess::Owned(attachment)) as Arc<dyn PluginSession>)
+            Ok(Arc::new(SessionAccess::owned(attachment)) as Arc<dyn PluginSession>)
         })
     }
 }

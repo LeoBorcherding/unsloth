@@ -95,6 +95,7 @@ fn saved_answer_metadata_is_typed_lossless_and_does_not_decode_private_details()
             invocation_id: Some("invocation".into()),
             presentation: None,
             display_content: vec![],
+            output_profile: None,
             tool_call_id: "call".into(),
             tool_name: "ask_user".into(),
             content: agent::ToolResultContent::Text("User replied".into()),
@@ -188,4 +189,57 @@ fn live_accepted_user_row_keeps_tool_failure_separate_and_checkpoint_is_native()
     assert_eq!(checkpoint["type"], "checkpoint");
     assert_eq!(checkpoint["cut"]["leaf"], "native-entry");
     assert!(projection.tools.is_empty());
+}
+
+#[test]
+fn child_answer_activity_keeps_exact_attempt_and_receipt_without_root_answer_authority() {
+    let answer = api::AcceptedAnswer {
+        request_id: "child-request".into(),
+        user_request_id: "child-question".into(),
+        answers: vec![api::Answer {
+            question_id: "path".into(),
+            selected_options: vec![],
+            freeform_text: Some("  exact child answer  ".into()),
+            none_of_above: false,
+        }],
+    };
+    let mut event = live(
+        observed::Event::ToolFinished(observed::ToolFinished {
+            name: "ask_user".into(),
+            id: "child-call".into(),
+            invocation_id: "child-invocation".into(),
+            input_json: "PRIVATE_INPUT".into(),
+            output: "User replied".into(),
+            model_output: "PRIVATE_MODEL".into(),
+            is_error: false,
+            details_json: "PRIVATE_DETAILS".into(),
+            output_profile: observed::ToolOutputProfile::Generic,
+            presentation: style(),
+            display_content: vec![],
+            duration_ms: 1,
+        }),
+        20,
+    );
+    let api::ViewItem::Observation(value) = &mut event.item else {
+        unreachable!()
+    };
+    value.answer = Some(answer.clone());
+    value.request_id = Some(answer.request_id.clone());
+    value.child_attempt = Some(2);
+    value.observation.source.agent_id = "child-exact".into();
+    value.observation.source.parent_agent_id = Some("root".into());
+    let mut projection = Projection::default();
+    let public = projection.event(&event).unwrap();
+    assert_eq!(public["child"], json!({"handle":"child-exact","attempt":2}));
+    assert_eq!(public["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(public["rows"][0]["kind"], "tool");
+    assert_eq!(
+        public["rows"][1]["id"],
+        "answer:child:child-exact:2:live:20"
+    );
+    assert_eq!(public["rows"][1]["request_id"], "child-request");
+    assert_eq!(public["rows"][1]["answer"], json!(answer));
+    assert_eq!(public["rows"][1]["text"], "  exact child answer  ");
+    assert!(!public.to_string().contains("PRIVATE_"));
+    assert!(!projection.matches_answer("conversation", "child-request", "child-question"));
 }
