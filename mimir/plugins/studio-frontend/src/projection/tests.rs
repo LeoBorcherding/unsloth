@@ -31,7 +31,7 @@ fn catalog_serialization_preserves_native_identity_mapping_defaults_and_offered_
     assert_eq!(value["reasoning"], json!("unsupported"));
 }
 
-fn native_state() -> api::ViewState {
+pub(super) fn native_state() -> api::ViewState {
     serde_json::from_value(json!({
         "info":{"id":"conversation","cwd":"/project","title":null,"live":true},
         "configuration":{"provider":"external","model":"next","reasoning":null,"mode":"build"},
@@ -145,7 +145,7 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
             "submission"
         );
         assert!(!public.to_string().contains("PRIVATE_"));
-        assert!(public.get("children").is_none());
+        assert_eq!(public["children"], json!([]));
     }
 }
 #[test]
@@ -259,7 +259,7 @@ fn actual_tool_result_and_identity_not_model_report_or_private_details() {
     assert!(!public.to_string().contains("PRIVATE_"));
 }
 #[test]
-fn private_observations_and_child_activity_are_withheld() {
+fn private_observations_and_unidentified_child_activity_are_withheld() {
     let mut projection = Projection::default();
     assert!(
         projection

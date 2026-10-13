@@ -59,6 +59,10 @@ enum Action {
         name: Option<String>,
         notice: api::Notice,
     },
+    SubmittedRequest {
+        name: Option<String>,
+        key: String,
+    },
     Prompt {
         name: String,
         input: api::Input,
@@ -186,6 +190,13 @@ impl Commands for Probe {
             }
             Action::Status { name } => {
                 json!(self.named_or_current(context, name)?.state(context).await?)
+            }
+            Action::SubmittedRequest { name, key } => {
+                json!(
+                    self.named_or_current(context, name)?
+                        .submitted_request(context, key)
+                        .await?
+                )
             }
             Action::ReadEntries { name, selection } => {
                 let page = self
