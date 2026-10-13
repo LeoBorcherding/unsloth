@@ -41,6 +41,7 @@ impl SessionController {
         let tools = self.tool_runtime.try_configuration_guard()?;
         let mcp = self.mcp.try_configuration_guard()?;
         let children = self.subagents().try_configuration_guard()?;
+        lifecycle.epoch = lifecycle.epoch.saturating_add(1);
         lifecycle.configuring = true;
         Ok(ExtensionApplication {
             controller: self,

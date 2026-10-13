@@ -284,6 +284,8 @@ async fn structured_reload_stays_deferred_until_completion_and_deduplicates_iden
     let runtime = runtime(temp.path());
     runtime.start_plugins(temp.path()).await.unwrap();
     let (session, controller) = session(&runtime, temp.path()).await;
+    let idle = session.quiescence().unwrap();
+    assert!(idle.quiescent);
     let active = controller.acquire_prompt().unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     let deferred = session.reload_plugins(id.clone()).await.unwrap();
@@ -310,6 +312,12 @@ async fn structured_reload_stays_deferred_until_completion_and_deduplicates_iden
         Err(api::SessionError::Busy(_))
     ));
     drop(active);
+    assert!(
+        !session.quiescence().unwrap().quiescent,
+        "deferred reload must remain native busy after the prompt finishes"
+    );
+    let refused = session.close_if_quiescent(idle.epoch).await.unwrap();
+    assert!(!refused.released && !refused.lease_released);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if controller.plugin_reload_status(Some(&id)).unwrap().status
@@ -359,6 +367,8 @@ async fn lost_reload_reply_remains_native_owned_and_failure_is_structured_and_sa
     let runtime = runtime(temp.path());
     runtime.start_plugins(temp.path()).await.unwrap();
     let (session, controller) = session(&runtime, temp.path()).await;
+    let idle = session.quiescence().unwrap();
+    assert!(idle.quiescent);
     let hold = runtime.begin_plugin_operation().await;
     let id = uuid::Uuid::new_v4().to_string();
     let operation = id.clone();
@@ -377,6 +387,12 @@ async fn lost_reload_reply_remains_native_owned_and_failure_is_structured_and_sa
     );
     reply.abort();
     let _ = reply.await;
+    assert!(
+        !session.quiescence().unwrap().quiescent,
+        "losing a reload reply must not make pending maintenance idle"
+    );
+    let refused = session.close_if_quiescent(idle.epoch).await.unwrap();
+    assert!(!refused.released && !refused.lease_released);
     drop(hold);
     tokio::time::timeout(Duration::from_secs(10), async {
         while controller.plugin_reload_status(Some(&id)).unwrap().status

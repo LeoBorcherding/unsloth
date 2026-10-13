@@ -1,4 +1,5 @@
 mod commands;
+mod quiescence;
 pub(crate) use commands::{
     CommandCompletion, MAX_PROMPT_IMAGES, RequestCompletion, SessionCommandCompletion,
     lower_session_command, plugin_input,
@@ -135,6 +136,8 @@ const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct ControllerLifecycle {
+    epoch: u64,
+    active_commands: usize,
     retiring: bool,
     configuring: bool,
     active_request: Option<String>,
@@ -153,6 +156,7 @@ impl ControllerLifecycle {
         if self.active_request.is_some() || self.user_cancellation.is_pending() {
             return Err(String::from("a prompt is already active for this session"));
         }
+        self.epoch = self.epoch.saturating_add(1);
         self.active_request = Some(id);
         Ok(())
     }
@@ -185,10 +189,11 @@ pub(crate) struct SessionController {
     runtime: RuntimeHost,
     host: Mutex<Option<SessionHost>>,
     lifecycle: StdMutex<ControllerLifecycle>,
+    composition: mimir_runtime::Context,
     idle: tokio::sync::Notify,
-    host_operation: Mutex<()>,
-    cancelled_flush: Mutex<()>,
-    keyed_admission: Mutex<()>,
+    host_operation: super::activity::OperationBoundary,
+    cancelled_flush: super::activity::OperationBoundary,
+    keyed_admission: super::activity::OperationBoundary,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
     command_lifetime: StdMutex<CancellationToken>,
     request_completions: StdMutex<commands::RequestCompletions>,
@@ -344,12 +349,13 @@ impl SessionController {
             tool_catalog: host.tool_catalog.clone(),
             tool_interception: host.agent_interception.clone(),
             observation_broker: host.observation_broker.clone(),
+            composition: host.composition_context(),
             host: Mutex::new(Some(host)),
             lifecycle: StdMutex::new(ControllerLifecycle::default()),
             idle: tokio::sync::Notify::new(),
-            host_operation: Mutex::new(()),
-            cancelled_flush: Mutex::new(()),
-            keyed_admission: Mutex::new(()),
+            host_operation: super::activity::OperationBoundary::default(),
+            cancelled_flush: super::activity::OperationBoundary::default(),
+            keyed_admission: super::activity::OperationBoundary::default(),
             prompt_cancel,
             command_lifetime: StdMutex::new(CancellationToken::new()),
             request_completions: StdMutex::new(commands::RequestCompletions::default()),

@@ -110,7 +110,7 @@ impl SessionController {
                 "reload operation id must be a canonical UUID".into(),
             ));
         }
-        {
+        let activity = {
             let mut reloads = self
                 .plugin_reloads
                 .lock()
@@ -138,6 +138,11 @@ impl SessionController {
                     "a plugin reload is already pending for this session".into(),
                 ));
             }
+            // Pin native admission before publishing a pending operation. Keep it
+            // through deferred retry, independently of the caller's reply waiter.
+            let activity = self
+                .begin_command_activity()
+                .map_err(|_| SessionError::Closed)?;
             reloads.generation = reloads
                 .generation
                 .checked_add(1)
@@ -155,10 +160,12 @@ impl SessionController {
                 diagnostic_count: 0,
                 error: None,
             });
-        }
+            activity
+        };
         let (reply, result) = tokio::sync::oneshot::channel();
         let controller = Arc::downgrade(self);
         tokio::spawn(async move {
+            let _activity = activity;
             let Some(session) = controller.upgrade() else {
                 return;
             };
@@ -217,6 +224,7 @@ impl SessionController {
         }
         let (notify_change, mut changes) = tokio::sync::mpsc::unbounded_channel();
         let relevant = catalog.clone();
+        let change_owner = Arc::downgrade(self);
         let Ok(mut watcher) =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 if let Ok(event) = event
@@ -225,8 +233,10 @@ impl SessionController {
                         path.starts_with(&relevant)
                             || path.file_name().is_some_and(|name| name == "settings.json")
                     })
+                    && let Some(session) = change_owner.upgrade()
+                    && let Ok(activity) = session.begin_command_activity()
                 {
-                    let _ = notify_change.send(());
+                    let _ = notify_change.send(activity);
                 }
             })
         else {
@@ -256,7 +266,7 @@ impl SessionController {
                     .unwrap_or_default(),
                 None => return,
             };
-            while changes.recv().await.is_some() {
+            while let Some(_activity) = changes.recv().await {
                 tokio::time::sleep(DEBOUNCE).await;
                 while changes.try_recv().is_ok() {}
                 let Some(outcome) = reconcile_when_idle(&controller).await else {

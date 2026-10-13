@@ -126,7 +126,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@8.0.0",
+        "mimir:tools/tool-invocation@9.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
@@ -677,7 +677,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@8.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@9.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -741,7 +741,7 @@ mod tests {
             ),
             (
                 "mimir:tools/tool-invocation@7.0.0",
-                "mimir:tools/tool-invocation@8.0.0",
+                "mimir:tools/tool-invocation@9.0.0",
             ),
         ] {
             let bytes = wat::parse_str(format!(

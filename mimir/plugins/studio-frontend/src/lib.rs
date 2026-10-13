@@ -7,5 +7,7 @@ mod inputs;
 mod projection;
 #[cfg(any(target_os = "wasi", test))]
 mod protocol;
+#[cfg(any(target_os = "wasi", test))]
+mod retention;
 #[cfg(target_os = "wasi")]
 mod runtime;
