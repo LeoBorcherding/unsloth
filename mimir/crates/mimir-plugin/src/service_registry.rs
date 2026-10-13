@@ -106,12 +106,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@10.0.0",
+        "mimir:sessions/session-control@11.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
     ImportEntry {
-        interface: "mimir:observations/session-observation@8.0.0",
+        interface: "mimir:observations/session-observation@9.0.0",
         service: None,
         fixture: "issue_31_policy",
     },
@@ -121,7 +121,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "agent_runtime",
     ),
     entry(
-        "mimir:agent/agent-interception@5.0.0",
+        "mimir:agent/agent-interception@6.0.0",
         HostImport::AgentInterception,
         "agent_interceptor",
     ),
@@ -187,12 +187,12 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "prompt_context",
     ),
     entry(
-        "mimir:agent/agent-handlers@5.0.0",
+        "mimir:agent/agent-handlers@6.0.0",
         HostImport::AgentHandlers,
         "agent_interceptor",
     ),
     ImportEntry {
-        interface: "mimir:agent/agent-types@5.0.0",
+        interface: "mimir:agent/agent-types@6.0.0",
         service: None,
         fixture: "agent_interceptor",
     },
@@ -207,7 +207,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         fixture: "human_command",
     },
     ImportEntry {
-        interface: "mimir:presentation/types@3.0.0",
+        interface: "mimir:presentation/types@4.0.0",
         service: None,
         fixture: "tool_catalog",
     },
@@ -524,7 +524,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@10.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@11.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -624,7 +624,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@10.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@11.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -733,11 +733,11 @@ mod tests {
         for (retired, current) in [
             (
                 "mimir:observations/session-observation@7.0.0",
-                "mimir:observations/session-observation@8.0.0",
+                "mimir:observations/session-observation@9.0.0",
             ),
             (
                 "mimir:sessions/session-control@9.0.0",
-                "mimir:sessions/session-control@10.0.0",
+                "mimir:sessions/session-control@11.0.0",
             ),
             (
                 "mimir:tools/tool-invocation@7.0.0",

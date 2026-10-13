@@ -39,6 +39,50 @@ pub(super) fn live(event: observed::Event, position: u64) -> api::ViewEvent {
     }
 }
 #[test]
+fn saved_user_image_count_comes_only_from_native_public_blocks() {
+    let user = agent::Message::User(agent::UserMessage {
+        content: agent::MessageContent::Blocks(vec![
+            agent::ContentBlock::DisplayText("inspect @org.first:review [Image #1]".into()),
+            agent::ContentBlock::ModelContext("PRIVATE_SKILL_CONTEXT".into()),
+            agent::ContentBlock::Image(presentation::ImageSource {
+                source_type: "base64".into(),
+                media_type: Some("image/png".into()),
+                data: Some("PRIVATE_IMAGE_BYTES".into()),
+                url: None,
+                detail: None,
+            }),
+        ]),
+        details: mimir_plugin_sdk::json::encode(json!({"private_skill_ids":["PRIVATE_SKILL_ID"]})),
+    });
+    let rows = message("entry-user", Some("entry-user"), None, &user);
+    assert_eq!(rows[0]["image_count"], 1);
+    assert!(!rows[0].to_string().contains("PRIVATE_"));
+    assert!(rows[0].get("skills").is_none());
+    assert!(rows[0].get("skill_mentions").is_none());
+    let literal = agent::Message::User(agent::UserMessage {
+        content: agent::MessageContent::Text("[Image #1] @review is literal text".into()),
+        details: mimir_plugin_sdk::json::encode(Value::Null),
+    });
+    assert_eq!(
+        message("literal", None, None, &literal)[0]["image_count"],
+        0
+    );
+    let mut projection = Projection::default();
+    let live = projection
+        .event(&live(
+            observed::Event::InputAccepted(observed::InputAccepted {
+                text: "[Image #1] @review".into(),
+            }),
+            1,
+        ))
+        .unwrap();
+    assert!(
+        live["rows"][0].get("image_count").is_none(),
+        "text-only admission observations cannot certify image metadata"
+    );
+}
+
+#[test]
 fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state() {
     let mut projection = Projection::default();
     for reset in [false, true] {
@@ -156,7 +200,7 @@ fn public_content_order_binary_metadata_and_no_model_fallback() {
     assert_eq!(output(&[], "fallback").value, "fallback");
 }
 #[test]
-fn actual_tool_result_and_identity_not_model_report_or_private_profiles() {
+fn actual_tool_result_and_identity_not_model_report_or_private_details() {
     let event = observed::Event::ToolFinished(observed::ToolFinished {
         name: "shell".into(),
         id: "call".into(),
@@ -402,6 +446,7 @@ fn maximum_public_page_fits_transport_and_fallback_clipping_is_disclosed() {
     let item = api::DisplayEntry {
         id: "result".into(),
         item: api::DisplayItem::Message(agent::Message::ToolResult(agent::ToolResultMessage {
+            output_profile: None,
             invocation_id: Some("invocation".into()),
             presentation: Some(style()),
             display_content: vec![],
