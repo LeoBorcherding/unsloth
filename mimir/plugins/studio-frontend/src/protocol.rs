@@ -27,6 +27,8 @@ fn empty_params() -> Value {
 pub struct Error {
     pub code: &'static str,
     pub message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<crate::admission::Overlap>,
 }
 
 impl Error {
@@ -34,18 +36,21 @@ impl Error {
         Self {
             code: "invalid",
             message: "Invalid request.",
+            overlap: None,
         }
     }
     pub fn limit() -> Self {
         Self {
             code: "limit",
             message: "Frontend resource or response limit exceeded.",
+            overlap: None,
         }
     }
     pub fn not_found() -> Self {
         Self {
             code: "not_found",
             message: "Conversation or view is not open.",
+            overlap: None,
         }
     }
 }
@@ -95,6 +100,7 @@ pub enum Command {
         conversation_id: String,
         kind: DiagnosticKind,
     },
+    Overlap(String),
     Skills(String),
     View(String),
     CloseView(String),
@@ -103,6 +109,7 @@ pub enum Command {
         conversation_id: String,
         submission_key: String,
         input: mimir_plugin_sdk::raw::input::Input,
+        overlap_confirmed: bool,
     },
     Cancel {
         conversation_id: String,
@@ -111,6 +118,11 @@ pub enum Command {
     ReadEntries {
         conversation_id: String,
         selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
+    },
+    ChildDetail {
+        conversation_id: String,
+        handle: String,
+        attempt: u32,
     },
 }
 
@@ -182,6 +194,8 @@ struct Prompt {
     submission_key: String,
     text: String,
     #[serde(default)]
+    overlap_confirmed: bool,
+    #[serde(default)]
     skill_mentions: Vec<crate::inputs::SkillMention>,
     #[serde(default)]
     images: Vec<crate::inputs::Image>,
@@ -195,8 +209,15 @@ struct Cancel {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cut {
-    journal: String,
+    journal: mimir_plugin_sdk::raw::session_control::JournalRef,
     leaf: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChildDetail {
+    conversation_id: String,
+    handle: String,
+    attempt: u32,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -304,12 +325,13 @@ impl Request {
                         kind: params.kind,
                     }
                 }
-                "open" | "state" | "skills" | "view" | "close" | "commands" => {
+                "open" | "state" | "overlap" | "skills" | "view" | "close" | "commands" => {
                     let params: Conversation = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
                     match self.method.as_str() {
                         "open" => Command::Open(params.conversation_id),
                         "state" => Command::State(params.conversation_id),
+                        "overlap" => Command::Overlap(params.conversation_id),
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
                         "commands" => Command::Commands(params.conversation_id),
@@ -328,11 +350,13 @@ impl Request {
                         return Err(Error {
                             code: "command_required",
                             message: "Slash commands must use native command dispatch, not model prompts.",
+                            overlap: None,
                         });
                     }
                     Command::Prompt {
                         conversation_id: params.conversation_id,
                         submission_key: params.submission_key,
+                        overlap_confirmed: params.overlap_confirmed,
                         input: crate::inputs::native_input(
                             params.text,
                             params.skill_mentions,
@@ -353,8 +377,8 @@ impl Request {
                     use mimir_plugin_sdk::raw::session_control as api;
                     let params: ReadEntries = decode(self.params)?;
                     bounded(&params.conversation_id, MAX_ID)?;
-                    if params.cut.journal != "root" {
-                        return Err(Error::invalid());
+                    if let api::JournalRef::Child(handle) = &params.cut.journal {
+                        bounded(handle, MAX_ID)?;
                     }
                     if let Some(leaf) = &params.cut.leaf {
                         bounded(leaf, MAX_ID)?;
@@ -374,13 +398,26 @@ impl Request {
                         conversation_id: params.conversation_id,
                         selection: api::EntrySelection {
                             cut: api::JournalCut {
-                                journal: api::JournalRef::Root,
+                                journal: params.cut.journal,
                                 leaf: params.cut.leaf,
                             },
                             anchor,
                             max_entries,
                             max_bytes,
                         },
+                    }
+                }
+                "child_detail" => {
+                    let params: ChildDetail = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.handle, MAX_ID)?;
+                    if params.attempt == 0 {
+                        return Err(Error::invalid());
+                    }
+                    Command::ChildDetail {
+                        conversation_id: params.conversation_id,
+                        handle: params.handle,
+                        attempt: params.attempt,
                     }
                 }
                 "close_view" => {
@@ -610,6 +647,30 @@ mod tests {
         }
     }
     #[test]
+    fn overlap_confirmation_is_a_strict_optional_boolean() {
+        for confirmed in [false, true] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
+                "conversation_id":"c","submission_key":"k","text":"work","overlap_confirmed":confirmed
+            }})).unwrap();
+            assert!(
+                matches!(request.command().unwrap().1, Command::Prompt { overlap_confirmed, .. } if overlap_confirmed == confirmed)
+            );
+        }
+        for invalid in [json!(null), json!("true"), json!(1)] {
+            let request: Request = serde_json::from_value(json!({"id":1,"method":"prompt","params":{
+                "conversation_id":"c","submission_key":"k","text":"work","overlap_confirmed":invalid
+            }})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
+        assert!(
+            serde_json::to_value(Error::invalid())
+                .unwrap()
+                .get("overlap")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn create_without_configuration_uses_native_defaults() {
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
@@ -636,6 +697,11 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "overlap",
+                json!({"conversation_id":"native-id"}),
+                "native-id",
+            ),
             (
                 "skills",
                 json!({"conversation_id":"native-id"}),
@@ -668,6 +734,7 @@ mod tests {
                 Command::Catalog(value)
                 | Command::Open(value)
                 | Command::State(value)
+                | Command::Overlap(value)
                 | Command::Skills(value)
                 | Command::View(value)
                 | Command::Close(value)
@@ -681,7 +748,9 @@ mod tests {
                     conversation_id,
                     submission_key,
                     input,
+                    overlap_confirmed,
                 } => {
+                    assert!(!overlap_confirmed);
                     assert_eq!(conversation_id, expected);
                     assert_eq!(submission_key, "submission");
                     assert_eq!(input.text, "write a file");
@@ -706,7 +775,8 @@ mod tests {
                 | Command::Commands(_)
                 | Command::Invoke { .. }
                 | Command::Receipt { .. }
-                | Command::Diagnostics { .. } => panic!("unexpected command"),
+                | Command::Diagnostics { .. }
+                | Command::ChildDetail { .. } => panic!("unexpected command"),
             }
         }
         for id in [json!("1"), json!(-1), json!(1.5), json!(null), json!(true)] {
@@ -717,5 +787,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.command().unwrap_err().1.code, "invalid");
+    }
+
+    #[test]
+    fn child_reads_keep_native_journal_and_positive_exact_attempt_only() {
+        let request: Request =
+            serde_json::from_value(json!({"id":1,"method":"read_entries","params":{
+                "conversation_id":"c","cut":{"journal":{"child":"agent-exact"},"leaf":"captured"}
+            }}))
+            .unwrap();
+        let (_, Command::ReadEntries { selection, .. }) = request.command().unwrap() else {
+            panic!("read")
+        };
+        assert_eq!(
+            serde_json::to_value(selection.cut).unwrap(),
+            json!({"journal":{"child":"agent-exact"},"leaf":"captured"})
+        );
+        let request: Request =
+            serde_json::from_value(json!({"id":1,"method":"child_detail","params":{
+                "conversation_id":"c","handle":"agent-exact","attempt":1
+            }}))
+            .unwrap();
+        let (
+            _,
+            Command::ChildDetail {
+                conversation_id,
+                handle,
+                attempt,
+            },
+        ) = request.command().unwrap()
+        else {
+            panic!("detail")
+        };
+        assert_eq!(conversation_id, "c");
+        assert_eq!(handle, "agent-exact");
+        assert_eq!(attempt, 1);
+        for (method, params) in [
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":0}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":4294967296u64}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact","attempt":1,"claim":true}),
+            ),
+            (
+                "child_detail",
+                json!({"conversation_id":"c","handle":"agent-exact"}),
+            ),
+            (
+                "read_entries",
+                json!({"conversation_id":"c","cut":{"journal":{"child":""},"leaf":null}}),
+            ),
+            ("launch_child", json!({})),
+            ("continue_child", json!({})),
+            ("steer_child", json!({})),
+            ("stop_child", json!({})),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":1,"method":method,"params":params})).unwrap();
+            assert_eq!(request.command().unwrap_err().1.code, "invalid");
+        }
     }
 }

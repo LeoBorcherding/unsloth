@@ -76,6 +76,7 @@ impl Receipts {
             return Err(Error {
                 code: "conflict",
                 message: "Command operation ID was already used. Inspect its receipt; do not replay the command.",
+                overlap: None,
             });
         }
         if self.values.len() >= MAX_COMMANDS {
@@ -91,7 +92,7 @@ impl Receipts {
             .expect("receipt was reserved before native dispatch") = Some(result.clone());
     }
     pub fn read(&self, conversation: &str, operation: &str) -> Result<Value, Error> {
-        let receipt = self.values.get(operation).ok_or(Error { code: "not_found", message: "Command receipt is unavailable. Its outcome is unknown; do not retry automatically." })?;
+        let receipt = self.values.get(operation).ok_or(Error { code: "not_found", message: "Command receipt is unavailable. Its outcome is unknown; do not retry automatically.", overlap: None })?;
         Ok(match receipt {
             None => {
                 json!({"conversation_id":conversation,"operation_id":operation,"status":"pending"})
