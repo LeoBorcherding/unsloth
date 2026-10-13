@@ -44,6 +44,53 @@ async fn build_request_after_configured_provider_withdrawal_returns_error_withou
     assert_eq!(factory.starts.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn request_resolution_preserves_metadata_pin_but_rejects_factory_replacement() {
+    let catalog = ModelProviderCatalog::new();
+    let (factory, _calls) = ControlledFactory::new(ProviderCacheHintPolicy::disabled());
+    let registration = catalog
+        .register("test", "provider", factory.clone())
+        .await
+        .unwrap();
+    let agent = Agent::builder()
+        .model_catalog(catalog)
+        .model("provider/model")
+        .build()
+        .unwrap();
+    let original = agent.model_selection("provider/model").unwrap();
+    let mut changed = original.model.clone();
+    changed.context_window = Some(65536);
+    registration.replace_models(vec![changed]).unwrap();
+    assert_eq!(agent.model_selection("provider/model").unwrap(), original);
+    let request = || {
+        build_completion_request_with_prompt_context(
+            &agent,
+            vec![Message::user("original execution snapshot")],
+            Vec::new(),
+            SessionMode::Build,
+            &ExecutionController::new(None),
+            agent.prompt_context.snapshot(),
+        )
+    };
+    assert!(
+        request().is_ok(),
+        "metadata-only publication must preserve running request construction"
+    );
+    let (replacement, _replacement_calls) =
+        ControlledFactory::new(ProviderCacheHintPolicy::disabled());
+    registration
+        .replace_factory(replacement.clone())
+        .await
+        .unwrap();
+    let error = request()
+        .err()
+        .expect("a genuine executable replacement must fail during request resolution");
+    assert!(error.to_string().contains("stale"));
+    assert_eq!(factory.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(replacement.starts.load(Ordering::SeqCst), 0);
+    registration.retire().await.unwrap();
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "retirement, usage, and terminal-failure assertions form one end-to-end regression"

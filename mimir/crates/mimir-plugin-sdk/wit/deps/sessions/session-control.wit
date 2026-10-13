@@ -18,7 +18,8 @@ interface session-control {
 
     enum mode { build, plan }
     record configuration {
-        /// Both are absent while a native session has no connected model.
+        /// Exact next-request selection, including an unavailable saved model.
+        /// Both are absent only when no model has been selected.
         provider: option<string>,
         model: option<string>,
         /// Absent when the model has no reasoning control.
@@ -410,6 +411,10 @@ interface session-control {
         info: session-info,
         /// Authoritative next-request selection, including queued prompts.
         configuration: configuration,
+        /// Sanitized explanation for a retained unavailable selection. History
+        /// remains readable. Explicit configure retries the exact identity or
+        /// selects a replacement; discovery never switches it automatically.
+        selection-unavailable: option<string>,
         /// Pinned at the native execution boundary; absent before commitment
         /// and after settlement. Later selection never mutates this request.
         running-configuration: option<configuration>,
@@ -591,6 +596,13 @@ interface session-control {
     record retirement { released: bool, lease-released: bool }
 
     resource session {
+        /// Live-controller inventory, not provider health, credential verification,
+        /// or compatibility certification. Reading does not rediscover or reconnect.
+        models: async func(context: borrow<call-context>) -> result<list<provider-choice>, session-error>;
+        /// Refresh native discovery and this controller's selectable inventory.
+        /// Keeps its effective project context, selection, provider owners and
+        /// running request unchanged. Failure retains the prior usable inventory.
+        refresh-models: async func(context: borrow<call-context>) -> result<list<provider-choice>, session-error>;
         quiescence: func(context: borrow<call-context>) -> result<quiescence, session-error>;
         /// Atomically refuses unless native state is quiescent at the same epoch.
         /// Refusal returns false/false and retains this owning attachment. Other

@@ -57,6 +57,10 @@ pub trait SessionView: Send {
 /// Only dropping the last owning attachment retires its runtime resources.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
+    /// Inventory usable by this live controller; never probes provider health.
+    async fn models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
+    /// Rediscover without replacing provider owners or changing a running request.
+    async fn refresh_models(&self) -> Result<Vec<ProviderChoice>, SessionError>;
     fn mcp_inventory(&self) -> Result<McpInventory, McpError>;
     fn mcp_edit(&self, source: &str, name: &str) -> Result<Arc<dyn PluginMcpEdit>, McpError>;
     /// Native admission epoch and comprehensive idle eligibility.

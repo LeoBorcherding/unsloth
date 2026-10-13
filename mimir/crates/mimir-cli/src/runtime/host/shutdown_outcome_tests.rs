@@ -584,6 +584,141 @@ static TOOL_CATALOG_GUEST: std::sync::LazyLock<Vec<u8>> =
 static HUMAN_COMMAND_GUEST: std::sync::LazyLock<Vec<u8>> =
     std::sync::LazyLock::new(|| mimir_test_support::guest("human_command"));
 
+#[tokio::test]
+async fn callback_replace_models_preserves_active_tool_continuation_and_rebuilds_exact_retry() {
+    use mimir_plugin::session_control::SessionControl;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let temp = tempfile::tempdir().unwrap();
+        install_guest(
+            temp.path(),
+            "com.example.provider-refresh",
+            &mimir_test_support::guest("provider_contribution"),
+        );
+        std::fs::write(temp.path().join("plugins/com.example.provider-refresh/mimir-plugin.toml"), "manifest_version = 1\nid = \"com.example.provider-refresh\"\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
+        let runtime = RuntimeHost::new(
+            ConfigStore::from_agent_dir(temp.path()),
+            SessionFrontend::Headless,
+        );
+        assert!(runtime.start_plugins(temp.path()).await.unwrap().is_empty());
+        let mut host = open_test_host(
+            &runtime,
+            temp.path(),
+            "callback-refresh",
+            SessionFrontend::Headless,
+        )
+        .await;
+        let original = runtime.model_catalog().model("fixture/org/model").unwrap();
+        let mut configuration =
+            crate::runtime::config::SessionConfiguration::from_host(&host, SessionMode::Build);
+        configuration
+            .apply(&crate::runtime::config::SessionConfigChange {
+                provider: Some("fixture".into()),
+                model: Some("org/model".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        host.apply_configuration(
+            &runtime,
+            &configuration.effective(),
+            &configuration.settings,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        let probe = host
+            .tool_catalog
+            .add(
+                mimir_tools::ToolOwner::new("test.refresh-probe"),
+                Arc::new(CatalogProbe {
+                    name: "RefreshProbe",
+                    pause: None,
+                }),
+            )
+            .unwrap();
+        let attachment = attach_test_host(&runtime, host);
+        let session = runtime.current("callback-refresh").unwrap();
+        let mut first = attachment
+            .controller
+            .submit(
+                mimir_agent::RunInput::new("refresh during active tool continuation"),
+                crate::runtime::controller::InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        let result = first
+            .completion
+            .outcome()
+            .await
+            .unwrap()
+            .expect("metadata-only replace-models must not invalidate the continuation");
+        assert_eq!(result.stop_reason, mimir_types::StopReason::EndTurn);
+        let context = session
+            .context_snapshot(mimir_plugin::session_control::ContextSelection {
+                max_messages: 64,
+                max_bytes: 1024 * 1024,
+            })
+            .await
+            .unwrap();
+        assert!(
+            serde_json::to_string(&context.messages)
+                .unwrap()
+                .contains("provider-guest:256"),
+            "running continuation must retain original metadata"
+        );
+        let updated = runtime.model_catalog().model("fixture/org/model").unwrap();
+        assert_eq!(original.generation, updated.generation);
+        assert_ne!(original.revision, updated.revision);
+        assert_eq!(updated.model.max_output_tokens, Some(128));
+        session.refresh_models().await.unwrap();
+        assert_eq!(attachment.controller.presentation().connection.as_ref().unwrap().max_output_tokens(), Some(256), "refresh does not replace the active agent eagerly");
+        session
+            .configure(mimir_plugin::session_control::ConfigurationChange {
+                provider: None,
+                model: None,
+                reasoning: None,
+                mode: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(attachment.controller.presentation().connection.as_ref().unwrap().max_output_tokens(), Some(128), "exact retry must commit new metadata after already published callback changes");
+        let mut second = attachment
+            .controller
+            .submit(
+                mimir_agent::RunInput::new("next request"),
+                crate::runtime::controller::InputDelivery::Start,
+            )
+            .await
+            .unwrap();
+        let result = second.completion.outcome().await.unwrap().unwrap();
+        assert_eq!(result.stop_reason, mimir_types::StopReason::EndTurn);
+        let context = session
+            .context_snapshot(mimir_plugin::session_control::ContextSelection {
+                max_messages: 64,
+                max_bytes: 1024 * 1024,
+            })
+            .await
+            .unwrap();
+        assert!(
+            serde_json::to_string(&context.messages)
+                .unwrap()
+                .contains("provider-guest:128"),
+            "next request must use refreshed metadata"
+        );
+        drop(session);
+        drop(probe);
+        attachment.release().await.unwrap();
+        assert!(runtime.model_catalog().model("fixture/org/model").is_some(), "session close must preserve the independent runtime callback owner");
+        runtime.shutdown().await.unwrap();
+        assert!(
+            runtime.model_catalog().model("fixture/org/model").is_none(),
+            "actual activation retirement must remove the registration"
+        );
+    })
+    .await
+    .unwrap();
+}
+
 fn plugin_component(source: &str) -> Vec<u8> {
     wat::parse_str(source).expect("component fixture should parse")
 }

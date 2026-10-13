@@ -14,14 +14,40 @@ mod catalog_tests;
 #[derive(Clone)]
 pub(crate) struct ModelRuntime {
     catalog: ModelProviderCatalog,
+    primary: Option<mimir_provider::catalog::PinnedModel>,
 }
 
 impl ModelRuntime {
     pub(crate) fn new(catalog: ModelProviderCatalog) -> Self {
-        Self { catalog }
+        Self {
+            catalog,
+            primary: None,
+        }
+    }
+
+    /// The host rebuilds the agent generation at a next-request boundary after
+    /// inventory metadata changes. Running tool continuations retain this pin,
+    /// while provider retirement and factory replacement still fail closed.
+    pub(crate) fn pin_primary(mut self, qualified_model: &str) -> Result<Self> {
+        self.primary = Some(self.catalog.pin_model(qualified_model)?);
+        Ok(self)
+    }
+
+    /// Compare live inventory to this agent's committed primary snapshot, not
+    /// another session's discovery baseline. Revisions include factory changes.
+    pub(crate) fn primary_is_current(&self) -> bool {
+        self.primary.as_ref().is_none_or(|primary| {
+            self.catalog.model(&primary.descriptor().id).as_ref() == Some(primary.descriptor())
+        })
     }
 
     pub(crate) fn resolve(&self, qualified_model: &str) -> Result<CatalogModel> {
+        if let Some(primary) = &self.primary {
+            if primary.descriptor().id == qualified_model {
+                primary.validate()?;
+                return Ok(primary.descriptor().clone());
+            }
+        }
         self.catalog.model(qualified_model).ok_or_else(|| {
             MimirError::Provider(format!(
                 "model `{qualified_model}` is unavailable; use a qualified provider/model identity"
@@ -30,15 +56,15 @@ impl ModelRuntime {
     }
 
     pub(crate) fn context_window(&self, qualified_model: &str) -> u64 {
-        self.catalog
-            .model(qualified_model)
+        self.resolve(qualified_model)
+            .ok()
             .and_then(|model| model.model.context_window)
             .unwrap_or_default()
     }
 
     pub(crate) fn capabilities(&self, qualified_model: &str) -> ProviderCapabilities {
-        self.catalog
-            .model(qualified_model)
+        self.resolve(qualified_model)
+            .ok()
             .map_or_else(ProviderCapabilities::default, |model| {
                 model.model.capabilities
             })
@@ -50,6 +76,11 @@ impl ModelRuntime {
         request: CompletionRequest,
         context: InvocationContext,
     ) -> Result<CompletionStream> {
+        if let Some(primary) = &self.primary {
+            if primary.descriptor() == selection {
+                return primary.infer(request, context).await;
+            }
+        }
         self.catalog
             .infer_exact(
                 &selection.id,

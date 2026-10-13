@@ -25,6 +25,9 @@ impl SessionController {
         command_mode: Option<SessionMode>,
     ) -> Result<ExecutionBoundary<'_>, ConfigurationError> {
         let admission = self.host_operation.lock().await;
+        if let Some(reason) = self.configuration().unavailable {
+            return Err(ConfigurationError::InvalidSelection(reason));
+        }
         let configuration = self
             .resolve_execution_configuration(token, command_mode)
             .await?;
@@ -41,6 +44,10 @@ impl SessionController {
         token: &CancellationToken,
     ) -> Result<(), ConfigurationError> {
         let _admission = self.host_operation.lock().await;
+        if self.configuration().unavailable.is_some() {
+            // Inspection/commands remain available without recovering a model.
+            return Ok(());
+        }
         let settings_changed = {
             let pending = self
                 .config_pending
@@ -75,9 +82,11 @@ impl SessionController {
             .lock()
             .expect("Session pending config mutex poisoned")
             .clone();
+        let execution_stale = self.execution_models_are_stale().await;
         let refresh = self
             .capabilities_dirty
-            .swap(false, std::sync::atomic::Ordering::AcqRel);
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+            || execution_stale;
         let mut selected = pending.clone().unwrap_or_else(|| self.configuration());
         let mode_changed = command_mode.is_some_and(|mode| mode != selected.selected.mode);
         if let Some(mode) = command_mode {
@@ -92,6 +101,17 @@ impl SessionController {
             {
                 if refresh {
                     self.refresh_capabilities();
+                }
+                if matches!(&error, ConfigurationError::Setup(_)) {
+                    selected.unavailable = Some(
+                        "Selected model cannot be configured. Retry it or select a replacement."
+                            .into(),
+                    );
+                    *self
+                        .config_pending
+                        .lock()
+                        .expect("session pending config mutex poisoned") = Some(selected);
+                    self.publish_update(super::SessionUpdate::State);
                 }
                 return Err(error);
             }

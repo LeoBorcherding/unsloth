@@ -166,6 +166,112 @@ impl ProviderFactory for NativeProviderFactory {
     }
 }
 
+/// One agent-generation execution snapshot. It does not register an engine or
+/// keep a retired provider admissible; only discovery metadata is pinned.
+#[derive(Clone)]
+pub struct PinnedModel {
+    descriptor: CatalogModel,
+    entry: Arc<Generation>,
+    factory: Arc<dyn ProviderFactory>,
+}
+
+impl PinnedModel {
+    #[must_use]
+    pub fn descriptor(&self) -> &CatalogModel {
+        &self.descriptor
+    }
+
+    /// Validate executable lifetime without rejecting metadata-only changes.
+    /// Resolution and inference both fail closed after retirement/replacement.
+    ///
+    /// # Panics
+    /// Panics if the provider snapshot lock is poisoned.
+    pub fn validate(&self) -> Result<()> {
+        if !self.entry.accepting.load(Ordering::Acquire) {
+            return Err(MimirError::Provider(format!(
+                "selected model `{}` provider is retiring",
+                self.descriptor.id
+            )));
+        }
+        let snapshot = self
+            .entry
+            .snapshot
+            .read()
+            .expect("provider snapshot lock poisoned");
+        if !Arc::ptr_eq(&snapshot.factory, &self.factory) {
+            return Err(MimirError::Provider(format!(
+                "selected model `{}` provider factory snapshot is stale",
+                self.descriptor.id
+            )));
+        }
+        Ok(())
+    }
+
+    /// Execute against the original factory after metadata-only rediscovery.
+    pub async fn infer(
+        &self,
+        request: CompletionRequest,
+        context: InvocationContext,
+    ) -> Result<CompletionStream> {
+        let lease = self
+            .entry
+            .admit()
+            .ok_or_else(|| MimirError::Provider("selected provider is retiring".into()))?;
+        self.validate()?;
+        start_inference(
+            Arc::clone(&self.entry),
+            lease,
+            Arc::clone(&self.factory),
+            &self.descriptor.model.id,
+            request,
+            context,
+        )
+        .await
+    }
+}
+
+async fn start_inference(
+    entry: Arc<Generation>,
+    lease: Lease,
+    factory: Arc<dyn ProviderFactory>,
+    model_id: &str,
+    mut request: CompletionRequest,
+    mut context: InvocationContext,
+) -> Result<CompletionStream> {
+    request.model = model_id.to_string();
+    let caller_cancel = context.cancellation.clone();
+    let call_cancel = CancellationToken::new();
+    context.cancellation = call_cancel.clone();
+    let retirement = entry.cancellation.clone();
+    let start = factory.start(request, context);
+    tokio::pin!(start);
+    let mut execution = tokio::select! {
+        biased;
+        () = caller_cancel.cancelled() => {
+            call_cancel.cancel();
+            return Err(MimirError::Cancelled);
+        }
+        () = retirement.cancelled() => {
+            call_cancel.cancel();
+            return Err(MimirError::Cancelled);
+        }
+        result = &mut start => result?,
+    };
+    execution.add_cancellation(call_cancel.clone());
+    let settlement = execution.settlement();
+    relay_call_cancellation(call_cancel, retirement, caller_cancel, settlement.clone());
+    execution.set_catalog_identity(entry.provider_id.clone(), entry.id);
+    if let Some(settlement) = settlement {
+        tokio::spawn(async move {
+            settlement.wait().await;
+            drop(lease);
+        });
+    } else {
+        execution.set_lifecycle_guard(lease);
+    }
+    Ok(execution)
+}
+
 #[derive(Default)]
 struct CatalogState {
     providers: BTreeMap<String, Arc<Generation>>,
@@ -319,12 +425,11 @@ impl ModelProviderCatalog {
         let provider_id = provider_id.into();
         validate_provider_id(&provider_id)?;
 
-        if self.parent.as_ref().is_some_and(|parent| {
-            parent
-                .models()
-                .iter()
-                .any(|model| model.provider_id == provider_id)
-        }) {
+        if self
+            .parent
+            .as_ref()
+            .is_some_and(|parent| parent.provider_owner(&provider_id).is_some())
+        {
             return Err(MimirError::Provider(format!(
                 "provider identity `{provider_id}` is already registered"
             )));
@@ -400,6 +505,28 @@ impl ModelProviderCatalog {
         models
     }
 
+    /// The registration owner, even when its last discovery snapshot is empty.
+    /// Inventory withdrawal must not surrender an externally owned identity to
+    /// a second native engine assembled from same-named settings.
+    ///
+    /// # Panics
+    /// Panics if a provider catalog lock is poisoned.
+    #[must_use]
+    pub fn provider_owner(&self, provider_id: &str) -> Option<String> {
+        let owner = self
+            .state
+            .lock()
+            .expect("provider catalog lock poisoned")
+            .providers
+            .get(provider_id)
+            .map(|entry| entry.owner.clone());
+        owner.or_else(|| {
+            self.parent
+                .as_ref()
+                .and_then(|parent| parent.provider_owner(provider_id))
+        })
+    }
+
     /// Resolve the current metadata and exact generation for one qualified model.
     #[must_use]
     pub fn model(&self, qualified_model: &str) -> Option<CatalogModel> {
@@ -441,8 +568,8 @@ impl ModelProviderCatalog {
         &self,
         qualified_model: &str,
         expected_snapshot: Option<(u64, u64)>,
-        mut request: CompletionRequest,
-        mut context: InvocationContext,
+        request: CompletionRequest,
+        context: InvocationContext,
     ) -> Result<CompletionStream> {
         let (provider_id, model_id) = split_qualified_model(qualified_model)?;
         let local = self
@@ -494,44 +621,108 @@ impl ModelProviderCatalog {
             }
             Arc::clone(&snapshot.factory)
         };
-        request.model = model_id.to_string();
-        let caller_cancel = context.cancellation.clone();
-        let call_cancel = CancellationToken::new();
-        context.cancellation = call_cancel.clone();
-        let retirement = entry.cancellation.clone();
-        let start = factory.start(request, context);
-        tokio::pin!(start);
-        let mut execution = tokio::select! {
-            biased;
-            () = caller_cancel.cancelled() => {
-                call_cancel.cancel();
-                return Err(MimirError::Cancelled);
-            }
-            () = retirement.cancelled() => {
-                call_cancel.cancel();
-                return Err(MimirError::Cancelled);
-            }
-            result = &mut start => result?,
-        };
-        execution.add_cancellation(call_cancel.clone());
+        start_inference(entry, lease, factory, model_id, request, context).await
+    }
 
-        let settlement = execution.settlement();
-        relay_call_cancellation(
-            call_cancel.clone(),
-            retirement.clone(),
-            caller_cancel.clone(),
-            settlement.clone(),
-        );
-        execution.set_catalog_identity(entry.provider_id.clone(), entry.id);
-        if let Some(settlement) = settlement {
-            tokio::spawn(async move {
-                settlement.wait().await;
-                drop(lease);
-            });
-        } else {
-            execution.set_lifecycle_guard(lease);
+    /// Pin a model's metadata and current factory without registering another
+    /// provider. Rediscovery does not alter this execution generation. Factory
+    /// replacement/retirement invalidates future calls; retirement cancels admitted calls.
+    ///
+    /// # Panics
+    /// Panics if a provider catalog or snapshot lock is poisoned.
+    pub fn pin_model(&self, qualified_model: &str) -> Result<PinnedModel> {
+        let (provider_id, _) = split_qualified_model(qualified_model)?;
+        let local = self
+            .state
+            .lock()
+            .expect("provider catalog lock poisoned")
+            .providers
+            .contains_key(provider_id);
+        if !local && let Some(parent) = &self.parent {
+            return parent.pin_model(qualified_model);
         }
-        Ok(execution)
+        let descriptor = self
+            .model(qualified_model)
+            .ok_or_else(|| MimirError::Provider("selected model is unavailable".into()))?;
+        let entry = self.exact(&descriptor.provider_id, descriptor.generation)?;
+        let factory = {
+            let snapshot = entry
+                .snapshot
+                .read()
+                .expect("provider snapshot lock poisoned");
+            if snapshot.revision != descriptor.revision {
+                return Err(MimirError::Provider(
+                    "selected model snapshot is stale".into(),
+                ));
+            }
+            Arc::clone(&snapshot.factory)
+        };
+        Ok(PinnedModel {
+            descriptor,
+            entry,
+            factory,
+        })
+    }
+
+    /// Refresh all visible provider snapshots, including empty registrations and
+    /// parent scopes, without acquiring or replacing any registration. Discovery
+    /// and validation finish before publication; any error leaves all snapshots
+    /// unchanged. Inferences already admitted retain their exact factory/lease.
+    ///
+    /// # Panics
+    /// Panics if a provider catalog or snapshot lock is poisoned.
+    pub async fn refresh_discovery(&self) -> Result<()> {
+        let mut entries = Vec::new();
+        let mut scope = Some(self);
+        while let Some(catalog) = scope {
+            entries.extend(
+                catalog
+                    .state
+                    .lock()
+                    .expect("provider catalog lock poisoned")
+                    .providers
+                    .values()
+                    .cloned(),
+            );
+            scope = catalog.parent.as_deref();
+        }
+        // Concurrent overlapping refreshes acquire snapshot locks in one order.
+        entries.sort_by_key(|entry| entry.id);
+        let mut staged = Vec::new();
+        for entry in &entries {
+            let (factory, revision) = {
+                let snapshot = entry
+                    .snapshot
+                    .read()
+                    .expect("provider snapshot lock poisoned");
+                (Arc::clone(&snapshot.factory), snapshot.revision)
+            };
+            let models = validate_models(factory.discover().await?)?;
+            staged.push((revision, models));
+        }
+        let mut snapshots = entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .snapshot
+                    .write()
+                    .expect("provider snapshot lock poisoned")
+            })
+            .collect::<Vec<_>>();
+        for ((entry, snapshot), (revision, _)) in entries.iter().zip(&snapshots).zip(&staged) {
+            if !entry.accepting.load(Ordering::Acquire) || snapshot.revision != *revision {
+                return Err(MimirError::Provider(
+                    "provider discovery changed during refresh".into(),
+                ));
+            }
+        }
+        for (snapshot, (_, models)) in snapshots.iter_mut().zip(staged) {
+            if snapshot.models != models {
+                snapshot.models = models;
+                snapshot.revision = self.next_generation.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Ok(())
     }
 
     async fn refresh(&self, provider_id: &str, generation: u64) -> Result<Vec<CatalogModel>> {
@@ -684,8 +875,34 @@ impl ProviderRegistration {
             .await
     }
 
-    /// Atomically replace a provider's model snapshot and factory after successful discovery.
-    /// Calls admitted before the swap remain pinned to the previous factory.
+    /// Publish callback-provider metadata without replacing its executable
+    /// lifetime. Existing primary pins retain their descriptor and factory.
+    /// Invalid metadata or a retired registration leaves the prior snapshot intact.
+    ///
+    /// # Panics
+    /// Panics if a provider catalog or snapshot lock is poisoned.
+    pub fn replace_models(&self, models: Vec<ModelDescriptor>) -> Result<()> {
+        let models = validate_models(models)?;
+        let current = self.catalog.exact(&self.provider_id, self.generation)?;
+        let mut snapshot = current
+            .snapshot
+            .write()
+            .expect("provider snapshot lock poisoned");
+        if !current.accepting.load(Ordering::Acquire) {
+            return Err(MimirError::Provider(
+                "provider registration is retiring".into(),
+            ));
+        }
+        if snapshot.models != models {
+            snapshot.models = models;
+            snapshot.revision = self.catalog.next_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Atomically replace a provider's model snapshot and executable factory.
+    /// Already admitted calls finish against the old factory, but subsequent
+    /// inferences (including old-agent continuations) fail closed on stale pins.
     pub async fn replace_factory(
         &self,
         factory: Arc<dyn ProviderFactory>,
@@ -848,6 +1065,155 @@ mod tests {
             starts: AtomicUsize::new(0),
             unrelated: None,
         })
+    }
+
+    #[tokio::test]
+    async fn discovery_refresh_includes_empty_parent_owners_and_is_atomic_on_failure() {
+        let parent = ModelProviderCatalog::new();
+        let a = factory(vec![]);
+        let a_registration = parent.register("external", "a", a.clone()).await.unwrap();
+        let scoped = ModelProviderCatalog::scoped(parent.clone());
+        assert_eq!(scoped.provider_owner("a").as_deref(), Some("external"));
+        assert!(
+            scoped
+                .register("second-engine", "a", factory(vec![model("m")]))
+                .await
+                .is_err(),
+            "empty discovery does not surrender provider identity"
+        );
+        let b = factory(vec![model("m")]);
+        let b_registration = scoped.register("session", "b", b.clone()).await.unwrap();
+        *a.models.lock().unwrap() = Ok(vec![model("new")]);
+        *b.models.lock().unwrap() = Err("discovery failed".into());
+        assert!(scoped.refresh_discovery().await.is_err());
+        assert!(
+            parent.models().is_empty(),
+            "another provider's successful discovery cannot partially publish"
+        );
+        assert!(scoped.model("b/m").is_some());
+        *b.models.lock().unwrap() = Ok(vec![]);
+        scoped.refresh_discovery().await.unwrap();
+        assert_eq!(
+            scoped.model("a/new").unwrap().generation,
+            a_registration.generation()
+        );
+        assert!(scoped.model("b/m").is_none());
+        let unchanged = scoped.models();
+        scoped.refresh_discovery().await.unwrap();
+        assert_eq!(
+            scoped.models(),
+            unchanged,
+            "unchanged metadata must preserve exact revisions"
+        );
+        a_registration.retire().await.unwrap();
+        b_registration.retire().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_execution_survives_discovery_withdrawal_but_not_factory_replacement_or_retirement()
+     {
+        let catalog = ModelProviderCatalog::new();
+        let original = factory(vec![model("m")]);
+        let registration = catalog
+            .register("external", "bridge", original.clone())
+            .await
+            .unwrap();
+        let pinned = catalog.pin_model("bridge/m").unwrap();
+        *original.models.lock().unwrap() = Ok(vec![]);
+        catalog.refresh_discovery().await.unwrap();
+        assert!(catalog.model("bridge/m").is_none());
+        assert!(
+            catalog
+                .infer("bridge/m", CompletionRequest::new("m"), context())
+                .await
+                .is_err()
+        );
+        let mut continuation = pinned
+            .infer(CompletionRequest::new("m"), context())
+            .await
+            .unwrap();
+        assert!(matches!(
+            continuation.recv().await,
+            Some(StreamEvent::MessageStop)
+        ));
+        assert!(matches!(
+            continuation.finish().await.terminal,
+            CompletionTerminal::End(_)
+        ));
+        assert_eq!(original.starts.load(Ordering::SeqCst), 1);
+        let replacement = factory(vec![model("m")]);
+        registration
+            .replace_factory(replacement.clone())
+            .await
+            .unwrap();
+        let Err(error) = pinned.infer(CompletionRequest::new("m"), context()).await else {
+            panic!("replacement factory must invalidate the original pin");
+        };
+        assert!(error.to_string().contains("stale"));
+        assert_eq!(replacement.starts.load(Ordering::SeqCst), 0);
+        registration.retire().await.unwrap();
+        assert!(
+            pinned
+                .infer(CompletionRequest::new("m"), context())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn published_metadata_preserves_executable_pin_and_validates_atomically() {
+        let catalog = ModelProviderCatalog::new();
+        let original = factory(vec![model("m")]);
+        let registration = catalog
+            .register("callback-owner", "bridge", original.clone())
+            .await
+            .unwrap();
+        let pinned = catalog.pin_model("bridge/m").unwrap();
+        let mut changed = model("m");
+        changed.context_window = Some(8192);
+        registration
+            .replace_models(vec![changed, model("new")])
+            .unwrap();
+        let published = catalog.models();
+        assert_eq!(
+            catalog.model("bridge/m").unwrap().generation,
+            pinned.descriptor().generation
+        );
+        assert_ne!(
+            catalog.model("bridge/m").unwrap().revision,
+            pinned.descriptor().revision
+        );
+        assert_ne!(
+            catalog.model("bridge/m").unwrap().model.context_window,
+            pinned.descriptor().model.context_window
+        );
+        assert!(
+            registration
+                .replace_models(vec![model("duplicate"), model("duplicate")])
+                .is_err()
+        );
+        assert_eq!(catalog.models(), published);
+        registration.replace_models(vec![]).unwrap();
+        let mut continuation = pinned
+            .infer(CompletionRequest::new("m"), context())
+            .await
+            .unwrap();
+        assert!(matches!(
+            continuation.recv().await,
+            Some(StreamEvent::MessageStop)
+        ));
+        assert!(matches!(
+            continuation.finish().await.terminal,
+            CompletionTerminal::End(_)
+        ));
+        assert_eq!(original.starts.load(Ordering::SeqCst), 1);
+        registration.retire().await.unwrap();
+        assert!(
+            pinned
+                .infer(CompletionRequest::new("m"), context())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

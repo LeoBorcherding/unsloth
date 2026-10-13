@@ -6,7 +6,8 @@ use mimir_plugin_sdk::{
 };
 
 struct ProviderGuest {
-    _registration: provider_catalog::Registration,
+    registration: provider_catalog::Registration,
+    refreshed: std::cell::Cell<bool>,
 }
 
 fn capabilities() -> model_runtime::Capabilities {
@@ -34,23 +35,20 @@ impl Plugin for ProviderGuest {
             vec![model_runtime::Model {
                 id: "org/model".into(),
                 name: Some("Fixture Provider".into()),
-                context_window: Some(4096),
+                context_window: Some(32768),
                 max_output_tokens: Some(256),
                 capabilities: capabilities(),
             }],
         )
         .await?;
         Ok(Self {
-            _registration: registration,
+            registration,
+            refreshed: std::cell::Cell::new(false),
         })
     }
 }
 
 impl ModelProvider for ProviderGuest {
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "the generated WIT guest ABI fixes this callback as async while the fixture completes synchronously"
-    )]
     async fn infer(
         &self,
         context: &CallContext,
@@ -63,6 +61,81 @@ impl ModelProvider for ProviderGuest {
         if request.model != "org/model" {
             return Err(format!("unexpected model {}", request.model));
         }
+        let refresh_test = request.tools.iter().any(|tool| tool.name == "RefreshProbe");
+        let tool_turn = refresh_test && !self.refreshed.replace(true);
+        if tool_turn {
+            // Exercise the real registration.replace-models callback while an
+            // admitted primary run still owns its original executable generation.
+            self.registration
+                .replace_models(vec![model_runtime::Model {
+                    id: "org/model".into(),
+                    name: Some("Updated metadata".into()),
+                    context_window: Some(65536),
+                    max_output_tokens: Some(128),
+                    capabilities: capabilities(),
+                }])
+                .await?;
+        }
+        let text = if refresh_test {
+            format!("provider-guest:{}", request.max_tokens)
+        } else {
+            "provider-guest".into()
+        };
+        let stop = if tool_turn {
+            ai::StopReason::ToolUse
+        } else {
+            ai::StopReason::EndTurn
+        };
+        let mut response_events = if tool_turn {
+            vec![
+                ai::ModelStreamEvent::ContentBlockStart(ai::ContentBlockStart {
+                    index: 0,
+                    block_type: "tool_use".into(),
+                    id: Some("refresh-probe".into()),
+                    name: Some("RefreshProbe".into()),
+                    provider_data: mimir_plugin_sdk::json::to_wire(&())?,
+                }),
+                ai::ModelStreamEvent::InputJsonDelta(ai::InputJsonDelta {
+                    index: 0,
+                    partial_json: "{}".into(),
+                }),
+                ai::ModelStreamEvent::ContentBlockStop(ai::ContentBlockStop { index: 0 }),
+            ]
+        } else {
+            vec![ai::ModelStreamEvent::TextDelta(ai::TextDelta {
+                index: 0,
+                text,
+            })]
+        };
+        if refresh_test {
+            response_events.insert(
+                0,
+                ai::ModelStreamEvent::MessageStart(ai::MessageStart {
+                    id: "refresh-response".into(),
+                    model: request.model,
+                }),
+            );
+            if !tool_turn {
+                response_events.insert(
+                    1,
+                    ai::ModelStreamEvent::ContentBlockStart(ai::ContentBlockStart {
+                        index: 0,
+                        block_type: "text".into(),
+                        id: None,
+                        name: None,
+                        provider_data: mimir_plugin_sdk::json::to_wire(&())?,
+                    }),
+                );
+                response_events.push(ai::ModelStreamEvent::ContentBlockStop(
+                    ai::ContentBlockStop { index: 0 },
+                ));
+            }
+        }
+        response_events.push(ai::ModelStreamEvent::MessageDelta(ai::MessageDelta {
+            stop_reason: Some(stop),
+            usage: None,
+        }));
+        response_events.push(ai::ModelStreamEvent::MessageStop);
         let (mut event_writer, events) = wit_stream::new();
         let (outcome_writer, completion) = wit_future::new(cancelled_outcome);
         let cancelled = context.is_cancelled();
@@ -71,23 +144,11 @@ impl ModelProvider for ProviderGuest {
                 let _ = outcome_writer.write(cancelled_outcome()).await;
                 return;
             }
-            let _ = event_writer
-                .write_all(vec![
-                    ai::ModelStreamEvent::TextDelta(ai::TextDelta {
-                        index: 0,
-                        text: "provider-guest".into(),
-                    }),
-                    ai::ModelStreamEvent::MessageDelta(ai::MessageDelta {
-                        stop_reason: Some(ai::StopReason::EndTurn),
-                        usage: None,
-                    }),
-                    ai::ModelStreamEvent::MessageStop,
-                ])
-                .await;
+            let _ = event_writer.write_all(response_events).await;
             drop(event_writer);
             let _ = outcome_writer
                 .write(model_runtime::Outcome {
-                    terminal: model_runtime::Terminal::End(ai::StopReason::EndTurn),
+                    terminal: model_runtime::Terminal::End(stop),
                     usage: None,
                 })
                 .await;
