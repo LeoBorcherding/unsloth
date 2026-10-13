@@ -55,6 +55,7 @@ pub fn state(state: &api::ViewState) -> Value {
             "id": goal.id, "phase": goal.phase, "cause": goal.cause, "work_turns": goal.work_turns
         })),
         "pending_user_request": state.user_request.is_some(),
+        "user_request": state.user_request,
     })
 }
 
@@ -277,6 +278,31 @@ pub fn oversized(id: &str) -> Vec<Value> {
     row["clipped"] = json!(true);
     vec![row]
 }
+/// A user-facing projection of the native receipt, not a second history entry.
+/// Its durable origin is the tool-result journal entry; live rows stay provisional.
+fn answer_row(origin: &str, entry: Option<&str>, answer: &api::AcceptedAnswer) -> Value {
+    let mut text = Text::default();
+    for response in &answer.answers {
+        if response.none_of_above {
+            text.line("None of the above");
+        } else if !response.selected_options.is_empty() {
+            text.line(&response.selected_options.join(", "));
+        }
+        if let Some(freeform) = &response.freeform_text {
+            text.line(freeform);
+        }
+    }
+    let mut row = text_row(
+        &format!("answer:{origin}"),
+        "user",
+        text,
+        entry,
+        Some(&answer.request_id),
+    );
+    row["answer"] = json!(answer);
+    row
+}
+
 pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
     let id = &entry.id;
     let mut rows = match &entry.item {
@@ -328,9 +354,18 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
             })
             .collect(),
     };
+    if let Some(answer) = &entry.answer {
+        rows.push(answer_row(id, Some(id), answer));
+    }
     // Bound each entry's JSON representation, including worst-case escaped text.
     // Paging still advances over every native entry; omitted output is explicit.
-    if serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES {
+    // Answer metadata is lossless within Studio's bounded three-answer controls.
+    let entry_bound = if entry.answer.is_some() {
+        384 * 1024
+    } else {
+        MAX_ENTRY_BYTES
+    };
+    if serde_json::to_vec(&rows).unwrap().len() > entry_bound {
         for row in &mut rows {
             for (field, container) in [("text", false), ("output", true)] {
                 if container && row.get("tool").is_none() {
@@ -351,7 +386,7 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
                 }
             }
         }
-        if serde_json::to_vec(&rows).unwrap().len() > MAX_ENTRY_BYTES {
+        if serde_json::to_vec(&rows).unwrap().len() > entry_bound {
             return oversized(id);
         }
     }
@@ -360,14 +395,31 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
 
 #[derive(Default)]
 pub struct Projection {
+    // Ephemeral identity captured by this native view, not another request store.
+    answer_target: Option<(String, String, String)>,
     blocks: HashMap<String, Text>,
     // Only running tool presentation: native identity and final output remain authoritative.
     tools: HashMap<String, (Value, String)>,
 }
 impl Projection {
+    pub fn matches_answer(&self, conversation: &str, request: &str, question: &str) -> bool {
+        self.answer_target
+            .as_ref()
+            .is_some_and(|(c, r, q)| c == conversation && r == request && q == question)
+    }
+    fn capture_answer(&mut self, state: &api::ViewState) {
+        self.answer_target = state
+            .active_request
+            .as_ref()
+            .zip(state.user_request.as_ref())
+            .map(|(request, question)| {
+                (state.info.id.clone(), request.clone(), question.id.clone())
+            });
+    }
     pub fn event(&mut self, event: &api::ViewEvent) -> Option<Value> {
         match &event.item {
             api::ViewItem::Start(start) | api::ViewItem::Reset(start) => {
+                self.capture_answer(&start.state);
                 self.blocks.clear();
                 self.tools.clear();
                 Some(
@@ -388,8 +440,18 @@ impl Projection {
                     json!({"type":"checkpoint","cut":checkpoint.cut,"live_invocations":checkpoint.live_invocations}),
                 )
             }
-            api::ViewItem::State(value) => Some(json!({"type":"state","state":state(value)})),
+            api::ViewItem::State(value) => {
+                self.capture_answer(value);
+                Some(json!({"type":"state","state":state(value)}))
+            }
             api::ViewItem::Completed(value) => {
+                if self
+                    .answer_target
+                    .as_ref()
+                    .is_some_and(|(_, request, _)| request == &value.request_id)
+                {
+                    self.answer_target = None;
+                }
                 let failed = value.error.is_some()
                     || matches!(
                         value.stop_reason.as_str(),
@@ -514,6 +576,10 @@ impl Projection {
             // Thinking, context projections, provider data and error diagnostics never leak.
             _ => return None,
         };
+        let mut rows = rows;
+        if let Some(answer) = &value.answer {
+            rows.push(answer_row(&id, None, answer));
+        }
         Some(json!({"type":"activity","rows":rows}))
     }
 }

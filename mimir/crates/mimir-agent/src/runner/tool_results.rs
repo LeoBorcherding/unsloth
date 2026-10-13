@@ -87,9 +87,19 @@ pub(super) async fn record_tool_results(
         tool_calls.push(finished);
     }
 
-    history::append_messages_and_pending_file_contexts(agent, result_blocks).await?;
-    for event in completion_events {
-        emit_completed_tool_event(agent, event_tx, event).await;
+    {
+        // Publish the exact durable result cut after its live observations, even
+        // when the following provider request waits indefinitely. The projection
+        // fence keeps another invocation from publishing across this boundary.
+        let _commit = event_tx.projection_commit().await;
+        let target =
+            history::append_messages_and_pending_file_contexts(agent, result_blocks).await?;
+        for event in completion_events {
+            emit_completed_tool_event(agent, event_tx, event).await;
+        }
+        if let (Some(session_id), Some(target)) = (&agent.conversation.session_id, target) {
+            event_tx.committed_projection(session_id, target);
+        }
     }
 
     emit_projected_context_snapshot(agent, event_tx, 0).await;
