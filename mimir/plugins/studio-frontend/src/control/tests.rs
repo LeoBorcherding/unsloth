@@ -272,6 +272,42 @@ fn receipts_reconcile_lost_replies_without_replaying_or_eviction() {
 }
 
 #[test]
+fn retained_receipts_interrupt_retirement_until_every_completion_is_reconciled() {
+    use crate::retention::{RETENTION_NS, Retention};
+
+    let mut receipts = Receipts::default();
+    let mut retention = Retention::default();
+    assert!(!receipts.has_pending());
+    assert_eq!(retention.observe(|| 0, false, Some(7)), None);
+    receipts.reserve("unpolled").unwrap();
+    receipts.reserve("other").unwrap();
+    assert!(receipts.has_pending());
+    assert_eq!(
+        retention.observe(|| RETENTION_NS, receipts.has_pending(), Some(7)),
+        None,
+        "retained commands are busy even before native admission"
+    );
+    receipts.settle("unpolled", &Ok(json!({"outcome":"handled"})));
+    assert!(receipts.has_pending(), "another completion is still owed");
+    assert_eq!(receipts.reserve("unpolled").unwrap_err().code, "conflict");
+    receipts.settle("other", &Err(Error::invalid()));
+    assert!(!receipts.has_pending(), "failures also settle activity");
+    assert_eq!(
+        retention.observe(|| RETENTION_NS, receipts.has_pending(), Some(7)),
+        None,
+        "eligibility restarts after the final completion"
+    );
+    assert_eq!(
+        retention.observe(|| 2 * RETENTION_NS - 1, receipts.has_pending(), Some(7)),
+        None
+    );
+    assert_eq!(
+        retention.observe(|| 2 * RETENTION_NS, receipts.has_pending(), Some(7)),
+        Some(7)
+    );
+}
+
+#[test]
 fn execution_and_request_diagnostics_omit_guidance_hashes_and_error_strings() {
     let mut diagnostics = Diagnostics::default();
     let value: observed::ModelRequestStarted = serde_json::from_value(json!({"turn":1,"message_count":3,"token_estimate":44,

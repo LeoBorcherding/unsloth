@@ -1,8 +1,10 @@
 mod commands;
+mod quiescence;
 pub(crate) use commands::{
     CommandCompletion, MAX_PROMPT_IMAGES, RequestCompletion, SessionCommandCompletion,
     lower_session_command, plugin_input,
 };
+mod extension_inspection;
 mod extensions;
 mod goals;
 pub(crate) use goals::UserCancellationFailure;
@@ -134,6 +136,8 @@ const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct ControllerLifecycle {
+    epoch: u64,
+    active_commands: usize,
     retiring: bool,
     configuring: bool,
     active_request: Option<String>,
@@ -152,6 +156,7 @@ impl ControllerLifecycle {
         if self.active_request.is_some() || self.user_cancellation.is_pending() {
             return Err(String::from("a prompt is already active for this session"));
         }
+        self.epoch = self.epoch.saturating_add(1);
         self.active_request = Some(id);
         Ok(())
     }
@@ -184,10 +189,11 @@ pub(crate) struct SessionController {
     runtime: RuntimeHost,
     host: Mutex<Option<SessionHost>>,
     lifecycle: StdMutex<ControllerLifecycle>,
+    composition: mimir_runtime::Context,
     idle: tokio::sync::Notify,
-    host_operation: Mutex<()>,
-    cancelled_flush: Mutex<()>,
-    keyed_admission: Mutex<()>,
+    host_operation: super::activity::OperationBoundary,
+    cancelled_flush: super::activity::OperationBoundary,
+    keyed_admission: super::activity::OperationBoundary,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
     command_lifetime: StdMutex<CancellationToken>,
     request_completions: StdMutex<commands::RequestCompletions>,
@@ -198,6 +204,7 @@ pub(crate) struct SessionController {
     entry_cache: plugin::EntryCache,
     session_id: String,
     cwd: std::path::PathBuf,
+    frontend: crate::runtime::SessionFrontend,
     child_journal_dir: std::path::PathBuf,
     /// This session's tool output artifacts, for restoring public tool output.
     tool_output_artifact_dir: Option<std::path::PathBuf>,
@@ -226,8 +233,8 @@ pub(crate) struct SessionController {
     plugin_watch: StdMutex<Option<notify::RecommendedWatcher>>,
     /// Cross-process execution ownership, released only after cleanup settles.
     lease: StdMutex<Option<mimir_memory::SessionLease>>,
-    /// A `/plugins reload` refused by running work waits for the session to idle.
-    reload_deferred: std::sync::atomic::AtomicBool,
+    /// Native operation evidence, including the existing deferred idle retry.
+    plugin_reloads: StdMutex<plugin_watch::PluginReloads>,
 }
 
 fn reload_message(outcome: &super::host::ReconcileOutcome) -> String {
@@ -300,6 +307,7 @@ impl SessionController {
         let memory = host.memory().clone();
         let session_id = host.config().id.clone();
         let cwd = host.config().cwd.clone();
+        let frontend = host.frontend();
         let child_journal_dir = host.config().subagent_journal_dir();
         let tool_output_artifact_dir = host.config().tool_output_artifact_dir().ok();
         let supports_images = std::sync::atomic::AtomicBool::new(
@@ -341,12 +349,13 @@ impl SessionController {
             tool_catalog: host.tool_catalog.clone(),
             tool_interception: host.agent_interception.clone(),
             observation_broker: host.observation_broker.clone(),
+            composition: host.composition_context(),
             host: Mutex::new(Some(host)),
             lifecycle: StdMutex::new(ControllerLifecycle::default()),
             idle: tokio::sync::Notify::new(),
-            host_operation: Mutex::new(()),
-            cancelled_flush: Mutex::new(()),
-            keyed_admission: Mutex::new(()),
+            host_operation: super::activity::OperationBoundary::default(),
+            cancelled_flush: super::activity::OperationBoundary::default(),
+            keyed_admission: super::activity::OperationBoundary::default(),
             prompt_cancel,
             command_lifetime: StdMutex::new(CancellationToken::new()),
             request_completions: StdMutex::new(commands::RequestCompletions::default()),
@@ -357,6 +366,7 @@ impl SessionController {
             entry_cache: plugin::EntryCache::default(),
             session_id,
             cwd,
+            frontend,
             child_journal_dir,
             tool_output_artifact_dir,
             supports_images,
@@ -376,7 +386,7 @@ impl SessionController {
             subagents: StdMutex::new(subagents),
             plugin_watch: StdMutex::new(None),
             lease: StdMutex::new(None),
-            reload_deferred: std::sync::atomic::AtomicBool::new(false),
+            plugin_reloads: StdMutex::new(plugin_watch::PluginReloads::default()),
         }
     }
 
@@ -517,7 +527,10 @@ impl SessionController {
         let mut host = self.host.lock().await;
         let host = host.as_mut().ok_or("session is closed")?;
         let outcome = self.runtime.reconcile_plugins_locked(host).await;
-        self.publish_update(SessionUpdate::State);
+        // Activation/recovery changes effective lazy skill registrations even
+        // without a prompt. Publish the authoritative post-pass snapshot before
+        // the reload can be reported terminal to frontend/SDK consumers.
+        self.publish_presentation(host);
         Ok(outcome)
     }
 

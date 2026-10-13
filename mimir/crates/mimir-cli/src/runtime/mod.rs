@@ -1,5 +1,6 @@
 //! Frontend-neutral Mimir runtime and session hosts.
 
+pub(crate) mod activity;
 pub(crate) mod config;
 pub(crate) mod controller;
 mod events;

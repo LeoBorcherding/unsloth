@@ -1,4 +1,4 @@
-package mimir:tools@8.0.0;
+package mimir:tools@9.0.0;
 
 /// Invoke the tools of an owned conversation through its normal execution path.
 interface tool-invocation {

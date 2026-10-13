@@ -3,6 +3,7 @@ use crate::{
     admission::Overlap,
     control, projection,
     protocol::{self, Command, ConfigurationChange, DiagnosticKind, Error, Mode, Request},
+    retention::Retention,
 };
 use futures::{
     FutureExt as _, StreamExt as _,
@@ -24,6 +25,7 @@ enum Completion {
     Invoked {
         id: protocol::RequestId,
         conversation: String,
+        session: Rc<api::Session>,
         operation: String,
         compression: bool,
         result: Result<api::CommandResult, Error>,
@@ -31,6 +33,7 @@ enum Completion {
     Closed {
         id: protocol::RequestId,
         conversation: String,
+        session: Rc<api::Session>,
         result: Result<(), Error>,
     },
 }
@@ -177,18 +180,33 @@ struct View {
     reader: LocalBoxStream<'static, api::ViewEvent>,
     projection: projection::Projection,
 }
+struct Owner {
+    session: Rc<api::Session>,
+    retention: Retention,
+    failed_epoch: Option<u64>,
+}
 #[derive(Default)]
 struct Runtime {
-    sessions: HashMap<String, Rc<api::Session>>,
+    sessions: HashMap<String, Owner>,
     closing: HashSet<String>,
     diagnostics: HashMap<String, control::Diagnostics>,
     receipts: HashMap<String, control::Receipts>,
     views: HashMap<String, View>,
     next_subscription: u64,
+    #[cfg(feature = "retirement-fixtures")]
+    fixture_now: u64,
+}
+
+fn cleanup_error() -> Error {
+    Error {
+        code: "failed",
+        message: "Idle cleanup failed. Resources may still be owned; inspect native diagnostics before retrying.",
+        overlap: None,
+    }
 }
 
 impl Runtime {
-    fn session(&self, id: &str) -> Result<&Rc<api::Session>, Error> {
+    fn owner(&self, id: &str) -> Result<&Owner, Error> {
         if self.closing.contains(id) {
             return Err(Error {
                 code: "closed",
@@ -197,6 +215,76 @@ impl Runtime {
             });
         }
         self.sessions.get(id).ok_or_else(Error::not_found)
+    }
+    fn session(&self, id: &str) -> Result<&Rc<api::Session>, Error> {
+        let owner = self.owner(id)?;
+        if owner.retention.cleanup_failed {
+            return Err(cleanup_error());
+        }
+        Ok(&owner.session)
+    }
+    fn interrupt(&mut self, id: &str) {
+        if let Some(owner) = self.sessions.get_mut(id) {
+            owner.retention.interrupt();
+        }
+    }
+    async fn maintain(&mut self, context: &CallContext) -> Vec<Value> {
+        #[cfg(feature = "retirement-fixtures")]
+        let clock = || self.fixture_now;
+        #[cfg(not(feature = "retirement-fixtures"))]
+        let clock = wasip3::clocks::monotonic_clock::now;
+        let mut retired = Vec::new();
+        let mut released = Vec::new();
+        for (id, owner) in &mut self.sessions {
+            let viewed = self.views.values().any(|view| view.conversation == *id);
+            // A retained command is locally admitted before its native future
+            // is polled, and remains owed until completion reconciles its receipt.
+            // Never retire that attachment or race an explicit owning close.
+            if viewed
+                || owner.retention.cleanup_failed
+                || self.closing.contains(id)
+                || self
+                    .receipts
+                    .get(id)
+                    .is_some_and(control::Receipts::has_pending)
+            {
+                owner.retention.interrupt();
+                continue;
+            }
+            let status = match owner.session.quiescence(context) {
+                Ok(status) => status,
+                Err(_) => {
+                    // Unknown is not quiescent; no elapsed eligibility survives.
+                    owner.retention.interrupt();
+                    continue;
+                }
+            };
+            let epoch = status.quiescent.then_some(status.epoch);
+            let Some(epoch) = owner.retention.observe(clock, viewed, epoch) else {
+                continue;
+            };
+            // Native linearizes work/owner admission with this conditional close.
+            // The plugin loop serializes view commands with maintenance, retaining
+            // the owner until awaited native confirmation (including failures).
+            match owner.session.close_if_quiescent(context, epoch).await {
+                Ok(result) if result.released => {
+                    retired.push(json!({"conversation_id":id,"released":true,"lease_released":result.lease_released}));
+                    released.push(id.clone());
+                }
+                Ok(_) => owner.retention.interrupt(),
+                Err(_) => {
+                    owner.retention.cleanup_failed = true;
+                    owner.failed_epoch = Some(epoch);
+                    retired.push(json!({"conversation_id":id,"released":false,"lease_released":false,"error":cleanup_error()}));
+                }
+            }
+        }
+        for id in released {
+            self.sessions.remove(&id);
+            self.diagnostics.remove(&id);
+            self.receipts.remove(&id);
+        }
+        retired
     }
     fn invoke<'a>(
         &mut self,
@@ -212,6 +300,7 @@ impl Runtime {
             .entry(conversation.clone())
             .or_default()
             .reserve(&operation)?;
+        self.interrupt(&conversation);
         // Discovery is presentation only. Native still owns generation pinning and
         // every admission check when the retained future is polled.
         let descriptor = session.commands().map_err(native_error).and_then(|descriptors| {
@@ -232,6 +321,7 @@ impl Runtime {
             Completion::Invoked {
                 id,
                 conversation,
+                session,
                 operation,
                 compression,
                 result,
@@ -245,7 +335,9 @@ impl Runtime {
         id: protocol::RequestId,
         conversation: String,
     ) -> Result<LocalBoxFuture<'a, Completion>, Error> {
-        let session = self.session(&conversation)?.clone();
+        // Explicit close remains a cleanup retry even after failed retirement.
+        let session = self.owner(&conversation)?.session.clone();
+        self.interrupt(&conversation);
         self.closing.insert(conversation.clone());
         self.views
             .retain(|_, view| view.conversation != conversation);
@@ -254,6 +346,7 @@ impl Runtime {
             Completion::Closed {
                 id,
                 conversation,
+                session,
                 result,
             }
         }
@@ -264,14 +357,21 @@ impl Runtime {
             Completion::Invoked {
                 id,
                 conversation,
+                session,
                 operation,
                 compression,
                 result,
             } => {
+                // The saved ID can be reopened before an older invocation settles.
+                // Only its exact attachment may update receipts or diagnostics.
+                let current = self
+                    .sessions
+                    .get(&conversation)
+                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session));
                 let result = result.map(|native| {
                     if compression
                         && let api::CommandResult::Submitted(request) = &native
-                        && self.sessions.contains_key(&conversation)
+                        && current
                     {
                         self.diagnostics
                             .entry(conversation.clone())
@@ -283,21 +383,33 @@ impl Runtime {
                     public
                 });
                 // A concurrent explicit close may already have released this owner.
-                if let Some(receipts) = self.receipts.get_mut(&conversation) {
-                    receipts.settle(&operation, &result);
+                if current {
+                    if let Some(receipts) = self.receipts.get_mut(&conversation) {
+                        receipts.settle(&operation, &result);
+                    }
+                    self.interrupt(&conversation);
                 }
                 (id, result)
             }
             Completion::Closed {
                 id,
                 conversation,
+                session,
                 result,
             } => {
-                self.closing.remove(&conversation);
-                if result.is_ok() {
-                    self.sessions.remove(&conversation);
-                    self.diagnostics.remove(&conversation);
-                    self.receipts.remove(&conversation);
+                if self
+                    .sessions
+                    .get(&conversation)
+                    .is_some_and(|owner| Rc::ptr_eq(&owner.session, &session))
+                {
+                    self.closing.remove(&conversation);
+                    if result.is_ok() {
+                        self.sessions.remove(&conversation);
+                        self.diagnostics.remove(&conversation);
+                        self.receipts.remove(&conversation);
+                    } else {
+                        self.interrupt(&conversation);
+                    }
                 }
                 (id, result.map(|()| json!({"closed":true})))
             }
@@ -351,8 +463,13 @@ impl Runtime {
             }
         };
         let id = state.info.id.clone();
+        self.interrupt(&id);
         if let std::collections::hash_map::Entry::Vacant(owner) = self.sessions.entry(id) {
-            owner.insert(Rc::new(session));
+            owner.insert(Owner {
+                session: Rc::new(session),
+                retention: Retention::default(),
+                failed_epoch: None,
+            });
         } else {
             // Native open checked effective-trust compatibility. Keep the original
             // owner and await release of this extra attachment rather than leak it.
@@ -404,9 +521,9 @@ impl Runtime {
         // Query native state, never infer activity from a connected view or owner.
         // Commands are admitted sequentially by this one frontend, while native
         // workloads run independently. No scheduler or reservation is introduced.
-        for (id, session) in &self.sessions {
+        for (id, owner) in &self.sessions {
             if id != &target.info.id {
-                let state = session.state(context).await.map_err(native_error)?;
+                let state = owner.session.state(context).await.map_err(native_error)?;
                 overlap.include(&target.info.id, &state);
             }
         }
@@ -417,6 +534,49 @@ impl Runtime {
     async fn command(&mut self, context: &CallContext, command: Command) -> Result<Value, Error> {
         Ok(match command {
             Command::Ping => json!({"protocol":1,"plugin":"studio.frontend"}),
+            #[cfg(feature = "retirement-fixtures")]
+            Command::RetentionFixture { advance_ns } => {
+                // Freeze real elapsed time only in the separately built acceptance
+                // component. Native eligibility/ownership/close remain real.
+                let mut retired = self.maintain(context).await;
+                self.fixture_now = self
+                    .fixture_now
+                    .checked_add(advance_ns)
+                    .ok_or_else(Error::limit)?;
+                retired.extend(self.maintain(context).await);
+                let owners = self.sessions.iter().map(|(id, owner)| {
+                    let status = owner.session.quiescence(context).ok();
+                    json!({"conversation_id":id,"viewed":self.views.values().any(|view| view.conversation == *id),
+                        "quiescent":status.as_ref().is_some_and(|value| value.quiescent),
+                        "epoch":status.map(|value| value.epoch),"cleanup_failed":owner.retention.cleanup_failed})
+                }).collect::<Vec<_>>();
+                json!({"now_ns":self.fixture_now,"retired":retired,"owners":owners})
+            }
+            Command::InspectExtensions {
+                conversation_id,
+                operation_id,
+            } => {
+                let session = self.session(&conversation_id)?;
+                let inventory = session
+                    .inspect_extensions(context, operation_id)
+                    .await
+                    .map_err(native_error)?;
+                let effective = session.skills().map_err(native_error)?;
+                let (skills, omitted_skills) = projection::skills(effective);
+                json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
+            }
+            Command::ReloadPlugins {
+                conversation_id,
+                operation_id,
+            } => {
+                self.interrupt(&conversation_id);
+                json!(
+                    self.session(&conversation_id)?
+                        .reload_plugins(context, operation_id)
+                        .await
+                        .map_err(native_error)?
+                )
+            }
             Command::Catalog(cwd) => json!(
                 api::catalog(context, cwd, Some(true))
                     .await
@@ -440,8 +600,24 @@ impl Runtime {
             }
             Command::Open(id) => {
                 if self.closing.contains(&id) {
-                    self.session(&id)?;
+                    self.owner(&id)?;
                 }
+                if let Some(epoch) = self.sessions.get(&id).and_then(|owner| owner.failed_epoch) {
+                    // Deliberate reopening may retry only the failed retirement;
+                    // native cannot reinterpret it as cancellation of new work.
+                    let result = self.sessions[&id]
+                        .session
+                        .close_if_quiescent(context, epoch)
+                        .await
+                        .map_err(|_| cleanup_error())?;
+                    if !result.released {
+                        return Err(cleanup_error());
+                    }
+                    self.sessions.remove(&id);
+                    self.diagnostics.remove(&id);
+                    self.receipts.remove(&id);
+                }
+                self.interrupt(&id);
                 if !self.sessions.contains_key(&id) && self.sessions.len() >= protocol::MAX_SESSIONS
                 {
                     return Err(Error::limit());
@@ -461,6 +637,8 @@ impl Runtime {
                 input,
                 overlap_confirmed,
             } => {
+                // Even an overlap refusal interrupts the continuous idle interval.
+                self.interrupt(&conversation_id);
                 let session = self.session(&conversation_id)?;
                 if !overlap_confirmed
                     && session
@@ -593,6 +771,7 @@ impl Runtime {
                 json!(self.overlap(context, &target).await?)
             }
             Command::View(id) => {
+                self.interrupt(&id);
                 // A view never opens an owner or grants project trust.
                 if self.views.len() >= protocol::MAX_VIEWS {
                     return Err(Error::limit());
@@ -729,9 +908,9 @@ impl Runtime {
     async fn close_all(&mut self, context: &CallContext) -> Result<(), String> {
         self.views.clear();
         let mut failed = false;
-        for (_, session) in self.sessions.drain() {
+        for (_, owner) in self.sessions.drain() {
             // Attempt every owner even if one native close reports failure.
-            if session.close(context).await.is_err() {
+            if owner.session.close(context).await.is_err() {
                 failed = true;
             }
         }
@@ -759,6 +938,9 @@ impl Frontend for StudioFrontend {
         let mut runtime = Runtime::default();
         let mut pending = FuturesUnordered::<LocalBoxFuture<'_, Completion>>::new();
         let mut decoder = protocol::Decoder::default();
+        // Retain the timer across stream/command selections, so a busy stream
+        // cannot indefinitely defer maintenance of a different idle conversation.
+        let mut tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
         let mut eof = false;
         let result = async {
             loop {
@@ -786,6 +968,7 @@ impl Frontend for StudioFrontend {
                         Err((id, error)) => (id, Err(error)),
                     };
                     if !output.write_all(runtime.response(id, result)).await.is_empty() { return Err("frontend output closed".into()); }
+                    runtime.maintain(context).await;
                     continue;
                 }
                 if eof { decoder.finish()?; return Ok(()); }
@@ -798,6 +981,10 @@ impl Frontend for StudioFrontend {
                         let chunk = chunk.expect("retained stdin stream always yields a read result");
                         eof = matches!(chunk.0, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped);
                         decoder.push(&chunk.1)?;
+                    },
+                    () = tick.as_mut().fuse() => {
+                        runtime.maintain(context).await;
+                        tick = wasip3::clocks::monotonic_clock::wait_for(1_000_000_000).boxed_local();
                     },
                     event = runtime.next_event().fuse() => {
                         let (subscription, event) = event;

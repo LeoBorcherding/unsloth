@@ -3,6 +3,30 @@
 use super::*;
 
 #[tokio::test]
+async fn idle_retirement_refuses_owed_completions_and_tracks_entire_between_poll_child() {
+    let (runs, mut starts) = controlled_runs(1);
+    let initial = runs.activity_epoch();
+    let id = runs.launch(launch("owed completion", true, 60)).unwrap().id;
+    assert!(!runs.is_quiescent());
+    assert!(runs.try_retirement_guard().is_err());
+    let (_, _, release) = next_build_start(&mut starts).await;
+    release.send(()).unwrap();
+    wait_outcome(&runs, &id).await;
+    assert!(!runs.has_active_work());
+    assert!(runs.completion_is_pending(&id));
+    assert!(!runs.is_quiescent());
+    assert!(runs.try_retirement_guard().is_err());
+    assert!(runs.claim_completion_context(&id).is_some());
+    assert!(runs.activity_epoch() > initial);
+    assert!(runs.is_quiescent());
+    let guard = runs.try_retirement_guard().unwrap();
+    assert!(runs.launch(launch("expiry race", false, 60)).is_err());
+    runs.close_admission();
+    drop(guard);
+    assert!(runs.launch(launch("escaped owner", false, 60)).is_err());
+}
+
+#[tokio::test]
 async fn guard_blocks_launch_and_continuation_until_drop() {
     let (runs, mut starts) = controlled_runs(1);
     let id = runs.launch(launch("first attempt", true, 60)).unwrap().id;

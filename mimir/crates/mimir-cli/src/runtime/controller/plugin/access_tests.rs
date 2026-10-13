@@ -176,7 +176,7 @@ async fn pending_command_does_not_own_attachment_or_block_last_owner_close() {
         access,
     } = live_session(&temp, "command-close");
     drop(access);
-    let access = Arc::new(SessionAccess::Owned(owner));
+    let access = Arc::new(SessionAccess::owned(owner));
     let entered = CancellationToken::new();
     let dropped = CancellationToken::new();
     let _registration = live
@@ -199,9 +199,18 @@ async fn pending_command_does_not_own_attachment_or_block_last_owner_close() {
             },
         )
         .unwrap();
+    let idle = access.quiescence().unwrap();
+    assert!(idle.quiescent);
     let mut invocation = access.command("held".into(), String::new(), CancellationToken::new());
     assert!(futures::poll!(invocation.as_mut()).is_pending());
     assert!(entered.is_cancelled());
+    assert!(!access.quiescence().unwrap().quiescent);
+    let refused = access.close_if_quiescent(idle.epoch).await.unwrap();
+    assert!(!refused.released && !refused.lease_released);
+    assert!(
+        !dropped.is_cancelled(),
+        "idle retirement must not cancel command work"
+    );
     assert_eq!(
         Arc::strong_count(&access),
         1,
@@ -1081,7 +1090,7 @@ async fn plugin_release_records_parent_cancelled() {
         .reserve(&config.id)
         .unwrap()
         .attach(live.clone());
-    let session: Arc<dyn PluginSession> = Arc::new(SessionAccess::Owned(owner));
+    let session: Arc<dyn PluginSession> = Arc::new(SessionAccess::owned(owner));
     live.submit(
         mimir_agent::RunInput::new("wait for the plugin"),
         super::super::InputDelivery::Start,
