@@ -397,6 +397,106 @@ async fn state_reports_requests_their_submission_keys_and_the_plan() {
 }
 
 #[tokio::test]
+async fn submission_lookup_is_read_only_and_finds_inactive_branch_keys_after_reopening() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = live_session(&temp, "submission-lookup");
+    session
+        .live
+        .persist_request(
+            &mimir_agent::RunInput::new("old branch")
+                .with_prompt_command_id("original-request")
+                .with_submission_key("old-key"),
+            mimir_memory::PromptCommandStatus::Completed,
+        )
+        .await
+        .unwrap();
+    session
+        .live
+        .memory
+        .move_active_leaf(
+            &session.live.session_id,
+            mimir_memory::SessionLeafTarget::Root,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(session.access.state().await.unwrap().requests.is_empty());
+    let path = session.live.memory.session_path(&session.live.session_id);
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(
+        session
+            .access
+            .submitted_request("old-key".into())
+            .await
+            .unwrap(),
+        Some("original-request".into())
+    );
+    assert_eq!(
+        session
+            .access
+            .submitted_request("unaccepted".into())
+            .await
+            .unwrap(),
+        None
+    );
+    for key in [String::new(), "k".repeat(257)] {
+        assert!(matches!(
+            session.access.submitted_request(key).await,
+            Err(SessionError::Invalid(_))
+        ));
+    }
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "lookup must never append or retarget the journal"
+    );
+    assert_eq!(
+        session
+            .live
+            .memory
+            .active_leaf_target(&session.live.session_id)
+            .await
+            .unwrap(),
+        mimir_memory::SessionLeafTarget::Root
+    );
+    let old_access = session.access.clone();
+    session.shutdown().await;
+    assert!(matches!(
+        old_access.submitted_request("old-key".into()).await,
+        Err(SessionError::Closed)
+    ));
+    let reopened = live_session(&temp, "submission-lookup");
+    assert!(reopened.access.state().await.unwrap().requests.is_empty());
+    assert_eq!(
+        reopened
+            .access
+            .submitted_request("old-key".into())
+            .await
+            .unwrap(),
+        Some("original-request".into())
+    );
+    let receipt = reopened
+        .access
+        .prompt(
+            api::Input {
+                text: "retry".into(),
+                images: Vec::new(),
+                skills: Vec::new(),
+            },
+            api::Delivery::Start,
+            Some("old-key".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt, "original-request",
+        "native admission still owns deduplication"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_repeated_submission_key_returns_the_original_request_after_reopening() {
     let temp = tempfile::tempdir().unwrap();
     let session = live_session(&temp, "keyed-admission");
