@@ -188,6 +188,14 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
 }
 
 impl wit::HostSession for GuestStore {
+    fn quiescence(
+        &mut self,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+    ) -> Result<wit::Quiescence, SessionError> {
+        operation(self, &context)?;
+        session(self, &handle)?.quiescence()
+    }
     fn commands(
         &mut self,
         handle: Resource<wit::Session>,
@@ -264,6 +272,75 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn close_if_quiescent(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        epoch: u64,
+    ) -> Result<wit::Retirement, SessionError> {
+        let mut completed = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            let session = session(store, &handle)?;
+            let (sender, completed) = tokio::sync::watch::channel(None);
+            // The store retains the actual conditional close through cancellation
+            // of a guest waiter. A refusal/error keeps its resource retry-owned.
+            store.track_retirement(async move {
+                let result = session.close_if_quiescent(epoch).await;
+                sender.send_replace(Some(result));
+                Ok(())
+            });
+            Ok::<_, SessionError>(completed)
+        })?;
+        let result = completed
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| SessionError::Failed("conditional retirement completion was lost".into()))?
+            .clone()
+            .expect("waited for conditional retirement");
+        if result.as_ref().is_ok_and(|result| result.released) {
+            accessor.with(|mut access| {
+                let (sender, completed) = tokio::sync::watch::channel(Some(Ok(())));
+                drop(sender);
+                access
+                    .get()
+                    .session_handles
+                    .insert(handle.rep(), SessionHandle::Closed(completed));
+            });
+        }
+        result
+    }
+
+    async fn inspect_extensions(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        operation_id: Option<String>,
+    ) -> Result<wit::ExtensionInspection, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.inspect_extensions(operation_id).await
+    }
+
+    async fn reload_plugins(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        operation_id: String,
+    ) -> Result<wit::PluginReloadStatus, SessionError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        // Admission belongs to native. Losing/cancelling the reply must not
+        // cancel an already-admitted reconciliation or retarget another session.
+        session.reload_plugins(operation_id).await
+    }
+
     async fn command(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

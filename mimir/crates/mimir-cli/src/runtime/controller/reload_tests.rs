@@ -91,6 +91,7 @@ fn successful_change_message_is_not_reported_as_up_to_date() {
     let message = reload_message(&crate::runtime::host::ReconcileOutcome {
         changed: 1,
         diagnostics: Vec::new(),
+        failed: false,
     });
     assert_eq!(message, "Plugin reconciliation changed 1 mount(s).");
 }
