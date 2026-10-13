@@ -283,12 +283,35 @@ impl PluginSession for SessionAccess {
     async fn decide_plan(
         &self,
         plan_id: String,
+        fingerprint: String,
+        status: api::PlanStatus,
         decision: api::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
+        use mimir_memory::PlanLifecycleStatus as Status;
+        let status = match status {
+            api::PlanStatus::ReviewPending => Status::ReviewPending,
+            api::PlanStatus::SavedStopped => Status::SavedStopped,
+            api::PlanStatus::Accepted => Status::Accepted,
+            api::PlanStatus::Implementing => Status::Implementing,
+            api::PlanStatus::Completed => Status::Completed,
+            api::PlanStatus::Abandoned => Status::Abandoned,
+        };
         self.controller()?
-            .decide_plan(&plan_id, decision)
+            .decide_plan(&plan_id, &fingerprint, status, decision)
             .await
-            .map_err(SessionError::Failed)
+            .map_err(|error| match error.as_str() {
+                message
+                    if message.contains("already active") || message.contains("already queued") =>
+                {
+                    SessionError::Busy(error)
+                }
+                "the selected plan is no longer current"
+                | "the selected plan has changed"
+                | "the selected plan has already been decided"
+                | "the selected plan has finished"
+                | "plan file is missing" => SessionError::Invalid(error),
+                _ => SessionError::Failed(error),
+            })
     }
 
     async fn change_goal(&self, change: api::GoalChange) -> Result<Option<String>, SessionError> {
@@ -609,14 +632,20 @@ pub(super) fn view_state(
                 }
             })
             .collect(),
-        plan: projection
-            .latest_plan_lifecycle
-            .as_ref()
-            .map(|lifecycle| api::PlanSummary {
-                id: lifecycle.artifact.plan_id.clone(),
-                name: lifecycle.artifact.display_name.clone(),
-                status: plan_status(lifecycle.status),
-            }),
+        plan: projection.latest_plan_lifecycle.as_ref().map(|plan| {
+            let mut snapshot = snapshot_plan(&controller.cwd, &controller.session_id, Some(plan))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    let mut snapshot = recorded_plan(&controller.cwd, plan);
+                    snapshot.action_disabled_reason = Some("plan_file_unavailable".into());
+                    snapshot
+                });
+            if lifecycle.active_request.is_some() || !queued.is_empty() {
+                snapshot.action_disabled_reason = Some("busy".into());
+            }
+            snapshot
+        }),
         goal: projection.goal.as_ref().map(goal_info),
         user_request: user_request
             .as_ref()
@@ -690,6 +719,13 @@ pub(super) fn snapshot_plan(
     let Some(lifecycle) = lifecycle else {
         return Ok(None);
     };
+    if !matches!(
+        lifecycle.status,
+        mimir_memory::PlanLifecycleStatus::ReviewPending
+            | mimir_memory::PlanLifecycleStatus::SavedStopped
+    ) {
+        return Ok(Some(recorded_plan(cwd, lifecycle)));
+    }
     let store = crate::plan::PlanStore::for_cwd(cwd);
     let artifact = store.artifact_snapshot(session_id, &lifecycle.artifact);
     let Some(document) =
@@ -710,7 +746,39 @@ pub(super) fn snapshot_plan(
         sections,
         stages,
         status,
+        fingerprint: document.fingerprint(),
+        action_disabled_reason: plan_disabled_reason(lifecycle.status),
     }))
+}
+
+fn plan_disabled_reason(status: mimir_memory::PlanLifecycleStatus) -> Option<String> {
+    use mimir_memory::PlanLifecycleStatus as Status;
+    match status {
+        Status::ReviewPending | Status::SavedStopped => None,
+        Status::Accepted | Status::Implementing => Some("plan_already_accepted".into()),
+        Status::Completed | Status::Abandoned => Some("plan_finished".into()),
+    }
+}
+
+fn recorded_plan(
+    cwd: &std::path::Path,
+    plan: &mimir_memory::SessionPlanLifecycle,
+) -> api::PlanArtifact {
+    let markdown = plan.markdown.as_deref().unwrap_or("");
+    let (sections, stages) = mimir_types::PlanProposal::from_markdown(markdown)
+        .map(|proposal| crate::runtime::host::observation::guest_plan_parts(&proposal))
+        .unwrap_or_default();
+    api::PlanArtifact {
+        id: plan.artifact.plan_id.clone(),
+        name: plan.artifact.display_name.clone(),
+        path: plan.artifact.path_in(cwd).display().to_string(),
+        markdown: markdown.to_string(),
+        sections,
+        stages,
+        status: plan_status(plan.status),
+        fingerprint: plan.fingerprint.clone(),
+        action_disabled_reason: plan_disabled_reason(plan.status),
+    }
 }
 
 #[async_trait]

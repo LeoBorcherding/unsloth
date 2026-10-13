@@ -373,6 +373,7 @@ async fn state_reports_requests_their_submission_keys_and_the_plan() {
                     ),
                     status: mimir_memory::PlanLifecycleStatus::ReviewPending,
                     fingerprint: "0".repeat(64),
+                    markdown: None,
                 },
             )],
         )

@@ -684,6 +684,7 @@ async fn pages_carry_every_public_entry_kind_with_its_journal_identity() {
                 artifact: mimir_types::PlanArtifactIdentity::new("plan-1", "ship-it", "Ship it"),
                 status: PlanLifecycleStatus::ReviewPending,
                 fingerprint: "0".repeat(64),
+                markdown: None,
             }),
             SessionAppendItem::PromptCommand(command),
             SessionAppendItem::PluginSnapshot(PluginDisplaySnapshot {
@@ -731,7 +732,7 @@ async fn pages_carry_every_public_entry_kind_with_its_journal_identity() {
     ));
     assert!(matches!(
         &items[2],
-        api::DisplayItem::PlanLifecycle(api::PlanLifecycle { plan_id, name, status: api::PlanStatus::ReviewPending })
+        api::DisplayItem::PlanLifecycle(api::PlanLifecycle { plan_id, name, status: api::PlanStatus::ReviewPending, .. })
             if plan_id == "plan-1" && name == "Ship it"
     ));
     assert!(matches!(

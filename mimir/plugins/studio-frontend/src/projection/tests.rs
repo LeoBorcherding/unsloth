@@ -11,7 +11,7 @@ fn native_state() -> api::ViewState {
         "configuration":{"provider":"external","model":"model","reasoning":null,"mode":"build"},
         "active_request":"request",
         "requests":[{"id":"request","status":"running","submission_key":"submission"}],
-        "plan":{"id":"plan","name":"PRIVATE_PLAN_NAME","status":"completed"},
+        "plan":{"id":"plan","name":"Public Plan","path":"/project/plan.md","markdown":"# Public Plan\nKeep exact content.","status":"completed","fingerprint":"a".repeat(64),"sections":[],"stages":[],"action_disabled_reason":"plan_finished"},
         "goal":null,"user_request":null
     }))
     .unwrap()
@@ -73,6 +73,16 @@ fn atomic_cut_reset_and_submission_identity_are_retained_without_private_state()
         );
         assert!(!public.to_string().contains("PRIVATE_"));
         assert!(public.get("children").is_none());
+        assert_eq!(public["state"]["plan"]["name"], "Public Plan");
+        assert_eq!(
+            public["state"]["plan"]["revision"],
+            format!("completed:{}", "a".repeat(64))
+        );
+        assert_eq!(public["state"]["action_disabled_reason"], "busy");
+        assert_eq!(
+            public["state"]["plan"]["action_disabled_reason"],
+            "plan_finished"
+        );
     }
 }
 #[test]
@@ -387,6 +397,72 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_without_arguments(
     assert_eq!(rows[2]["text"], "after");
     assert_eq!(rows[1]["tool"]["invocation_id"], "invocation");
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
+}
+
+#[test]
+fn plan_history_keeps_saved_content_identity_and_lifecycle_without_text_duplication() {
+    let markdown = format!("# Original Plan\n{}", "Exact saved content.\n".repeat(300));
+    let saved = api::DisplayEntry {
+        id: "native-entry".into(),
+        item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
+            plan_id: "native-plan".into(),
+            name: "Original Plan".into(),
+            status: api::PlanStatus::SavedStopped,
+            markdown: Some(markdown.clone()),
+            fingerprint: "b".repeat(64),
+        }),
+    };
+    let rows = entry(&saved);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["entry_id"], "native-entry");
+    assert_eq!(rows[0]["kind"], "plan");
+    assert_eq!(rows[0]["text"], "");
+    assert_eq!(rows[0]["plan"]["id"], "native-plan");
+    assert_eq!(rows[0]["plan"]["markdown"], markdown);
+    assert_eq!(
+        rows[0]["plan"]["revision"],
+        format!("saved_stopped:{}", "b".repeat(64))
+    );
+    assert_eq!(rows[0]["plan"]["clipped"], false);
+}
+
+#[test]
+fn absent_historical_body_is_explicit_and_terminal_plan_does_not_disable_mode() {
+    let saved = api::DisplayEntry {
+        id: "older-entry".into(),
+        item: api::DisplayItem::PlanLifecycle(api::PlanLifecycle {
+            plan_id: "older-plan".into(),
+            name: "Older plan".into(),
+            status: api::PlanStatus::Completed,
+            markdown: None,
+            fingerprint: "a".repeat(64),
+        }),
+    };
+    let rows = entry(&saved);
+    assert_eq!(rows[0]["text"], "Saved plan content unavailable.");
+    assert_eq!(rows[0]["plan"]["markdown"], "");
+    assert_eq!(rows[0]["plan"]["content_unavailable"], true);
+    let mut native = native_state();
+    native.active_request = None;
+    native.requests.clear();
+    let public = state(&native);
+    assert!(public["action_disabled_reason"].is_null());
+    assert_eq!(public["plan"]["action_disabled_reason"], "plan_finished");
+    assert_eq!(public["configuration"]["mode"], "build");
+}
+
+#[test]
+fn oversized_current_plan_discloses_clipping_and_disables_admission() {
+    let mut native = native_state();
+    native.plan.as_mut().unwrap().markdown = "🦀".repeat(MAX_PLAN_TEXT);
+    let public = state(&native);
+    assert_eq!(public["plan"]["clipped"], true);
+    assert_eq!(
+        public["plan"]["action_disabled_reason"],
+        "plan_content_clipped"
+    );
+    assert!(public["plan"]["markdown"].as_str().unwrap().len() <= MAX_PLAN_TEXT);
+    assert!(crate::protocol::encode(&public).is_ok());
 }
 
 #[test]

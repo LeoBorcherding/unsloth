@@ -42,6 +42,41 @@ fn row(id: &str, kind: &str, text: &str, entry: Option<&str>, request: Option<&s
     json!({"id":id,"entry_id":entry,"request_id":request,"kind":kind,"text":text,"clipped":clipped})
 }
 
+const MAX_PLAN_TEXT: usize = 64 * 1024;
+fn revision(status: api::PlanStatus, fingerprint: &str) -> String {
+    format!(
+        "{}:{fingerprint}",
+        serde_json::to_value(status).unwrap().as_str().unwrap()
+    )
+}
+fn plan(value: &api::PlanArtifact) -> Value {
+    let (markdown, clipped) = prefix(&value.markdown, MAX_PLAN_TEXT);
+    json!({"id":value.id,"name":value.name,"path":value.path,"markdown":markdown,
+        "status":value.status,"revision":revision(value.status,&value.fingerprint),
+        "sections":if clipped {Vec::new()} else {value.sections.clone()},
+        "stages":if clipped {Vec::new()} else {value.stages.clone()}, "clipped":clipped,
+        "action_disabled_reason":if clipped {Some("plan_content_clipped")} else {value.action_disabled_reason.as_deref()}})
+}
+fn plan_row(id: &str, value: &api::PlanLifecycle) -> Value {
+    let (markdown, clipped) = prefix(value.markdown.as_deref().unwrap_or(""), MAX_PLAN_TEXT);
+    let unavailable = value.markdown.is_none();
+    let mut row = row(
+        id,
+        "plan",
+        if unavailable {
+            "Saved plan content unavailable."
+        } else {
+            ""
+        },
+        Some(id),
+        None,
+    );
+    row["clipped"] = json!(clipped);
+    row["plan"] = json!({"id":value.plan_id,"name":value.name,"path":"","markdown":markdown,
+        "status":value.status,"revision":revision(value.status,&value.fingerprint),"clipped":clipped,"content_unavailable":unavailable});
+    row
+}
+
 pub fn state(state: &api::ViewState) -> Value {
     json!({
         "info": state.info,
@@ -50,7 +85,8 @@ pub fn state(state: &api::ViewState) -> Value {
         "requests": state.requests.iter().map(|request| json!({
             "id": request.id, "status": request.status, "submission_key":request.submission_key
         })).collect::<Vec<_>>(),
-        "plan": state.plan.as_ref().map(|plan| json!({"id": plan.id, "status": plan.status})),
+        "plan": state.plan.as_ref().map(plan),
+        "action_disabled_reason": if state.active_request.is_some() || state.requests.iter().any(|request| matches!(request.status,api::RequestStatus::Queued)) {Some("busy")} else {None},
         "goal": state.goal.as_ref().map(|goal| json!({
             "id": goal.id, "phase": goal.phase, "cause": goal.cause, "work_turns": goal.work_turns
         })),
@@ -285,20 +321,7 @@ pub fn entry(entry: &api::DisplayEntry) -> Vec<Value> {
         api::DisplayItem::PluginSnapshot(value) => {
             vec![row(id, "notice", &value.fallback, Some(id), None)]
         }
-        api::DisplayItem::PlanLifecycle(value) => vec![row(
-            id,
-            "notice",
-            &format!(
-                "Plan {}: {}",
-                value.name,
-                serde_json::to_value(value.status)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-            ),
-            Some(id),
-            None,
-        )],
+        api::DisplayItem::PlanLifecycle(value) => return vec![plan_row(id, value)],
         // Compaction's messages are model context, not public output.
         api::DisplayItem::Compaction(_) => vec![row(
             id,

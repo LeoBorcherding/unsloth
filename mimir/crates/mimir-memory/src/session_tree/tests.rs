@@ -135,6 +135,7 @@ fn lifecycle_payload_fixtures() -> Vec<SessionEntryPayload> {
             artifact: PlanArtifactIdentity::new("plan-1", "active", "Active plan"),
             status: PlanLifecycleStatus::ReviewPending,
             fingerprint: String::new(),
+            markdown: None,
         }),
         SessionEntryPayload::GoalChange(mimir_types::GoalChange {
             goal: mimir_types::GoalRecord {
@@ -447,6 +448,7 @@ fn plan_lifecycle_fingerprint_is_required_and_round_trips_exactly() {
         artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "Plan 1"),
         status: PlanLifecycleStatus::ReviewPending,
         fingerprint: "sha".to_string(),
+        markdown: Some("# Exact saved plan\nOriginal body.".into()),
     };
     let value = serde_json::to_value(&lifecycle).expect("plan lifecycle should serialize");
     assert_eq!(
@@ -454,6 +456,15 @@ fn plan_lifecycle_fingerprint_is_required_and_round_trips_exactly() {
             .expect("complete plan lifecycle should deserialize"),
         lifecycle
     );
+    let mut without_body = value.clone();
+    without_body.as_object_mut().unwrap().remove("markdown");
+    let older: SessionPlanLifecycle = serde_json::from_value(without_body).unwrap();
+    assert!(
+        older.markdown.is_none(),
+        "an earlier lifecycle must not fabricate plan content"
+    );
+    assert_eq!(older.artifact, lifecycle.artifact);
+    assert_eq!(older.fingerprint, lifecycle.fingerprint);
     let mut missing = value;
     missing
         .as_object_mut()
@@ -475,6 +486,7 @@ fn plan_lifecycle_entry(
             artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "plan 1"),
             status,
             fingerprint: String::new(),
+            markdown: None,
         },
     )
 }
@@ -1479,6 +1491,7 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
 
         status: PlanLifecycleStatus::ReviewPending,
         fingerprint: String::new(),
+        markdown: None,
     };
     let pending = SessionPromptCommand {
         command_id: "secret-command-id".to_string(),

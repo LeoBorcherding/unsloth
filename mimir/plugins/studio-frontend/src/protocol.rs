@@ -80,6 +80,17 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    SetMode {
+        conversation_id: String,
+        mode: Mode,
+    },
+    DecidePlan {
+        conversation_id: String,
+        plan_id: String,
+        plan_fingerprint: String,
+        plan_status: mimir_plugin_sdk::raw::session_control::PlanStatus,
+        decision: mimir_plugin_sdk::raw::session_control::PlanDecision,
+    },
     View(String),
     CloseView(String),
     Close(String),
@@ -123,6 +134,20 @@ struct List {
 #[serde(deny_unknown_fields)]
 struct Conversation {
     conversation_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetMode {
+    conversation_id: String,
+    mode: Mode,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecidePlan {
+    conversation_id: String,
+    plan_id: String,
+    revision: String,
+    decision: mimir_plugin_sdk::raw::session_control::PlanDecision,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,6 +275,37 @@ impl Request {
                     Command::Cancel {
                         conversation_id: params.conversation_id,
                         request_id: params.request_id,
+                    }
+                }
+                "set_mode" => {
+                    let params: SetMode = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    Command::SetMode {
+                        conversation_id: params.conversation_id,
+                        mode: params.mode,
+                    }
+                }
+                "decide_plan" => {
+                    let params: DecidePlan = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    bounded(&params.plan_id, MAX_ID)?;
+                    bounded(&params.revision, MAX_ID)?;
+                    let (status, fingerprint) =
+                        params.revision.split_once(':').ok_or_else(Error::invalid)?;
+                    let plan_status = decode(json!(status))?;
+                    if fingerprint.len() != 64
+                        || !fingerprint
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    {
+                        return Err(Error::invalid());
+                    }
+                    Command::DecidePlan {
+                        conversation_id: params.conversation_id,
+                        plan_id: params.plan_id,
+                        plan_fingerprint: fingerprint.to_string(),
+                        plan_status,
+                        decision: params.decision,
                     }
                 }
                 "read_entries" => {
@@ -426,6 +482,75 @@ mod tests {
         );
     }
     #[test]
+    fn mode_and_plan_commands_require_exact_native_selection() {
+        use mimir_plugin_sdk::raw::session_control as api;
+        for mode in ["build", "plan"] {
+            let request: Request = serde_json::from_value(
+                json!({"id":1,"method":"set_mode","params":{"conversation_id":"c","mode":mode}}),
+            )
+            .unwrap();
+            let Command::SetMode {
+                conversation_id,
+                mode: selected,
+            } = request.command().unwrap().1
+            else {
+                panic!("mode")
+            };
+            assert_eq!(conversation_id, "c");
+            assert!(matches!(
+                (mode, selected),
+                ("build", Mode::Build) | ("plan", Mode::Plan)
+            ));
+        }
+        for decision in ["implement", "implement_fresh", "save_and_stop"] {
+            let request: Request = serde_json::from_value(json!({"id":2,"method":"decide_plan","params":{"conversation_id":"c","plan_id":"native-id","revision":format!("review_pending:{}", "a".repeat(64)),"decision":decision}})).unwrap();
+            let Command::DecidePlan {
+                conversation_id,
+                plan_id,
+                plan_status,
+                plan_fingerprint,
+                decision: selected,
+            } = request.command().unwrap().1
+            else {
+                panic!("plan")
+            };
+            assert_eq!(conversation_id, "c");
+            assert_eq!(serde_json::to_value(selected).unwrap(), json!(decision));
+            assert_eq!(plan_id, "native-id");
+            assert_eq!(plan_status, api::PlanStatus::ReviewPending);
+            assert_eq!(plan_fingerprint, "a".repeat(64));
+        }
+        for revision in [
+            "a".repeat(64),
+            format!("review_pending:{}", "A".repeat(64)),
+            "review_pending:abc".into(),
+            format!("unknown:{}", "a".repeat(64)),
+        ] {
+            let request: Request = serde_json::from_value(json!({"id":2,"method":"decide_plan","params":{"conversation_id":"c","plan_id":"native-id","revision":revision,"decision":"implement"}})).unwrap();
+            assert!(request.command().is_err());
+        }
+        for (method, params) in [
+            ("set_mode", json!({"conversation_id":"c","mode":"auto"})),
+            (
+                "set_mode",
+                json!({"conversation_id":"c","mode":"plan","accept":true}),
+            ),
+            (
+                "decide_plan",
+                json!({"conversation_id":"c","plan_id":"native-id","decision":"implement"}),
+            ),
+            (
+                "decide_plan",
+                json!({"conversation_id":"c","plan_id":"native-id","revision":format!("review_pending:{}","a".repeat(64)),"decision":"retry"}),
+            ),
+        ] {
+            let request: Request =
+                serde_json::from_value(json!({"id":2,"method":method,"params":params})).unwrap();
+            assert!(request.command().is_err());
+        }
+    }
+
+    #[test]
     fn create_without_configuration_uses_native_defaults() {
         let request: Request =
             serde_json::from_value(json!({"id":1,"method":"create","params":{"cwd":"/project"}}))
@@ -511,7 +636,9 @@ mod tests {
                     assert_eq!(selection.max_entries, 32);
                     assert_eq!(selection.max_bytes, 128 * 1024);
                 }
-                Command::Ping => panic!("unexpected ping"),
+                Command::Ping | Command::SetMode { .. } | Command::DecidePlan { .. } => {
+                    panic!("unexpected command")
+                }
             }
         }
         for id in [json!("1"), json!(-1), json!(1.5), json!(null), json!(true)] {

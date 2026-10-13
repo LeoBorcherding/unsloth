@@ -122,10 +122,16 @@ fn state_with_plan(plan: Option<&str>) -> api::ViewState {
         },
         active_request: None,
         requests: Vec::new(),
-        plan: plan.map(|plan| api::PlanSummary {
+        plan: plan.map(|plan| api::PlanArtifact {
             id: plan.into(),
             name: plan.into(),
+            path: String::new(),
+            markdown: String::new(),
+            sections: Vec::new(),
+            stages: Vec::new(),
             status: api::PlanStatus::ReviewPending,
+            fingerprint: String::new(),
+            action_disabled_reason: None,
         }),
         goal: None,
         user_request: None,
@@ -1247,6 +1253,7 @@ async fn branched_controller(
                             ),
                             status: mimir_memory::PlanLifecycleStatus::ReviewPending,
                             fingerprint: "0".repeat(64),
+                            markdown: None,
                         }),
                     ],
                 )

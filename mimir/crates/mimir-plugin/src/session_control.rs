@@ -12,11 +12,11 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader, EntryPage,
     EntrySelection, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
     JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
-    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginSnapshot,
-    ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PluginSnapshot, ProviderChoice,
+    Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus, SessionError,
+    SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone,
+    SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem,
+    ViewObservation, ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -116,6 +116,8 @@ pub trait PluginSession: Send + Sync {
     async fn decide_plan(
         &self,
         plan_id: String,
+        fingerprint: String,
+        status: PlanStatus,
         decision: PlanDecision,
     ) -> Result<Option<String>, SessionError>;
     /// Change the session's goal as `/goal` does; start and resume return the
