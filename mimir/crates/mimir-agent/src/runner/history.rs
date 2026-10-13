@@ -81,16 +81,18 @@ pub(super) async fn append_messages_with_outcome(
     messages: Vec<Message>,
     event_tx: &crate::SessionEventEmitter,
 ) -> MessageAppendResult {
-    append_messages_recorded(agent, messages, false, Some(event_tx)).await
+    append_messages_recorded(agent, messages, false, Some(event_tx))
+        .await
+        .map(|outcome| outcome.messages)
 }
 
 pub(super) async fn append_messages_and_pending_file_contexts(
     agent: &Agent,
     messages: Vec<Message>,
-) -> Result<()> {
+) -> Result<Option<mimir_memory::SessionLeafTarget>> {
     append_messages_recorded(agent, messages, true, None)
         .await
-        .map(|_| ())
+        .map(|outcome| outcome.target)
         .map_err(|error| error.source)
 }
 
@@ -109,17 +111,24 @@ pub(super) struct MessageAppendFailure {
     pub source: MimirError,
 }
 
+/// Retain the exact producer-confirmed cut alongside message accounting. Reading
+/// the active leaf later could accidentally publish another invocation's write.
+struct PersistedMessages {
+    messages: usize,
+    target: Option<mimir_memory::SessionLeafTarget>,
+}
+
 async fn append_messages_recorded(
     agent: &Agent,
     messages: Vec<Message>,
     persist_file_contexts: bool,
     event_tx: Option<&crate::SessionEventEmitter>,
-) -> MessageAppendResult {
+) -> std::result::Result<PersistedMessages, MessageAppendFailure> {
     match persist_messages_with_file_contexts(agent, &messages, persist_file_contexts, event_tx)
         .await
     {
-        Ok(appended_messages) => {
-            let appended_messages = appended_messages.min(messages.len());
+        Ok(outcome) => {
+            let appended_messages = outcome.messages.min(messages.len());
             crate::runner::tool_output::mark_artifacts_durable(
                 agent,
                 &messages[..appended_messages],
@@ -131,7 +140,7 @@ async fn append_messages_recorded(
             )
             .await;
             record_message_prefix(agent, messages, appended_messages);
-            Ok(appended_messages)
+            Ok(outcome)
         }
         Err(error) => {
             let appended_messages = error.appended_messages.min(messages.len());
@@ -164,11 +173,14 @@ async fn persist_messages_with_file_contexts(
     messages: &[Message],
     persist_file_contexts: bool,
     event_tx: Option<&crate::SessionEventEmitter>,
-) -> MessageAppendResult {
+) -> std::result::Result<PersistedMessages, MessageAppendFailure> {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
     else {
-        return Ok(messages.len());
+        return Ok(PersistedMessages {
+            messages: messages.len(),
+            target: None,
+        });
     };
 
     let records = if persist_file_contexts {
@@ -181,7 +193,10 @@ async fn persist_messages_with_file_contexts(
         Vec::new()
     };
     if records.is_empty() && messages.is_empty() {
-        return Ok(0);
+        return Ok(PersistedMessages {
+            messages: 0,
+            target: None,
+        });
     }
 
     let message_count = messages.len();
@@ -201,7 +216,14 @@ async fn persist_messages_with_file_contexts(
     {
         Ok(outcome) => {
             emit_committed_messages(event_tx, &outcome.entry_ids, message_count);
-            Ok(message_count)
+            Ok(PersistedMessages {
+                messages: message_count,
+                target: outcome
+                    .entry_ids
+                    .last()
+                    .cloned()
+                    .map(mimir_memory::SessionLeafTarget::entry),
+            })
         }
         Err(error) => {
             let appended_messages = error.appended_entries.min(message_count);

@@ -146,6 +146,13 @@ pub enum Command {
         conversation_id: String,
         request_id: String,
     },
+    Answer {
+        conversation_id: String,
+        subscription: String,
+        request_id: String,
+        user_request_id: String,
+        answers: Vec<mimir_plugin_sdk::raw::session_control::Answer>,
+    },
     ReadEntries {
         conversation_id: String,
         selection: mimir_plugin_sdk::raw::session_control::EntrySelection,
@@ -285,6 +292,24 @@ struct Prompt {
 struct Cancel {
     conversation_id: String,
     request_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    conversation_id: String,
+    subscription: String,
+    request_id: String,
+    user_request_id: String,
+    answers: Vec<QuestionAnswer>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionAnswer {
+    question_id: String,
+    selected_options: Vec<String>,
+    freeform_text: Option<String>,
+    #[serde(default)]
+    none_of_above: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -564,6 +589,48 @@ impl Request {
                         request_id: params.request_id,
                     }
                 }
+                "answer" => {
+                    let params: Answer = decode(self.params)?;
+                    for identity in [
+                        &params.conversation_id,
+                        &params.subscription,
+                        &params.request_id,
+                        &params.user_request_id,
+                    ] {
+                        bounded(identity, MAX_ID)?;
+                    }
+                    if !(1..=3).contains(&params.answers.len()) {
+                        return Err(Error::invalid());
+                    }
+                    let mut answers = Vec::new();
+                    for answer in params.answers {
+                        bounded(&answer.question_id, MAX_ID)?;
+                        if answer.selected_options.len() > 4 {
+                            return Err(Error::invalid());
+                        }
+                        for label in &answer.selected_options {
+                            bounded(label, 1024)?;
+                        }
+                        if let Some(text) = &answer.freeform_text
+                            && (text.len() > 16 * 1024 || text.contains('\0'))
+                        {
+                            return Err(Error::invalid());
+                        }
+                        answers.push(mimir_plugin_sdk::raw::session_control::Answer {
+                            question_id: answer.question_id,
+                            selected_options: answer.selected_options,
+                            freeform_text: answer.freeform_text,
+                            none_of_above: answer.none_of_above,
+                        });
+                    }
+                    Command::Answer {
+                        conversation_id: params.conversation_id,
+                        subscription: params.subscription,
+                        request_id: params.request_id,
+                        user_request_id: params.user_request_id,
+                        answers,
+                    }
+                }
                 "read_entries" => {
                     use mimir_plugin_sdk::raw::session_control as api;
                     let params: ReadEntries = decode(self.params)?;
@@ -817,6 +884,37 @@ mod tests {
         );
     }
     #[test]
+    fn answer_requires_exact_bounded_target_and_controls() {
+        let valid = json!({"conversation_id":"conversation","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]});
+        let decode = |params| {
+            serde_json::from_value::<Request>(json!({"id":1,"method":"answer","params":params}))
+                .unwrap()
+                .command()
+        };
+        assert!(decode(valid.clone()).is_ok());
+        for field in [
+            "conversation_id",
+            "subscription",
+            "request_id",
+            "user_request_id",
+            "answers",
+        ] {
+            let mut params = valid.clone();
+            params.as_object_mut().unwrap().remove(field);
+            assert!(decode(params).is_err(), "missing {field}");
+        }
+        let mut unknown = valid.clone();
+        unknown["answers"][0]["private_details"] = json!(true);
+        assert!(decode(unknown).is_err());
+        let mut oversized = valid.clone();
+        oversized["answers"][0]["freeform_text"] = json!("x".repeat(16 * 1024 + 1));
+        assert!(decode(oversized).is_err());
+        let mut no_questions = valid;
+        no_questions["answers"] = json!([]);
+        assert!(decode(no_questions).is_err());
+    }
+
+    #[test]
     fn mcp_contract_is_bounded_exact_and_debug_redacted() {
         let request: Request = serde_json::from_value(json!({"id":1,"method":"mcp_save","params":{"conversation_id":"native","edit_id":"edit-1","revision":"r","json":"raw-secret"}})).unwrap();
         assert!(!format!("{request:?}").contains("raw-secret"));
@@ -1055,6 +1153,20 @@ mod tests {
                 assert_eq!(conversation_id, expected);
                 assert_eq!(request_id, "request");
             }
+            Command::Answer {
+                conversation_id,
+                subscription,
+                request_id,
+                user_request_id,
+                answers,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(subscription, "view-1");
+                assert_eq!(request_id, "request");
+                assert_eq!(user_request_id, "question");
+                assert_eq!(answers[0].freeform_text.as_deref(), Some("src"));
+                assert!(!answers[0].none_of_above);
+            }
             Command::ReadEntries {
                 conversation_id,
                 selection,
@@ -1129,6 +1241,11 @@ mod tests {
             (
                 "cancel",
                 json!({"conversation_id":"native-id","request_id":"request"}),
+                "native-id",
+            ),
+            (
+                "answer",
+                json!({"conversation_id":"native-id","subscription":"view-1","request_id":"request","user_request_id":"question","answers":[{"question_id":"path","selected_options":[],"freeform_text":"src"}]}),
                 "native-id",
             ),
             (

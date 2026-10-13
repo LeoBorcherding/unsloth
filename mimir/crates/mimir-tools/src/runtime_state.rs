@@ -56,20 +56,26 @@ struct RuntimeObservations {
 
 struct AskUserPending {
     request: ask_user::UserRequest,
-    response_tx: tokio::sync::oneshot::Sender<ask_user::AskUserResponse>,
+    response_tx: tokio::sync::oneshot::Sender<(Option<String>, ask_user::AskUserResponse)>,
 }
 
 /// An owned wait for one question request. Dropping it cancels only that request.
 pub struct AskUserWait {
     request: ask_user::UserRequest,
     runtime: ToolRuntimeState,
-    response_rx: tokio::sync::oneshot::Receiver<ask_user::AskUserResponse>,
+    response_rx: tokio::sync::oneshot::Receiver<(Option<String>, ask_user::AskUserResponse)>,
+    accepted_request_id: Option<String>,
 }
 
 impl AskUserWait {
     #[must_use]
     pub fn request(&self) -> &ask_user::UserRequest {
         &self.request
+    }
+
+    #[must_use]
+    pub fn accepted_request_id(&self) -> Option<&str> {
+        self.accepted_request_id.as_deref()
     }
 }
 
@@ -79,7 +85,14 @@ impl std::future::Future for AskUserWait {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
-        std::pin::Pin::new(&mut self.response_rx).poll(cx)
+        std::pin::Pin::new(&mut self.response_rx)
+            .poll(cx)
+            .map(|result| {
+                result.map(|(request_id, response)| {
+                    self.accepted_request_id = request_id;
+                    response
+                })
+            })
     }
 }
 
@@ -267,15 +280,29 @@ impl ToolRuntimeState {
             request,
             runtime: self.clone(),
             response_rx,
+            accepted_request_id: None,
         })
     }
 
-    /// Answers this exact request. A stale response never consumes a newer request.
+    /// Answers this exact request. Invalid or stale responses leave it pending.
     pub fn answer_ask_user(&self, id: &str, response: ask_user::AskUserResponse) -> bool {
+        self.answer_ask_user_for_request(id, None, response)
+    }
+
+    /// Correlates an accepted answer with its host-owned execution request.
+    pub fn answer_ask_user_for_request(
+        &self,
+        id: &str,
+        request_id: Option<String>,
+        response: ask_user::AskUserResponse,
+    ) -> bool {
         self.ask_user_request
             .lock()
-            .take_if(|pending| pending.request.id == id)
-            .is_some_and(|pending| pending.response_tx.send(response).is_ok())
+            .take_if(|pending| {
+                pending.request.id == id
+                    && ask_user::validate_response(&pending.request.questions, &response).is_ok()
+            })
+            .is_some_and(|pending| pending.response_tx.send((request_id, response)).is_ok())
     }
 
     /// Returns the current question request, including its host-assigned identity.

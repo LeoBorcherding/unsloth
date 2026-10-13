@@ -17,6 +17,9 @@ mod guest;
 #[path = "entries_artifact_tests.rs"]
 mod artifacts;
 
+#[path = "entries_answer_tests.rs"]
+mod answers;
+
 pub(super) struct Fixture {
     pub(super) temp: tempfile::TempDir,
     runtime: RuntimeHost,
@@ -139,6 +142,7 @@ impl Fixture {
 
 fn wit_size(message: &Message) -> u32 {
     let entry = api::DisplayEntry {
+        answer: None,
         id: "x".repeat(36),
         item: api::DisplayItem::Message(
             crate::agent::guest_interception_codec::message_to_wit(message).unwrap(),
