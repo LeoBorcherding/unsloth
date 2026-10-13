@@ -882,6 +882,9 @@ pub struct SessionPlanLifecycle {
     /// SHA-256 of the artifact as this entry recorded it; different file
     /// content means the file was edited afterwards.
     pub fingerprint: String,
+    /// Immutable public Markdown at this lifecycle transition, without frontmatter.
+    /// None means the saved lifecycle has no body; never substitute today's file.
+    pub markdown: Option<String>,
 }
 
 /// Borrowed branch summary fields from a session entry.

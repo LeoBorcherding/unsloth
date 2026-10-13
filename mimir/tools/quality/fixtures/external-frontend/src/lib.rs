@@ -98,6 +98,8 @@ enum Action {
     DecidePlan {
         handle: String,
         plan: String,
+        fingerprint: String,
+        status: api::PlanStatus,
         decision: api::PlanDecision,
     },
     AttachMcp {
@@ -293,10 +295,12 @@ impl Fixture {
                 Action::DecidePlan {
                     handle,
                     plan,
+                    fingerprint,
+                    status,
                     decision,
                 } => json!(
                     self.session(&handle)?
-                        .decide_plan(context, plan, decision)
+                        .decide_plan(context, plan, fingerprint, status, decision)
                         .await?
                 ),
                 Action::AttachMcp { handle, servers } => {

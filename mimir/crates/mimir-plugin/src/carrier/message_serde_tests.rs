@@ -260,6 +260,8 @@ fn host_display_entry_json_matches_sdk_serde_exactly() {
             plan_id: "plan".into(),
             name: "Plan".into(),
             status: session::PlanStatus::ReviewPending,
+            markdown: Some("# Plan\nExact saved body.".into()),
+            fingerprint: "a".repeat(64),
         }),
         session::DisplayItem::Compaction(session::Compaction {
             trigger: session::CompactionTrigger::PlanHandoff,

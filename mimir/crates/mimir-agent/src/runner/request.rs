@@ -1900,6 +1900,7 @@ mod tests {
                 artifact,
                 status: mimir_memory::PlanLifecycleStatus::ReviewPending,
                 fingerprint: mimir_tools::file_context::sha256_hex(&std::fs::read(&path).unwrap()),
+                markdown: None,
             })
             .await
             .expect("lifecycle should persist");
@@ -1938,6 +1939,7 @@ mod tests {
 
                 status: mimir_memory::PlanLifecycleStatus::ReviewPending,
                 fingerprint: String::new(),
+                markdown: None,
             })
             .await
             .expect("proposed lifecycle should persist");
@@ -1966,6 +1968,7 @@ mod tests {
 
                 status: mimir_memory::PlanLifecycleStatus::SavedStopped,
                 fingerprint: String::new(),
+                markdown: None,
             })
             .await
             .expect("saved-and-stopped lifecycle should persist");
@@ -1975,6 +1978,7 @@ mod tests {
 
                 status: mimir_memory::PlanLifecycleStatus::Abandoned,
                 fingerprint: String::new(),
+                markdown: None,
             })
             .await;
         assert!(failed.is_err());
@@ -2001,6 +2005,8 @@ mod tests {
                 status: mimir_memory::PlanLifecycleStatus::SavedStopped,
 
                 fingerprint: String::new(),
+
+                markdown: None,
             })
             .await
             .expect("bounded lifecycle should persist");

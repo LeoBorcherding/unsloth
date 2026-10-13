@@ -364,6 +364,8 @@ pub(super) fn display_entry(
                 plan_id: lifecycle.artifact.plan_id.clone(),
                 name: lifecycle.artifact.display_name.clone(),
                 status: super::plan_status(lifecycle.status),
+                markdown: lifecycle.markdown.clone(),
+                fingerprint: lifecycle.fingerprint.clone(),
             })
         }
         SessionDisplayItem::Compaction(compaction) => {

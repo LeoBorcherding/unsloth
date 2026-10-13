@@ -158,12 +158,10 @@ interface session-control {
         sections: list<plan-section>,
         stages: list<plan-section>,
         status: plan-status,
-    }
-    /// A plan's identity and lifecycle without its body; read the body with `plan`.
-    record plan-summary {
-        id: string,
-        name: string,
-        status: plan-status,
+        /// SHA-256 of the exact file bytes, including frontmatter.
+        fingerprint: string,
+        /// Whole-plan admission blocker, absent when this plan can be decided.
+        action-disabled-reason: option<string>,
     }
     enum goal-phase { active, paused, blocked, complete, cleared }
     /// Why the goal is in its phase.
@@ -266,6 +264,10 @@ interface session-control {
         plan-id: string,
         name: string,
         status: plan-status,
+        /// Immutable body as recorded, never read from the current plan file.
+        /// None explicitly means saved content is unavailable.
+        markdown: option<string>,
+        fingerprint: string,
     }
     enum compaction-trigger { automatic, manual, plan-handoff }
     /// Whether tokens were measured on the full assembled provider request or
@@ -436,7 +438,7 @@ interface session-control {
         running-configuration: option<configuration>,
         active-request: option<string>,
         requests: list<request-info>,
-        plan: option<plan-summary>,
+        plan: option<plan-artifact>,
         goal: option<goal-info>,
         goal-controls: goal-controls,
         /// A pending question or tool approval; reply with `answer`.
@@ -686,10 +688,13 @@ interface session-control {
         steer: func(text: string) -> result<_, session-error>;
         /// Changes made while running apply to the next prompt.
         configure: async func(context: borrow<call-context>, change: configuration-change) -> result<configuration, session-error>;
-        /// Act on the named current plan while idle. Implement and
-        /// implement-fresh return an accepted request id; save-and-stop
-        /// returns none. All select Build.
-        decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, session-error>;
+        /// Act while idle only if identity, file fingerprint and lifecycle still
+        /// match the reviewed plan. Only review-pending and saved-stopped can be
+        /// implemented; only review-pending can be saved-and-stopped. Accepted
+        /// plans cannot be replayed, even after interruption. Implement and
+        /// implement-fresh return an accepted request id; save-and-stop returns
+        /// none. All select Build. Stale selections are Invalid; occupied is Busy.
+        decide-plan: async func(context: borrow<call-context>, plan-id: string, fingerprint: string, status: plan-status, decision: plan-decision) -> result<option<string>, session-error>;
         /// Start, edit, pause, resume or clear the session's goal, as `/goal`
         /// does. Start and resume return the accepted request id. Views report
         /// every resulting goal change in their state.

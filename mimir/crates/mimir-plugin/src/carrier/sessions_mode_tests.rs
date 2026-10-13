@@ -273,6 +273,8 @@ impl PluginSession for InspectionSession {
     async fn decide_plan(
         &self,
         _: String,
+        _: String,
+        _: wit::PlanStatus,
         _: wit::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
         unreachable!("not exercised")

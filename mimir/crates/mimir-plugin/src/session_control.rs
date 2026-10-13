@@ -17,7 +17,7 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     McpDocument, McpDraft, McpEffective, McpError, McpFieldOrigin, McpInventory, McpLive,
     McpLiveStatus, McpOwnership, McpRemote, McpScope, McpServer, McpStdio, McpTransport, Mode,
     ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus,
-    PlanSummary, PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
+    PluginInventoryEntry, PluginReloadError, PluginReloadPhase, PluginReloadStatus,
     PluginSnapshot, ProviderChoice, Question, QuestionOption, Quiescence, ReasoningControl,
     RequestInfo, RequestStatus, Retirement, SessionError, SessionInfo, SessionPage,
     SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
@@ -163,6 +163,8 @@ pub trait PluginSession: Send + Sync {
     async fn decide_plan(
         &self,
         plan_id: String,
+        fingerprint: String,
+        status: PlanStatus,
         decision: PlanDecision,
     ) -> Result<Option<String>, SessionError>;
     /// Change the session's goal as `/goal` does; start and resume return the
