@@ -703,6 +703,7 @@ pub(super) fn view_state(
             live: !lifecycle.retiring,
         },
         configuration: configuration(&controller.configuration()),
+        running_configuration: lifecycle.running_configuration.as_ref().map(configuration),
         active_request: lifecycle.active_request.clone(),
         requests: projection
             .prompt_commands
@@ -880,6 +881,10 @@ impl SessionControl for RuntimeHost {
                     .map(|model| api::ModelChoice {
                         id: model.id,
                         name: model.name,
+                        api_model: model.api_model,
+                        default_reasoning: model
+                            .default_reasoning
+                            .map(|effort| effort.as_str().into()),
                         reasoning: if model.reasoning.is_empty() {
                             api::ReasoningControl::Unsupported
                         } else {
@@ -1062,12 +1067,12 @@ impl RuntimeHost {
             let mut selected = SessionConfiguration {
                 settings: config.clone(),
                 selected: config::EffectiveConfig {
-                    provider: connection
-                        .as_ref()
-                        .map(|connection| connection.provider_id().into()),
-                    model: connection
-                        .as_ref()
-                        .map(|connection| connection.model().into()),
+                    // Resolve the implicit selection through select_model below
+                    // so its reasoning begins at the native model default, not
+                    // an unsupported global effort. Explicit changes still pass
+                    // strict validation before opening or restoring the session.
+                    provider: None,
+                    model: None,
                     reasoning: config.thinking_effort,
                     mode: change.mode.unwrap_or(SessionMode::Build),
                 },

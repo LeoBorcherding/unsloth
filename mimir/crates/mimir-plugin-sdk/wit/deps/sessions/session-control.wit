@@ -40,6 +40,10 @@ interface session-control {
     record model-choice {
         id: string,
         name: string,
+        /// Native API mapping, never an alternate selection identity.
+        api-model: string,
+        /// Effective native default; absent when reasoning is unsupported.
+        default-reasoning: option<string>,
         reasoning: reasoning-control,
     }
     record provider-choice {
@@ -404,7 +408,11 @@ interface session-control {
     /// readable, never another branch's.
     record view-state {
         info: session-info,
+        /// Authoritative next-request selection, including queued prompts.
         configuration: configuration,
+        /// Pinned at the native execution boundary; absent before commitment
+        /// and after settlement. Later selection never mutates this request.
+        running-configuration: option<configuration>,
         active-request: option<string>,
         requests: list<request-info>,
         plan: option<plan-summary>,

@@ -85,6 +85,10 @@ pub enum Command {
     },
     Open(String),
     State(String),
+    Configure {
+        conversation_id: String,
+        configuration: ConfigurationChange,
+    },
     InspectExtensions {
         conversation_id: String,
         operation_id: Option<String>,
@@ -148,6 +152,12 @@ struct List {
 #[serde(deny_unknown_fields)]
 struct Conversation {
     conversation_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Configure {
+    conversation_id: String,
+    configuration: ConfigurationChange,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -312,6 +322,24 @@ impl Request {
                         "skills" => Command::Skills(params.conversation_id),
                         "view" => Command::View(params.conversation_id),
                         _ => Command::Close(params.conversation_id),
+                    }
+                }
+                "configure" => {
+                    let params: Configure = decode(self.params)?;
+                    bounded(&params.conversation_id, MAX_ID)?;
+                    for field in [
+                        &params.configuration.provider,
+                        &params.configuration.model,
+                        &params.configuration.reasoning,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        bounded(field, 1024)?;
+                    }
+                    Command::Configure {
+                        conversation_id: params.conversation_id,
+                        configuration: params.configuration,
                     }
                 }
                 "extensions.inspect" => {
@@ -551,6 +579,11 @@ mod tests {
             json!({"id":1,"method":"read_entries","params":{"conversation_id":"c","cut":{"journal":"root","leaf":null,"private":true}}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","trust":true}}),
             json!({"id":1,"method":"create","params":{"cwd":"/p","configuration":{"api_key":"secret"}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"api_key":"secret"}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":""}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"model":"x".repeat(1025)}}}),
+            json!({"id":1,"method":"configure","params":{"conversation_id":"c","configuration":{"mode":"fast"}}}),
+            json!({"id":1,"method":"prompt","params":{"conversation_id":"c","submission_key":"k","text":"x","configuration":{"model":"snapshot"}}}),
             json!({"id":9_007_199_254_740_992u64,"method":"ping","params":{}}),
             json!({"id":1,"method":"state","params":{"conversation_id":"x".repeat(129)}}),
             json!({"id":1,"method":"catalog","params":{"cwd":"/p\0"}}),
@@ -643,6 +676,15 @@ mod tests {
             | Command::Close(value)
             | Command::CloseView(value) => assert_eq!(value, expected),
             Command::Create { cwd, .. } => assert_eq!(cwd, expected),
+            Command::Configure {
+                conversation_id,
+                configuration,
+            } => {
+                assert_eq!(conversation_id, expected);
+                assert_eq!(configuration.provider.as_deref(), Some("p"));
+                assert_eq!(configuration.model.as_deref(), Some("alias/path"));
+                assert_eq!(configuration.reasoning.as_deref(), Some("high"));
+            }
             Command::InspectExtensions {
                 conversation_id,
                 operation_id,
@@ -709,6 +751,11 @@ mod tests {
             ),
             ("open", json!({"conversation_id":"native-id"}), "native-id"),
             ("state", json!({"conversation_id":"native-id"}), "native-id"),
+            (
+                "configure",
+                json!({"conversation_id":"native-id","configuration":{"provider":"p","model":"alias/path","reasoning":"high"}}),
+                "native-id",
+            ),
             (
                 "extensions.inspect",
                 json!({"conversation_id":"native-id"}),
