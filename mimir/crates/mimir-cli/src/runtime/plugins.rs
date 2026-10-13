@@ -64,6 +64,8 @@ pub(crate) struct PluginSelectionPlan {
     diagnostics: Vec<String>,
     blocked_ids: BTreeSet<String>,
     block_all: bool,
+    disabled_ids: BTreeSet<String>,
+    service_selection_failed: bool,
 }
 
 impl PluginSelectionPlan {
@@ -73,6 +75,14 @@ impl PluginSelectionPlan {
 
     pub(crate) fn diagnostics(&self) -> &[String] {
         &self.diagnostics
+    }
+
+    pub(crate) fn service_selection_failed(&self) -> bool {
+        self.service_selection_failed
+    }
+
+    pub(crate) fn enabled(&self, id: &str) -> bool {
+        !self.disabled_ids.contains(id)
     }
 
     pub(crate) fn blocks_removal(&self, id: &str) -> bool {
@@ -281,13 +291,17 @@ impl PluginSelectionPlan {
             })
             .collect::<Vec<_>>();
         selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
+        let admitted = selected.len();
         reject_service_cycles(&mut selected, &mut diagnostics);
+        let service_selection_failed = selected.len() != admitted;
         diagnostics.sort();
         PluginSelectionPlan {
             selected,
             diagnostics,
             blocked_ids,
             block_all,
+            disabled_ids: explicitly_disabled,
+            service_selection_failed,
         }
     }
 }

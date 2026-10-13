@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 if not TARGET.is_absolute():
     TARGET = ROOT / TARGET
-WORK = TARGET / "sdk-verification"
+WORK = Path(os.environ.get("MIMIR_SDK_VERIFY_DIR", TARGET / "sdk-verification"))
 SDK_VERSION = tomllib.loads(
     (ROOT / "crates/mimir-plugin-sdk/Cargo.toml").read_text()
 )["package"]["version"]
@@ -47,7 +47,11 @@ def build_host_cli() -> Path:
             and "bin" in message["target"]["kind"]
             and message.get("executable")
         ):
-            return Path(message["executable"])
+            # Keep this exact build stable if another worktree shares Cargo's target.
+            executable = Path(message["executable"])
+            retained = WORK / executable.name
+            shutil.copy2(executable, retained)
+            return retained
     raise RuntimeError("Cargo did not report the mimir host executable")
 
 
@@ -99,7 +103,33 @@ def frontend_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
         return frame["result"]
 
     try:
+        profiles = call("profile_contract")
+        saved = profiles["saved"]
+        if saved["output_profile"] != profiles["live"]:
+            raise RuntimeError(f"live and historical SDK profiles differ: {profiles}")
+        file = profiles["live"]["file_change"]["files"][0]
+        if (
+            file["path"] != "exact/asset.bin"
+            or file["additions"] is not None or file["deletions"] is not None
+            or not all(file[flag] for flag in ["binary", "partial", "truncated", "unavailable"])
+            or saved["invocation_id"] != "exact-invocation" or saved["tool_call_id"] != "exact-call"
+        ):
+            raise RuntimeError(f"packaged profile contract changed: {profiles}")
         session = call("create", handle="one", cwd=str(cwd), configuration={})
+        inspection = call("inspect_extensions", handle="one")
+        if inspection["frontend"] != "headless" or not inspection["session_live_available"]:
+            raise RuntimeError(f"native headless inventory unavailable: {inspection}")
+        selected_frontend = next(entry for entry in inspection["plugins"] if entry["id"] == "example.external-frontend")
+        if not selected_frontend["selected_frontend"] or not selected_frontend["live"]:
+            raise RuntimeError(f"selected process frontend missing from native inventory: {selected_frontend}")
+        operation = "84c1b18e-61dc-4bc1-b366-dc80e6db9c37"
+        status = call("reload_plugins", handle="one", operation_id=operation)
+        if status["status"] != "applied" or status["operation_id"] != operation or status["session_id"] != session["info"]["id"]:
+            raise RuntimeError(f"scoped native reload failed: {status}")
+        if call("reload_plugins", handle="one", operation_id=operation) != status:
+            raise RuntimeError("retained operation UUID did not deduplicate native reload")
+        if call("inspect_extensions", handle="one", operation_id=operation)["reload"] != status:
+            raise RuntimeError("native reload status reconciliation did not preserve identity")
         catalog = call("commands", handle="one")
         if "counter" not in {command["name"] for command in catalog}:
             raise RuntimeError(f"command catalog omitted counter: {catalog}")

@@ -1608,8 +1608,8 @@ impl ViewedCodeFact {
 struct ChangeFact {
     path: String,
     status: String,
-    additions: u64,
-    deletions: u64,
+    additions: Option<u64>,
+    deletions: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -5386,8 +5386,8 @@ mod tests {
             changes: vec![ChangeFact {
                 path: "src/lib.rs".to_string(),
                 status: "Modified".to_string(),
-                additions: 1,
-                deletions: 0,
+                additions: Some(1),
+                deletions: Some(0),
             }],
             ..CheckpointFacts::default()
         };
@@ -5494,8 +5494,8 @@ mod tests {
                 .map(|index| ChangeFact {
                     path: format!("newest-{index}.rs"),
                     status: format!("modified-{index}-{}", "x".repeat(3_500)),
-                    additions: index as u64,
-                    deletions: 0,
+                    additions: Some(index as u64),
+                    deletions: Some(0),
                 })
                 .collect(),
             ..CheckpointFacts::default()
@@ -6388,8 +6388,8 @@ mod tests {
                 file_changes: vec![crate::RetainedFileChange {
                     path: path.to_string(),
                     status: mimir_tools::FileChangeStatus::Updated,
-                    additions: 1,
-                    deletions: 1,
+                    additions: Some(1),
+                    deletions: Some(1),
                     replacements: Some(1),
                 }],
                 retrieval: None,

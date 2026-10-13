@@ -182,6 +182,43 @@ fn multi_file_change_rows_keep_paths_readable() {
 }
 
 #[test]
+fn unavailable_counts_never_render_as_zero_and_binary_is_metadata() {
+    let mut tool = tool_with_input_kind(
+        "plugin_edit",
+        ToolDisplayKind::FileChange,
+        json!({}),
+        Some("Public report."),
+    );
+    let mut binary = FileChangeFile::from_text_diff(
+        "asset.bin",
+        FileChangeStatus::Updated,
+        "binary before",
+        "binary after",
+        None,
+        1,
+    );
+    binary.additions = None;
+    binary.deletions = None;
+    binary.binary = true;
+    let mut known =
+        FileChangeFile::from_text_diff("file.rs", FileChangeStatus::Updated, "old", "new", None, 1);
+    known.partial = true;
+    known.truncated = true;
+    tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile {
+        files: vec![binary, known],
+    }));
+    let rows = rendered_rows(&tool, 180, ToolOutputMode::Full).join("\n");
+    assert!(rows.contains("added count unavailable") && rows.contains("removed count unavailable"));
+    assert!(
+        rows.contains("Binary change")
+            && rows.contains("Partial diff")
+            && rows.contains("Truncated diff")
+    );
+    assert!(!rows.contains("binary before") && !rows.contains("binary after"));
+    assert!(!rows.contains("+0") && !rows.contains("-0"));
+}
+
+#[test]
 fn narrow_diff_output_keeps_plain_unified_lines() {
     let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new";
     let tool = tool_with_input_kind(

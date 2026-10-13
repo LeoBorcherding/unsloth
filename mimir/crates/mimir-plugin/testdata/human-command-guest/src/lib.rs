@@ -93,6 +93,31 @@ impl human_command_handler::Guest for HumanCommandGuest {
                 Err("cancelled".into())
             }
             (_, "fail") => Err("requested command failure".into()),
+            ("echo", "held") => {
+                use mimir::host::process;
+                // POSIX integration gate: an Any handler stays pending while the
+                // frontend must continue receipts, views and exact request Stop.
+                let running = process::start(context, &process::StartOptions {
+                    program: "/bin/sh".into(),
+                    arguments: vec!["-c".into(), "echo $$ > held-command.pid; touch held-command.started; while [ ! -f held-command.release ]; do sleep 0.05; done; printf held".into()],
+                    working_directory: None, environment: Vec::new(),
+                }, None).map_err(|_| "held process failed to start".to_string())?;
+                let (stdout, stderr, status) =
+                    futures::join!(drain(running.stdout), drain(running.stderr), async {
+                        running.completion.await
+                    });
+                running
+                    .stdin_completion
+                    .await
+                    .map_err(|_| "held stdin failed".to_string())?;
+                let status = status.map_err(|_| "held process cancelled".to_string())?;
+                if !status.success || !stderr.is_empty() || stdout != b"held" {
+                    return Err("held process failed".into());
+                }
+                Ok(human_command_handler::CommandOutcome::Display(
+                    "guest:held".into(),
+                ))
+            }
             ("echo", "usage") => {
                 use mimir::usage::aggregate_usage::{self, QueryRequest, Scope};
                 let snapshot = aggregate_usage::query(QueryRequest {
@@ -143,6 +168,19 @@ impl human_command_handler::Guest for HumanCommandGuest {
             _ => Err(format!("unknown command {}", request.name)),
         }
     }
+}
+
+async fn drain(mut output: mimir::host::process::Output) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        let (status, chunk) = output.data.read(Vec::with_capacity(128)).await;
+        bytes.extend(chunk);
+        if matches!(status, wit_bindgen::StreamResult::Dropped) {
+            break;
+        }
+    }
+    let _ = output.completion.await;
+    bytes
 }
 
 export!(HumanCommandGuest);

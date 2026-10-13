@@ -82,6 +82,12 @@ pub(crate) struct McpServerSnapshot {
     pub(crate) capabilities: Option<rmcp::model::ServerCapabilities>,
 }
 
+#[derive(Debug)]
+pub(crate) struct McpConfigurationGuard<'a> {
+    _configuration: tokio::sync::MutexGuard<'a, ()>,
+    _requests: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
 #[derive(Clone)]
 pub(crate) struct McpRuntime {
     inner: Arc<RuntimeInner>,
@@ -102,7 +108,9 @@ struct RuntimeInner {
     session_servers: RwLock<BTreeMap<String, ServerConfig>>,
     owned_servers: RwLock<BTreeMap<String, Vec<String>>>,
     closed: AtomicBool,
-    configuration: tokio::sync::Mutex<()>,
+    configuration: crate::runtime::activity::OperationBoundary,
+    activity_epoch: std::sync::atomic::AtomicU64,
+    active_requests: std::sync::atomic::AtomicUsize,
     // Direct host-service requests are not covered by the tool execution owner.
     // Readers span complete requests; a management writer is reversible admission.
     direct_requests: Arc<tokio::sync::RwLock<()>>,
@@ -121,6 +129,21 @@ impl Default for McpRuntime {
     }
 }
 
+struct McpRequestGuard {
+    _requests: tokio::sync::OwnedRwLockReadGuard<()>,
+    inner: Arc<RuntimeInner>,
+}
+impl std::fmt::Debug for McpRequestGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("McpRequestGuard")
+    }
+}
+impl Drop for McpRequestGuard {
+    fn drop(&mut self) {
+        self.inner.active_requests.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl McpRuntime {
     #[must_use]
     pub(crate) fn empty() -> Self {
@@ -130,7 +153,9 @@ impl McpRuntime {
                 session_servers: RwLock::new(BTreeMap::new()),
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
-                configuration: tokio::sync::Mutex::new(()),
+                configuration: crate::runtime::activity::OperationBoundary::default(),
+                activity_epoch: std::sync::atomic::AtomicU64::new(0),
+                active_requests: std::sync::atomic::AtomicUsize::new(0),
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(BTreeMap::new()),
                 startup: Mutex::new(None),
@@ -192,7 +217,9 @@ impl McpRuntime {
                 session_servers: RwLock::new(session_servers),
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
-                configuration: tokio::sync::Mutex::new(()),
+                configuration: crate::runtime::activity::OperationBoundary::default(),
+                activity_epoch: std::sync::atomic::AtomicU64::new(0),
+                active_requests: std::sync::atomic::AtomicUsize::new(0),
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
@@ -262,8 +289,15 @@ impl McpRuntime {
         if let Some(previous) = startup.take() {
             previous.cancel.cancel();
         }
+        let Ok(admission) = self.admit_direct_request() else {
+            return;
+        };
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(connect_all(servers, cancel.clone()));
+        let connection_cancel = cancel.clone();
+        let task = tokio::spawn(async move {
+            let _admission = admission;
+            connect_all(servers, connection_cancel).await;
+        });
         *startup = Some(StartupConnections { cancel, task });
     }
 
@@ -363,7 +397,7 @@ impl McpRuntime {
     /// Permanently seal direct admission, independently of temporary configuration
     /// guards. Transport retirement still belongs to awaited shutdown.
     pub(crate) fn close_admission(&self) {
-        self.inner.closed.store(true, Ordering::Release);
+        self.inner.closed.store(true, Ordering::SeqCst);
     }
 
     pub(crate) async fn shutdown(&self) -> bool {
@@ -402,6 +436,19 @@ impl McpRuntime {
     /// Refuse, rather than cancel or wait for, an active direct MCP request.
     /// Hold across configuration apply/reconnect. Drop reopens admission, but
     /// never clears permanent shutdown. This does not replace lifecycle cleanup.
+    pub(crate) fn is_quiescent(&self) -> bool {
+        self.inner.active_requests.load(Ordering::SeqCst) == 0
+            && !self.inner.closed.load(Ordering::SeqCst)
+            && self.inner.configuration.is_idle()
+    }
+
+    pub(crate) fn activity_epoch(&self) -> u64 {
+        self.inner
+            .activity_epoch
+            .load(Ordering::SeqCst)
+            .saturating_add(self.inner.configuration.activity_epoch())
+    }
+
     pub(crate) fn try_configuration_guard(
         &self,
     ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
@@ -416,7 +463,20 @@ impl McpRuntime {
         Ok(guard)
     }
 
-    fn admit_direct_request(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+    pub(crate) fn try_retirement_guard(&self) -> Result<McpConfigurationGuard<'_>, String> {
+        let configuration = self
+            .inner
+            .configuration
+            .idle_guard()
+            .ok_or("MCP configuration work is active")?;
+        let requests = self.try_configuration_guard()?;
+        Ok(McpConfigurationGuard {
+            _configuration: configuration,
+            _requests: requests,
+        })
+    }
+
+    fn admit_direct_request(&self) -> Result<McpRequestGuard, String> {
         let guard = Arc::clone(&self.inner.direct_requests)
             .try_read_owned()
             .map_err(|_| {
@@ -425,7 +485,12 @@ impl McpRuntime {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err("MCP runtime is closing".into());
         }
-        Ok(guard)
+        self.inner.active_requests.fetch_add(1, Ordering::SeqCst);
+        self.inner.activity_epoch.fetch_add(1, Ordering::SeqCst);
+        Ok(McpRequestGuard {
+            _requests: guard,
+            inner: self.inner.clone(),
+        })
     }
 
     #[expect(
@@ -1862,7 +1927,9 @@ mod tests {
                 session_servers: RwLock::new(BTreeMap::new()),
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
-                configuration: tokio::sync::Mutex::new(()),
+                configuration: crate::runtime::activity::OperationBoundary::default(),
+                activity_epoch: std::sync::atomic::AtomicU64::new(0),
+                active_requests: std::sync::atomic::AtomicUsize::new(0),
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
@@ -1942,7 +2009,9 @@ mod tests {
                 session_servers: RwLock::new(BTreeMap::new()),
                 owned_servers: RwLock::new(BTreeMap::new()),
                 closed: AtomicBool::new(false),
-                configuration: tokio::sync::Mutex::new(()),
+                configuration: crate::runtime::activity::OperationBoundary::default(),
+                activity_epoch: std::sync::atomic::AtomicU64::new(0),
+                active_requests: std::sync::atomic::AtomicUsize::new(0),
                 direct_requests: Arc::new(tokio::sync::RwLock::new(())),
                 servers: RwLock::new(BTreeMap::from([("hung".to_string(), Arc::clone(&server))])),
                 startup: Mutex::new(None),
