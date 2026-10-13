@@ -2510,6 +2510,51 @@ mod tests {
         runtime.shutdown().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn cancellation_preserves_run_cleanup_failure_in_terminal_completion() {
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let lease = controller.acquire_prompt().unwrap();
+        let id = lease.id().to_owned();
+        assert!(controller.cancel_request(&id).await.unwrap());
+        let outcome = super::super::run_failure_outcome(
+            true,
+            "terminal cleanup failed".into(),
+            mimir_types::FailureDiagnostic::Io,
+        );
+        let outcome = lease.drain_outcome(outcome).await;
+        assert!(
+            outcome.is_err(),
+            "a requested Stop must not erase cleanup failures"
+        );
+        let mut events = Completions::new(&controller);
+        controller.publish_completion(&id, &outcome, None);
+        let terminal = events.try_recv().unwrap();
+        assert_eq!(terminal.request_id, id);
+        assert_eq!(terminal.stop_reason, "error");
+        assert_eq!(terminal.error.as_deref(), Some("terminal cleanup failed"));
+        // A genuine cancellation remains clean, unlike a concurrent runtime failure.
+        let cancelled = super::super::run_failure_outcome(
+            true,
+            mimir_types::MimirError::Cancelled.to_string(),
+            mimir_types::FailureDiagnostic::from(&mimir_types::MimirError::Cancelled),
+        )
+        .unwrap();
+        assert_eq!(cancelled.stop_reason, mimir_types::StopReason::Cancelled);
+        assert!(
+            super::super::run_failure_outcome(
+                true,
+                "Cancelled".into(),
+                mimir_types::FailureDiagnostic::Internal
+            )
+            .is_err(),
+            "private error text cannot impersonate native cancellation"
+        );
+        drop(lease);
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
     struct WaitingProvider {
         started: Arc<tokio::sync::Notify>,
         drained: CancellationToken,
