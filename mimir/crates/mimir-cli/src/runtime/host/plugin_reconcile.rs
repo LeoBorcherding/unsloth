@@ -20,6 +20,7 @@ pub(crate) type PluginSnapshot = ExtensionSnapshot<SelectedPlugin>;
 pub(crate) struct PluginLoaderSnapshot {
     pub(crate) entries: Vec<PluginSnapshot>,
     pub(crate) selection_diagnostics: Vec<String>,
+    pub(crate) selected_frontend: Option<String>,
 }
 
 /// A selected process frontend is a single invocation, not a reload target.
@@ -171,6 +172,7 @@ impl PluginLoader {
                 .snapshot::<PluginKind>(&selection.desired())
                 .await,
             selection_diagnostics: selection.diagnostics().to_vec(),
+            selected_frontend: self.launch.as_ref().map(|launch| launch.id.clone()),
         }
     }
 
@@ -210,9 +212,22 @@ impl PluginLoader {
             status: self.status.as_ref(),
             launch: self.launch.as_ref(),
         };
-        self.reconciler
-            .reconcile(&kind, context, &selection.desired())
-            .await
+        let mut desired = selection.desired();
+        if let Some(launch) = &self.launch
+            && let Some(applied) = self
+                .reconciler
+                .applied()
+                .find(|item| item.package.id == launch.id)
+        {
+            // The one-use stdio activation is not a maintenance target, even
+            // when its package is removed or disabled. Inspection still joins
+            // the fresh selection so it can show the unapplied difference.
+            desired.items.retain(|item| item.package.id != launch.id);
+            desired.items.push(applied.clone());
+        }
+        let mut outcome = self.reconciler.reconcile(&kind, context, &desired).await;
+        outcome.failed |= selection.service_selection_failed();
+        outcome
     }
 }
 

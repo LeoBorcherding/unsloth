@@ -54,7 +54,7 @@ impl SessionController {
     /// No execution lease or configuration lock: this also works during a turn.
     pub(crate) async fn extension_inventory(&self) -> ExtensionInventory {
         use crate::{extensions::SkillSnapshot, runtime::PluginSelectionPlan};
-        use mimir_plugin::{CatalogScan, Frontend, PluginLifetime};
+        use mimir_plugin::{CatalogScan, PluginLifetime};
 
         let trusted = self.configuration().settings.project_trusted;
         let store = self.runtime.config_store();
@@ -66,7 +66,7 @@ impl SessionController {
             store,
             &self.cwd,
             trusted,
-            host.map_or(Frontend::Tui, crate::runtime::SessionHost::frontend),
+            self.frontend,
             PluginLifetime::Session,
             &catalog,
         );
@@ -74,7 +74,7 @@ impl SessionController {
             store,
             &self.cwd,
             false,
-            Frontend::Tui,
+            self.runtime.frontend,
             PluginLifetime::Runtime,
             &catalog,
         );

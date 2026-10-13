@@ -220,6 +220,15 @@ impl PluginSession for InspectionSession {
     fn skills(&self) -> Result<Vec<wit::SkillDescription>, SessionError> {
         unreachable!("not exercised")
     }
+    async fn inspect_extensions(
+        &self,
+        _: Option<String>,
+    ) -> Result<wit::ExtensionInspection, SessionError> {
+        unreachable!("not exercised")
+    }
+    async fn reload_plugins(&self, _: String) -> Result<wit::PluginReloadStatus, SessionError> {
+        unreachable!("not exercised")
+    }
     async fn plan(&self) -> Result<Option<wit::PlanArtifact>, SessionError> {
         unreachable!("not exercised")
     }

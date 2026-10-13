@@ -285,6 +285,31 @@ impl Runtime {
                 }).collect::<Vec<_>>();
                 json!({"now_ns":self.fixture_now,"retired":retired,"owners":owners})
             }
+            Command::InspectExtensions {
+                conversation_id,
+                operation_id,
+            } => {
+                let session = self.session(&conversation_id)?;
+                let inventory = session
+                    .inspect_extensions(context, operation_id)
+                    .await
+                    .map_err(native_error)?;
+                let effective = session.skills().map_err(native_error)?;
+                let (skills, omitted_skills) = projection::skills(effective);
+                json!({"conversation_id":conversation_id,"inventory":inventory,"skills":skills,"omitted_skills":omitted_skills})
+            }
+            Command::ReloadPlugins {
+                conversation_id,
+                operation_id,
+            } => {
+                self.interrupt(&conversation_id);
+                json!(
+                    self.session(&conversation_id)?
+                        .reload_plugins(context, operation_id)
+                        .await
+                        .map_err(native_error)?
+                )
+            }
             Command::Catalog(cwd) => json!(
                 api::catalog(context, cwd, Some(true))
                     .await

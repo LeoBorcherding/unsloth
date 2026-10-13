@@ -67,6 +67,61 @@ interface session-control {
         path: option<string>,
         bundled: bool,
     }
+    /// Credential-free management summaries. No configuration, paths or raw errors.
+    enum extension-frontend { tui, headless }
+    enum extension-lifetime { session, runtime }
+    enum plugin-reload-phase { reconciling, deferred, applied, failed }
+    enum plugin-reload-error { reconcile-failed, session-closed }
+    record plugin-reload-status {
+        /// Caller UUID; deduplicated while retained in this live incarnation.
+        operation-id: string,
+        generation: u64,
+        session-id: string,
+        status: plugin-reload-phase,
+        changed: u32,
+        diagnostic-count: u32,
+        error: option<plugin-reload-error>,
+    }
+    record extension-diagnostics {
+        catalog: u32,
+        selection: u32,
+        load: u32,
+        runtime: u32,
+    }
+    record plugin-inventory-entry {
+        id: string,
+        name: string,
+        version: string,
+        lifetime: extension-lifetime,
+        installed: bool,
+        enabled: bool,
+        eligible: bool,
+        selected: bool,
+        /// Process frontend is retained; replacing it requires process restart.
+        selected-frontend: bool,
+        /// Observed active generation, not inferred from an installed package.
+        live: bool,
+        mounted: bool,
+        pending: bool,
+        retained: bool,
+        load-failed: bool,
+        runtime-failed: bool,
+        missing-requirements: list<string>,
+        mount-id: option<string>,
+    }
+    record extension-inspection {
+        session-id: string,
+        frontend: extension-frontend,
+        session-live-available: bool,
+        runtime-live-available: bool,
+        /// At most 128 entries with bounded metadata.
+        plugins: list<plugin-inventory-entry>,
+        omitted-plugins: u64,
+        diagnostics: extension-diagnostics,
+        /// Latest operation, or matching requested operation. Absent is unknown,
+        /// not proof that a lost request was never admitted. Last 16 retained.
+        reload: option<plugin-reload-status>,
+    }
     record answer {
         question-id: string,
         selected-options: list<string>,
@@ -519,6 +574,12 @@ interface session-control {
         context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, session-error>;
         /// Effective session skill catalog; reading it never loads skill bodies.
         skills: func() -> result<list<skill-description>, session-error>;
+        /// Read-only native inventory; never waits for reconciliation or executes guests.
+        inspect-extensions: async func(context: borrow<call-context>, operation-id: option<string>) -> result<extension-inspection, session-error>;
+        /// Reconcile shared runtime and exactly this session at its native idle boundary.
+        /// Does not replace the selected process frontend or reload other sessions.
+        /// Same retained UUID returns its status without repeating reconciliation.
+        reload-plugins: async func(context: borrow<call-context>, operation-id: string) -> result<plugin-reload-status, session-error>;
         /// The current plan with its Markdown, if any.
         plan: async func(context: borrow<call-context>) -> result<option<plan-artifact>, session-error>;
         /// Queue a notice from this plugin for this session's model.
