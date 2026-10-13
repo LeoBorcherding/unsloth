@@ -164,6 +164,22 @@ impl PluginSession for InspectionSession {
     fn mcp_inventory(&self) -> Result<wit::McpInventory, wit::McpError> {
         unreachable!("not exercised")
     }
+    async fn mcp_apply(&self, _: String) -> Result<wit::McpOperation, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    async fn mcp_reconnect(
+        &self,
+        _: String,
+        _: Option<String>,
+    ) -> Result<wit::McpOperation, wit::McpError> {
+        unreachable!("not exercised")
+    }
+    fn mcp_inspect_operation(
+        &self,
+        _: String,
+    ) -> Result<wit::McpOperationInspection, wit::McpError> {
+        unreachable!("not exercised")
+    }
     fn mcp_edit(
         &self,
         _: &str,

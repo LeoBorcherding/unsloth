@@ -37,9 +37,13 @@ fn diagnostics(messages: &[String], safe: &str) -> Vec<String> {
     }
 }
 
-pub(super) fn inventory(controller: &SessionController) -> api::McpInventory {
+pub(in crate::runtime::controller) fn inventory(
+    controller: &SessionController,
+) -> api::McpInventory {
     let inventory = load(controller);
     let mut result = api::McpInventory {
+        saved_revision: controller.mcp.desired_revision(&inventory),
+        applied_revision: None, configured_tools: 0,
         documents: inventory.documents.iter().enumerate().map(|(index, doc)| api::McpDocument {
             source: source(controller, index),
             scope: match doc.scope {
@@ -69,9 +73,20 @@ pub(super) fn inventory(controller: &SessionController) -> api::McpInventory {
         }).collect(),
         live: Vec::new(), live_available: false, diagnostics: Vec::new(),
     };
-    match controller.mcp.management_snapshot() {
+    match controller.mcp.management_snapshot_for(Some(&inventory)) {
         Ok(live) => {
             result.live_available = true;
+            result.saved_revision = live.saved_revision;
+            result.applied_revision = live.applied_revision;
+            if live.cleanup_pending {
+                result.diagnostics.push("Previous configured MCP cleanup is pending; its native session owner is retained. Retry apply or explicitly close the conversation to await cleanup".into());
+            }
+            result.configured_tools = live.servers.iter()
+                .filter(|row| row.source == McpManagementSource::Configured)
+                .filter_map(|row| row.live.as_ref())
+                .filter(|status| status.state == crate::mcp::McpConnectionState::Connected)
+                .filter_map(|status| status.tool_count.and_then(|n| u32::try_from(n).ok()))
+                .fold(0, u32::saturating_add);
             result.live = live.servers.into_iter().map(|row| api::McpLive {
                 name: row.name, ownership: match row.source {
                     McpManagementSource::Configured => api::McpOwnership::Configured,

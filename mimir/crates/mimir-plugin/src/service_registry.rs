@@ -106,7 +106,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "human_command",
     ),
     entry(
-        "mimir:sessions/session-control@11.0.0",
+        "mimir:sessions/session-control@12.0.0",
         HostImport::SessionControl,
         "session_control",
     ),
@@ -126,7 +126,7 @@ const IMPORT_REGISTRY: [ImportEntry; 29] = [
         "agent_interceptor",
     ),
     entry(
-        "mimir:tools/tool-invocation@9.0.0",
+        "mimir:tools/tool-invocation@10.0.0",
         HostImport::ToolInvocation,
         "tool_catalog",
     ),
@@ -524,7 +524,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:sessions/session-control@11.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@12.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -624,7 +624,7 @@ mod tests {
                             (result (result (error $session-error)))))
                     (export "[method]session.cancel-all"
                         (func (param "self" (borrow $session))))))
-                (import "mimir:sessions/session-control@11.0.0" (instance (type $service))))"#,
+                (import "mimir:sessions/session-control@12.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -677,7 +677,7 @@ mod tests {
                     (export "report"
                         (func (param "context" $borrowed) (param "update" $update-type)
                             (result (result (error string)))))))
-                (import "mimir:tools/tool-invocation@9.0.0" (instance (type $service))))"#,
+                (import "mimir:tools/tool-invocation@10.0.0" (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
@@ -741,7 +741,7 @@ mod tests {
             ),
             (
                 "mimir:sessions/session-control@9.0.0",
-                "mimir:sessions/session-control@11.0.0",
+                "mimir:sessions/session-control@12.0.0",
             ),
             (
                 "mimir:sessions/session-control@10.0.0",
@@ -749,7 +749,7 @@ mod tests {
             ),
             (
                 "mimir:tools/tool-invocation@7.0.0",
-                "mimir:tools/tool-invocation@9.0.0",
+                "mimir:tools/tool-invocation@10.0.0",
             ),
             (
                 "mimir:tools/tool-invocation@8.0.0",

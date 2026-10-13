@@ -197,6 +197,16 @@ impl wit::HostSession for GuestStore {
             .mcp_inventory()
     }
 
+    fn mcp_inspect_operation(
+        &mut self,
+        handle: Resource<wit::Session>,
+        operation_id: String,
+    ) -> Result<wit::McpOperationInspection, wit::McpError> {
+        session(self, &handle)
+            .map_err(|_| wit::McpError::Closed)?
+            .mcp_inspect_operation(operation_id)
+    }
+
     fn mcp_edit(
         &mut self,
         handle: Resource<wit::Session>,
@@ -356,6 +366,35 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             session(store, &handle)
         })?;
         session.inspect_extensions(operation_id).await
+    }
+
+    async fn mcp_apply(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        operation_id: String,
+    ) -> Result<wit::McpOperation, wit::McpError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context).map_err(|_| wit::McpError::Closed)?;
+            session(store, &handle).map_err(|_| wit::McpError::Closed)
+        })?;
+        session.mcp_apply(operation_id).await
+    }
+
+    async fn mcp_reconnect(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        operation_id: String,
+        name: Option<String>,
+    ) -> Result<wit::McpOperation, wit::McpError> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context).map_err(|_| wit::McpError::Closed)?;
+            session(store, &handle).map_err(|_| wit::McpError::Closed)
+        })?;
+        session.mcp_reconnect(operation_id, name).await
     }
 
     async fn reload_plugins(
