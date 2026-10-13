@@ -1499,6 +1499,7 @@ fn readable_plan_lifecycle_adds_no_transcript_row() {
 
         status: PlanLifecycleStatus::ReviewPending,
         fingerprint: String::new(),
+        markdown: None,
     };
 
     let turns = turns_from_display_items_with_artifact_root(
@@ -1523,6 +1524,7 @@ fn plan_lifecycle_renders_missing_artifact_error() {
 
         status: PlanLifecycleStatus::ReviewPending,
         fingerprint: String::new(),
+        markdown: None,
     };
 
     let turns = turns_from_display_items_with_artifact_root(
@@ -1564,6 +1566,7 @@ fn plan_lifecycle_renders_corrupt_artifact_error() {
             artifact: mimir_types::PlanArtifactIdentity::new("durable-id", "plan", "Old plan"),
             status: PlanLifecycleStatus::ReviewPending,
             fingerprint: String::new(),
+            markdown: None,
         };
         let turns = turns_from_display_items_with_artifact_root(
             "session-a",

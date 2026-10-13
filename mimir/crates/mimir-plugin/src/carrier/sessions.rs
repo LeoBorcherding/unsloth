@@ -615,6 +615,8 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
         handle: Resource<wit::Session>,
         context: CallContext,
         plan_id: String,
+        fingerprint: String,
+        status: wit::PlanStatus,
         decision: wit::PlanDecision,
     ) -> Result<Option<String>, SessionError> {
         let session = accessor.with(|mut access| {
@@ -622,7 +624,9 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             operation(store, &context)?;
             session(store, &handle)
         })?;
-        session.decide_plan(plan_id, decision).await
+        session
+            .decide_plan(plan_id, fingerprint, status, decision)
+            .await
     }
 
     async fn change_goal(

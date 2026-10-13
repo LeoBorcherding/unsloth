@@ -82,7 +82,7 @@ fn native_error(error: api::SessionError) -> Error {
         ),
         api::SessionError::Busy(_) => (
             "busy",
-            "Conversation is in use by another process. Close that owner before reopening.",
+            "Conversation is busy with native work or another owner. Wait for authoritative idle state before acting.",
         ),
         api::SessionError::Invalid(message) if message.starts_with("saved model unavailable:") => (
             "model_unavailable",
@@ -178,6 +178,21 @@ fn native_error(error: api::SessionError) -> Error {
             if message.starts_with("session directory is not an existing folder:") =>
         {
             ("invalid", "Choose a host directory, not a file.")
+        }
+        api::SessionError::Invalid(message)
+            if matches!(
+                message.as_str(),
+                "the selected plan is no longer current"
+                    | "the selected plan has changed"
+                    | "the selected plan has already been decided"
+                    | "the selected plan has finished"
+                    | "plan file is missing"
+            ) =>
+        {
+            (
+                "stale_plan",
+                "The reviewed plan changed or was already decided. Refresh authoritative state before choosing again.",
+            )
         }
         api::SessionError::Invalid(message)
             if message == "selected model does not accept image input" =>
@@ -847,6 +862,48 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 json!({"conversation_id":conversation_id,"request_id":request_id,"cancel_requested":cancelled})
+            }
+            Command::SetMode {
+                conversation_id,
+                mode,
+            } => {
+                let configuration = self
+                    .session(&conversation_id)?
+                    .configure(
+                        context,
+                        api::ConfigurationChange {
+                            mode: Some(match mode {
+                                Mode::Build => api::Mode::Build,
+                                Mode::Plan => api::Mode::Plan,
+                            }),
+                            provider: None,
+                            model: None,
+                            reasoning: None,
+                        },
+                    )
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"mode":configuration.mode})
+            }
+            Command::DecidePlan {
+                conversation_id,
+                plan_id,
+                plan_fingerprint,
+                plan_status,
+                decision,
+            } => {
+                let request_id = self
+                    .session(&conversation_id)?
+                    .decide_plan(
+                        context,
+                        plan_id.clone(),
+                        plan_fingerprint,
+                        plan_status,
+                        decision,
+                    )
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"plan_id":plan_id,"decision":decision,"request_id":request_id})
             }
             Command::Answer {
                 conversation_id,

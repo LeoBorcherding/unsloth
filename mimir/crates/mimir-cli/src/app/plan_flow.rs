@@ -54,8 +54,13 @@ impl App {
         };
         let controller = self.controller().clone();
         let plan_id = lifecycle.artifact.plan_id.clone();
+        let status = lifecycle.status;
+        let fingerprint = document.fingerprint();
         self.start_transition(async move {
-            let result = controller.decide_plan(&plan_id, decision).await.map(|_| ());
+            let result = controller
+                .decide_plan(&plan_id, &fingerprint, status, decision)
+                .await
+                .map(|_| ());
             Ok(super::transition::TransitionResult::PlanDecision { document, result })
         });
     }
