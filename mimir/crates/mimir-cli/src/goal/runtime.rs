@@ -85,8 +85,9 @@ impl GoalRuntime {
         duration: Option<GoalDuration>,
         outer_timeout: Option<Duration>,
     ) -> Result<PreparedGoal, &'static str> {
-        if self.is_active() {
-            return Err("A nonterminal goal already exists; use /goal to inspect it");
+        if let Some(reason) = mimir_types::GoalControlAction::Start.refusal(self.record().as_ref())
+        {
+            return Err(reason);
         }
         let objective = input.visible_text().trim().to_string();
         if objective.is_empty() {
@@ -118,6 +119,7 @@ impl GoalRuntime {
         &self,
         duration: Option<GoalDuration>,
         outer_timeout: Option<Duration>,
+        expected_revision: Option<u64>,
     ) -> Result<PreparedGoal, &'static str> {
         let active = self
             .active
@@ -134,7 +136,10 @@ impl GoalRuntime {
         let selected_duration = duration.or(record.requested_duration);
         let controller = GoalController::restored(record.clone());
         controller
-            .resume(record.revision, selected_duration)
+            .resume(
+                expected_revision.unwrap_or(record.revision),
+                selected_duration,
+            )
             .map_err(|_| "Goal resume transition failed")?;
         Ok(prepared(
             GoalContext::with_controller(record.id, selected_duration, controller),
@@ -164,7 +169,11 @@ impl GoalRuntime {
         }
     }
 
-    pub(crate) fn edit(&self, objective: String) -> Result<GoalRecord, &'static str> {
+    pub(crate) fn edit(
+        &self,
+        objective: String,
+        expected_revision: Option<u64>,
+    ) -> Result<GoalRecord, &'static str> {
         let objective = if objective.trim().len() == objective.len() {
             objective
         } else {
@@ -182,11 +191,11 @@ impl GoalRuntime {
         active
             .context
             .controller
-            .edit(record.revision, objective)
+            .edit(expected_revision.unwrap_or(record.revision), objective)
             .map_err(|_| "Goal edit transition failed")
     }
 
-    pub(crate) fn pause(&self) -> Result<GoalRecord, &'static str> {
+    pub(crate) fn pause(&self, expected_revision: Option<u64>) -> Result<GoalRecord, &'static str> {
         let active = self
             .active
             .as_ref()
@@ -199,11 +208,18 @@ impl GoalRuntime {
         active
             .context
             .controller
-            .pause(record.revision, GoalCause::UserPaused, None)
+            .pause(
+                expected_revision.unwrap_or(record.revision),
+                GoalCause::UserPaused,
+                None,
+            )
             .map_err(|_| "Goal pause transition failed")
     }
 
-    pub(crate) fn clear_record(&self) -> Result<GoalRecord, &'static str> {
+    pub(crate) fn clear_record(
+        &self,
+        expected_revision: Option<u64>,
+    ) -> Result<GoalRecord, &'static str> {
         let active = self
             .active
             .as_ref()
@@ -216,7 +232,7 @@ impl GoalRuntime {
         active
             .context
             .controller
-            .clear(record.revision)
+            .clear(expected_revision.unwrap_or(record.revision))
             .map_err(|_| "Goal clear transition failed")
     }
 
@@ -367,7 +383,7 @@ mod tests {
         let paused = restored.record().unwrap();
         assert_eq!(paused.phase, GoalPhase::Paused);
         assert_eq!(paused.cause, GoalCause::Restart);
-        let resumed = restored.resume(None, None).unwrap();
+        let resumed = restored.resume(None, None, None).unwrap();
         restored.commit(resumed.clone());
         let record = restored.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Active);
@@ -389,7 +405,7 @@ mod tests {
             .controller
             .request_more_work(1, "run the CLI".to_string())
             .unwrap();
-        runtime.edit("deliver safely".to_string()).unwrap();
+        runtime.edit("deliver safely".to_string(), None).unwrap();
         let record = runtime.record().unwrap();
         assert_eq!(record.objective, "deliver safely");
         assert_eq!(record.cause, GoalCause::Edited);
@@ -403,13 +419,13 @@ mod tests {
             .prepare(RunInput::new("deliver"), None, None)
             .unwrap();
         runtime.commit(prepared);
-        runtime.pause().unwrap();
+        runtime.pause(None).unwrap();
 
-        let edited = runtime.edit("deliver safely".to_string()).unwrap();
+        let edited = runtime.edit("deliver safely".to_string(), None).unwrap();
 
         assert_eq!(edited.phase, GoalPhase::Paused);
         assert_eq!(edited.objective, "deliver safely");
-        assert!(runtime.resume(None, None).is_ok());
+        assert!(runtime.resume(None, None, None).is_ok());
     }
 
     #[test]
@@ -419,9 +435,9 @@ mod tests {
             .prepare(RunInput::new("deliver"), None, None)
             .unwrap();
         runtime.commit(prepared);
-        runtime.pause().unwrap();
+        runtime.pause(None).unwrap();
 
-        let resumed = runtime.resume(None, None).unwrap();
+        let resumed = runtime.resume(None, None, None).unwrap();
 
         assert!(resumed.input().visible_text().is_empty());
         assert_eq!(resumed.input().prompt_intent(), PromptIntent::Continue);
@@ -449,13 +465,38 @@ mod tests {
     }
 
     #[test]
+    fn checked_controls_do_not_overwrite_a_concurrent_native_goal_change() {
+        let mut runtime = GoalRuntime::default();
+        runtime.commit(
+            runtime
+                .prepare(RunInput::new("deliver"), None, None)
+                .unwrap(),
+        );
+        let stale = runtime.record().unwrap().revision;
+        runtime
+            .context()
+            .unwrap()
+            .controller
+            .request_more_work(stale, "check entry point".into())
+            .unwrap();
+        let latest = runtime.record().unwrap();
+        assert!(runtime.edit("wrong".into(), Some(stale)).is_err());
+        assert!(runtime.pause(Some(stale)).is_err());
+        assert!(runtime.clear_record(Some(stale)).is_err());
+        assert_eq!(runtime.record(), Some(latest.clone()));
+        runtime.pause(Some(latest.revision)).unwrap();
+        assert!(runtime.resume(None, None, Some(stale)).is_err());
+        assert_eq!(runtime.record().unwrap().phase, GoalPhase::Paused);
+    }
+
+    #[test]
     fn explicit_pause_and_clear_causes_survive_cancel_cleanup() {
         let mut paused = GoalRuntime::default();
         let prepared = paused
             .prepare(RunInput::new("deliver"), None, None)
             .unwrap();
         paused.commit(prepared);
-        paused.pause().unwrap();
+        paused.pause(None).unwrap();
         paused.pause_for_manual_cancel().unwrap();
         assert_eq!(paused.record().unwrap().cause, GoalCause::UserPaused);
 
@@ -464,7 +505,7 @@ mod tests {
             .prepare(RunInput::new("deliver"), None, None)
             .unwrap();
         cleared.commit(prepared);
-        cleared.clear_record().unwrap();
+        cleared.clear_record(None).unwrap();
         cleared.pause_for_manual_cancel().unwrap();
         let record = cleared.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Cleared);

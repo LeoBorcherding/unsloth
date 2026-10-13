@@ -379,7 +379,7 @@ impl SessionController {
                     return Ok(SessionCommandCompletion::NoAgent { mode: None, input });
                 }
                 let super::goals::GoalCommandResult { record, request_id } =
-                    self.execute_goal(command, input).await?;
+                    self.execute_goal(command, input, None).await?;
                 Ok(SessionCommandCompletion::Goal {
                     record,
                     request_id,
@@ -538,7 +538,7 @@ impl SessionController {
                     | crate::commands::GoalCommand::Resume { .. }
             ) =>
             {
-                let record = self.execute_goal(command, None).await?.record;
+                let record = self.execute_goal(command, None, None).await?.record;
                 Ok(CommandCompletion::Display(record.as_ref().map_or_else(
                     || "No goal exists in this session.".to_string(),
                     crate::goal::render,

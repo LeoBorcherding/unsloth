@@ -24,10 +24,52 @@ fn native_error(error: api::SessionError) -> Error {
             "Conversation is not ready. Retry after activation.",
         ),
         api::SessionError::NotFound(_) => ("not_found", "Project or conversation was not found."),
+        api::SessionError::Busy(message)
+            if matches!(
+                message.as_str(),
+                "A follow-up is already queued; wait for it to settle"
+                    | "Extensions are being applied; wait for application to finish"
+                    | "A request is active or stopping; wait for awaited cleanup"
+            ) =>
+        {
+            (
+                "busy",
+                "Goal start or resume is busy. Wait for current work and awaited cleanup, then refresh the native view.",
+            )
+        }
         api::SessionError::Busy(_) => (
             "busy",
             "Conversation is in use by another process. Close that owner before reopening.",
         ),
+        api::SessionError::Invalid(message)
+            if message == "stale goal controls; refresh the native view" =>
+        {
+            (
+                "stale_goal",
+                "Goal controls changed. Refresh the native view before choosing an action; do not replay the old command.",
+            )
+        }
+        api::SessionError::Invalid(message)
+            if message == "Connect a model before running a goal" =>
+        {
+            ("invalid", "Connect a model before running a goal.")
+        }
+        api::SessionError::Invalid(message)
+            if matches!(
+                message.as_str(),
+                "No goal exists in this session"
+                    | "A terminal goal cannot be edited"
+                    | "Only an active goal can be paused"
+                    | "Only a paused or blocked goal can be resumed"
+                    | "Goal is already cleared"
+                    | "A nonterminal goal already exists; inspect, resume or clear it"
+            ) =>
+        {
+            (
+                "invalid",
+                "This goal action is not admitted. Refresh the native view and inspect its action reasons.",
+            )
+        }
         api::SessionError::Invalid(message)
             if message == "requested project trust conflicts with the live session" =>
         {
@@ -201,6 +243,18 @@ impl Runtime {
                     .await
                     .map_err(native_error)?;
                 json!({"conversation_id":conversation_id,"submission_key":submission_key,"request_id":request_id})
+            }
+            Command::ChangeGoal {
+                conversation_id,
+                revision,
+                change,
+            } => {
+                let request_id = self
+                    .session(&conversation_id)?
+                    .change_goal(context, revision, change)
+                    .await
+                    .map_err(native_error)?;
+                json!({"conversation_id":conversation_id,"request_id":request_id})
             }
             Command::Cancel {
                 conversation_id,

@@ -125,7 +125,9 @@ interface session-control {
     /// The session's goal.
     record goal-info {
         id: string,
+        revision: u64,
         objective: string,
+        requested-duration-seconds: option<u64>,
         phase: goal-phase,
         cause: goal-cause,
         reason: option<string>,
@@ -134,6 +136,18 @@ interface session-control {
         work-turns: u32,
         started-at: string,
         completion: option<goal-completion>,
+    }
+    enum goal-action { start, edit, pause, resume, clear }
+    record goal-admission {
+        action: goal-action,
+        admitted: bool,
+        reason: option<string>,
+    }
+    /// Opaque identity of this native owner, goal and relevant admission state.
+    /// A changed identity requires a fresh view; commands are never replayed.
+    record goal-controls {
+        revision: string,
+        actions: list<goal-admission>,
     }
     record goal-start {
         objective: string,
@@ -354,6 +368,7 @@ interface session-control {
         requests: list<request-info>,
         plan: option<plan-summary>,
         goal: option<goal-info>,
+        goal-controls: goal-controls,
         /// A pending question or tool approval; reply with `answer`.
         user-request: option<user-request>,
     }
@@ -524,7 +539,7 @@ interface session-control {
         /// Start, edit, pause, resume or clear the session's goal, as `/goal`
         /// does. Start and resume return the accepted request id. Views report
         /// every resulting goal change in their state.
-        change-goal: async func(context: borrow<call-context>, change: goal-change) -> result<option<string>, session-error>;
+        change-goal: async func(context: borrow<call-context>, revision: string, change: goal-change) -> result<option<string>, session-error>;
         /// Only the named pending request can be answered.
         answer: func(request-id: string, answers: list<answer>) -> result<_, session-error>;
         /// True only when this call newly cancels the named admitted request.

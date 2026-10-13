@@ -715,6 +715,7 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
             },
             Some(mimir_agent::RunInput::new("finish cleanly")),
             None,
+            None,
         )
         .expect("goal should prepare")
     else {
@@ -767,6 +768,7 @@ async fn goal_controls_leave_an_unrelated_root_running() {
             },
             Some(mimir_agent::RunInput::new("separate goal")),
             None,
+            None,
         )
         .unwrap()
     else {
@@ -777,18 +779,41 @@ async fn goal_controls_leave_an_unrelated_root_running() {
         .await
         .session
         .commit_goal(goal);
-    controller
-        .execute_goal(crate::commands::GoalCommand::Pause, None)
-        .await
-        .unwrap();
-    assert!(controller.is_busy());
-    assert!(
-        !controller
-            .host_for_test_async()
-            .await
-            .session
-            .is_cancelling_stream()
-    );
+    for command in [
+        crate::commands::GoalCommand::Start {
+            objective: "conflict".into(),
+            duration: None,
+        },
+        crate::commands::GoalCommand::Resume { duration: None },
+    ] {
+        assert!(
+            controller
+                .execute_goal(command, Some(mimir_agent::RunInput::new("conflict")), None)
+                .await
+                .is_err(),
+            "start/resume keep busy refusal"
+        );
+    }
+    for command in [
+        crate::commands::GoalCommand::Edit {
+            objective: "separate edited goal".into(),
+        },
+        crate::commands::GoalCommand::Pause,
+        crate::commands::GoalCommand::Edit {
+            objective: "separate paused goal".into(),
+        },
+        crate::commands::GoalCommand::Clear,
+    ] {
+        controller.execute_goal(command, None, None).await.unwrap();
+        assert!(controller.is_busy());
+        assert!(
+            !controller
+                .host_for_test_async()
+                .await
+                .session
+                .is_cancelling_stream()
+        );
+    }
     controller.cancel();
     drain_until_idle(&mut app).await;
 }
@@ -817,6 +842,7 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
             crate::commands::GoalCommand::Edit {
                 objective: "new objective".into(),
             },
+            None,
             None,
         )
         .await
@@ -855,7 +881,7 @@ async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
             .is_cancelling_stream()
     );
     controller
-        .execute_goal(crate::commands::GoalCommand::Pause, None)
+        .execute_goal(crate::commands::GoalCommand::Pause, None, None)
         .await
         .unwrap();
     app.apply_session_update(Ok((None, crate::runtime::controller::SessionUpdate::State)))

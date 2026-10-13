@@ -69,6 +69,43 @@ impl GoalPhase {
     }
 }
 
+/// User goal controls. Admission is owned here, below frontend adapters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalControlAction {
+    Start,
+    Edit,
+    Pause,
+    Resume,
+    Clear,
+}
+
+impl GoalControlAction {
+    #[must_use]
+    pub fn refusal(self, record: Option<&GoalRecord>) -> Option<&'static str> {
+        let Some(record) = record else {
+            return if self == Self::Start {
+                None
+            } else {
+                Some("No goal exists in this session")
+            };
+        };
+        match self {
+            Self::Start if !record.phase.is_terminal() => {
+                Some("A nonterminal goal already exists; inspect, resume or clear it")
+            }
+            Self::Edit if record.phase.is_terminal() => Some("A terminal goal cannot be edited"),
+            Self::Pause if record.phase != GoalPhase::Active => {
+                Some("Only an active goal can be paused")
+            }
+            Self::Resume if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) => {
+                Some("Only a paused or blocked goal can be resumed")
+            }
+            Self::Clear if record.phase == GoalPhase::Cleared => Some("Goal is already cleared"),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalCause {
@@ -232,8 +269,8 @@ impl GoalController {
     /// Returns an error for unavailable state, a stale revision, or a terminal goal.
     pub fn edit(&self, expected_revision: u64, objective: String) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
-            if record.phase.is_terminal() {
-                return Err("A terminal goal cannot be edited".to_string());
+            if let Some(reason) = GoalControlAction::Edit.refusal(Some(record)) {
+                return Err(reason.to_string());
             }
             let remains_stopped = matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked);
             record.objective = objective;
@@ -259,8 +296,8 @@ impl GoalController {
         reason: Option<String>,
     ) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
-            if record.phase != GoalPhase::Active {
-                return Err("Only an active goal can be paused".to_string());
+            if let Some(reason) = GoalControlAction::Pause.refusal(Some(record)) {
+                return Err(reason.to_string());
             }
             record.phase = GoalPhase::Paused;
             record.cause = cause;
@@ -295,8 +332,8 @@ impl GoalController {
         duration: Option<GoalDuration>,
     ) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
-            if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) {
-                return Err("Only a paused or blocked goal can be resumed".to_string());
+            if let Some(reason) = GoalControlAction::Resume.refusal(Some(record)) {
+                return Err(reason.to_string());
             }
             record.phase = GoalPhase::Active;
             record.cause = GoalCause::Resumed;
@@ -355,8 +392,8 @@ impl GoalController {
     /// Returns an error for unavailable state, a stale revision, or an already cleared goal.
     pub fn clear(&self, expected_revision: u64) -> Result<GoalRecord, String> {
         self.change(expected_revision, |record| {
-            if record.phase == GoalPhase::Cleared {
-                return Err("Goal is already cleared".to_string());
+            if let Some(reason) = GoalControlAction::Clear.refusal(Some(record)) {
+                return Err(reason.to_string());
             }
             record.phase = GoalPhase::Cleared;
             record.cause = GoalCause::Cleared;
@@ -462,6 +499,62 @@ mod tests {
             }],
             limitations: None,
             completed_at: "2026-09-28T10:30:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn user_control_admission_matches_native_phase_guards() {
+        use GoalControlAction as Action;
+        for (phase, expected) in [
+            (GoalPhase::Active, [false, true, true, false, true]),
+            (GoalPhase::Paused, [false, true, false, true, true]),
+            (GoalPhase::Blocked, [false, true, false, true, true]),
+            (GoalPhase::Complete, [true, false, false, false, true]),
+            (GoalPhase::Cleared, [true, false, false, false, false]),
+        ] {
+            let mut source = record();
+            source.phase = phase;
+            for (index, action) in [
+                Action::Start,
+                Action::Edit,
+                Action::Pause,
+                Action::Resume,
+                Action::Clear,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(
+                    action.refusal(Some(&source)).is_none(),
+                    expected[index],
+                    "{phase:?} {action:?}"
+                );
+                let owner = GoalController::new(source.clone());
+                let outcome = match action {
+                    Action::Start => continue, // GoalRuntime owns start preparation.
+                    Action::Edit => owner.edit(1, "edited".into()),
+                    Action::Pause => owner.pause(1, GoalCause::UserPaused, None),
+                    Action::Resume => owner.resume(1, None),
+                    Action::Clear => owner.clear(1),
+                };
+                assert_eq!(
+                    outcome.is_ok(),
+                    expected[index],
+                    "mutation disagrees: {phase:?} {action:?}"
+                );
+                if outcome.is_err() {
+                    assert_eq!(owner.snapshot(), Some(source.clone()));
+                }
+            }
+        }
+        for action in [
+            Action::Start,
+            Action::Edit,
+            Action::Pause,
+            Action::Resume,
+            Action::Clear,
+        ] {
+            assert_eq!(action.refusal(None).is_none(), action == Action::Start);
         }
     }
 

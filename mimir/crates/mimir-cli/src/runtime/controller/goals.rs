@@ -1,3 +1,5 @@
+mod admission;
+
 use std::sync::Arc;
 
 use super::SessionController;
@@ -183,14 +185,18 @@ impl UserCancellation {
 
 impl Drop for UserCancellation {
     fn drop(&mut self) {
-        self.controller
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .user_cancellation = self
-            .interruption
-            .take()
-            .map_or(UserCancellationState::Idle, UserCancellationState::Recovery);
+        {
+            let mut lifecycle = self
+                .controller
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            lifecycle.user_cancellation = self
+                .interruption
+                .take()
+                .map_or(UserCancellationState::Idle, UserCancellationState::Recovery);
+            lifecycle.goal_control_epoch += 1;
+        }
         self.controller.idle.notify_waiters();
         self.controller.start_next();
     }
@@ -209,13 +215,16 @@ pub(crate) enum GoalCommandError {
     Closed,
     /// The command does not apply to the current goal.
     Invalid(&'static str),
+    Refused(String),
     Failed(String),
 }
 
 impl std::fmt::Display for GoalCommandError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Busy(message) | Self::Failed(message) => formatter.write_str(message),
+            Self::Busy(message) | Self::Refused(message) | Self::Failed(message) => {
+                formatter.write_str(message)
+            }
             Self::Closed => formatter.write_str("session is closed"),
             Self::Invalid(message) => formatter.write_str(message),
         }
@@ -235,45 +244,67 @@ impl SessionController {
         self: &Arc<Self>,
         command: GoalCommand,
         input: Option<RunInput>,
+        expected_controls: Option<&str>,
     ) -> Result<GoalCommandResult, GoalCommandError> {
-        let lease = if matches!(
-            command,
-            GoalCommand::Start { .. } | GoalCommand::Resume { .. }
-        ) {
-            Some(self.acquire_prompt().map_err(GoalCommandError::Busy)?)
-        } else {
-            None
-        };
         let mut locked = self.host.lock().await;
         let host = locked.as_mut().ok_or(GoalCommandError::Closed)?;
-        let steer_edit = matches!(command, GoalCommand::Edit { .. })
-            && host
-                .session()
-                .goal_record()
-                .is_some_and(|goal| host.session().active_stream_goal_id() == Some(&goal.id));
-        let captured_cancel = if matches!(command, GoalCommand::Pause | GoalCommand::Clear)
-            && host
-                .session()
-                .goal_record()
-                .is_some_and(|goal| host.session().active_stream_goal_id() == Some(&goal.id))
-        {
-            let lifecycle = self
+        let starts = matches!(
+            command,
+            GoalCommand::Start { .. } | GoalCommand::Resume { .. }
+        );
+        let (lease, action, captured_cancel, edit_root) = {
+            let mut lifecycle = self
                 .lifecycle
                 .lock()
                 .expect("session lifecycle mutex poisoned");
-            lifecycle.active_request.as_ref().map(|_| {
+            let record = host.session().goal_record();
+            let controls = self.goal_controls(
+                record.as_ref(),
+                &lifecycle,
+                host.session().has_agent(),
+                host.session().active_stream_goal_id(),
+            );
+            if let Some(expected) = expected_controls {
+                self.validate_goal_controls(&command, expected, &controls, &lifecycle)?;
+            }
+            if starts && let Some(reason) = self.goal_prompt_refusal(&lifecycle) {
+                return Err(GoalCommandError::Busy(reason.to_string()));
+            }
+            let owns_root = record
+                .as_ref()
+                .is_some_and(|goal| host.session().active_stream_goal_id() == Some(&goal.id));
+            let edit_root = lifecycle
+                .active_request
+                .clone()
+                .filter(|_| matches!(command, GoalCommand::Edit { .. }) && owns_root);
+            let captured_cancel = (matches!(command, GoalCommand::Pause | GoalCommand::Clear)
+                && owns_root
+                && lifecycle.active_request.is_some())
+            .then(|| {
                 self.prompt_cancel
                     .lock()
                     .expect("prompt cancellation mutex poisoned")
                     .clone()
-            })
-        } else {
-            None
+            });
+            // The expected goal revision reaches the controller CAS too: a tool
+            // changing the goal between projection and lowering cannot be overwritten.
+            let expected_revision =
+                expected_controls.and_then(|_| record.as_ref().map(|record| record.revision));
+            let action = host
+                .session_mut()
+                .lower_goal(command, input, None, expected_revision)
+                .map_err(GoalCommandError::Invalid)?;
+            let lease = if starts {
+                let id = format!("prompt-{}", mimir_memory::new_session_id());
+                lifecycle
+                    .begin_prompt(id.clone())
+                    .map_err(GoalCommandError::Busy)?;
+                Some(self.prompt_lease(id))
+            } else {
+                None
+            };
+            (lease, action, captured_cancel, edit_root)
         };
-        let action = host
-            .session_mut()
-            .lower_goal(command, input, None)
-            .map_err(GoalCommandError::Invalid)?;
         self.publish_presentation(host);
         if let Some(cancel) = captured_cancel {
             let _lifecycle = self
@@ -289,11 +320,10 @@ impl SessionController {
         let mut request_id = None;
         let record = match action {
             crate::goal::GoalAction::Start(goal) | crate::goal::GoalAction::Resume(goal) => {
-                let input = goal.input();
                 let lease = lease.expect("goal startup retains admission");
                 request_id = Some(lease.id().to_string());
                 lease.spawn(
-                    input,
+                    goal.input(),
                     Some(crate::runtime::config::SessionConfigChange {
                         mode: Some(mimir_agent::SessionMode::Build),
                         ..Default::default()
@@ -304,23 +334,50 @@ impl SessionController {
             }
             crate::goal::GoalAction::Show(record) => record,
             crate::goal::GoalAction::Changed(record) | crate::goal::GoalAction::Cleared(record) => {
-                // Persistence failure must not skip withdrawal. Recovery remains
-                // owned by this command, without detached work.
-                let (persistence, settlement, cancellation) = tokio::join!(
-                    self.persist_goal_changes(),
-                    self.settle_goal_children(),
-                    self.flush_cancelled_requests(),
-                );
-                settlement.map_err(GoalCommandError::Failed)?;
-                persistence.map_err(GoalCommandError::Failed)?;
-                cancellation.map_err(GoalCommandError::Failed)?;
-                if steer_edit {
-                    self.submit(RunInput::new(format!("The user explicitly edited this Goal. Continue only with the new objective: {}", record.objective)), super::InputDelivery::Realtime).await.map_err(|error| GoalCommandError::Failed(error.to_string()))?;
-                }
-                Some(record)
+                self.finish_goal_change(record, edit_root).await?
             }
         };
         Ok(GoalCommandResult { record, request_id })
+    }
+
+    async fn finish_goal_change(
+        self: &Arc<Self>,
+        record: mimir_types::GoalRecord,
+        edit_root: Option<String>,
+    ) -> Result<Option<mimir_types::GoalRecord>, GoalCommandError> {
+        // Persistence failure must not skip withdrawal. Recovery remains owned
+        // by this command, without detached work.
+        let (persistence, settlement, cancellation) = tokio::join!(
+            self.persist_goal_changes(),
+            self.settle_goal_children(),
+            self.flush_cancelled_requests(),
+        );
+        settlement.map_err(GoalCommandError::Failed)?;
+        persistence.map_err(GoalCommandError::Failed)?;
+        cancellation.map_err(GoalCommandError::Failed)?;
+        // The pre-persistence presentation update may have been read already.
+        self.publish_update(super::SessionUpdate::State);
+        if let Some(root) = edit_root {
+            #[cfg(test)]
+            self.wait_goal_edit_steering_barrier().await;
+            self.submit_goal_edit_guidance(&root, &record)
+                .await
+                .map_err(|error| GoalCommandError::Failed(error.to_string()))?;
+        }
+        Ok(Some(record))
+    }
+
+    #[cfg(test)]
+    async fn wait_goal_edit_steering_barrier(&self) {
+        let barrier = self
+            .goal_edit_steering_barrier
+            .lock()
+            .expect("goal edit test barrier mutex poisoned")
+            .clone();
+        if let Some((entered, release)) = barrier {
+            entered.cancel();
+            release.cancelled().await;
+        }
     }
 
     /// The host, not its frontend, owns goal withdrawal on every terminal path.
@@ -366,6 +423,7 @@ impl SessionController {
             std::mem::take(&mut lifecycle.user_cancellation)
         {
             lifecycle.user_cancellation = UserCancellationState::Settling;
+            lifecycle.goal_control_epoch += 1;
             return Some(UserCancellation {
                 controller: self.clone(),
                 interruption: Some(interruption),
@@ -375,6 +433,7 @@ impl SessionController {
         let completion = Some(self.observe_request_completion(&request_id));
         let goal_id = self.presentation().stream_goal.clone();
         lifecycle.user_cancellation = UserCancellationState::Settling;
+        lifecycle.goal_control_epoch += 1;
         {
             let mut commands = self
                 .command_lifetime

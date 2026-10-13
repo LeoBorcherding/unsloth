@@ -10,13 +10,14 @@ pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Compaction, CompactionBasis, CompactionMeasurement, CompactionTrigger, Completion,
     Configuration, ConfigurationChange, ContextRevision, ContextSelection, ContextSnapshot,
     Delivery, DisplayEntry, DisplayItem, EntryAnchor, EntryChunk, EntryHeader, EntryPage,
-    EntrySelection, GoalCause, GoalChange, GoalInfo, GoalPhase, GoalStart, Input, JournalCut,
-    JournalRef, McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, Notice, PageEntry,
-    PlanArtifact, PlanDecision, PlanLifecycle, PlanStatus, PlanSummary, PluginSnapshot,
-    ProviderChoice, Question, QuestionOption, ReasoningControl, RequestInfo, RequestStatus,
-    SessionError, SessionInfo, SessionPage, SkillDescription, SnapshotEmphasis, SnapshotSpan,
-    SnapshotTone, SubagentCompletion, UserRequest, ViewCheckpoint, ViewChild, ViewDetail,
-    ViewEvent, ViewItem, ViewObservation, ViewStart, ViewState,
+    EntrySelection, GoalAction, GoalAdmission, GoalCause, GoalChange, GoalControls, GoalInfo,
+    GoalPhase, GoalStart, Input, JournalCut, JournalRef, McpRemote, McpServer, McpStdio,
+    McpTransport, Mode, ModelChoice, Notice, PageEntry, PlanArtifact, PlanDecision, PlanLifecycle,
+    PlanStatus, PlanSummary, PluginSnapshot, ProviderChoice, Question, QuestionOption,
+    ReasoningControl, RequestInfo, RequestStatus, SessionError, SessionInfo, SessionPage,
+    SkillDescription, SnapshotEmphasis, SnapshotSpan, SnapshotTone, SubagentCompletion,
+    UserRequest, ViewCheckpoint, ViewChild, ViewDetail, ViewEvent, ViewItem, ViewObservation,
+    ViewStart, ViewState,
 };
 pub use crate::input_types::{Image, SkillSelection, TextRange};
 
@@ -120,7 +121,11 @@ pub trait PluginSession: Send + Sync {
     ) -> Result<Option<String>, SessionError>;
     /// Change the session's goal as `/goal` does; start and resume return the
     /// accepted request id.
-    async fn change_goal(&self, change: GoalChange) -> Result<Option<String>, SessionError>;
+    async fn change_goal(
+        &self,
+        revision: String,
+        change: GoalChange,
+    ) -> Result<Option<String>, SessionError>;
     /// Answer the currently pending request using its host-assigned identity.
     ///
     /// # Errors

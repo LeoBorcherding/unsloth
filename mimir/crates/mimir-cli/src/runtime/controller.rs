@@ -134,6 +134,7 @@ const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct ControllerLifecycle {
+    goal_control_epoch: u64,
     retiring: bool,
     configuring: bool,
     active_request: Option<String>,
@@ -153,6 +154,7 @@ impl ControllerLifecycle {
             return Err(String::from("a prompt is already active for this session"));
         }
         self.active_request = Some(id);
+        self.goal_control_epoch += 1;
         Ok(())
     }
     fn ensure_active(&self) -> Result<(), String> {
@@ -173,10 +175,12 @@ impl ControllerLifecycle {
 
     fn retire(&mut self) {
         self.retiring = true;
+        self.goal_control_epoch += 1;
     }
 
     fn finish_prompt(&mut self) {
         self.active_request = None;
+        self.goal_control_epoch += 1;
     }
 }
 
@@ -187,6 +191,8 @@ pub(crate) struct SessionController {
     idle: tokio::sync::Notify,
     host_operation: Mutex<()>,
     cancelled_flush: Mutex<()>,
+    #[cfg(test)]
+    goal_edit_steering_barrier: StdMutex<Option<(CancellationToken, CancellationToken)>>,
     keyed_admission: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
     command_lifetime: StdMutex<CancellationToken>,
@@ -197,6 +203,7 @@ pub(crate) struct SessionController {
     memory: mimir_memory::JsonlSessionStore,
     entry_cache: plugin::EntryCache,
     session_id: String,
+    goal_control_owner: uuid::Uuid,
     cwd: std::path::PathBuf,
     child_journal_dir: std::path::PathBuf,
     /// This session's tool output artifacts, for restoring public tool output.
@@ -346,6 +353,8 @@ impl SessionController {
             idle: tokio::sync::Notify::new(),
             host_operation: Mutex::new(()),
             cancelled_flush: Mutex::new(()),
+            #[cfg(test)]
+            goal_edit_steering_barrier: StdMutex::new(None),
             keyed_admission: Mutex::new(()),
             prompt_cancel,
             command_lifetime: StdMutex::new(CancellationToken::new()),
@@ -356,6 +365,7 @@ impl SessionController {
             memory,
             entry_cache: plugin::EntryCache::default(),
             session_id,
+            goal_control_owner: uuid::Uuid::new_v4(),
             cwd,
             child_journal_dir,
             tool_output_artifact_dir,
@@ -924,6 +934,7 @@ impl SessionController {
                                 execution_window
                                     .as_ref()
                                     .map(mimir_agent::ExecutionWindow::remaining),
+                                None,
                             )
                             .map_err(|message| PromptError::InvalidState(message.into()))?;
                         match action {
